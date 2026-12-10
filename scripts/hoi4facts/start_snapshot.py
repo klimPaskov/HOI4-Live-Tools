@@ -34,10 +34,12 @@ a field left out keeps the scenario-start value and is listed in the lint's fact
      "capitulated": ["POL"],
      "states": {"64": {"owner": "GER", "controller": "GER"}},
      "political_power": 423.5, "stability": 0.71, "war_support": 0.9, "manpower": 812000, "fuel": 30000,
-     "convoys": {"total": 400, "free": 120}}
+     "convoys": {"total": 400, "free": 120},
+     "enemies": {"FRA": {"divisions_seen": 59, "seen_at": "1940.05.01.18", "states": [28], "source": "hoi4_wars"}}}
 
-Only the player's own country is read: enemy forces stay the scenario's (the lint never reads what fog hides),
-and the lint says so where a rule counts them (facts.start_snapshot.limits).
+Only the player's own country is read, plus what the player's map shows of other countries (`enemies`: the
+divisions seen next to own land). In a plan from a save another country's strength is that view, never the
+scenario's numbers (enemy_view; facts.enemy_strength names the source).
 
 FIELDS maps each field to the read tool (docs/TOOL_REFERENCE.md) that supplies it today, or to "bridge" when no
 tool reads it. scripts/collect_start_snapshot.py runs those reads in one read-only window and writes the file.
@@ -91,6 +93,9 @@ FIELDS = {
     "manpower": ("hoi4_country_status", "manpower (free, UI-rounded)", "partial"),
     "fuel": ("hoi4_economy_detail", "fuel stock", "read"),
     "convoys": ("hoi4_convoys", "total, in_use, free", "read"),
+    "enemies": ("hoi4_wars", "enemy_held_adjacent_states[].enemy_divisions by controller: the divisions of another "
+                "country the player's map shows (ENEMY_READS); its whole army and its planes and ships: no pure "
+                "read (ENEMY_MISSING)", "partial"),
 }
 
 FACT_SRC = "start_snapshot"
@@ -124,7 +129,7 @@ def problems(snap):
                       ("divisions", list), ("armies", list), ("army_groups", list), ("air_wings", list),
                       ("navy", dict), ("focus", dict), ("research", dict), ("laws", dict), ("ideas", list),
                       ("advisors", list), ("wars", list), ("faction", dict), ("capitulated", list),
-                      ("states", dict), ("convoys", dict)):
+                      ("states", dict), ("convoys", dict), ("enemies", dict)):
         if key in snap and snap[key] is not None and not isinstance(snap[key], kind):
             out.append(f"{key} must be a {kind.__name__}")
     return out
@@ -281,8 +286,10 @@ def _oob(world, tag, snap):
                                       "regimental_support": [x for x in t.get("regimental_support") or [] if x],
                                       "division_cap": None, "src": f"{FACT_SRC}:templates"}
     if both:
+        pstate = world.province_state() or {}
         out["divisions"] = [{"template": d.get("template"), "location": d.get("province"),
-                             "state": d.get("state"), "id": d.get("id"), "army": d.get("army"),
+                             "state": d.get("state") if d.get("state") is not None else pstate.get(d.get("province")),
+                             "id": d.get("id"), "army": d.get("army"),
                              "src": f"{FACT_SRC}:divisions", "start_equipment_factor": d.get("fill", 1.0),
                              "force_equipment": {}}
                             for d in snap["divisions"] if isinstance(d, dict)]
@@ -293,12 +300,32 @@ def _oob(world, tag, snap):
                       for a in snap["air_wings"] if isinstance(a, dict)]
     if "navy" in snap and isinstance(snap["navy"], dict):
         out["fleets"] = [{"name": f.get("name"), "base": f.get("port_province"), "state": f.get("port_state"),
-                          "ships": dict(f.get("ships") or {}), "versions": [], "units": [],
+                          "ships": _hulls(world, f.get("ships") or {}), "roles": dict(f.get("ships") or {}),
+                          "versions": [], "units": [],
                           "src": f"{FACT_SRC}:navy"}
                          for f in snap["navy"].get("fleets") or [] if isinstance(f, dict)]
     if has(snap, "production_lines"):
         out["production"] = _production(snap)
     world._cache["oob:" + tag] = out
+
+
+HEAVY_ROLES = {"battleship": "ship_hull_heavy", "battle_cruiser": "ship_hull_heavy", "battlecruiser": "ship_hull_heavy",
+               "super_heavy_battleship": "ship_hull_super_heavy"}
+
+
+def _hulls(world, ships):
+    """{hull: n} of a fleet read by role (hoi4_fleets: destroyer, submarine, ...): each role's hull is the equipment
+    its common/units ship unit needs (destroyer -> ship_hull_light); a key that is already a hull stays."""
+    from . import derive
+    units = derive.unit_types(world.game)
+    out = {}
+    for role, n in ships.items():
+        if not isinstance(n, (int, float)):
+            continue
+        need = list(((units.get(role) or {}).get("need") or {}).keys())
+        hull = need[0] if need else HEAVY_ROLES.get(role, role)
+        out[hull] = out.get(hull, 0) + int(n)
+    return out
 
 
 def _production(snap):
@@ -426,8 +453,8 @@ def summary(snap):
     return {"tag": snap["tag"], "date": date_of(snap), "digest": digest(snap), "provided": filled,
             "from_history": missing,
             "factories": {k: fac.get(k) for k in ("military", "civilian", "naval") if k in fac},
-            "limits": ["enemy forces (divisions, planes, ships) are the scenario's: a snapshot holds only the "
-                       "player's own country"]
+            "limits": ["another country's strength is what the player sees (enemies: divisions next to own "
+                       "land); its planes and ships are not read (facts.enemy_strength)"]
             + ([] if typed_divisions(snap) and has(snap, "templates") else
                ["the start divisions and templates are the scenario's: the snapshot has no templates or no "
                 "division templates (hoi4_template_get and hoi4_army_state were not read)"])}
@@ -534,3 +561,82 @@ def factory_total(snap, kind, owned_sum):
     over its owned states."""
     v = ((snap or {}).get("factories") or {}).get(kind) if isinstance(snap, dict) else None
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else owned_sum
+
+
+# ---------------------------------------------------------------------------------------------- enemy strength
+# What the player sees of another country's forces, and the read that gives it (docs/TOOL_REFERENCE.md):
+ENEMY_READS = {
+    "divisions_seen": ("hoi4_wars", "enemy_held_adjacent_states[].enemy_divisions summed by the state's controller "
+                       "(pass the plan's enemies as `enemies` for countries not yet at war): the divisions the map "
+                       "shows in states next to own land (fog rule visibility.rs enemy_division_seen: low, never "
+                       "high)"),
+    "divisions_in_battle": ("hoi4_battles", "the other side's divisions in the player's own battles (a subset of "
+                            "the divisions seen)"),
+    "planes_seen": ("hoi4_air_region_probe", "active enemy aircraft by type in one air region's window (an action "
+                    "tool: it clicks the map, needs the input lease; not in the read-only collector)"),
+}
+ENEMY_MISSING = ("the size of another country's whole army as the game's intelligence screen estimates it (the "
+                 "country's army intel at the player's intel level): no tool reads it; ships: hoi4_wars "
+                 "own_naval_intel is not built (always null)")
+
+
+def enemy_view(lint, tag, scenario):
+    """An enemy's aggregate in a plan that starts from a save: the divisions the player sees (snapshot
+    enemies[tag].divisions_seen), with the front width and tank battalions per division of the country's own
+    history order of battle (the install's files, which every player has); planes and ships only when a read gives
+    them, else 0 and listed as unread. Without a read nothing is counted and force.enemy_unread says so. The
+    scenario's division count is never used here."""
+    snap = lint.snapshot
+    row = ((snap.get("enemies") or {}).get(tag) or {}) if isinstance(snap.get("enemies"), dict) else {}
+    seen = row.get("divisions_seen")
+    out = {"tag": tag, "divisions": 0, "width": 0.0, "tank_battalions": 0, "planes": {}, "surface": 0,
+           "surface_ic": 0, "submarines": 0}
+    unread = []
+    if isinstance(seen, (int, float)) and not isinstance(seen, bool):
+        n = int(seen)
+        per = scenario["divisions"] or 0
+        out["divisions"] = n
+        out["width"] = round(scenario["width"] / per * n, 1) if per else 0.0
+        out["tank_battalions"] = round(scenario["tank_battalions"] / per * n) if per else 0
+        source = (f"seen by the player: {n} divisions ({row.get('source') or 'hoi4_wars'}"
+                  f"{', ' + str(row.get('seen_at')) if row.get('seen_at') else ''}; low, never high)")
+    else:
+        unread.append("divisions")
+        source = "not read: no player read of its divisions in the start snapshot"
+    planes = row.get("planes_seen")
+    if isinstance(planes, dict):
+        out["planes"] = {k: int(v) for k, v in planes.items() if isinstance(v, (int, float))}
+    else:
+        unread.append("planes")
+    for k in ("surface", "submarines"):
+        if isinstance(row.get(k), (int, float)):
+            out[k] = int(row[k])
+        else:
+            unread.append(k)
+    out["source"] = source
+    lint.facts.setdefault("enemy_strength", {})[tag] = {
+        "source": source, "divisions": out["divisions"], "unread": unread,
+        "composition": "width and tank battalions per division from the install's history order of battle"
+        if "divisions" not in unread else None,
+        "missing_read": ENEMY_MISSING}
+    return out
+
+
+def enemy_unread(lint):
+    """One warning for the enemies whose divisions, planes or ships the force rules counted as none because the
+    snapshot holds no player read of them (a missing read, not a plan fault)."""
+    rows = (lint.facts.get("enemy_strength") or {})
+    no_div = sorted(t for t, r in rows.items() if "divisions" in (r.get("unread") or ()))
+    no_air = sorted(t for t, r in rows.items() if "planes" in (r.get("unread") or ()))
+    if not (no_div or no_air):
+        return
+    parts = []
+    if no_div:
+        parts.append(f"divisions of {', '.join(no_div)} (the map shows none of them next to own land, or the "
+                     "snapshot was collected without --enemies)")
+    if no_air:
+        parts.append(f"planes and ships of {', '.join(no_air)} (no pure read: {ENEMY_MISSING})")
+    lint.add("warning", "force.enemy_unread", "_validator.start_snapshot",
+             "the plan starts from a save, so another country's strength is only what the player sees; the force "
+             "rules counted none for: " + "; ".join(parts) + ". The rules on those numbers (breakthrough, decisive, "
+             "air, sea) are silent there, not passed")

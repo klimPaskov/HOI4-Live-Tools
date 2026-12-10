@@ -421,6 +421,8 @@ module's docstring has the detail:
   plan.stop_date           stop_on_date before the run's end in a no-pause run
   plan.start_snapshot      (error) the start snapshot cannot be read or is of another country; (info) the plan's
                            start_date differs from the snapshot's day (the lint starts on the snapshot's day)
+  force.enemy_unread       (warning) a plan from a save whose snapshot holds no player read of an enemy's divisions
+                           (start_snapshot.enemy_view: another country's strength is only what the player sees)
   manage.owner             an inventory item or alert with neither owner nor written reason
   production.start_lines   a start line no production entry names
   production.duplicate_line  a second add, or a new tier beside a running line of the family (with
@@ -6396,6 +6398,8 @@ class Lint:
         __import__((__package__ or "hoi4facts") + ".lint_support", fromlist=["check"]).check(self)
         # every entry carries a sourced why; switches agree with sections (lint_trace.py)
         __import__((__package__ or "hoi4facts") + ".lint_trace", fromlist=["check"]).check(self)
+        if self.snapshot:  # another country's strength in a plan from a save: what the player sees (force.enemy_unread)
+            __import__((__package__ or "hoi4facts") + ".start_snapshot", fromlist=["enemy_unread"]).enemy_unread(self)
         order = {s: i for i, s in enumerate(SEVERITIES)}
         self.findings.sort(key=lambda f: (order[f["severity"]], f["rule"]))
         return self

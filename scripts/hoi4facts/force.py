@@ -260,9 +260,27 @@ def unit_cost(lint, key):
 
 # ---------------------------------------------------------------------------------------------- enemies
 def enemy_aggregate(lint, tag):
-    """Start-OOB aggregate of one country: divisions, front-line width, tank battalions, planes by kind,
-    surface ships and their hull cost. FAIR: aggregates only, as dossier §3 shows them."""
-    cache = lint.__dict__.setdefault("_enemy_agg", {})
+    """Aggregate of one country: divisions, front-line width, tank battalions, planes by kind, surface ships and
+    their hull cost. At a scenario start: its start order of battle (the install's history). In a plan that starts
+    from a save (a start snapshot) another country's strength is only what the player sees: the snapshot's
+    `enemies` read (start_snapshot.enemy_view), never the scenario's numbers; the source is in facts.enemy_strength."""
+    snap = getattr(lint, "snapshot", None)
+    if snap and tag != lint.tag:
+        cache = lint.__dict__.setdefault("_enemy_agg", {})
+        if tag not in cache:
+            from . import start_snapshot
+            cache[tag] = start_snapshot.enemy_view(lint, tag, _oob_aggregate(lint, tag, cached=False))
+        return cache[tag]
+    out = _oob_aggregate(lint, tag)
+    if hasattr(lint, "facts") and tag != lint.tag:
+        lint.facts.setdefault("enemy_strength", {}).setdefault(tag, {
+            "source": "scenario start: the install's history order of battle", "divisions": out["divisions"]})
+    return out
+
+
+def _oob_aggregate(lint, tag, cached=True):
+    """The aggregate of a country's world order of battle (the scenario's for another country)."""
+    cache = lint.__dict__.setdefault("_enemy_agg" if cached else "_oob_agg", {})
     if tag in cache:
         return cache[tag]
     g = lint.game
@@ -306,7 +324,9 @@ def side_aggregate(lint, tags):
     planes = Counter()
     for r in rows:
         planes.update(r["planes"])
+    sources = sorted({r["source"] for r in rows if r.get("source")})
     return {"tags": list(tags), "divisions": sum(r["divisions"] for r in rows),
+            **({"source": "; ".join(sources)} if sources else {}),
             "width": round(sum(r["width"] for r in rows), 1),
             "tank_battalions": sum(r["tank_battalions"] for r in rows), "planes": dict(planes),
             "surface": sum(r["surface"] for r in rows), "surface_ic": round(sum(r["surface_ic"] for r in rows)),
@@ -321,7 +341,7 @@ def grown(lint, side, day, grow=None):
     out = dict(side)
     out.update(divisions_est=side["divisions"], width_est=side["width"],
                tank_battalions_est=side["tank_battalions"],
-               growth_why="start order of battle (no growth: the game's AI is no yardstick)")
+               growth_why=side.get("source") or "start order of battle (no growth: the game's AI is no yardstick)")
     return out
 
 

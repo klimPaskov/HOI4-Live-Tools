@@ -14,6 +14,14 @@
   `scripts/hoi4facts/start_snapshot.py` defines the format and names the read tool of every field).
   `scripts/collect_start_snapshot.py` writes it from pure read tools on a loaded save (or from a run's
   `calls.jsonl`). Without a snapshot the lint is unchanged.
+- In a plan from a save the linter counts another country's strength only as the player sees it: the divisions
+  `hoi4_wars` shows next to own land (the snapshot's `enemies`). Their width and armour come from the country's
+  history order of battle, scaled to that count. The scenario's numbers are used only at a scenario start.
+  `facts.enemy_strength` names the source for each country, and `force.enemy_unread` lists the countries whose
+  divisions, planes or ships no read gives. `collect_start_snapshot.py --socket <run>/play.sock` collects through a
+  running broker (read-lane tools only), and `--server` runs the native binary over stdio. `--enemies` passes the
+  plan's enemies to `hoi4_wars`. Army-group marshals now come from `hoi4_commanders`, and fleets read by ship role
+  count by their hulls.
 
 - Windows input (`SendInput` backend, not bound to any tool yet; probed live in development builds for bind, activate, click, key and scroll): each action runs the ownership census once and the
   cheap handle check at its inner fences, a window moved after planning refuses with `input_geometry_changed`, a

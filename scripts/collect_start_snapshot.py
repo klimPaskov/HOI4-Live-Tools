@@ -1,10 +1,14 @@
 """Write a lint start snapshot (scripts/hoi4facts/start_snapshot.py) from the read tools on a loaded save.
 
-    python scripts/collect_start_snapshot.py --out snap.json [--server "<command that starts the MCP server>"]
+    python scripts/collect_start_snapshot.py --out snap.json --socket <run>/play.sock [--enemies FRA,ENG]
+    python scripts/collect_start_snapshot.py --out snap.json --server "<native binary> --session <run>/session.json"
     python scripts/collect_start_snapshot.py --out snap.json --from-calls <run>/calls.jsonl [--before-utc T]
 
-Live: starts the MCP server (default `python -m hoi4_live`, a play session), calls only pure read tools (no
-lease, no input, no panel, never pauses: the reads below), and writes the snapshot. No acting tool and no
+Live, one command: --socket asks the broker already serving the game (its play.sock; source "recorder", read-lane
+tools only), or --server starts an MCP server over stdio (the native binary `hoi4-live-native --session
+<run>/session.json`, default `python -m hoi4_live`; never a second server beside a running broker). Only pure
+read tools are called (no lease, no input, no panel, never pauses: the reads below). --enemies names the plan's
+enemies so hoi4_wars reports the divisions the map shows next to own land for those not yet at war too. No acting tool and no
 test-mode tool is called; every read is of the player's own country. --from-calls builds the same snapshot from
 the last successful answer of each read in a run's calls.jsonl (nothing is called).
 
@@ -40,10 +44,11 @@ READS = (
     ("hoi4_fleets", {}),
     ("hoi4_focus_completed", {"limit": 100}),
     ("hoi4_research", {"limit": 100}),
-    ("hoi4_wars", {}),
+    ("hoi4_wars", {"enemies": "{enemies}"}),
     ("hoi4_diplomacy_state", {}),
     ("hoi4_country_status", {}),
     ("hoi4_convoys", {}),
+    ("hoi4_commanders", {}),
 )
 PAGED = {"hoi4_focus_completed": "completed", "hoi4_research": "researched"}
 NEVER = ("hoi4_politics_options", "hoi4_air_wings", "hoi4_officer_corps")  # action tools: never called here
@@ -57,10 +62,42 @@ def _body(text):
 
 
 # ------------------------------------------------------------------------------------------- reading
-def read_live(server, tag_hint=None):
-    """{tool: body} from a running game through the MCP server (pure reads only)."""
-    from mcp_client import McpClient
+def _fill(value, tag, enemies):
+    if value == "{enemies}":
+        return list(enemies)
+    return value.format(tag=tag) if isinstance(value, str) else value
+
+
+def read_with(call, tag_hint=None, enemies=()):
+    """{tool: body}, {tool: error} from READS through `call(tool, args) -> body` (raises on a tool error)."""
     out, errors = {}, {}
+    tag = tag_hint
+    for tool, args in READS:
+        assert tool not in NEVER
+        if tool == "hoi4_states" and not tag:
+            tag = (out.get("hoi4_economy") or {}).get("player") or (out.get("hoi4_overview") or {}).get("player")
+        a = {k: _fill(v, tag, enemies) for k, v in args.items()}
+        a = {k: v for k, v in a.items() if v != []}
+        try:
+            body = call(tool, a)
+            key = PAGED.get(tool)
+            while key and isinstance(body, dict) and body.get("next_offset") is not None:
+                more = call(tool, dict(a, offset=body["next_offset"]))
+                if not isinstance(more, dict):
+                    break
+                body[key] = list(body.get(key) or []) + list(more.get(key) or [])
+                body["next_offset"] = more.get("next_offset")
+            out[tool] = body
+        except Exception as exc:  # noqa: BLE001 - a failed read leaves its fields out
+            errors[tool] = str(exc)[:300]
+    return out, errors
+
+
+def read_live(server, tag_hint=None, enemies=()):
+    """Reads through an MCP server started here over stdio: `server` is its command, e.g. the native binary
+    `hoi4-live-native --session <run>/session.json` (default `python -m hoi4_live`). Do not start a second server
+    on a game a broker already serves: use --socket then."""
+    from mcp_client import McpClient
     cmd = shlex.split(server) if server else None
     with McpClient(command=cmd) as c:
         c.initialize()
@@ -72,25 +109,36 @@ def read_live(server, tag_hint=None):
                 raise RuntimeError(text[:300])
             return _body(text)
 
-        tag = tag_hint
-        for tool, args in READS:
-            assert tool not in NEVER
-            if tool == "hoi4_states" and not tag:
-                tag = (out.get("hoi4_economy") or {}).get("player") or (out.get("hoi4_overview") or {}).get("player")
-            a = {k: (v.format(tag=tag) if isinstance(v, str) else v) for k, v in args.items()}
-            try:
-                body = call(tool, a)
-                key = PAGED.get(tool)
-                while key and isinstance(body, dict) and body.get("next_offset") is not None:
-                    more = call(tool, dict(a, offset=body["next_offset"]))
-                    if not isinstance(more, dict):
-                        break
-                    body[key] = list(body.get(key) or []) + list(more.get(key) or [])
-                    body["next_offset"] = more.get("next_offset")
-                out[tool] = body
-            except Exception as exc:  # noqa: BLE001 - a failed read leaves its fields out
-                errors[tool] = str(exc)[:300]
-    return out, errors
+        return read_with(call, tag_hint, enemies)
+
+
+def socket_call(path, timeout=120.0):
+    """call(tool, args) through a running broker's Unix socket (one JSON line each way: {tool, args, source} ->
+    {isError, body}). The source is "recorder": the broker answers read-lane tools only, refuses any leased tool
+    and does not log the calls as the player's."""
+    import socket as _socket
+    import time as _time
+
+    def call(tool, args):
+        s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect(path)
+            now = _time.time()
+            s.sendall((json.dumps({"tool": tool, "args": args, "source": "recorder", "t_cli": now,
+                                   "t_send": now}) + "\n").encode())
+            line = s.makefile(encoding="utf-8").readline()
+        finally:
+            s.close()
+        r = json.loads(line)
+        body = r.get("body")
+        if isinstance(body, str):
+            body = _body(body) if body.strip()[:1] in ("{", "[") else body
+        if r.get("isError"):
+            raise RuntimeError(json.dumps(body)[:300])
+        return body
+
+    return call
 
 
 def read_calls(path, before_utc=None, tag=None):
@@ -221,6 +269,10 @@ def build(reads, tag=None):
                           for a in ar["armies"]]
         names = sorted({a.get("army_group") for a in ar["armies"] if a.get("army_group")})
         marshals = {g.get("name"): g.get("commander") for g in groups.values()}
+        for c in (reads.get("hoi4_commanders") or {}).get("commanders") or []:
+            at = c.get("assigned_to") or {}
+            if isinstance(at, dict) and at.get("kind") == "army_group" and at.get("name"):
+                marshals[at["name"]] = c.get("name")
         snap["army_groups"] = [{"name": n, "commander": marshals.get(n)} for n in names]
         took("armies", "hoi4_armies")
         took("army_groups", "hoi4_armies" + (" + hoi4_army_state" if groups else ""))
@@ -321,6 +373,20 @@ def build(reads, tag=None):
     if enemies is not None:
         snap["wars"] = [{"enemy": e} for e in enemies if e]
         took("wars", "hoi4_wars" if isinstance(wr.get("wars"), dict) else "hoi4_diplomacy_state")
+    seen = {}
+    for row in wr.get("enemy_held_adjacent_states") or []:
+        who = row.get("controller") or row.get("owner")
+        n = row.get("enemy_divisions")
+        if not who or who == tag or not isinstance(n, (int, float)):
+            continue
+        e = seen.setdefault(who, {"divisions_seen": 0, "states": [], "seen_at": None, "source": "hoi4_wars"})
+        e["divisions_seen"] += int(n)
+        e["states"].append(row.get("state_id"))
+        e["seen_at"] = max(filter(None, [e["seen_at"], row.get("enemy_seen_at")]), default=None)
+    if wr.get("enemy_held_adjacent_states") is not None:
+        snap["enemies"] = seen
+        took("enemies", "hoi4_wars" + (" (truncated: max_states)" if wr.get("enemy_held_adjacent_states_truncated")
+                                       else ""))
     fac_row = (dip.get("faction") or {}) if isinstance(dip.get("faction"), dict) else {}
     if "in_faction" in fac_row:
         f = fac_row.get("faction") or {}
@@ -361,6 +427,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", required=True)
     ap.add_argument("--server", default=None, help="the MCP server command (default: python -m hoi4_live)")
+    ap.add_argument("--socket", default=None, help="a running broker's Unix socket (<run>/play.sock)")
+    ap.add_argument("--enemies", default="", help="comma-separated tags of the plan's enemies (hoi4_wars enemies)")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--from-calls", default=None, help="build from a run's calls.jsonl instead of live reads")
     ap.add_argument("--before-utc", type=float, default=None, help="with --from-calls: only answers up to this time")
@@ -375,7 +443,11 @@ def main(argv=None):
         reads, when = read_calls(args.from_calls, args.before_utc, args.tag)
         errors = {}
     else:
-        reads, errors = read_live(args.server, args.tag)
+        enemies = [t.strip() for t in args.enemies.split(",") if t.strip()]
+        if args.socket:
+            reads, errors = read_with(socket_call(args.socket), args.tag, enemies)
+        else:
+            reads, errors = read_live(args.server, args.tag, enemies)
         when = {}
     snap = build(reads, args.tag)
     snap["read"]["errors"] = errors
@@ -389,7 +461,8 @@ def main(argv=None):
         snap["read"]["missing"] = [m for m in snap["read"]["missing"] if m != "capitulated"]
     if when:
         snap["read"]["utc"] = when
-    snap["read"]["by"] = "collect_start_snapshot.py " + ("--from-calls" if args.from_calls else "live")
+    snap["read"]["by"] = "collect_start_snapshot.py " + ("--from-calls" if args.from_calls else
+                                                         "--socket" if args.socket else "--server")
     bad = start_snapshot.problems(snap)
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump(snap, fh, indent=1, sort_keys=True)
