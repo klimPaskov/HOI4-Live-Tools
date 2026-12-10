@@ -2659,7 +2659,6 @@ mod gate {
     /// once with two of them idle and once all on the rifle line. Within three game days the
     /// game has exactly one artillery line, its alert is out, and no line was emptied.
     #[test]
-    #[ignore = "OPEN class-A gate (10 Dec, fails): the missing artillery line is never opened on the responsive game"]
     fn c8_an_equipment_the_divisions_lack_gets_one_line_in_the_game() {
         for rifles in [8_i64, 10] {
             let (mut m, _, _) = ticks_filled(
@@ -2689,9 +2688,13 @@ mod gate {
             let emptied = p.lines.iter().any(|(_, f)| *f <= 0);
             assert!(
                 artillery == 1 && p.unmade().is_empty() && !emptied,
-                "{rifles} on rifles: lines {:?}; unmade {:?}\n{}",
+                "{rifles} on rifles: lines {:?}; unmade {:?}; notes {:?}\n{}",
                 p.lines,
                 p.unmade(),
+                ["missing_equipment_production", "production_balance", "alerts", "equipment_fill", "stockpile"]
+                    .iter()
+                    .map(|k| format!("{k}: {:?}", super::super::plan_manage::note_of(&m.state, k)))
+                    .collect::<Vec<_>>(),
                 m.acts_said()
             );
         }
