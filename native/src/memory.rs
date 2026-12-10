@@ -150,6 +150,7 @@ impl<'a> Reader<'a> {
                     self.calls.get()
                 );
             }
+            crate::xlayout::trail(|| format!("read 0x{address:x}+{size}: read_bound"));
             return Err(Error::new(
                 "read_bound",
                 "Invalid address or snapshot read budget",
@@ -161,10 +162,16 @@ impl<'a> Reader<'a> {
             if std::env::var_os("HOI4_TRACE_READS").is_some_and(|v| v == "1") {
                 eprintln!("[{}] address=0x{address:x} size={size}", e.code);
             }
+            crate::xlayout::trail(|| format!("read 0x{address:x}+{size}: {}", e.code));
         })?;
         if data.len() != size {
             return Err(Error::new("short_read", "Incomplete process read"));
         }
+        // JV1c: the call's hop record (crate::xlayout::with_read_record), on builds other than the key build
+        crate::xlayout::trail(|| {
+            let head: String = data.iter().take(24).map(|b| format!("{b:02x}")).collect();
+            format!("read 0x{address:x}+{size}: {head}")
+        });
         Ok(data)
     }
     pub fn string_abi(&self) -> StringAbi {

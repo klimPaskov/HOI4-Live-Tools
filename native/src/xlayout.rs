@@ -18,7 +18,7 @@ use crate::{
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::OnceLock,
 };
 
@@ -50,6 +50,8 @@ pub(crate) struct Table {
     /// Each class's mapped (key, value) pairs in key order: the evidence [`Table::carry`] weighs
     /// for a key the table does not list.
     by_class: HashMap<String, Vec<(u64, u64)>>,
+    /// Some field key maps to another offset on this build.
+    moved: bool,
 }
 
 /// How a macOS build other than the key build reads one field key (JV1b, 11 Dec 2026).
@@ -98,6 +100,7 @@ impl Table {
                     return Err(bad("field entry not hexadecimal"));
                 };
                 table.fields.insert((class.clone(), a), b);
+                table.moved |= a != b;
                 table
                     .by_class
                     .entry(class.clone())
@@ -332,15 +335,7 @@ pub(crate) fn refuse_empty_lists(
     if notes.is_empty() {
         return None;
     }
-    let empty: Vec<String> = match answer {
-        serde_json::Value::Array(a) if a.is_empty() => vec!["the answer".into()],
-        serde_json::Value::Object(m) => m
-            .iter()
-            .filter(|(_, v)| v.as_array().is_some_and(Vec::is_empty))
-            .map(|(k, _)| k.clone())
-            .collect(),
-        _ => Vec::new(),
-    };
+    let empty = empty_lists(answer);
     if empty.is_empty() {
         return None;
     }
@@ -359,6 +354,127 @@ pub(crate) fn refuse_empty_lists(
     ))
 }
 
+/// JV1c: the hops of the last read attempt (each field resolved, each process read with its first bytes) and the
+/// reads that failed after their retries, recorded per tool call on macOS builds whose struct fields moved. A
+/// caller that swallows a failed read (an `if let Ok` that leaves a list empty) no longer hides it: the call's
+/// answer is refused as `read_failed` with the failing hop's record ([`refuse_failed_lists`]).
+const TRAIL_LEN: usize = 32;
+
+thread_local! {
+    static TRAIL: RefCell<Option<VecDeque<String>>> = const { RefCell::new(None) };
+    static FAILED: RefCell<Option<Vec<serde_json::Value>>> = const { RefCell::new(None) };
+}
+
+/// One hop of the current read (built only while a call records).
+pub(crate) fn trail(event: impl FnOnce() -> String) {
+    TRAIL.with(|t| {
+        if let Some(q) = t.borrow_mut().as_mut() {
+            if q.len() == TRAIL_LEN {
+                q.pop_front();
+            }
+            q.push_back(event());
+        }
+    });
+}
+
+/// A new read attempt starts: the hops recorded so far belong to an attempt that is over.
+pub(crate) fn trail_restart() {
+    TRAIL.with(|t| {
+        if let Some(q) = t.borrow_mut().as_mut() {
+            q.clear();
+        }
+    });
+}
+
+/// A read failed after its retries: keep its error and the hops that led to it.
+pub(crate) fn note_failed_read(e: &Error) {
+    let hops: Vec<String> = TRAIL.with(|t| {
+        t.borrow()
+            .as_ref()
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default()
+    });
+    FAILED.with(|f| {
+        if let Some(list) = f.borrow_mut().as_mut() {
+            if list.len() < 8 {
+                list.push(serde_json::json!({"code": e.code, "message": e.message, "hops": hops}));
+            }
+        }
+    });
+}
+
+/// Run `f` recording its hops and failed reads when `build` is a macOS build whose struct fields moved (a build
+/// without moves, 1.20.1 included, runs exactly as before); returns the failed reads. Nested calls report to the outer call too.
+pub(crate) fn with_read_record<T>(
+    build: &str,
+    f: impl FnOnce() -> T,
+) -> (T, Vec<serde_json::Value>) {
+    if build == MACOS_KEY_BUILD || !macos_fields_moved(build) {
+        return (f(), Vec::new());
+    }
+    let trail = TRAIL.with(|t| t.replace(Some(VecDeque::with_capacity(TRAIL_LEN))));
+    let failed = FAILED.with(|x| x.replace(Some(Vec::new())));
+    let out = f();
+    TRAIL.with(|t| t.replace(trail));
+    let mine = FAILED.with(|x| x.replace(failed)).unwrap_or_default();
+    FAILED.with(|x| {
+        if let Some(outer) = x.borrow_mut().as_mut() {
+            outer.extend(mine.iter().cloned());
+        }
+    });
+    (out, mine)
+}
+
+/// True when struct fields moved on macOS build `build` (its table maps a key to another offset).
+pub(crate) fn macos_fields_moved(build: &str) -> bool {
+    macos_table(build).is_ok_and(|t| t.moved)
+}
+
+/// JV1c mechanism: on a macOS build whose struct fields moved, an answer with an empty top-level list from a call
+/// in which a read failed is refused as `read_failed` (the failure and its hops in `data.read_failures`), never
+/// reported as an empty list.
+pub(crate) fn refuse_failed_lists(
+    answer: &serde_json::Value,
+    failed: &[serde_json::Value],
+    build: &str,
+) -> Option<Error> {
+    if failed.is_empty() || !macos_fields_moved(build) {
+        return None;
+    }
+    let empty = empty_lists(answer);
+    if empty.is_empty() {
+        return None;
+    }
+    let first = &failed[0];
+    Some(
+        Error::new(
+            "read_failed",
+            format!(
+                "{} came back empty because {} read(s) failed on game build {} (first: {} {}); an empty list from \
+                 a failed read is not reported as data (the hops are in data.read_failures)",
+                empty.join(", "),
+                failed.len(),
+                &build[..build.len().min(8)],
+                first["code"].as_str().unwrap_or("?"),
+                first["message"].as_str().unwrap_or("")
+            ),
+        )
+        .with_data(serde_json::json!({"empty": empty, "read_failures": failed})),
+    )
+}
+
+fn empty_lists(answer: &serde_json::Value) -> Vec<String> {
+    match answer {
+        serde_json::Value::Array(a) if a.is_empty() => vec!["the answer".into()],
+        serde_json::Value::Object(m) => m
+            .iter()
+            .filter(|(_, v)| v.as_array().is_some_and(Vec::is_empty))
+            .map(|(k, _)| k.clone())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Field offset of `class`+`mac` (a key-build offset) on macOS build `build`.
 pub(crate) fn macos_field(build: &str, class: &Class, mac: u64) -> Result<u64> {
     if build == MACOS_KEY_BUILD {
@@ -371,7 +487,17 @@ pub(crate) fn macos_field(build: &str, class: &Class, mac: u64) -> Result<u64> {
             return Err(e);
         }
     };
-    match table.carry(class.name, mac) {
+    let carried = table.carry(class.name, mac);
+    trail(|| {
+        let how = match &carried {
+            Carry::Verified(v) => format!("0x{v:x} verified"),
+            Carry::ClassUnmoved(v) => format!("0x{v:x} class unmoved"),
+            Carry::Unverified(v, why) => format!("0x{v:x} unverified ({why})"),
+            Carry::Refused(why) => format!("refused ({why})"),
+        };
+        format!("fld {}+0x{mac:x} -> {how}", class.name)
+    });
+    match carried {
         Carry::Verified(v) | Carry::ClassUnmoved(v) => Ok(v),
         Carry::Unverified(v, _) => {
             note(class, mac, false);
@@ -571,6 +697,38 @@ mod tests {
         assert!(matches!(t.carry("A", 0x48), Carry::Refused(_)));
         assert_eq!(t.carry("B", 0x100), Carry::ClassUnmoved(0x100));
         assert!(matches!(t.carry("C", 0x100), Carry::Unverified(0x100, _)));
+    }
+
+    #[test]
+    fn a_swallowed_failed_read_is_refused_with_its_hops() {
+        let ((), failed) = with_read_record(AA, || {
+            trail_restart();
+            let _ = macos_field(AA, &WING, 0x938);
+            trail(|| "read 0x10+24: 01".into());
+            note_failed_read(&Error::new("invalid_string", "Invalid bounded long string"));
+        });
+        assert_eq!(failed.len(), 1);
+        let hops = failed[0]["hops"].as_array().unwrap();
+        assert!(hops[0]
+            .as_str()
+            .unwrap()
+            .contains("CAirWing+0x938 -> 0x940"));
+        let e = refuse_failed_lists(
+            &serde_json::json!({"wings": [], "settings": ["x"]}),
+            &failed,
+            AA,
+        )
+        .unwrap();
+        assert_eq!(e.code, "read_failed");
+        assert!(e.message.contains("wings") && e.message.contains("invalid_string"));
+        assert!(refuse_failed_lists(&serde_json::json!({"wings": [1]}), &failed, AA).is_none());
+        // the key build records nothing; a build whose fields did not move keeps its answers
+        let ((), none) = with_read_record(MACOS_KEY_BUILD, || {
+            note_failed_read(&Error::new("invalid_string", "x"))
+        });
+        assert!(none.is_empty());
+        assert!(!macos_fields_moved("B8BF4554-DC8D-3381-B277-9F4E6230CBA5"));
+        assert!(macos_fields_moved(AA));
     }
 
     #[test]
