@@ -112,8 +112,10 @@ LEG_PLAN = {
                     {"name_hint": "Formed Later", "state": 5}],
     "templates": [{"id": "t1", "name": "Tank (M)", "base": "Old Base", "regiments": [["armor"]], "support": []}],
 }
-LEG_SNAP = {"date": "1940.4.1", "tag": "XXA", "capitulated": ["XXB"], "enemies": {"XXC": {}},
-            "wars": [{"enemy": "XXC"}], "focus": {"completed": ["F_war_goal"]}, "research": {"completed": []},
+LEG_PLAN["goal"] = {"capitulation": {"enemy": "XXB", "vp_needed": 10}, "summary": "s"}
+LEG_PLAN["force_design"]["wars"].append({"id": "war_f", "enemies": ["XXF"]})
+LEG_SNAP = {"date": "1940.4.1", "tag": "XXA", "capitulated": ["XXB", "XXF"], "enemies": {"XXC": {}, "XXF": {}},
+            "wars": [{"enemy": "XXC"}, {"enemy": "XXF"}], "focus": {"completed": ["F_war_goal"]}, "research": {"completed": []},
             "laws": {"economy": "war_economy"}, "ideas": ["held_advisor", "war_economy"],
             "armies": [{"name": "Standing", "commander": "C"}],
             "templates": {"Tank (M)": {"regiments": [["armor"]], "support": []}},
@@ -148,7 +150,10 @@ class LegCutTest(unittest.TestCase):
         self.assertEqual((st["diplomacy[dip_old]"], st["diplomacy[dip_on]"]), ("obsolete", "done"))
         self.assertEqual([v["id"] for v in p["vp_targets"]], ["vp_d"])          # XXB's capitulated: both rows go
         self.assertEqual([i["id"] for i in p["invasions"]], ["inv_leg"])
-        self.assertEqual([w["id"] for w in p["force_design"]["wars"]], ["war_d"])
+        # a capitulated country still at war keeps its war entry (the lint's force.required reads the snapshot's wars)
+        self.assertEqual([w["id"] for w in p["force_design"]["wars"]], ["war_d", "war_f"])
+        self.assertNotIn("capitulation", p["goal"])                           # its aim (XXB) is reached
+        self.assertEqual(st["goal.capitulation"], "done")
         self.assertEqual([d["id"] for d in p["decision_rules"]], ["dr_open"])
         self.assertEqual([x["id"] for x in p["politics"]], ["pol_new"])
         self.assertEqual([e["name_hint"] for e in p["army_layout"]], ["Formed Later"])

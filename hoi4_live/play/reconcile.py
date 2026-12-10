@@ -444,8 +444,14 @@ def _cut_sections(plan, snap, at, note, game_dir=None):
         plan["invasions"] = sweep(plan["invasions"], "invasions", inv)
     fd = plan.get("force_design")
     if isinstance(fd, dict) and isinstance(fd.get("wars"), list):
-        fd["wars"] = sweep(fd["wars"], "force_design.wars", lambda w: all_cap(w.get("enemies")) and (
-            "obsolete", "every enemy (%s) capitulated before the start" % ", ".join(w["enemies"])))
+        fd["wars"] = sweep(fd["wars"], "force_design.wars", lambda w: all_cap(w.get("enemies")) and not (
+            set(w["enemies"]) & enemies) and (
+            "obsolete", "every enemy (%s) capitulated and left the war before the start" % ", ".join(w["enemies"])))
+    goal = plan.get("goal")
+    if isinstance(goal, dict) and isinstance(goal.get("capitulation"), dict) and goal["capitulation"].get("enemy") in cap:
+        note("goal.capitulation", "done", "%s capitulated before the start: its VP aim is reached" %
+             goal["capitulation"]["enemy"])
+        goal.pop("capitulation")
     if isinstance(plan.get("diplomacy"), list):
         def dip(d):
             if d.get("action") not in ("declare", "declare_war"):
