@@ -3940,7 +3940,8 @@ mod gate {
                 .values()
                 .all(|v| v.get("plan_executing").is_some() && v["on_line"].is_i64()))
                 && data["battles"].is_array()
-                && data["missing"].as_array().is_some_and(|x| !x.is_empty()),
+                && data["missing"].is_array()
+                && data["orders"].is_object(),
             "finding {finding:?}"
         );
     }
@@ -4261,6 +4262,220 @@ mod gate {
             "first {} added {added:?} escalation {:?}\nrows {rows:?}\n{}",
             first.len(),
             m.state.oblige.escalation.get(&763),
+            m.acts_said()
+        );
+    }
+
+    /// The w18b bed at its first tick (the same save as w19b), its reads of day 1, the strike sent.
+    fn w19b_struck() -> Moment {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        m
+    }
+
+    /// The w19b check (coordinator 9, 02:53): on w19b's real hoi4_reach answer for 763 (the
+    /// bridge's states[] shape: Armee Nord distance 1 with 24 of 24 reachable, every other army
+    /// without a land route across Polish-held state 5) the strike takes Armee Nord alone, the
+    /// 11 its front can spare (it keeps the 13 it faces), and no other army.
+    #[test]
+    fn f36_w19b_real_reach_answer_sizes_armee_nord_alone() {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+                let reach = read_json(&fixture(W18B, "day/w19b_reach_763.json"));
+                m.tools
+                    .reads
+                    .push(("hoi4_reach".into(), json!({"state_id": 763}), reach));
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let got: Vec<(String, usize)> = strikes_on_763(&m)
+            .into_iter()
+            .map(|(a, d)| (a, d.len()))
+            .collect();
+        let line = m.state.oblige.issued.get(&763).cloned().unwrap_or_default();
+        assert!(
+            got == vec![("Armee Nord".to_string(), 11)] && line.contains("by hoi4_reach"),
+            "{got:?}\n{line}"
+        );
+    }
+
+    /// F38 (a) (w19b I0005 at H+22: "strike on 6332 (9.0 enemy counted, 18 needed; ...
+    /// committed 12) (default): " failed with nothing after it): the enemy counted fell from 10
+    /// to 9 and the strike was decided again; nothing was left to give and the failure carried
+    /// no reason. A strike runs on while the enemy does not grow, and no own-soil outcome is
+    /// ever a failure without its cause.
+    #[test]
+    fn f38_a_strike_runs_on_when_the_count_falls_and_no_failure_is_empty() {
+        let mut m = w19b_struck();
+        let first = m.tools.sent("hoi4_army_move").len();
+        set_count(&mut m, 763, 9.0);
+        m.now += 22;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let empty: Vec<String> = m
+            .outcomes()
+            .iter()
+            .map(|r| text(&r["reason"]).to_string())
+            .filter(|r| r.starts_with("attempted, failed") && r.trim_end().ends_with(':'))
+            .collect();
+        let running = m
+            .state
+            .oblige
+            .attacks
+            .get(&763)
+            .is_some_and(|a| a.kind == "strike" && a.running());
+        assert!(
+            empty.is_empty() && running && m.tools.sent("hoi4_army_move").len() == first,
+            "empty failures {empty:?}; strike running {running}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F38 (b) (w19b: 188 fell at H+36; at day 1.5 the group [763, 188] got a front on 763, an
+    /// offensive on 188 and a plan for Armee Nord, and the 12 strike divisions went into plan
+    /// orders 71 and 73 and stood on the border of state 5 until day 6): a running strike is
+    /// never overridden: no army-wide order for the army whose divisions strike, its strike
+    /// divisions stay detached, and 188 is struck on its own by divisions in no strike.
+    #[test]
+    fn f38_a_running_strike_is_never_overridden_when_the_group_grows() {
+        let mut m = w19b_struck();
+        let struck: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(763))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        let before = m.tools.acts.borrow().len();
+        // as at H+36 live: 188 lost, 5 counted on the group (none left counted on 763)
+        lose(&mut m, 188, 5.0);
+        set_count(&mut m, 763, 0.0);
+        for row in m.tools.states["states"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if row["state_id"] == json!(188) {
+                for p in row["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!("POL");
+                }
+            }
+        }
+        m.now += 36;
+        m.ticks(0, LIVE_L0D_EVERY);
+        m.now += 12;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let later: Vec<(String, Value)> = m.tools.acts.borrow()[before..].to_vec();
+        let army_wide: Vec<&(String, Value)> = later
+            .iter()
+            .filter(|(t, a)| {
+                matches!(
+                    t.as_str(),
+                    "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan"
+                ) && a["army"] == json!("Armee Nord")
+            })
+            .collect();
+        let reused: Vec<String> = later
+            .iter()
+            .filter(|(t, a)| t == "hoi4_army_move" && a["state_id"] == json!(188))
+            .flat_map(|(_, a)| strings(a, "divisions"))
+            .filter(|d| struck.contains(d))
+            .collect();
+        let kept = struck
+            .iter()
+            .filter(|d| m.state.oblige.detached.contains_key(d.as_str()))
+            .count();
+        let on_188: Vec<&(String, Value)> = later
+            .iter()
+            .filter(|(t, a)| {
+                t == "hoi4_army_move" && a["state_id"] == json!(188) && a["province_id"].is_i64()
+            })
+            .collect();
+        let woke = m
+            .state
+            .gave_up
+            .iter()
+            .any(|w| text(&w["reason"]).starts_with("obliged:force:188"));
+        assert!(
+            !struck.is_empty()
+                && army_wide.is_empty()
+                && reused.is_empty()
+                && kept == struck.len()
+                && !on_188.is_empty()
+                && !woke,
+            "army-wide {army_wide:?}; strike divisions sent to 188 {reused:?}; detached {kept} of {}; \
+             strike on 188 {on_188:?}; force wake {woke}\n{}",
+            struck.len(),
+            m.acts_said()
+        );
+    }
+
+    /// F39 (w19b: not one effect row of the strike beyond "the effect shows 36 game hours after
+    /// the order", judged by position): the strike's check reads the division rows hoi4_supply
+    /// gives (`moving_to`, `in_combat`, the server's shape) and writes what it reads: a day
+    /// after the order its divisions march onto 6332 or fight, an effect_running row with those
+    /// counts, no re-send.
+    #[test]
+    fn f39_a_strike_writes_effect_rows_from_the_division_rows() {
+        let mut m = w19b_struck();
+        let ids: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(763))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        let to_763 = |m: &Moment| {
+            m.tools
+                .sent("hoi4_army_move")
+                .iter()
+                .filter(|a| a["state_id"] == json!(763))
+                .count()
+        };
+        let first = to_763(&m);
+        for (t, a, body) in m.tools.reads.iter_mut() {
+            if t != "hoi4_supply" || a["summary"] != json!(false) {
+                continue;
+            }
+            for (i, d) in body["divisions"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if ids.iter().any(|x| d["id"] == json!(x)) {
+                    d["moving_to"] = json!(6332);
+                    d["in_combat"] = json!(i % 3 == 0);
+                }
+            }
+        }
+        m.now += DAY + LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let rows: Vec<Value> = m
+            .outcomes()
+            .into_iter()
+            .filter(|r| {
+                text(&r["id"]).starts_with("effect:") && text(&r["subject"]).ends_with(":763")
+            })
+            .collect();
+        let running = rows.iter().any(|r| {
+            r["closed"] == json!("effect_running")
+                && r["read"]["moving_to"].as_u64().unwrap_or(0) > 0
+                && r["read"]["provinces"] == json!([6332])
+        });
+        assert!(
+            running && to_763(&m) == first,
+            "rows {rows:?}\n{}",
             m.acts_said()
         );
     }

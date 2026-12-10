@@ -1822,7 +1822,10 @@ impl Oblige {
             if known.is_empty() || (count - a.counted).abs() < 1.0 {
                 continue;
             }
-            let carries = a.kind == "offensive" && a.ours >= force_needed(plan, count, 0);
+            // F38 (a): a strike is decided again only when the enemy grows (a smaller count
+            // leaves it running: its effect check escalates it)
+            let carries = (a.kind == "offensive" && a.ours >= force_needed(plan, count, 0))
+                || (a.kind == "strike" && count <= a.counted);
             a.counted = count;
             a.enemy = count;
             if !carries {
