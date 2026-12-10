@@ -294,6 +294,10 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         .as_array_mut()
         .unwrap()
         .push(crate::testplan::tool());
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::save_edit::tool());
     // analytics-1209 patch A: the analytics reads, only when the runtime was given the interpreter
     if let Some(extra) = crate::analytics_bridge::tool_list() {
         if let Some(list) = value["tools"].as_array_mut() {
@@ -1877,6 +1881,31 @@ impl Server {
                 let plain = save_plain_args(object)?;
                 self.call(name, &Value::Object(plain), commands)
             }
+            crate::save_edit::TOOL => {
+                // a testing tool that writes a marked copy: refused in PLAY, in a campaign and to automation before
+                // anything is read (visibility.rs class Test, session_mode.rs COPY_TOOLS)
+                let plan = commands.and_then(|c| c.plan_path());
+                let dir = plan
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default();
+                crate::session_mode::guard_test_tool(
+                    name,
+                    &Value::Object(object.clone()),
+                    &dir,
+                    plan.as_deref(),
+                    None,
+                )?;
+                // the run's own save folder (-userdir RUN/userdata); never a path relative to the server's folder
+                if !dir.is_absolute() {
+                    return Err(Error::new(
+                        "capability_unavailable",
+                        "hoi4_save_edit needs an owned run (its save folder RUN/userdata/save games); nothing was written",
+                    ));
+                }
+                crate::save_edit::call(&dir.join("userdata").join("save games"), object)
+            }
             crate::testplan::TOOL => {
                 // a testing tool: refused to a playing agent (PLAY) and to automation before anything runs
                 // (visibility.rs class Test, session_mode.rs RUNNING_TOOLS)
@@ -1906,6 +1935,16 @@ impl Server {
                     Error::new("capability_unavailable", "Owned process required for input")
                 })?;
                 let commands = commands.unwrap();
+                // LT-3: a campaign never plays on an edited save (save_edit.rs): every acting tool refuses
+                if let Some(plan) = commands.plan_path() {
+                    if crate::session_mode::of(Some(&plan)).kind
+                        == crate::session_mode::Kind::Campaign
+                    {
+                        if let Some(dir) = plan.parent() {
+                            crate::save_edit::refuse_in_campaign(dir)?;
+                        }
+                    }
+                }
                 // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
                 // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
                 if crate::fair_guard::GUARDED_TOOLS.contains(&name)

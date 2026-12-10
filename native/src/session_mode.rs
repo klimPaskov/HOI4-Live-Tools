@@ -43,6 +43,9 @@ pub const MARKING_TOOLS: &[&str] = &[
 /// Test tools that run other test tools (the test-plan runner, `hoi4_test`): refused in PLAY and to automation like
 /// a marking tool, never a mark of their own (each step they take is a tool call with its own guard and mark).
 pub const RUNNING_TOOLS: &[&str] = &["hoi4_test"];
+/// Test tools that write a marked COPY of a game file (`hoi4_save_edit`, LT-3): refused in PLAY, to automation and in
+/// a CAMPAIGN (never in a fair campaign); only a testing session may call them.
+pub const COPY_TOOLS: &[&str] = &["hoi4_save_edit"];
 /// Test tools that only read (logs, screenshots): allowed in every session, never a mark.
 pub const READING_TOOLS: &[&str] = &["hoi4_logs", "hoi4_screenshot"];
 /// The mark file in the run directory.
@@ -273,7 +276,8 @@ pub fn guard_test_tool(
         ));
     }
     let runner = RUNNING_TOOLS.contains(&name);
-    if !MARKING_TOOLS.contains(&name) && !runner {
+    let copier = COPY_TOOLS.contains(&name);
+    if !MARKING_TOOLS.contains(&name) && !runner && !copier {
         return Ok(None);
     }
     let session = of(plan_path);
@@ -284,6 +288,15 @@ pub fn guard_test_tool(
                 "{name} is a test tool and this session is PLAY (no standing plan, test mode off); \
                  switch test mode on with {TEST_MODE_ENV}=1 or \"{TEST_MODE_KEY}\": true in the run \
                  directory's {SESSION_CONFIG}; nothing was sent"
+            ),
+        ));
+    }
+    if copier && session.kind == Kind::Campaign {
+        return Err(Error::new(
+            "test_tool_not_in_campaign",
+            format!(
+                "{name} edits a copy of a save for a test setup: never in a campaign (fair or meta); \
+                 use a testing session; nothing was written"
             ),
         ));
     }
@@ -317,6 +330,11 @@ fn summary(args: &Value) -> Value {
         o.remove("lease_token");
     }
     v
+}
+
+/// One run mark written by another module (save_edit.rs: an edited save was loaded).
+pub fn append_mark(directory: &Path, mark: &Value) -> Result<()> {
+    append(directory, mark)
 }
 
 fn append(directory: &Path, mark: &Value) -> Result<()> {
@@ -354,6 +372,8 @@ pub fn marks(directory: &Path) -> Vec<Value> {
 /// `hoi4_session`: the session kind, its rules and the run's marks.
 pub fn status(directory: Option<&Path>, plan_path: Option<&Path>) -> Value {
     let session = of(plan_path);
+    // an edited save loaded in this run writes its run mark first (save_edit.rs)
+    let edited = directory.and_then(crate::save_edit::loaded_edited);
     let marks = directory.map(marks).unwrap_or_default();
     let kind = match session.kind {
         Kind::Play => "play",
@@ -371,10 +391,11 @@ pub fn status(directory: Option<&Path>, plan_path: Option<&Path>) -> Value {
         },
         "test_mode": {"on": session.kind == Kind::Testing, "source": session.test_source,
             "switch": {"env": TEST_MODE_ENV, "config": format!("<run dir>/{SESSION_CONFIG} {{\"{TEST_MODE_KEY}\": true}}"), "plan": "mode \"test\""}},
-        "test_tools": {"marking": MARKING_TOOLS, "reading": READING_TOOLS},
+        "test_tools": {"marking": MARKING_TOOLS, "reading": READING_TOOLS, "copying": COPY_TOOLS},
         // a clean FAIR/META run is a campaign's property: null (not applicable) in testing
         "clean_run": (session.kind == Kind::Campaign).then_some(marks.is_empty()),
         "marked": !marks.is_empty(),
+        "edited_save": edited.map(|m| m["request"]["loaded_edited_save"].clone()),
         "marks": marks,
         "how_a_campaign_starts": "a standing plan in the run directory (hoi4_plan or hoi4-live play); a plan with mode \"test\" is a testing session",
     })

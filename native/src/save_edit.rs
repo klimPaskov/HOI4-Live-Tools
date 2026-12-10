@@ -1,0 +1,636 @@
+//! `hoi4_save_edit`: one field of a plain-text save edited on a COPY, for test setups only (LT-3).
+//!
+//! Rules (the owner's analytics directive):
+//! - the original is never written: it is opened read-only, hashed (SHA-256) before the copy is
+//!   made and again after, and the call fails (`original_changed`, the copy removed) when the two
+//!   differ;
+//! - the copy is a new file `EDITED_<stem>_<n>.hoi4` beside the original (never an overwrite: the
+//!   first free n), carries the mark in three places (the name, a comment line at the end of the
+//!   file and the sidecar `<copy>.edit.json`) and is listed in `save_edits.jsonl` of the save
+//!   folder;
+//! - an edited save is never clean campaign evidence: in a campaign the runtime refuses every
+//!   acting tool while the loaded save carries the mark (`edited_save_in_campaign`), and the first
+//!   sight of such a save writes a run mark (`test_marks.jsonl`), which `hoi4_session`, the
+//!   evidence collector and the analytics read;
+//! - the tool is of class Test: refused in PLAY, inside automation and in a CAMPAIGN
+//!   (session_mode.rs `COPY_TOOLS`); only a testing session may call it.
+//!
+//! Only plain-text saves (`HOI4txt`, settings.txt `save_as_binary=no`) are edited; a binary or
+//! compressed save is refused (`binary_save_unsupported`): the binary format is not documented.
+//! A path is `key/key/...` from the top of the save; every segment must occur exactly once in its
+//! block (else `ambiguous_path` / `path_not_found`) and the last must be a scalar. A number replaces
+//! a number (three decimals when the old value had a point, an integer otherwise); a word replaces a
+//! word; a quoted string a quoted string. `list` instead names the keys of one block (read-only).
+use crate::error::{Error, Result};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+pub const TOOL: &str = "hoi4_save_edit";
+/// The copy's name begins with this.
+pub const NAME_PREFIX: &str = "EDITED_";
+/// The comment line at the end of an edited copy begins with this.
+pub const TAIL_MARK: &str = "# hoi4_live save_edit v1 ";
+/// The list of every copy made in a save folder.
+pub const REGISTRY: &str = "save_edits.jsonl";
+pub const SIDECAR_SUFFIX: &str = ".edit.json";
+const TEXT_HEADER: &[u8] = b"HOI4txt";
+const TAIL_BYTES: u64 = 8192;
+/// Never more copies of one original than this in one folder.
+const MAX_COPIES: u32 = 999;
+
+fn err(code: &'static str, msg: impl Into<String>) -> Error {
+    Error::new(code, msg.into())
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut f = std::fs::File::open(path)
+        .map_err(|e| err("save_unreadable", format!("{}: {e}", path.display())))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| err("save_unreadable", e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex(&h.finalize()))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+// ------------------------------------------------------------------ the text scanner
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tok {
+    Word,
+    Quoted,
+    Op,
+    Open,
+    Close,
+}
+
+/// The next token at or after `pos` before `hi`: (kind, start, end).
+fn next(d: &[u8], mut pos: usize, hi: usize) -> Option<(Tok, usize, usize)> {
+    loop {
+        while pos < hi && d[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= hi {
+            return None;
+        }
+        if d[pos] == b'#' {
+            while pos < hi && d[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    let s = pos;
+    match d[pos] {
+        b'{' => Some((Tok::Open, s, s + 1)),
+        b'}' => Some((Tok::Close, s, s + 1)),
+        b'"' => {
+            pos += 1;
+            while pos < hi && d[pos] != b'"' {
+                if d[pos] == b'\\' {
+                    pos += 1;
+                }
+                pos += 1;
+            }
+            Some((Tok::Quoted, s, (pos + 1).min(hi)))
+        }
+        b'=' => Some((Tok::Op, s, s + 1)),
+        b'<' | b'>' | b'!' => {
+            let e = if pos + 1 < hi && d[pos + 1] == b'=' {
+                s + 2
+            } else {
+                s + 1
+            };
+            Some((Tok::Op, s, e))
+        }
+        _ => {
+            while pos < hi && !d[pos].is_ascii_whitespace() && !b"{}=<>!\"#".contains(&d[pos]) {
+                pos += 1;
+            }
+            Some((Tok::Word, s, pos))
+        }
+    }
+}
+
+/// The end (one past the `}`) of the block whose `{` is at `open`.
+fn block_end(d: &[u8], open: usize, hi: usize) -> Result<usize> {
+    let mut depth = 0usize;
+    let mut pos = open;
+    while let Some((t, _, e)) = next(d, pos, hi) {
+        pos = e;
+        match t {
+            Tok::Open => depth += 1,
+            Tok::Close => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(e);
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(err(
+        "save_malformed",
+        format!("unclosed block at byte {open}"),
+    ))
+}
+
+#[derive(Clone, Debug)]
+struct Item {
+    key: String,
+    /// The value's span: a scalar token, or a whole block `{..}`.
+    start: usize,
+    end: usize,
+    block: bool,
+}
+
+/// The `key = value` items of the range [lo, hi) at its own depth (bare list items skipped).
+fn items(d: &[u8], lo: usize, hi: usize) -> Result<Vec<Item>> {
+    let mut out = Vec::new();
+    let mut pos = lo;
+    let mut prev: Option<(Tok, usize, usize)> = None;
+    while let Some((t, s, e)) = next(d, pos, hi) {
+        pos = e;
+        match t {
+            Tok::Op => {
+                let Some((kt, ks, ke)) = prev.take() else {
+                    continue;
+                };
+                if kt != Tok::Word && kt != Tok::Quoted {
+                    continue;
+                }
+                let key = String::from_utf8_lossy(&d[ks..ke])
+                    .trim_matches('"')
+                    .to_string();
+                let Some((vt, vs, ve)) = next(d, pos, hi) else {
+                    break;
+                };
+                match vt {
+                    Tok::Open => {
+                        let end = block_end(d, vs, hi)?;
+                        out.push(Item {
+                            key,
+                            start: vs,
+                            end,
+                            block: true,
+                        });
+                        pos = end;
+                    }
+                    Tok::Word | Tok::Quoted => {
+                        out.push(Item {
+                            key,
+                            start: vs,
+                            end: ve,
+                            block: false,
+                        });
+                        pos = ve;
+                    }
+                    _ => pos = ve,
+                }
+                prev = None;
+            }
+            Tok::Open => {
+                pos = block_end(d, s, hi)?;
+                prev = None;
+            }
+            Tok::Close => prev = None,
+            _ => prev = Some((t, s, e)),
+        }
+    }
+    Ok(out)
+}
+
+/// The body range of a text save (after the `HOI4txt` header).
+fn body(d: &[u8]) -> Result<usize> {
+    if d.starts_with(b"PK") {
+        return Err(err(
+            "binary_save_unsupported",
+            "a compressed save: only plain-text saves (HOI4txt, save_as_binary=no) are edited",
+        ));
+    }
+    if d.starts_with(b"HOI4bin") {
+        return Err(err(
+            "binary_save_unsupported",
+            "a binary save (HOI4bin): only plain-text saves are edited; set save_as_binary=no in \
+             the game's settings.txt (or launch with HOI4_SAVE_TEXT=1) and save again",
+        ));
+    }
+    if !d.starts_with(TEXT_HEADER) {
+        return Err(err("save_malformed", "not a HOI4 save (no HOI4txt header)"));
+    }
+    Ok(TEXT_HEADER.len())
+}
+
+fn segments(path: &str) -> Result<Vec<&str>> {
+    let segs: Vec<&str> = path.split('/').collect();
+    if path.is_empty() || segs.iter().any(|s| s.is_empty()) {
+        return Err(err(
+            "invalid_arguments",
+            format!("path {path:?}: key/key/... with no empty key"),
+        ));
+    }
+    Ok(segs)
+}
+
+/// The one item at `path`: every segment exactly once in its block.
+fn locate(d: &[u8], path: &str) -> Result<Item> {
+    let segs = segments(path)?;
+    let (mut lo, mut hi) = (body(d)?, d.len());
+    let mut walked = Vec::new();
+    for (i, seg) in segs.iter().enumerate() {
+        let found: Vec<Item> = items(d, lo, hi)?
+            .into_iter()
+            .filter(|it| it.key == *seg)
+            .collect();
+        walked.push(*seg);
+        let here = walked.join("/");
+        let item = match found.len() {
+            0 => return Err(err("path_not_found", format!("{here}: no such key"))),
+            1 => found.into_iter().next().unwrap(),
+            n => {
+                return Err(err(
+                    "ambiguous_path",
+                    format!("{here}: the key occurs {n} times in its block; nothing written"),
+                ))
+            }
+        };
+        let last = i + 1 == segs.len();
+        if !last && !item.block {
+            return Err(err(
+                "path_not_found",
+                format!("{here}: a value, not a block"),
+            ));
+        }
+        if last {
+            return Ok(item);
+        }
+        lo = item.start + 1;
+        hi = item.end - 1;
+    }
+    unreachable!()
+}
+
+/// The keys of the block at `path` ("" = the top): scalars with their value, blocks by name.
+pub fn list(d: &[u8], path: &str) -> Result<Value> {
+    let (lo, hi) = if path.is_empty() {
+        (body(d)?, d.len())
+    } else {
+        let it = locate(d, path)?;
+        if !it.block {
+            return Err(err(
+                "invalid_arguments",
+                format!("{path}: a value, not a block"),
+            ));
+        }
+        (it.start + 1, it.end - 1)
+    };
+    let mut scalars = serde_json::Map::new();
+    let mut blocks = Vec::new();
+    let mut count = std::collections::BTreeMap::<String, usize>::new();
+    for it in items(d, lo, hi)? {
+        *count.entry(it.key.clone()).or_default() += 1;
+        if it.block {
+            blocks.push(it.key);
+        } else {
+            scalars.insert(it.key, json!(String::from_utf8_lossy(&d[it.start..it.end])));
+        }
+    }
+    blocks.dedup();
+    let repeated: Vec<&String> = count
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(k, _)| k)
+        .collect();
+    Ok(json!({"path": path, "scalars": scalars, "blocks": blocks, "repeated": repeated}))
+}
+
+/// The new value's bytes in the old value's form.
+fn render(old: &[u8], value: &Value) -> Result<Vec<u8>> {
+    let old_s = String::from_utf8_lossy(old);
+    let numeric = old_s.parse::<f64>().is_ok();
+    if numeric {
+        let Some(n) = value.as_f64().filter(|n| n.is_finite()) else {
+            return Err(err(
+                "invalid_arguments",
+                format!("the old value {old_s} is a number: the new one must be a number"),
+            ));
+        };
+        if old_s.contains('.') {
+            return Ok(format!("{n:.3}").into_bytes());
+        }
+        if n.fract() != 0.0 {
+            return Err(err(
+                "invalid_arguments",
+                format!("the old value {old_s} is an integer: the new one must be too"),
+            ));
+        }
+        return Ok(format!("{}", n as i64).into_bytes());
+    }
+    let Some(s) = value.as_str() else {
+        return Err(err(
+            "invalid_arguments",
+            format!("the old value {old_s} is text: the new one must be a string"),
+        ));
+    };
+    if old.first() == Some(&b'"') {
+        if s.contains('"') || s.contains('\\') || s.contains('\n') {
+            return Err(err(
+                "invalid_arguments",
+                "no quote, backslash or newline in a string",
+            ));
+        }
+        return Ok(format!("\"{s}\"").into_bytes());
+    }
+    if s.is_empty()
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    {
+        return Err(err(
+            "invalid_arguments",
+            "the old value is a bare word: the new one must be letters, digits, _ . : - only",
+        ));
+    }
+    Ok(s.as_bytes().to_vec())
+}
+
+// ------------------------------------------------------------------ the mark
+
+/// The mark of a save file, or None when it carries none: the name prefix, the tail comment or a
+/// sidecar beside it. Cheap: the name, one stat and the last bytes of the file.
+pub fn mark_of(path: &Path) -> Option<Value> {
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let mut found = Vec::new();
+    if name.starts_with(NAME_PREFIX) {
+        found.push("name");
+    }
+    let sidecar = sidecar_of(path);
+    if sidecar.is_file() {
+        found.push("sidecar");
+    }
+    let tail = tail_mark(path);
+    if tail.is_some() {
+        found.push("tail");
+    }
+    if found.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "file": name,
+        "edited": true,
+        "found_by": found,
+        "mark": tail,
+        "rule": "an edited save: a test setup only, never clean campaign evidence; a campaign refuses it",
+    }))
+}
+
+fn sidecar_of(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(SIDECAR_SUFFIX);
+    PathBuf::from(s)
+}
+
+fn tail_mark(path: &Path) -> Option<Value> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let line = text.lines().rev().find(|l| l.starts_with(TAIL_MARK))?;
+    serde_json::from_str(&line[TAIL_MARK.len()..]).ok()
+}
+
+// ------------------------------------------------------------------ the edit
+
+/// What one call does: the copy made, the original's hashes, the edit.
+pub fn edit_copy(folder: &Path, save: &str, path: &str, value: &Value, why: &str) -> Result<Value> {
+    if save.contains('/')
+        || save.contains('\\')
+        || !save.ends_with(".hoi4")
+        || save.starts_with('.')
+    {
+        return Err(err(
+            "invalid_arguments",
+            "save: a file name in the save folder ending in .hoi4 (no folder)",
+        ));
+    }
+    if save.starts_with(NAME_PREFIX) {
+        return Err(err(
+            "invalid_arguments",
+            "save: already an edited copy; edit the original again instead",
+        ));
+    }
+    let original = folder.join(save);
+    let meta_before = std::fs::metadata(&original)
+        .map_err(|e| err("save_not_found", format!("{}: {e}", original.display())))?;
+    let data = std::fs::read(&original).map_err(|e| err("save_unreadable", e.to_string()))?;
+    let sha_before = hex(&Sha256::digest(&data));
+    let item = locate(&data, path)?;
+    if item.block {
+        return Err(err(
+            "invalid_arguments",
+            format!("{path}: a block, not a value"),
+        ));
+    }
+    let old = &data[item.start..item.end];
+    let new = render(old, value)?;
+    let stem = &save[..save.len() - ".hoi4".len()];
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let edit = json!({
+        "path": path,
+        "old": String::from_utf8_lossy(old),
+        "new": String::from_utf8_lossy(&new),
+        "offset": item.start,
+    });
+    let tail = json!({
+        "original": save,
+        "original_sha256": sha_before,
+        "edits": [{"path": path, "new": String::from_utf8_lossy(&new)}],
+        "unix_ms": unix_ms,
+        "evidence": "never clean campaign evidence",
+    });
+    let mut out = Vec::with_capacity(data.len() + new.len() + 512);
+    out.extend_from_slice(&data[..item.start]);
+    out.extend_from_slice(&new);
+    out.extend_from_slice(&data[item.end..]);
+    if out.last() != Some(&b'\n') {
+        out.push(b'\n');
+    }
+    out.extend_from_slice(format!("{TAIL_MARK}{tail}\n").as_bytes());
+    drop(data);
+    // the first free name; create_new never replaces a file
+    let (copy_path, mut file) = (1..=MAX_COPIES)
+        .find_map(|n| {
+            let p = folder.join(format!("{NAME_PREFIX}{stem}_{n}.hoi4"));
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&p)
+                .ok()
+                .map(|f| (p, f))
+        })
+        .ok_or_else(|| err("copy_unwritable", format!("no free copy name for {stem}")))?;
+    let remove = |p: &Path| {
+        let _ = std::fs::remove_file(p);
+        let _ = std::fs::remove_file(sidecar_of(p));
+    };
+    if let Err(e) = file.write_all(&out).and_then(|_| file.sync_all()) {
+        remove(&copy_path);
+        return Err(err("copy_unwritable", e.to_string()));
+    }
+    drop(file);
+    let copy_sha = hex(&Sha256::digest(&out));
+    let sha_after = sha256_file(&original)?;
+    let meta_after =
+        std::fs::metadata(&original).map_err(|e| err("save_unreadable", e.to_string()))?;
+    if sha_after != sha_before
+        || meta_after.len() != meta_before.len()
+        || meta_after.modified().ok() != meta_before.modified().ok()
+    {
+        remove(&copy_path);
+        return Err(err(
+            "original_changed",
+            format!("{save} changed while the copy was made ({sha_before} -> {sha_after}); the copy was removed"),
+        ));
+    }
+    let copy_name = copy_path.file_name().unwrap().to_string_lossy().to_string();
+    let record = json!({
+        "tool": TOOL,
+        "version": 1,
+        "unix_ms": unix_ms,
+        "why": why,
+        "original": {"file": save, "bytes": meta_before.len(), "sha256_before": sha_before, "sha256_after": sha_after, "unchanged": true},
+        "copy": {"file": copy_name, "bytes": out.len(), "sha256": copy_sha},
+        "edits": [edit],
+        "rule": "test setup only: never clean campaign evidence; a campaign session refuses this save",
+    });
+    let sidecar = sidecar_of(&copy_path);
+    let written = std::fs::write(&sidecar, format!("{record:#}\n")).and_then(|_| {
+        let mut reg = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(folder.join(REGISTRY))?;
+        writeln!(reg, "{record}")
+    });
+    if let Err(e) = written {
+        remove(&copy_path);
+        return Err(err(
+            "copy_unwritable",
+            format!("the mark could not be written: {e}; the copy was removed"),
+        ));
+    }
+    Ok(json!({
+        "copy": copy_name,
+        "sidecar": sidecar.file_name().unwrap().to_string_lossy(),
+        "registry": REGISTRY,
+        "original": record["original"],
+        "copy_sha256": copy_sha,
+        "edit": record["edits"][0],
+        "next": "load the copy in a testing session (continue_game.json filename, or the Load dialog); a campaign refuses it",
+    }))
+}
+
+/// The save the game was told to continue from (`<user folder>/continue_game.json` "filename").
+pub fn continued_save(user_folder: &Path) -> Option<PathBuf> {
+    let v: Value =
+        serde_json::from_slice(&std::fs::read(user_folder.join("continue_game.json")).ok()?)
+            .ok()?;
+    let name = v["filename"].as_str()?;
+    (!name.contains('/') && !name.contains('\\')).then(|| user_folder.join("save games").join(name))
+}
+
+/// The run's loaded save, when it carries the mark. The first sight writes one run mark
+/// (`test_marks.jsonl`) so the run stays marked after the game saves over continue_game.json.
+pub fn loaded_edited(run_dir: &Path) -> Option<Value> {
+    let marks = crate::session_mode::marks(run_dir);
+    if let Some(m) = marks.iter().find(|m| m["tool"] == TOOL) {
+        return Some(m.clone());
+    }
+    let save = continued_save(&run_dir.join("userdata"))?;
+    let mark = mark_of(&save)?;
+    let line = json!({
+        "tool": TOOL,
+        "unix_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        "game_date": null,
+        "rules": null,
+        "request": {"loaded_edited_save": mark["file"]},
+        "loaded_edited_save": mark,
+    });
+    let _ = crate::session_mode::append_mark(run_dir, &line);
+    Some(line)
+}
+
+/// The refusal of an acting tool in a campaign whose loaded save is edited.
+pub fn refuse_in_campaign(run_dir: &Path) -> Result<()> {
+    match loaded_edited(run_dir) {
+        Some(m) => Err(err(
+            "edited_save_in_campaign",
+            format!(
+                "the loaded save {} is an edited copy (hoi4_save_edit): a campaign never plays on it; \
+                 load an unedited save, or play it as a testing session",
+                m["request"]["loaded_edited_save"].as_str().unwrap_or("?")
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+pub fn tool() -> Value {
+    json!({"name":"hoi4_save_edit","description":"TEST SETUPS ONLY (testing session; refused in PLAY, in a campaign and to automation). Edits one value of a plain-text save on a COPY: the original (a file name in the run's save folder) is opened read-only and hashed before and after (original.unchanged); the copy is EDITED_<name>_<n>.hoi4 beside it (never an overwrite) and is marked by its name, a comment line at its end, a sidecar <copy>.edit.json and a line in save_edits.jsonl. An edited save is never clean campaign evidence: a campaign whose loaded save is marked refuses every action (edited_save_in_campaign) and the run is marked (test_marks.jsonl). path: key/key/... from the top of the save, each key once in its block (else ambiguous_path or path_not_found); value: a number for a number (three decimals when the old one had a point), a string for text. list: instead a block's path (\"\" for the top) returns its keys and scalar values, writing nothing. Binary or compressed saves are refused (binary_save_unsupported): save with save_as_binary=no.","inputSchema":{"type":"object","properties":{"save":{"type":"string"},"path":{"type":"string"},"value":{},"list":{"type":"string"},"why":{"type":"string"}},"required":["save"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}})
+}
+
+/// One call. `folder` is the run's save folder.
+pub fn call(folder: &Path, args: &serde_json::Map<String, Value>) -> Result<Value> {
+    let save = args
+        .get("save")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err("invalid_arguments", "save is required"))?;
+    if let Some(block) = args.get("list") {
+        let block = block
+            .as_str()
+            .ok_or_else(|| err("invalid_arguments", "list: a block path (\"\" for the top)"))?;
+        if args.contains_key("path") || args.contains_key("value") {
+            return Err(err("invalid_arguments", "list or path+value, not both"));
+        }
+        if save.contains('/') || save.contains('\\') {
+            return Err(err("invalid_arguments", "save: a file name, no folder"));
+        }
+        let data = std::fs::read(folder.join(save))
+            .map_err(|e| err("save_not_found", format!("{save}: {e}")))?;
+        return list(&data, block);
+    }
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err("invalid_arguments", "path is required (or list)"))?;
+    let value = args
+        .get("value")
+        .ok_or_else(|| err("invalid_arguments", "value is required"))?;
+    let why = args.get("why").and_then(Value::as_str).unwrap_or("");
+    edit_copy(folder, save, path, value, why)
+}
+
+#[cfg(test)]
+mod tests;

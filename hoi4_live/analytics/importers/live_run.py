@@ -16,6 +16,7 @@ import time
 import zlib
 
 from .. import gamehour, registry as registry_mod, store
+from . import saves
 
 IMPORTER = "live_run_v1"
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -430,8 +431,11 @@ def import_run(conn, run_dir, label=None, registry=None):
         snapshots.append((path, doc, data, h))
     snapshots.sort(key=lambda s: (s[3], os.path.basename(s[0])))
     player = _player_tag(spec, [(p, d, b) for p, d, b, _h in snapshots])
-    clean = bool(snapshots) and all(d.get("clean_run") is True and d.get("test_marks") == 0
-                                    for _p, d, _b, _h in snapshots)
+    # LT-3: a run that loaded an edited save (hoi4_save_edit) is never clean, whatever a snapshot says
+    edited = sorted({d.get("edited_save") for _p, d, _b, _h in snapshots if d.get("edited_save")}
+                    | set(saves.edited_marks(run_dir)))
+    clean = bool(snapshots) and not edited and all(d.get("clean_run") is True and d.get("test_marks") == 0
+                                                   for _p, d, _b, _h in snapshots)
 
     # clock
     clock_path = os.path.join(run_dir, "clock.jsonl")
@@ -451,7 +455,7 @@ def import_run(conn, run_dir, label=None, registry=None):
               "points": 0, "events": {}, "events_total": 0, "event_lines_unparsed": 0,
               "bodies": {"used": 0, "skipped": {}}, "hour_replacements": 0, "join_over_1s": [],
               "timelines": len(timelines.items), "snapshots": len(snapshots), "bad_snapshots": bad_snapshots,
-              "clean": clean, "status": "complete" if closed else "incomplete"}
+              "clean": clean, "edited_saves": edited, "status": "complete" if closed else "incomplete"}
     mstats = report["metrics"]
 
     def stat(mid):
