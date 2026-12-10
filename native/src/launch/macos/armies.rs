@@ -3264,6 +3264,7 @@ pub(super) fn army_group_refusal(
     group: &str,
     group_fronts: &[i64],
     armies: &[(String, Vec<i64>)],
+    front_states: &BTreeMap<String, Vec<Value>>,
 ) -> Error {
     let names: Vec<&str> = armies.iter().map(|a| a.0.as_str()).collect();
     let steps: Vec<Value> = armies
@@ -3271,7 +3272,18 @@ pub(super) fn army_group_refusal(
         .flat_map(|(a, fronts)| {
             let mut s = Vec::new();
             if fronts.is_empty() {
-                s.push(json!({"tool": "hoi4_army_front", "army": a}));
+                // coordinator 9, 05:58: the state to draw it on (the first hostile state bordering where the
+                // army stands), so the step runs as given; the others are the candidates
+                let states = front_states.get(a).cloned().unwrap_or_default();
+                let mut step = json!({"tool": "hoi4_army_front", "army": a});
+                match states.first() {
+                    Some(f) => {
+                        step["state_id"] = f["state_id"].clone();
+                        step["candidates"] = Value::from(states.clone());
+                    }
+                    None => step["why_no_state"] = json!("no_hostile_state_borders_its_divisions"),
+                }
+                s.push(step);
             }
             s.push(json!({"tool": "hoi4_army_offensive", "army": a}));
             s
@@ -3291,7 +3303,8 @@ pub(super) fn army_group_refusal(
         ),
     )
     .with_data(json!({"army_group": group, "armies": names, "why": why, "group_fronts": group_fronts,
-        "army_fronts": armies.iter().map(|(a, f)| json!({"army": a, "fronts": f})).collect::<Vec<_>>(),
+        "army_fronts": armies.iter().map(|(a, f)| json!({"army": a, "fronts": f,
+            "front_states": front_states.get(a).cloned().unwrap_or_default()})).collect::<Vec<_>>(),
         "alternative": steps}))
 }
 
@@ -6468,19 +6481,37 @@ mod tests {
             &[
                 ("Armee Nord".into(), vec![69]),
                 ("Armee Pommern".into(), vec![]),
+                ("Armee Ost".into(), vec![]),
             ],
+            &[(
+                "Armee Pommern".to_string(),
+                vec![
+                    json!({"state_id": 85, "controller": "POL", "borders": 64, "divisions": 6}),
+                    json!({"state_id": 86, "controller": "POL", "borders": 65, "divisions": 2}),
+                ],
+            )]
+            .into(),
         );
         assert_eq!(e.code, "army_group_not_army");
         let d = e.data.unwrap();
-        assert_eq!(d["armies"], json!(["Armee Nord", "Armee Pommern"]));
+        assert_eq!(
+            d["armies"],
+            json!(["Armee Nord", "Armee Pommern", "Armee Ost"])
+        );
         assert_eq!(d["why"], "group_front_not_attachable");
+        // coordinator 9, 05:58: the front step names the state to draw it on (runs as given)
         assert_eq!(
             d["alternative"],
             json!([{"tool":"hoi4_army_offensive","army":"Armee Nord"},
-                {"tool":"hoi4_army_front","army":"Armee Pommern"},
-                {"tool":"hoi4_army_offensive","army":"Armee Pommern"}])
+                {"tool":"hoi4_army_front","army":"Armee Pommern","state_id":85,
+                 "candidates":[{"state_id":85,"controller":"POL","borders":64,"divisions":6},
+                               {"state_id":86,"controller":"POL","borders":65,"divisions":2}]},
+                {"tool":"hoi4_army_offensive","army":"Armee Pommern"},
+                {"tool":"hoi4_army_front","army":"Armee Ost","why_no_state":"no_hostile_state_borders_its_divisions"},
+                {"tool":"hoi4_army_offensive","army":"Armee Ost"}])
         );
-        let bare = army_group_refusal("AG", &[], &[]);
+        assert_eq!(d["army_fronts"][1]["front_states"][0]["state_id"], 85);
+        let bare = army_group_refusal("AG", &[], &[], &BTreeMap::new());
         assert_eq!(bare.data.unwrap()["why"], "group_without_front");
         let plan = json!([{"id":78,"kind":"front"},{"id":80,"kind":"offensive"},{"id":81,"kind":"area_defense"}]);
         assert_eq!(front_ids(&plan), vec![78]);

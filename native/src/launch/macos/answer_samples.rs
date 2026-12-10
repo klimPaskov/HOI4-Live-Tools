@@ -42,6 +42,7 @@ pub const ANSWER_SAMPLES: &[&str] = &[
     "hoi4_army_offensive.army_has_no_front",
     "hoi4_air_mission",
     "hoi4_air_mission.region_out_of_range",
+    "hoi4_air_mission.events_open",
 ];
 
 /// The answer of `name` (one of `ANSWER_SAMPLES`) as the server writes it; None for any other name.
@@ -375,8 +376,18 @@ fn order_sample(name: &str) -> Option<Value> {
                 ("Armee Nord".to_string(), vec![69]),
                 ("3. Armee".to_string(), vec![]),
             ],
+            &[(
+                "3. Armee".to_string(),
+                vec![json!({"state_id": 85, "controller": "POL", "borders": 64, "divisions": 6})],
+            )]
+            .into(),
         )),
         "hoi4_army_offensive.army_has_no_front" => error(armies::no_front_refusal("3. Armee")),
+        // coordinator 9, 05:58 (w24e2): every tool refused behind one of the player's own event windows
+        "hoi4_air_mission.events_open" => error(crate::error::Error::events_open(
+            &["germany_mefo_bills.1".to_string()],
+            "Answer the open event(s) first: germany_mefo_bills.1",
+        )),
         "hoi4_air_mission" | "hoi4_air_mission.region_out_of_range" => {
             let positions: std::sync::Arc<HashMap<i32, (f64, f64)>> = std::sync::Arc::new(
                 [
@@ -645,6 +656,20 @@ mod tests {
                     "error.data.group_fronts",
                     "error.data.army_fronts.0.fronts",
                     "error.data.alternative.0.tool",
+                    "error.data.alternative.1.state_id",
+                    "error.data.alternative.1.candidates.0.controller",
+                    "error.data.army_fronts.1.front_states.0.borders",
+                ],
+            ),
+            (
+                "hoi4_air_mission.events_open",
+                &[
+                    "error.code",
+                    "error.data.blocked_by",
+                    "error.data.events.0",
+                    "error.data.transient",
+                    "error.data.retry",
+                    "error.data.answer_with",
                 ],
             ),
             (

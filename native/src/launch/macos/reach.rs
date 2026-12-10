@@ -228,6 +228,60 @@ pub(super) fn reachable_border_states(
     out
 }
 
+/// Coordinator 9, 05:58 (1939 save: every per-army front the executor asked for was refused army_cannot_reach)
+/// (pure): the hostile states bordering the own states the army's divisions stand in, as (hostile state, its
+/// controller, the own state it borders, divisions in that own state), most divisions first, then state id. A
+/// hostile controller is an enemy at war; with no war, any controller that is neither own nor passage ground.
+pub(super) fn front_states_from(
+    standing: &[i32],
+    w: &World<'_>,
+    state_provinces: &HashMap<i32, Vec<i32>>,
+    enemies: &BTreeSet<String>,
+    controller: &mut dyn FnMut(i32) -> Option<String>,
+) -> Vec<(i32, String, i32, usize)> {
+    let mut divisions: BTreeMap<i32, usize> = BTreeMap::new();
+    for p in standing {
+        if controller(*p).as_deref() != Some(w.own) {
+            continue;
+        }
+        if let Some(s) = w.state_of.get(p) {
+            *divisions.entry(*s).or_default() += 1;
+        }
+    }
+    let hostile = |c: &str| {
+        c != w.own
+            && if enemies.is_empty() {
+                !w.passage.contains(c)
+            } else {
+                enemies.contains(c)
+            }
+    };
+    let mut best: BTreeMap<i32, (String, i32, usize)> = BTreeMap::new();
+    for (own_state, n) in &divisions {
+        for p in state_provinces.get(own_state).into_iter().flatten() {
+            for &q in w.neighbours.get(p).into_iter().flatten() {
+                let Some(c) = controller(q).filter(|c| hostile(c)) else {
+                    continue;
+                };
+                let Some(s) = w.state_of.get(&q).copied() else {
+                    continue;
+                };
+                let e = best.entry(s).or_insert((c, *own_state, *n));
+                if *n > e.2 {
+                    e.1 = *own_state;
+                    e.2 = *n;
+                }
+            }
+        }
+    }
+    let mut out: Vec<(i32, String, i32, usize)> = best
+        .into_iter()
+        .map(|(s, (c, o, n))| (s, c, o, n))
+        .collect();
+    out.sort_by(|a, b| b.3.cmp(&a.3).then(a.0.cmp(&b.0)));
+    out
+}
+
 /// The `hoi4_reach` answer around the per-state rows of `reach_one`.
 pub(super) fn answer(
     rows: Vec<Value>,
@@ -352,6 +406,69 @@ pub(super) fn neighbours(dir: &std::path::Path) -> crate::error::Result<Graph> {
     let map = std::sync::Arc::new(map);
     cache.lock().unwrap().insert(dir.to_path_buf(), map.clone());
     Ok(map)
+}
+
+#[cfg(test)]
+mod front_states_tests {
+    use super::*;
+    #[test]
+    fn an_armys_front_states_are_the_hostile_states_bordering_where_its_divisions_stand() {
+        // own state 64 (provinces 1, 2) borders enemy state 10 (province 3) and neutral state 20 (province 4);
+        // own state 65 (province 5) borders enemy state 11 (province 6); divisions: two in 64, one in 65
+        let nb: HashMap<i32, Vec<i32>> = [
+            (1, vec![2, 3]),
+            (2, vec![1, 4]),
+            (3, vec![1]),
+            (4, vec![2]),
+            (5, vec![6]),
+            (6, vec![5]),
+        ]
+        .into();
+        let state_of: HashMap<i32, i32> =
+            [(1, 64), (2, 64), (3, 10), (4, 20), (5, 65), (6, 11)].into();
+        let sp: HashMap<i32, Vec<i32>> = [
+            (64, vec![1, 2]),
+            (65, vec![5]),
+            (10, vec![3]),
+            (20, vec![4]),
+            (11, vec![6]),
+        ]
+        .into();
+        let passage = BTreeSet::new();
+        let ports = BTreeSet::new();
+        let w = World {
+            neighbours: &nb,
+            own: "GER",
+            passage: &passage,
+            ports: &ports,
+            state_of: &state_of,
+        };
+        let mut ctl = |p: i32| -> Option<String> {
+            Some(
+                match p {
+                    3 | 6 => "POL",
+                    4 => "LIT",
+                    _ => "GER",
+                }
+                .to_string(),
+            )
+        };
+        let enemies: BTreeSet<String> = ["POL".to_string()].into();
+        let out = front_states_from(&[1, 2, 5], &w, &sp, &enemies, &mut ctl);
+        assert_eq!(
+            out,
+            vec![
+                (10, "POL".to_string(), 64, 2),
+                (11, "POL".to_string(), 65, 1)
+            ]
+        );
+        // no war: any foreign non-passage neighbour is a front state
+        let out = front_states_from(&[1, 2, 5], &w, &sp, &BTreeSet::new(), &mut ctl);
+        assert_eq!(
+            out.iter().map(|x| x.0).collect::<Vec<_>>(),
+            vec![10, 20, 11]
+        );
+    }
 }
 
 #[cfg(test)]

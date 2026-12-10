@@ -9,6 +9,16 @@
 //! (design stats; whether country bonuses such as an MIO range trait are already in it is a live
 //! check, LIVE_VALIDATION_QUEUE air-coverage). Nothing names a country or a map: any mod's map works.
 //!
+//! The game's own rule (1.20.1, binary-read; coordinator 9, 05:58): the mission's region check
+//! (CStratAirEnableMissionCommand valid 0x100a22f90) asks 0x10002a000 / 0x100027840 -> 0x100da2070(region, wing),
+//! which takes the wing's base province (0x10004cde0) and its range (0x100050270: the wing's range at +0x4c0 over
+//! MAP_SCALE_PIXEL_TO_KM, times 1 + range modifiers) and counts the region's provinces whose squared flat-map pixel
+//! distance from the base province (province positions +0x120/+0x124 against +0xb0/+0xb4; 0x10129a7e0) is within
+//! the range squared, stopping at the first (0x100da20c0, limit 1): a region is in range when ANY of its provinces is,
+//! measured centre to centre on the flat map, not as the crow flies on the globe (Pomerania to Memel reads ~800 km
+//! where the globe has ~450). Assumed, not read: the unitstacks position stands for the province position (a few
+//! pixels), the efficiency share counts provinces as here, and which modifiers raise the range.
+//!
 //! An air base holds 200 aircraft per level; more stationed than that is overstacking, which the
 //! game punishes with mission efficiency (the read reports the excess; the penalty's size is the
 //! game's and is not computed here).

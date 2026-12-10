@@ -306,8 +306,8 @@ fn clear_notices_inner(
             // the event: say so instead of ui_blocked (seen live in the Italy test campaign).
             let open = read(process, super::events::open_ids).unwrap_or_default();
             if !open.is_empty() {
-                return Err(Error::new(
-                    "events_open",
+                return Err(Error::events_open(
+                    &open,
                     format!("Answer the open event(s) first: {} (a notice behind them stays until then)", open.join(", ")),
                 ));
             }
@@ -354,8 +354,8 @@ fn clear_notices_inner(
             }
             return Err(e);
         }
-        return Err(Error::new(
-            "events_open",
+        return Err(Error::events_open(
+            &open,
             format!("Answer the open event(s) first: {}", open.join(", ")),
         ));
     }
@@ -1501,8 +1501,8 @@ mod tests {
             "input_geometry_unverified",
             "One owned OS window must match the fresh native content rectangle"
         )));
-        assert!(!save_retryable(&Error::new(
-            "events_open",
+        assert!(!save_retryable(&Error::events_open(
+            &["news.1".to_string()],
             "Answer the open event(s) first"
         )));
     }

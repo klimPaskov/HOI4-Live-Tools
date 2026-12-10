@@ -9418,10 +9418,17 @@ impl MacClock {
                         (a, f)
                     })
                     .collect();
+                let names: Vec<String> = fronts
+                    .iter()
+                    .filter(|f| f.1.is_empty())
+                    .map(|f| f.0.clone())
+                    .collect();
+                let states = army_front_states(process, &names);
                 return Err(armies::army_group_refusal(
                     army,
                     &armies::front_ids(&plan_of(army)),
                     &fronts,
+                    &states,
                 ));
             }
             let game_dir = mapdata::game_dir(&epoch.game.exe)?;
@@ -12628,6 +12635,88 @@ fn front_border_states(process: &dyn Process, state: i32) -> Option<Vec<i32>> {
     out.sort_unstable();
     out.dedup();
     Some(out)
+}
+
+/// Coordinator 9, 05:58: for each army in `armies`, the hostile states bordering the own states its divisions stand
+/// in (reach::front_states_from), as {state_id, controller, borders, divisions}; an army whose reads fail is left out.
+fn army_front_states(
+    process: &dyn Process,
+    armies: &[String],
+) -> std::collections::BTreeMap<String, Vec<Value>> {
+    use std::collections::HashMap;
+    let out = std::collections::BTreeMap::new();
+    if armies.is_empty() {
+        return out;
+    }
+    let Some(dir) = process
+        .identity()
+        .and_then(|i| mapdata::game_dir(&i.exe).ok())
+    else {
+        return out;
+    };
+    let (Ok(nb), Ok(index)) = (reach::neighbours(&dir), mapdata::state_province_index(&dir)) else {
+        return out;
+    };
+    let enemies = diplomacy_state::player_wars(process)
+        .map(|w| w.enemies)
+        .unwrap_or_default();
+    let mut state_of: HashMap<i32, i32> = HashMap::new();
+    for (s, ps) in index.iter() {
+        for p in ps {
+            state_of.insert(*p, *s);
+        }
+    }
+    let Ok(at) = ui::read(process, armies::division_provinces) else {
+        return out;
+    };
+    let ports = std::collections::BTreeSet::new();
+    ui::read(process, |r, i| {
+        let mut out = std::collections::BTreeMap::new();
+        let (own, passage) = diplomacy_state::passage_tags(r, i)?;
+        let mut tags: HashMap<i32, String> = HashMap::new();
+        let mut cache: HashMap<i32, Option<String>> = HashMap::new();
+        let mut controller = |p: i32| -> Option<String> {
+            if let Some(c) = cache.get(&p) {
+                return c.clone();
+            }
+            let c = states::province_controller_id(r, i, p)
+                .ok()
+                .flatten()
+                .and_then(|t| {
+                    if let Some(n) = tags.get(&t) {
+                        return Some(n.clone());
+                    }
+                    let n = states::tag_name(r, i, t).ok()?;
+                    tags.insert(t, n.clone());
+                    Some(n)
+                });
+            cache.insert(p, c.clone());
+            c
+        };
+        let w = reach::World {
+            neighbours: &nb,
+            own: &own,
+            passage: &passage,
+            ports: &ports,
+            state_of: &state_of,
+        };
+        for a in armies {
+            let Ok(ids) = armies::army_division_ids(r, i, a) else {
+                continue;
+            };
+            let standing: Vec<i32> = ids.iter().filter_map(|d| at.get(d).copied().flatten()).collect();
+            let rows = reach::front_states_from(&standing, &w, &index, &enemies, &mut controller);
+            out.insert(
+                a.clone(),
+                rows.into_iter()
+                    .take(5)
+                    .map(|(s, c, o, n)| json!({"state_id": s, "controller": c, "borders": o, "divisions": n}))
+                    .collect(),
+            );
+        }
+        Ok(out)
+    })
+    .unwrap_or(out)
 }
 
 /// live F36: `army_cannot_reach` when no division of `army` reaches `state` over own and passage ground (reach.rs),
