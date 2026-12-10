@@ -333,6 +333,9 @@ fn order_sample(name: &str) -> Option<Value> {
                     "divisions":2,"divisions_heading":2,"divisions_there":0}),
             );
             v["unassigned"] = super::unassign_report(&held, &after);
+            // F61: the army's area defence 40 takes them back within a game day
+            v["unassigned"]["will_be_retaken"] =
+                armies::area_defence_retake(&json!([{"id": 40, "kind": "area_defense"}]), None);
             v
         }
         "hoi4_army_plan.plan_order_without_divisions" => receipt(
@@ -352,7 +355,9 @@ fn order_sample(name: &str) -> Option<Value> {
                 "Verified",
                 json!({"kind":"army_front","army":"Armee West Nord","state_id":61,"by_state":true,
                        "divisions":named}),
-                json!({"army":"Armee West Nord","orders":2,"order_ids":[40, 91],"taken":taken}),
+                json!({"army":"Armee West Nord","orders":2,"order_ids":[40, 91],"taken":taken,
+                    "line": {"ids": [11444, 3207], "states": [62], "ends": [11444, 3207]},
+                    "will_be_retaken": armies::area_defence_retake(&before, None)}),
             )
         }
         // round 24 (w25g): what a group front replaced in its armies
@@ -660,6 +665,9 @@ mod tests {
                     "unassigned.orders.0.plan_order_after.33:17",
                     "unassigned.count",
                     "unassigned.still_held",
+                    "unassigned.will_be_retaken.order",
+                    "unassigned.will_be_retaken.within_game_hours",
+                    "unassigned.will_be_retaken.alternative.tool",
                 ],
             ),
             (
@@ -681,6 +689,8 @@ mod tests {
                     "receipt.detail.taken.extra",
                     "receipt.detail.taken.old_orders_standing.0",
                     "receipt.detail.taken.old_orders_gone",
+                    "receipt.detail.line.ids.0",
+                    "receipt.detail.will_be_retaken.order",
                 ],
             ),
             (

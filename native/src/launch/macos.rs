@@ -10651,7 +10651,22 @@ impl MacClock {
                 }
                 // 06:53: verified by the new order holding exactly the named divisions, every old order standing
                 if let (Some(ids), Some(was)) = (only_ids.as_ref(), partial_before.as_ref()) {
-                    let (ok, taken) = armies::partial_front(was, &plan_ids(), ids);
+                    let plan = plan_ids();
+                    let (ok, taken) = armies::partial_front(was, &plan, ids);
+                    // F62 (w27b): the new front's own line, and how much wider than the asked border it runs
+                    if let Some(row) = plan
+                        .as_array()
+                        .and_then(|rows| rows.iter().find(|r| r["id"] == taken["new_order"]))
+                    {
+                        detail["line"] = row["line"].clone();
+                    }
+                    if let Some(asked) = segment.as_ref().or(border_asked.as_ref()) {
+                        if let Some(w) = stretch_wider(&before, &now, &plan, asked) {
+                            detail["wider_than_asked"] = w;
+                        }
+                    }
+                    // F61: an area defence of the same army takes the named divisions back within a game day
+                    detail["will_be_retaken"] = armies::area_defence_retake(&plan, None);
                     detail["taken"] = taken;
                     return Ok(match ok {
                         Some(true) => journal::Outcome::Reached(detail),
@@ -12355,10 +12370,20 @@ fn unassign_report(
 /// (COrderUnassignCommand with the plan bar's flags: +0x48 0 = they stay in the army, +0x49 1 = the army group's
 /// orders too; 1.20.1 UI 0x1025c1890), then read their plan_order back.
 fn unassign_divisions(process: &dyn Process, army: &str, ids: &[String]) -> Result<Value> {
+    // F61 (w27b: plan_order 0 at H+6, 40 again at H+14): under an area defence the unassign does not last
+    let retake = ui::read(process, |r, i| {
+        armies::orders::of_named(r, i, army, &Default::default())
+    })
+    .map(|p| armies::area_defence_retake(&Value::from(p), None))
+    .unwrap_or(Value::Null);
+    let with_retake = |mut v: Value| {
+        v["will_be_retaken"] = retake.clone();
+        v
+    };
     let before = ui::read(process, armies::division_orders)?;
     let held = held_by_order(ids, &before);
     if held.is_empty() {
-        return Ok(unassign_report(&held, &before));
+        return Ok(with_retake(unassign_report(&held, &before)));
     }
     let mut ch = inproc::route("orders2").ok_or_else(|| {
         Error::new(
@@ -12400,7 +12425,7 @@ fn unassign_divisions(process: &dyn Process, army: &str, ids: &[String]) -> Resu
                 )
                 .with_data(report));
             }
-            return Ok(report);
+            return Ok(with_retake(report));
         }
         crate::phase::sleep(std::time::Duration::from_millis(100));
     }
@@ -13403,6 +13428,7 @@ fn new_root_in_process(
     group: u64,
     front: u64,
     section: i32,
+    range: (i64, i64),
     divisions: &[u64],
 ) -> Result<(i32, Value)> {
     let before: std::collections::BTreeSet<i32> = inproc_orders::root_rows(&ch.orders_tree(group)?)
@@ -13412,7 +13438,7 @@ fn new_root_in_process(
     let req = inproc_orders::request2(
         "orders2.new_root",
         group,
-        &[section as i64, 0, 100_000, 0],
+        &[section as i64, range.0, range.1, 0],
         &[],
         divisions,
         Some(front),
@@ -13867,11 +13893,16 @@ fn front_in_process(
                 .enumerate()
                 .max_by_key(|(_, p)| p.2.len())
                 .ok_or_else(|| Error::new("plan_front_missing", "no piece of the stated line"))?;
-            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, only)?;
+            let range = inproc_orders::section_range(
+                &inproc_orders::section_provinces(&fronts, *addr, *sec),
+                provs,
+            );
+            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, range, only)?;
             replies.push(reply);
             let left: Vec<usize> = (0..pieces.len()).filter(|i| *i != k).collect();
             coverage = json!({"asked": chains.iter().map(Vec::len).sum::<usize>(), "uncovered": uncovered,
-                "roots": [{"root": root, "section": sec, "provinces": provs.len(), "divisions": only.len()}],
+                "roots": [{"root": root, "section": sec, "provinces": provs.len(), "divisions": only.len(),
+                    "range": [range.0, range.1]}],
                 "pieces_left": left.len(), "no_border": no_border, "divisions_only": true});
             for r in &replies {
                 if inproc::game_refused(r) {
@@ -13899,7 +13930,13 @@ fn front_in_process(
         let mut made = Vec::new();
         for (k, (addr, sec, provs)) in pieces.iter().enumerate() {
             let share = &shares[roots.len() + k];
-            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, share)?;
+            // F62 (w27b: root 67 for the border with 61 ran over 62, 64, 59, 58): the root spans the stated piece of
+            // its section, not the whole section (0..100000)
+            let range = inproc_orders::section_range(
+                &inproc_orders::section_provinces(&fronts, *addr, *sec),
+                provs,
+            );
+            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, range, share)?;
             made.push(
                 json!({"root":root,"section":sec,"provinces":provs.len(),"divisions":share.len()}),
             );
