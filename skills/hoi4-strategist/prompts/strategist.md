@@ -23,6 +23,10 @@ Inputs:
 * `skills/hoi4-campaign-playbook/plan.schema.json` (the contract the pack digests) and the playbook
   references the skill names.
 * `skills/hoi4-campaign-playbook/references/lessons.jsonl`.
+* `RUN/lookback.md` (read before planning): what earlier runs of this country tried and what the game did,
+  ranked by measured effect, the lessons admitted on measured effect, the owner's principles (his corrections,
+  generalised) and the tool gaps the runs measured. For each failed item, plan it differently or say in plan.md
+  §11 why it does not apply; carry every principle or say which one this plan departs from and why.
 * `RUN/blocked-levers.md`: the levers the project knows but no tool carries yet (the gap register's
   not-executable rows). Never drop one the goal would use because no tool carries it: plan it, and plan the
   best workaround the tools do carry (lint `gap.blocked` and `conquest.tool_gap` name each one the plan

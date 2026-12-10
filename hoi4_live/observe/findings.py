@@ -452,6 +452,18 @@ def wars(snap, prev):
                     out.append(F("victory_points_flat", "medium",
                                  f"victory points of {tag} we hold: {held:.0f}/{total:.0f}, no gain in 14 days",
                                  subject=tag, held=held, total=total))
+    # the one "are we winning" number per war (hoi4_live/analytics/war_value.py): below 0 the war is being lost
+    from ..analytics import war_value
+    try:
+        rows = war_value.rows(snap)
+    except (TypeError, ValueError, KeyError):
+        rows = []
+    for r in rows:
+        lose = war_value.losing(r)
+        if lose:
+            worst = sorted((v, k) for k, v in (r.get("components") or {}).items() if v < 0)[:3]
+            out.append(F("war_losing", "high", lose[1], subject=r["war"], value=lose[0],
+                         worst=", ".join(f"{k} {v:+.2f}" for v, k in worst)))
     return out
 
 

@@ -131,7 +131,7 @@ class Fixture(unittest.TestCase):
 
     def test_series_rows_carry_registry_fields(self):
         rows = self.conn.execute("SELECT key, unit, kind, visibility FROM metric").fetchall()
-        self.assertEqual(len(rows), 69)
+        self.assertEqual(len(rows), 70)  # 69 + war.value
         got = {k: (u, kd, v) for k, u, kd, v in rows}
         self.assertEqual(got["ind.ic.mil"], ("IC/day", "flow", "OWN"))
         self.assertEqual(got["war.casualties_enemy"][2], "SEEN")

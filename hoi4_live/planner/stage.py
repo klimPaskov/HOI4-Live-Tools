@@ -229,10 +229,43 @@ def packet(run, request, plan, run_spec, errors=None):
               "", "## Run spec", "```json", _compact(spec, 6000), "```", "", "## State reads (compacted)"]
     for name, text in sorted(reads.items()):
         lines += ["%s:" % name, "```json", text, "```"]
+    lines += lookback_lines(run, spec.get("tag") or facts.get("player"), facts)
     if errors:
         lines += ["", "## Your previous patch was refused; fix exactly these and write both files again"]
         lines += ["- %s" % e for e in errors]
     return "\n".join(lines) + "\n"
+
+
+LOOKBACK_CHARS = 6000
+
+
+def lookback_lines(run, tag, facts):
+    """The stage writer's lookback: the war value per war (RUN/war_value.jsonl, the number the judge, the wakes and
+    the post-mortem read) and the lookback ledger for the country, rebuilt for this stage (at war: the wars first)."""
+    from ..analytics import war_value
+    from . import lookback
+    out = []
+    vals = {}
+    for path in (os.path.join(run, war_value.FILE), os.path.join(run, "monitor", war_value.FILE)):
+        if os.path.exists(path):
+            vals = war_value.latest(path)
+            break
+    if vals:
+        out += ["", "## Are we winning (war value per war, -1 losing .. +1 winning, from player-visible reads)"]
+        for war, r in sorted(vals.items()):
+            comp = ", ".join("%s %s" % (k, v) for k, v in sorted((r.get("components") or {}).items()))
+            out.append("- %s on %s: %s (trend %s; %s)%s" % (
+                war, r.get("date"), r.get("value"), r.get("trend"), comp or "no component read",
+                "; not read: " + ", ".join(r.get("missing") or []) if r.get("missing") else ""))
+    if not tag:
+        return out
+    try:
+        led = lookback.write_for_run(run, tag, at_war=bool(vals) or None, enemies=sorted(vals), limit=LOOKBACK_CHARS)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print("stage: lookback not built: %r" % exc, file=sys.stderr)
+        return out
+    return out + ["", "## Lookback: earlier runs of %s (measured; plan the failed items differently)" % tag, "",
+                  led["text"].split("\n", 1)[1].strip() if "\n" in led["text"] else led["text"]]
 
 
 def stage_checks(incumbent, candidate, facts):
