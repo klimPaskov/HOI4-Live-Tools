@@ -424,6 +424,24 @@ def lessons(out, events):
     return {"admitted": admitted, "refused": refused, "refused_by_cause": dict(causes.most_common())}
 
 
+def war_values(out, run=None):
+    """{war: {"first", "last", "min", "days", "first_below_zero"}} from the replayed monitor's war_value.jsonl (the
+    one "are we winning" value per war per game day, hoi4_live/analytics/war_value.py), else the run's own file."""
+    from ..analytics import war_value as wv
+    path = os.path.join(out, "monitor", wv.FILE)
+    if not os.path.exists(path) and run:
+        path = os.path.join(run, wv.FILE)
+    res = {}
+    for war, pts in wv.series(path).items():
+        vals = [(d, v) for d, v in pts if v is not None]
+        if not vals:
+            continue
+        below = next((d for d, v in vals if v < 0), None)
+        res[war] = {"first": vals[0], "last": vals[-1], "min": min(vals, key=lambda x: x[1]), "days": len(vals),
+                    "first_below_zero": below}
+    return res
+
+
 def render(run, res):
     f, le = res["faults"], res["lessons"]
     end = res.get("end") or {}
@@ -444,6 +462,13 @@ def render(run, res):
         n = f["counts"].get(cls, 0)
         src = ", ".join(f"{k} {v}" for k, v in sorted((f["by_source"].get(cls) or {}).items()))
         lines.append(f"| {cls} | {CLASS_NAMES.get(cls, '-')} | {n} | {src or '-'} |")
+    lines += ["", "## Are we winning (war value per war, -1..1; hoi4_live/analytics/war_value.py)", ""]
+    for war, w in sorted((res.get("war_value") or {}).items()):
+        lines.append(f"- {war}: {w['first'][1]} on {w['first'][0]} -> {w['last'][1]} on {w['last'][0]} "
+                     f"(lowest {w['min'][1]} on {w['min'][0]}; {w['days']} days"
+                     + (f"; below 0 first on {w['first_below_zero']}" if w['first_below_zero'] else "") + ")")
+    if not res.get("war_value"):
+        lines.append("- no war with contact in the run")
     lines += ["", f"## Lessons: {len(le['admitted'])} admitted, {len(le['refused'])} closes refused", ""]
     for a in le["admitted"]:
         lines.append(f"- admitted {a['lesson']} ({a['outcome']}, {a['confidence']}) from {a['issue']}")
@@ -467,8 +492,10 @@ def run_postmortem(run, out, base_plan=None, script=None):
     res["lessons"] = lessons(out, events)
     res["end"] = end_cause(run)
     res["findings"] = findings(run, events, res["end"])
+    res["war_value"] = war_values(out, run)
     with open(os.path.join(out, "FINDINGS.json"), "w", encoding="utf-8") as fh:
-        json.dump({"end": res["end"], "findings": res["findings"]}, fh, ensure_ascii=False, indent=1)
+        json.dump({"end": res["end"], "findings": res["findings"], "war_value": res["war_value"]}, fh,
+                  ensure_ascii=False, indent=1)
     with open(os.path.join(out, "FAULTS.json"), "w", encoding="utf-8") as fh:
         json.dump(res["faults"], fh, ensure_ascii=False, indent=1)
     with open(os.path.join(out, "LESSONS.json"), "w", encoding="utf-8") as fh:

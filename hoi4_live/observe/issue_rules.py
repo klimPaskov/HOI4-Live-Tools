@@ -153,6 +153,9 @@ RULES = {
                         "ratio for longer is lost"),
     "victory_points_flat": ("gameplay", "war", 21, 21,
                             "three weeks of fighting without a point taken means the attack is stalled"),
+    "war_losing": ("gameplay", "war", 3, 3,
+                   "a war whose value is below 0 loses ground, men or time every day; three days of reads separate a "
+                   "trend from one bad battle and leave the answer time before more is lost"),
     "own_state_enemy_held": ("gameplay", "war", 7, 7,
                              "an own state held by the enemy costs its factories and points; a week allows a "
                              "counterattack to start"),
@@ -280,7 +283,7 @@ SUBJECT_KIND = dict({c: "pool" for c in _POOL}, **{
     "army_group_without_field_marshal": "group", "group_over_limit": "group",
     "battle_reserve_waiting": "province", "battle_across_river": "province", "battle_being_lost": "province",
     "battle_low_organisation": "province",
-    "losing_exchange": "enemy", "victory_points_flat": "enemy",
+    "losing_exchange": "enemy", "victory_points_flat": "enemy", "war_losing": "enemy",
     "naval_task_force_idle": "fleet", "fleet_training_at_war": "fleet", "reserve_fleet_ships": "fleet",
     "admiral_assignable": "fleet",
     "air_wings_without_mission": "wing", "air_away_from_front": "wing",
@@ -341,6 +344,13 @@ ALTERNATIVES = {
         "widen the front: give the formation's front more of the border (plan edit: front own_states)",
         "split the group: a second formation takes part of the divisions (plan edit: operation group_cap)",
         "move the surplus to the second line or the neighbouring provinces (hoi4_army_move)",
+    ],
+    "war_losing": [
+        "hold and recover: stop the offensive on that front until organisation, supply and planning return "
+        "(hoi4_army_plan stop; plan edit: war.rest)",
+        "move force to it: the plan yields divisions, air or armour from a quieter front (plan edit: formation rows)",
+        "change the aim: a nearer objective or a defensive line the value can hold (plan edit: offensive target_line "
+        "or defense_lines)",
     ],
     "losing_exchange": [
         "stop attacking on that front and hold until planning and organisation recover (hoi4_army_plan stop)",

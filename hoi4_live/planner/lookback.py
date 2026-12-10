@@ -1,0 +1,350 @@
+"""The lookback ledger: what earlier runs of this country tried, what the game did, what worked by measured effect.
+
+    python -m hoi4_live.planner.lookback --tag GER [--runs DIR ...] [--store LEARNED] [--at-war]
+                                         [--enemies FRA,ENG] [--out RUN/lookback.md] [--limit 6000]
+
+The idea is SAGA's lookback (vision review C2): the next plan reads, before it is written, a short ranked digest of
+the earlier runs. It is built only from records that already exist, with no model and no new store:
+
+  measured   RUN/issue_outcomes.jsonl rows of the executor's effect measure (plan_oblige start_measure: class,
+             responder, step, before, after, effect improved | not_improved): what worked and what did not, per
+             responder, counted over runs
+  closes     the same file's closes of own-soil and war issues (retaken, still held, lost further, ...): what the
+             game did after the responders acted
+  findings   <run>.postmortem/FINDINGS.json (end cause, high findings, the war value per war) and FAULTS.json
+             (fault classes C1..C13)
+  lessons    the learned store's lessons are admitted only when the effect they claim was measured in these runs
+             (decision D9: text alone does not count, see lessons()); the rest are counted as quarantined
+  principles the owner's corrections, generalised (hoi4_live/planner/principles.py, <store>/principles.jsonl)
+  gaps       the tool gaps a run measured (tool_failing and readback_no_change effect rows) and a pointer to
+             RUN/blocked-levers.md (the gap register's levers no tool carries)
+
+The runs are the folders under the given roots whose run_spec.json names the tag. The result is bounded (`limit`
+characters, about a page: 6,000 characters is about 1,500 tokens), every line points to the runs it comes from,
+and it is deterministic: the same records give the same bytes (sorted, no clock), with the digest of its content.
+"""
+
+import argparse
+import glob
+import hashlib
+import json
+import os
+from collections import Counter, defaultdict
+
+from . import principles as principles_mod
+
+LIMIT = 6000
+LINE = 240
+PRINCIPLE_LINE = 330
+EFFECTS = ("improved", "not_improved")
+GAP_CLASSES = ("tool_failing", "readback_no_change", "refusal_retried_unchanged", "invalid_arguments")
+# the closes of a war issue that say what the game did (issue_outcomes.jsonl `closed`)
+GAME_CLOSES = ("retaken", "still held", "lost further", "failed", "resolved", "effect_seen", "effect_absent",
+               "strike_in_battle", "strike_stalled", "recalled_again", "stalled_resent")
+
+
+def _json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _rows(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict):
+                    yield r
+    except OSError:
+        return
+
+
+def _cut(text, n=LINE):
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n - 3] + "..."
+
+
+def runs_for(roots, tag, exclude=()):
+    """[(name, path)] of the run folders under the roots whose run_spec.json names `tag`, by name."""
+    out = {}
+    skip = {os.path.abspath(p) for p in exclude}
+    for root in roots:
+        for spec in glob.glob(os.path.join(root, "*", "run_spec.json")):
+            run = os.path.dirname(spec)
+            if os.path.abspath(run) in skip:
+                continue
+            s = _json(spec) or {}
+            if str(s.get("tag") or "").upper() == tag.upper():
+                out[os.path.basename(run)] = run
+    return sorted(out.items())
+
+
+def measured(runs):
+    """{(class, responder): {"n", "improved", "not_improved", "runs": {name: [improved, n]}}} and
+    {class: Counter(closed)} over the runs' effect rows."""
+    eff = {}
+    closes = defaultdict(Counter)
+    close_runs = defaultdict(set)
+    last_hour = {}
+    for name, run in runs:
+        for r in _rows(os.path.join(run, "issue_outcomes.jsonl")):
+            h = r.get("hour")
+            if isinstance(h, int):
+                last_hour[name] = max(last_hour.get(name, 0), h)
+            cls = r.get("class")
+            if not cls:
+                continue
+            if r.get("effect") in EFFECTS and "before" in r:
+                key = (cls, str(r.get("responder")))
+                e = eff.setdefault(key, {"n": 0, "improved": 0, "not_improved": 0, "runs": {}})
+                e["n"] += 1
+                e[r["effect"]] += 1
+                pr = e["runs"].setdefault(name, [0, 0])
+                pr[0] += r["effect"] == "improved"
+                pr[1] += 1
+            elif r.get("closed") in GAME_CLOSES:
+                closes[cls][r["closed"]] += 1
+                close_runs[cls].add(name)
+    return eff, closes, close_runs, last_hour
+
+
+def postmortems(runs):
+    """[(name, FINDINGS.json, FAULTS.json)] of the runs that have a post-mortem beside them (<run>.postmortem)."""
+    out = []
+    for name, run in runs:
+        pm = run.rstrip(os.sep) + ".postmortem"
+        f = _json(os.path.join(pm, "FINDINGS.json"))
+        if isinstance(f, dict):
+            out.append((name, f, _json(os.path.join(pm, "FAULTS.json")) or {}))
+    return out
+
+
+def lessons(store, eff, tag, run_names=()):
+    """(admitted, quarantined count). D9: a lesson is admitted only when the effect it claims was measured in these
+    runs: its condition has effect rows; a lesson saying a remedy failed needs rows without improvement, any other
+    (worked, a rule) improved rows of that condition. A detector restatement (source detector-repeat) adds nothing to
+    the measure and is not admitted; a lesson scoped to another country or to a run outside these is not read."""
+    by_cls = defaultdict(lambda: [0, 0])
+    for (c, _r), e in eff.items():
+        by_cls[c][0] += e["improved"]
+        by_cls[c][1] += e["n"]
+    runs = set(run_names)
+    adm, quarantined = [], 0
+    for f in sorted(glob.glob(os.path.join(store or "", "lessons", "*.json"))):
+        le = _json(f)
+        if not isinstance(le, dict):
+            continue
+        scope = str(le.get("scope") or "any")
+        if scope.startswith("country:") and scope.split(":", 1)[1] != tag:
+            continue
+        if scope.startswith("run:") and scope.split(":", 1)[1] not in runs:
+            continue
+        cls = str(((le.get("situation") or {}).get("code")) or "").split(":", 1)[0]
+        imp, n = by_cls.get(cls, (0, 0))
+        claim = str(le.get("outcome") or "")
+        ok = (n > 0 and le.get("status") not in ("retired", "quarantined") and le.get("source") != "detector-repeat"
+              and (imp < n if claim in ("failed", "no_effect", "not_improved") else imp > 0))
+        if ok:
+            adm.append(dict(le, measured=(imp, n)))
+        else:
+            quarantined += 1
+    adm.sort(key=lambda le: (-le["measured"][1], -float(le.get("confidence") or 0), le.get("id") or ""))
+    return adm, quarantined
+
+
+def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT):
+    """The ledger as a dict of ranked sections (lists of lines) plus its rendering within `limit` characters."""
+    runs = runs_for(roots, tag, exclude=[run] if run else ())
+    eff, closes, close_runs, last_hour = measured(runs)
+    pms = postmortems(runs)
+    order = sorted(runs, key=lambda x: (-last_hour.get(x[0], 0), x[0]))
+    secs = {}
+
+    rows = admitted = []
+    if store:
+        rows = principles_mod.load(principles_mod.path_of(store))
+        admitted = principles_mod.admitted(rows)
+        if at_war:
+            war = ("land", "command", "logistics", "air", "navy")
+            admitted = sorted(admitted, key=lambda p: (p["domain"] not in war, p["id"]))
+    secs["principles"] = [f"- [{p['domain']}] {p['principle']} Why: {p['why']} ({p['id']})" for p in admitted]
+
+    worked = sorted(((k, e) for k, e in eff.items() if e["improved"]),
+                    key=lambda x: (-x[1]["improved"], -len(x[1]["runs"]), x[0]))
+    secs["worked"] = [
+        f"- {c} by {r}: improved {e['improved']} of {e['n']} measured ({100 * e['improved'] // e['n']}%) in "
+        f"{sum(1 for v in e['runs'].values() if v[0])} of {len(e['runs'])} runs ({', '.join(sorted(e['runs'])[:4])})"
+        for (c, r), e in worked]
+    failed = sorted(((k, e) for k, e in eff.items() if not e["improved"] and e["n"] >= 3),
+                    key=lambda x: (-len(x[1]["runs"]), -x[1]["n"], x[0]))
+    secs["failed"] = [
+        f"- {c} by {r}: no effect in {e['n']} measured responses over {len(e['runs'])} runs "
+        f"({', '.join(sorted(e['runs'])[:4])})" for (c, r), e in failed if c not in GAP_CLASSES]
+
+    game = []
+    for cls in sorted(closes, key=lambda c: (-sum(closes[c].values()), c)):
+        parts = ", ".join(f"{k} {n}" for k, n in sorted(closes[cls].items(), key=lambda x: (-x[1], x[0])))
+        game.append(f"- {cls}: {parts} (over {len(close_runs[cls])} runs)")
+    kinds = Counter()
+    kind_runs = defaultdict(list)
+    example = {}
+    ends = Counter()
+    wars = []
+    for name, f, _faults in pms:
+        ends[str((f.get("end") or {}).get("cause"))] += 1
+        for x in f.get("findings") or []:
+            if x.get("severity") == "high":
+                kinds[x.get("kind")] += 1
+                kind_runs[x.get("kind")].append(name)
+                example.setdefault(x.get("kind"), x.get("text"))
+        for war, w in sorted((f.get("war_value") or {}).items()):
+            if not enemies or war in enemies:
+                wars.append(f"- war value {war} in {name}: {w['first'][1]} -> {w['last'][1]} (lowest {w['min'][1]} "
+                            f"on {w['min'][0]}" + (f"; below 0 from {w['first_below_zero']}" if
+                                                    w.get("first_below_zero") else "") + ")")
+    for k, n in sorted(kinds.items(), key=lambda x: (-x[1], str(x[0]))):
+        game.append(f"- post-mortem high finding {k} in {n} run(s) ({', '.join(sorted(set(kind_runs[k]))[:4])}), "
+                    f"e.g. {_cut(example[k], 120)}")
+    secs["game"] = game + wars
+    if pms:
+        secs["game"].append("- run ends: " + ", ".join(f"{k} {n}" for k, n in sorted(ends.items())))
+
+    fault = Counter()
+    for _n, _f, faults in pms:
+        for k, v in (faults.get("counts") or {}).items():
+            if isinstance(v, int):
+                fault[k] += v
+    secs["faults"] = ["- fault classes over the post-mortems: " +
+                      ", ".join(f"{k} {v}" for k, v in sorted(fault.items(), key=lambda x: (-x[1], x[0])) if v)] \
+        if fault else []
+
+    adm, quarantined = lessons(store, eff, tag, [n for n, _p in runs]) if store else ([], 0)
+    secs["lessons"] = [f"- {le.get('id')} ({le.get('outcome')}; its condition improved in {le['measured'][0]} of "
+                       f"{le['measured'][1]} measured): {_cut(le.get('statement'), 140)}" for le in adm]
+    gaps = sorted(((k, e) for k, e in eff.items() if k[0] in GAP_CLASSES), key=lambda x: (-x[1]["n"], x[0]))
+    secs["gaps"] = [f"- {c} by {r}: {e['n']} measured, improved {e['improved']} (runs {', '.join(sorted(e['runs'])[:3])})"
+                    for (c, r), e in gaps]
+    pend = []
+    secs["pending"] = pend
+    meta = {"tag": tag, "runs": [n for n, _p in order], "postmortems": len(pms), "measured_rows":
+            sum(e["n"] for e in eff.values()), "lessons_admitted": len(adm), "lessons_quarantined": quarantined,
+            "principles": len(admitted), "at_war": at_war, "enemies": list(enemies)}
+    text = render(meta, secs, limit, war_first=bool(at_war))
+    return {"meta": meta, "sections": secs, "text": text,
+            "digest": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+
+
+TITLES = {
+    "principles": "Owner's principles (admitted: his corrections, generalised)",
+    "worked": "What worked (measured effect: the responder's measure improved after it acted)",
+    "failed": "What failed (measured: no effect in every response)",
+    "game": "What the game did (closes after the responders acted; post-mortem findings; war value per war)",
+    "faults": "Faults by class",
+    "lessons": "Lessons admitted (their condition has measured effect rows; text-only lessons stay quarantined)",
+    "gaps": "Tool gaps measured in these runs (see also RUN/blocked-levers.md)",
+}
+# rank of the sections; each gets a share of the page, the rest goes to the earlier ones
+ORDER = ("principles", "worked", "failed", "lessons", "game", "gaps", "faults")
+WAR_ORDER = ("game", "worked", "failed", "lessons", "principles", "gaps", "faults")
+CAP = {"principles": 8, "worked": 6, "failed": 6, "game": 8, "gaps": 4, "lessons": 4, "faults": 1}
+
+
+def render(meta, secs, limit=LIMIT, war_first=False):
+    head = [f"# Lookback: {meta['tag']} ({len(meta['runs'])} earlier runs, {meta['postmortems']} post-mortems, "
+            f"{meta['measured_rows']} measured responses; lessons admitted {meta['lessons_admitted']}, "
+            f"quarantined {meta['lessons_quarantined']})",
+            "",
+            "Read before planning. Each failed item: plan it differently or say why it does not apply here (plan.md "
+            "section 11). Runs newest first: " + ", ".join(meta["runs"][:8]) + ("" if len(meta["runs"]) <= 8 else
+                                                                                  f" and {len(meta['runs']) - 8} more"),
+            ""]
+
+    body = []
+    for key in (WAR_ORDER if war_first else ORDER):
+        lines = [_cut(x, PRINCIPLE_LINE if key == "principles" else LINE) for x in secs.get(key) or []]
+        if not lines:
+            continue
+        shown = lines[:CAP[key]]
+        more = len(lines) - len(shown)
+        body.append((key, [f"## {TITLES[key]}"] + shown + ([f"- ... {more} more in lookback.json"] if more > 0 else [])
+                     + [""]))
+    text = "\n".join(head)
+    for _key, block in body:
+        chunk = "\n".join(block) + "\n"
+        if len(text) + len(chunk) > limit:
+            room = limit - len(text) - 40
+            kept = []
+            for line in block:
+                if room - len(line) - 1 < 0:
+                    break
+                kept.append(line)
+                room -= len(line) + 1
+            if len(kept) > 1:
+                text += "\n".join(kept) + "\n- ... cut at the page limit\n"
+            break
+        text += chunk
+    return text
+
+
+def roots_for(run_dir):
+    """Where the earlier runs are: HOI4_LIVE_RUNS (folders, os.pathsep), else the folder holding this run."""
+    env = os.environ.get("HOI4_LIVE_RUNS")
+    if env:
+        return [p for p in env.split(os.pathsep) if p]
+    return [os.path.dirname(os.path.abspath(run_dir))]
+
+
+def store_for(run_dir):
+    """The learned store, by the lesson store's own rule (HOI4_LIVE_LEARNED, else learned/ beside the runs)."""
+    env = os.environ.get("HOI4_LIVE_LEARNED")
+    if env:
+        return env
+    parent = os.path.dirname(os.path.abspath(run_dir))
+    if os.path.basename(parent) == "runs":
+        return os.path.join(os.path.dirname(parent), "learned")
+    return os.path.join(parent, "learned")
+
+
+def write_for_run(run_dir, tag, at_war=None, enemies=(), limit=LIMIT):
+    """Build the ledger for the run being planned and write RUN/lookback.md and RUN/lookback.json. Returns the
+    ledger (text, meta, digest); the run itself is never one of its earlier runs."""
+    led = build(tag, roots_for(run_dir), store_for(run_dir), at_war, enemies, run=run_dir, limit=limit)
+    with open(os.path.join(run_dir, "lookback.md"), "w", encoding="utf-8") as fh:
+        fh.write(led["text"])
+    with open(os.path.join(run_dir, "lookback.json"), "w", encoding="utf-8") as fh:
+        json.dump({"meta": led["meta"], "digest": led["digest"], "sections": led["sections"]}, fh, indent=1,
+                  sort_keys=True)
+    return led
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--tag", required=True)
+    ap.add_argument("--runs", action="append", default=[], help="a folder holding run folders (repeatable)")
+    ap.add_argument("--store", default=None, help="the learned store (lessons/, principles.jsonl)")
+    ap.add_argument("--run", default=None, help="the run being planned (left out of the earlier runs)")
+    ap.add_argument("--at-war", action="store_true")
+    ap.add_argument("--enemies", default="")
+    ap.add_argument("--limit", type=int, default=LIMIT)
+    ap.add_argument("--out", default=None)
+    a = ap.parse_args(argv)
+    led = build(a.tag, a.runs, a.store, a.at_war, [t for t in a.enemies.split(",") if t], a.run, a.limit)
+    if a.out:
+        with open(a.out, "w", encoding="utf-8") as fh:
+            fh.write(led["text"])
+        with open(os.path.splitext(a.out)[0] + ".json", "w", encoding="utf-8") as fh:
+            json.dump({"meta": led["meta"], "digest": led["digest"], "sections": led["sections"]}, fh, indent=1,
+                      sort_keys=True)
+    else:
+        print(led["text"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

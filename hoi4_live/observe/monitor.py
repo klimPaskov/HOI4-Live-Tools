@@ -9,11 +9,20 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from collections import deque
 
+from ..analytics import war_value
 from . import answer, budget, cleanliness, costs, gamerules
-from .escalation import ESCALATIONS_PER_YEAR, Escalator, gate_kind, gate_packet
+from . import issue_rules
+from .escalation import ESCALATIONS_PER_YEAR, ONSET, Escalator, gate_kind, gate_packet, rank as esc_rank
+
+ESCALATING = ("open", "overdue", "recurred", "stale", "worse", "acted_no_effect")
+
+
+def esc_family(code):
+    return issue_rules.family(code)
 from .issues import Detector, _atomic
 from .lessons import LESSON_EVENTS, LessonStore, lessons_from_issue, refusal_cause, store_dir
 from .runlogs import RunLogs, body_date, now_snapshot
@@ -69,8 +78,13 @@ class Monitor:
         self.last_snap_date = None
         self.last_gate_date = None   # game date of the last gate (or of the first snapshot): the 60-day gate
         self.poll_ms = []
+        # one "are we winning" value per war per game day (hoi4_live/analytics/war_value.py), written beside the
+        # issues: RUN/war_value.jsonl is what the judge, the stage writer and the post-mortem read
+        self.war_value = war_value.Recorder(self.out, self.plan)
+        self.esc.war_values = lambda: dict(self.war_value.rows)
         self.gates = []
         self.lesson_events = 0
+        self._esc_queue = []         # (event, issue) raised since the last flush (flush_escalations)
         self.full_seen = False
 
     def _replayable(self):
@@ -88,15 +102,11 @@ class Monitor:
     # --- events -------------------------------------------------------------------------------
 
     def _on_event(self, event, issue):
-        if event in ("overdue", "recurred", "stale", "worse") and self.esc.trigger(event, issue) or event == "worse":
-            # only news escalates and wakes; a standing condition is the obligations' (deadlines)
-            code = issue.get("code")
-            open_same = sum(1 for i in self.det.issues.values() if i.get("code") == code
-                            and i.get("state") in ("open", "acted", "recurring"))
-            news = self.esc.news(event, issue, open_same) if self.onset_only else "standing allowed"
-            rec = self.esc.consider(event, issue, self.det.date, self.det.at_war) if news else None
-            if rec:
-                self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"), news=news)
+        if event in ESCALATING and self.esc.trigger(event, issue) or event == "worse":
+            # queued: the escalations raised at one read are sent together, own-soil loss first, then by
+            # severity (escalation.rank); before, they went out in detection order and the own-soil packet came
+            # 11th-12th (live round zr)
+            self._esc_queue.append((event, issue))
         le = None
         if event in LESSON_EVENTS and not issue.get("hand"):
             le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country,
@@ -117,6 +127,28 @@ class Monitor:
                 self.det.pending.append({"t": round(time.time(), 1), "date": self.det.date, "event": "lesson",
                                          "id": issue["id"], "key": issue["key"], "lesson": le["id"],
                                          "confidence": le.get("confidence"), "outcome": le.get("outcome")})
+
+    def flush_escalations(self):
+        """Send the queued escalations in rank order (escalation.rank). Only news escalates: a standing condition
+        is the obligations' (deadlines); an onset issue (escalation.ONSET) is news on onset and again only when
+        its facts change (Escalator.consider, D19)."""
+        queue, self._esc_queue = self._esc_queue, []
+        seen = set()
+        for event, issue in sorted(queue, key=lambda q: esc_rank(q[1])):
+            if (event, issue["id"]) in seen:
+                continue
+            seen.add((event, issue["id"]))
+            code = issue.get("code")
+            open_same = sum(1 for i in self.det.issues.values() if i.get("code") == code
+                            and i.get("state") in ("open", "acted", "recurring"))
+            if esc_family(code) in ONSET:
+                news = "onset" if event in ("open", "recurred") else "facts checked"
+            else:
+                news = self.esc.news(event, issue, open_same) if self.onset_only else "standing allowed"
+            rec = self.esc.consider(event, issue, self.det.date, self.det.at_war, open_same=open_same) \
+                if news else None
+            if rec:
+                self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"), news=news)
 
     # --- feeding ------------------------------------------------------------------------------
 
@@ -183,6 +215,7 @@ class Monitor:
                 self.det.server_action(rec)
             elif kind == "snapshot":
                 self._snapshot(rec)
+            self.flush_escalations()
 
     def judge_rows(self, rows):
         """The operational judge's rows (mcp.stderr `[judge] {row}`) go to the watcher's output, one
@@ -207,6 +240,11 @@ class Monitor:
         self.det.clock(snap.get("date"), snap.get("paused"), snap.get("utc"))
         self.det.snapshot(snap, list(self.prev))
         self.det.executor_silent_check()
+        try:
+            self.war_value.snapshot(snap)
+        except (OSError, ValueError, TypeError, KeyError) as exc:  # a malformed snapshot never stops the monitor
+            print("war_value: %s" % exc, file=sys.stderr)
+        self.flush_escalations()
         kind = gate_kind(self.last_snap_date, snap, last_gate=self.last_gate_date)
         self.last_snap_date = snap.get("date") or self.last_snap_date
         self.last_gate_date = self.last_gate_date or snap.get("date")

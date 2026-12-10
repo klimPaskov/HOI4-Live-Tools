@@ -161,6 +161,7 @@ mod ui_action;
 mod units;
 mod war_stats;
 mod wars;
+mod winroute;
 use crate::{
     actions::{Action, Backend, Epoch, Journal, State},
     error::{Error, Result},
@@ -1180,6 +1181,8 @@ fn occupation_laws(
 }
 pub(crate) fn game_content(exe: &str) -> Result<GameContent> {
     let install = mapdata::install_dir(exe)?;
+    // the texts read from this folder follow the game's own language (loc.rs)
+    loc::note_game(exe);
     Ok(GameContent {
         content: modlayer::content_dir(&install, exe).unwrap_or_else(|| install.clone()),
         disabled_dlcs: modlayer::disabled_dlcs(exe),

@@ -31,6 +31,10 @@ pub struct Widget {
     /// What the files say about it (tooltip text, scripted effect, cost): set by the index.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<Value>,
+    /// "children" when `at` is not the widget's own sprite but the box around its shown children
+    /// (a list row, a grid entry, a dropdown row: seat G 10 Dec, `derive_rects`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_from: Option<String>,
 }
 
 impl Widget {
@@ -360,9 +364,105 @@ pub fn from_dump(rows: &[Value], source: &str) -> Vec<Window> {
             state: row["button_state"].as_i64().map(|s| s as i32),
             text: row["text"].as_str().map(str::to_string),
             script: None,
+            at_from: None,
         });
     }
     windows
+}
+
+fn inside(p: (f64, f64), r: &[i32; 4]) -> bool {
+    p.0 >= f64::from(r[0])
+        && p.0 < f64::from(r[0] + r[2])
+        && p.1 >= f64::from(r[1])
+        && p.1 < f64::from(r[1] + r[3])
+}
+
+/// Shown descendants of `id` among widgets sorted by id (`order` holds the sorted ids).
+fn descendants<'a>(widgets: &'a [Widget], order: &[(String, usize)], id: &str) -> Vec<&'a Widget> {
+    let lo = format!("{id}/");
+    let hi = format!("{id}0"); // '0' follows '/'
+    let start = order.partition_point(|(k, _)| k.as_str() < lo.as_str());
+    let end = order.partition_point(|(k, _)| k.as_str() < hi.as_str());
+    order[start..end]
+        .iter()
+        .map(|(_, i)| &widgets[*i])
+        .filter(|w| w.shown)
+        .collect()
+}
+
+/// A rectangle for every shown widget that has none of its own but has shown children with one
+/// (a list row, a grid entry, a dropdown row, a mod's composite button): the box around those
+/// children, marked `at_from: "children"`. The click point inside it is `click_point`. Pure.
+pub fn derive_rects(widgets: &mut [Widget]) {
+    let mut order: Vec<(String, usize)> = widgets
+        .iter()
+        .enumerate()
+        .map(|(i, w)| (w.id.clone(), i))
+        .collect();
+    order.sort();
+    let mut found = Vec::new();
+    for (i, w) in widgets.iter().enumerate() {
+        if w.at.is_some() || !w.shown {
+            continue;
+        }
+        let rects: Vec<[i32; 4]> = descendants(widgets, &order, &w.id)
+            .iter()
+            .filter(|d| d.at_from.is_none())
+            .filter_map(|d| d.at)
+            .filter(|r| r[2] > 0 && r[3] > 0)
+            .collect();
+        if rects.is_empty() {
+            continue;
+        }
+        let x0 = rects.iter().map(|r| r[0]).min().unwrap_or(0);
+        let y0 = rects.iter().map(|r| r[1]).min().unwrap_or(0);
+        let x1 = rects.iter().map(|r| r[0] + r[2]).max().unwrap_or(0);
+        let y1 = rects.iter().map(|r| r[1] + r[3]).max().unwrap_or(0);
+        found.push((i, [x0, y0, x1 - x0, y1 - y0]));
+    }
+    for (i, r) in found {
+        widgets[i].at = Some(r);
+        widgets[i].at_from = Some("children".into());
+    }
+}
+
+/// Where to click a widget: its own rectangle's centre; for a derived rectangle (`at_from`) the
+/// first point of a 5x3 grid inside it that lies on a shown child (so the click lands on the row)
+/// but on no child button or check box (so it never presses the row's own delete or info button
+/// instead), else the centre. Pure.
+pub fn click_point(window: &Window, widget: &Widget) -> Option<(f64, f64)> {
+    let at = widget.at?;
+    let centre = (
+        f64::from(at[0]) + f64::from(at[2]) / 2.0,
+        f64::from(at[1]) + f64::from(at[3]) / 2.0,
+    );
+    if widget.at_from.is_none() {
+        return Some(centre);
+    }
+    let prefix = format!("{}/", widget.id);
+    let kids: Vec<&Widget> = window
+        .widgets
+        .iter()
+        .filter(|w| w.shown && w.at_from.is_none() && w.id.starts_with(&prefix) && w.at.is_some())
+        .collect();
+    let pressable = |p: (f64, f64)| {
+        kids.iter().any(|k| {
+            matches!(k.kind.as_deref(), Some("button" | "checkbox")) && inside(p, &k.at.unwrap())
+        })
+    };
+    let covered = |p: (f64, f64)| kids.iter().any(|k| inside(p, &k.at.unwrap()));
+    for fy in [0.5, 0.3, 0.7] {
+        for fx in [0.5, 0.3, 0.7, 0.15, 0.85] {
+            let p = (
+                f64::from(at[0]) + f64::from(at[2]) * fx,
+                f64::from(at[1]) + f64::from(at[3]) * fy,
+            );
+            if covered(p) && !pressable(p) {
+                return Some(p);
+            }
+        }
+    }
+    Some(centre)
 }
 
 #[cfg(test)]
@@ -493,5 +593,63 @@ mod tests {
                 .starts_with("officer_core_view/air_spirits_view"));
         }
         assert_eq!(view(&ws, true, None, 3)["truncated"], true);
+    }
+
+    #[test]
+    fn a_list_row_without_a_sprite_gets_the_box_of_its_children_and_a_point_off_its_buttons() {
+        let w = |id: &str, kind: &str, at: Option<[i32; 4]>| Widget {
+            id: id.into(),
+            kind: Some(kind.into()),
+            at,
+            shown: true,
+            ..Default::default()
+        };
+        let mut win = Window {
+            id: "refit".into(),
+            source: "view".into(),
+            visible: true,
+            widgets: vec![
+                w("refit/list", "list", None),
+                w("refit/list/#0", "container", None),
+                w("refit/list/#0/bg", "icon", Some([100, 200, 300, 40])),
+                w("refit/list/#0/delete", "button", Some([230, 210, 40, 20])),
+                w("refit/list/#0/name", "text", None),
+                w("refit/list/#1", "container", None),
+                w("refit/list/#1/bg", "icon", Some([100, 240, 300, 40])),
+                w("refit/hidden_row", "container", None),
+            ],
+        };
+        win.widgets[7].shown = false;
+        derive_rects(&mut win.widgets);
+        let row = win
+            .widgets
+            .iter()
+            .find(|x| x.id == "refit/list/#0")
+            .unwrap();
+        assert_eq!(row.at, Some([100, 200, 300, 40]));
+        assert_eq!(row.at_from.as_deref(), Some("children"));
+        assert_eq!(
+            win.widgets[0].at,
+            Some([100, 200, 300, 80]),
+            "the list holds both rows"
+        );
+        assert!(
+            win.widgets[4].at.is_none(),
+            "a text with no children stays without"
+        );
+        assert!(win.widgets[7].at.is_none(), "a hidden row gets nothing");
+        // the centre (250, 220) is on the delete button: the click goes beside it, on the row
+        let p = click_point(&win, row).unwrap();
+        assert!(
+            inside(p, &[100, 200, 300, 40]) && !inside(p, &[230, 210, 40, 20]),
+            "{p:?}"
+        );
+        // an own sprite is clicked at its centre
+        let bg = win
+            .widgets
+            .iter()
+            .find(|x| x.id == "refit/list/#1/bg")
+            .unwrap();
+        assert_eq!(click_point(&win, bg), Some((250.0, 260.0)));
     }
 }

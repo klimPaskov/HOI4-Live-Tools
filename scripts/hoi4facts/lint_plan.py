@@ -117,7 +117,8 @@ Rules (error unless marked; rule ids match skills/hoi4-campaign-playbook/referen
                            short of the aim; a main target the others do not need to reach the aim; a main target
                            while a skipped enemy VP province worth as much costs VP_DOMINANCE of it or less; and,
                            for one army, a target taken before a later one worth as much at that share of the
-                           cost. Cost = route cost (terrain, infrastructure, rivers) from the land held by then +
+                           cost. A target that names the pocket it closes (closes_pocket) is kept, as info: the
+                           price below does not hold the armies a closed pocket destroys. Cost = route cost (terrain, infrastructure, rivers) from the land held by then +
                            VP_GARRISON_COST per enemy start division in the state (META plans only: positions
                            are private in FAIR) + VP_SUPPLY_COST per point of
                            estimated supply under REACH_OK; facts.vp_selection gives each target's cost and value,
@@ -2457,7 +2458,8 @@ class Lint:
         ctl = set(start)
         for k, e in enumerate(main):
             later = main[k + 1:]
-            anchor = (pstate.get(e["province"]) in must
+            pocket = str(e.get("closes_pocket") or "").strip()
+            anchor = (pstate.get(e["province"]) in must or bool(pocket)
                       or any(e["province"] in legs.get(u["province"], ()) for u in later))
             own = sum(ev(p) for p in dict.fromkeys(self.captures(e)) if p not in start
                       and set(main_caps.get(p, ())) == {e["province"]})
@@ -2486,6 +2488,11 @@ class Lint:
                         self.add("error", "conquest.vp_selection", where,
                                  f"order: {o['province']} later in the list holds {o['vp']} VP at cost {o['cost']:g} "
                                  f"from here, against {me['vp']} at {me['cost']:g} for this one: take it first")
+                if me and pocket and cap is not None:
+                    # a pocket's value (the armies cut off) is not in the price, which counts route and supply
+                    self.add("info", "conquest.vp_selection", where,
+                             f"{me['vp']} VP at cost {me['cost']:g}, kept for the pocket it closes ({pocket}): the "
+                             f"price counts the route and supply, not the armies a closed pocket destroys")
                 if me:
                     rows[targets.index(e)].update({"cost": me["cost"], "value": me["value"]})
             ctl.update(self.captures(e))
@@ -4379,7 +4386,8 @@ class Lint:
 
     def production_balance(self):
         """production.balance: for every equipment family the start divisions need, the planned output
-        against the start shortfall (each division's start_equipment_factor, less the history stockpile)
+        against the start shortfall (each division's start_equipment_factor, less the stockpile: the history's,
+        or the start snapshot's; stock beyond the shortfall counts against the losses)
         and the losses of the theatre's divisions at war (EQUIPMENT_LOSS_SHARE of their equipment a month),
         day by day to the goal deadline or the horizon."""
         if not self.tag:
@@ -4430,7 +4438,9 @@ class Lint:
         rows, cache = {}, {}
         for fam in sorted(f for f in full if full[f] > 0):
             loss = front[fam] * EQUIPMENT_LOSS_SHARE / 30.0
-            balance = -max(0.0, short[fam])
+            # the stock beyond the start shortfall is equipment in hand: it covers losses before any line does
+            # (it was discarded here, so a save with 76,977 rifles in store read as short of 107)
+            balance = -short[fam]
             made = lost = 0.0
             covered = start if balance >= 0 else None
             worst = balance
@@ -4448,6 +4458,7 @@ class Lint:
                 elif balance < 0:
                     covered = None
             row = {"divisions_need": round(full[fam]), "start_shortfall": round(max(0.0, short[fam])),
+                   "start_stock_beyond_need": round(max(0.0, -short[fam])),
                    "front_need": round(front[fam]), "front_divisions": divs[fam],
                    "loss_per_month": round(loss * 30, 1), "made": round(made), "lost": round(lost),
                    "end_balance": round(balance), "covered": derive.fmt(derive.date_of(covered)) if covered else None}
@@ -4472,7 +4483,8 @@ class Lint:
             elif balance < 0:
                 self.add("error", "production.balance", "production",
                          f"{fam}: the planned lines make about {row['made']} by "
-                         f"{derive.fmt(derive.date_of(end))} against a start shortfall of {row['start_shortfall']} "
+                         f"{derive.fmt(derive.date_of(end))} (with {row['start_stock_beyond_need']} in stock beyond "
+                         f"the divisions' need) against a start shortfall of {row['start_shortfall']} "
                          f"and about {row['lost']} lost at war ({EQUIPMENT_LOSS_SHARE:.0%} a month of the "
                          f"{divs[fam]} theatre divisions' {row['front_need']}): {-row['end_balance']} short at the "
                          f"end; add factories to its line or start it earlier")
@@ -4779,9 +4791,16 @@ class Lint:
                 bad.append(f"{name} width {width:g} (fill {s:.2f}, {main} {m:.2f})")
                 worst = "error" if "error" in (sev, worst) else "warning"
         if bad:
+            snap = getattr(self, "snapshot", None)
+            pool = (snap or {}).get("experience") if isinstance(snap, dict) else None
+            missing = (" The plan starts from a save whose army experience pool is not read (start snapshot field "
+                       "experience.army: no read tool returns it, a bridge read): the edit's price against the pool "
+                       "cannot be checked here, the error stands until the plan edits or says why not"
+                       if snap and not (isinstance(pool, dict) and isinstance(pool.get("army"), (int, float))) else "")
             self.add(worst, "army.width_terrain", "army_layout",
                      f"start templates the armies field fill the theatre's battles poorly: {'; '.join(bad)}; {tail}: "
-                     f"plan templates near the best width (templates[] with base) or merge the small divisions")
+                     f"plan templates near the best width (templates[] with base) or merge the small divisions"
+                     + missing)
 
     def army_width_stack(self):
         """Line and armour template widths against the battle width of the theatre's main terrain at 1 and 2
