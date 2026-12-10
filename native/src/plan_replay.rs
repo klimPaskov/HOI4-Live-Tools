@@ -3571,8 +3571,15 @@ mod gate {
             text(&w["reason"]).starts_with("obliged:force:")
                 && w["evidence"]["hour"].as_i64() == Some(at)
         });
+        // F36: a wake whose relief evidence names the choice (no front for an army that
+        // cannot reach)
+        let relief = m.state.gave_up.iter().any(|w| {
+            text(&w["reason"]).starts_with("obliged:force:")
+                && w["evidence"]["hour"].as_i64() == Some(at)
+                && w["evidence"]["relief"]["choice"].is_string()
+        });
         assert!(
-            (front && offensive && executed) || (front && woke),
+            (front && offensive && executed) || (front && woke) || relief,
             "after the count 0 -> 6 at {at}: front {front}, offensive {offensive}, execute \
              {executed}, force wake {woke}\n{}",
             after
@@ -3664,6 +3671,20 @@ mod gate {
             for r in rows.iter_mut() {
                 if r["state_id"].as_i64() == Some(state) {
                     r["controller"] = json!("POL");
+                }
+            }
+        }
+    }
+
+    /// Puts every division of `army` in state `s` in the division list read (`hoi4_supply`).
+    fn place(m: &mut Moment, army: &str, s: i64) {
+        for (t, a, body) in m.tools.reads.iter_mut() {
+            if t != "hoi4_supply" || a["summary"] != json!(false) {
+                continue;
+            }
+            for d in body["divisions"].as_array_mut().into_iter().flatten() {
+                if d["army"] == json!(army) {
+                    d["state_id"] = json!(s);
                 }
             }
         }
@@ -3842,7 +3863,16 @@ mod gate {
     /// armies stop with it, and the hold's force wake carries the numbers, quoted in its outcome.
     #[test]
     fn f34_attack_or_hold_counts_the_committed_force_and_every_hold_wakes() {
-        let (mut m, _, _) = ticks_filled(W17C, &w16_setup, 0, LIVE_L0D_EVERY);
+        // (F36: only force that can reach counts: Armee Pommern stands beside 763 here)
+        let (mut m, _, _) = ticks_filled(
+            W17C,
+            &|m: &mut Moment| {
+                w16_setup(m);
+                place(m, "Armee Pommern", 5);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
         let first = attacking_armies(&m.tools.acts.borrow());
         let from = m.tools.acts.borrow().len();
         // 13 counted need 26: the committed 24 lack 2, one more army
@@ -3912,6 +3942,291 @@ mod gate {
                 && data["battles"].is_array()
                 && data["missing"].as_array().is_some_and(|x| !x.is_empty()),
             "finding {finding:?}"
+        );
+    }
+
+    /// The w18 beds (c9 live, 10 Dec 2026, coordinator 02:20): w18a 1939.05.09.03 and w18b
+    /// 1939.05.20.22 with the map's real province graph and the beds' daily reads (day/).
+    const W18A: &str = "live-w18a/1939.05.09.03";
+    const W18B: &str = "live-w18b/1939.05.20.22";
+
+    /// The bed's read of game day `day` (`day/<day>_{supply,armies,battles}.json`) becomes the
+    /// moment's division list, army list and battles.
+    fn day(m: &mut Moment, date: &str, day: &str) {
+        let read = |k: &str| read_json(&fixture(date, &format!("day/{day}_{k}.json")));
+        m.tools.reads.retain(|(t, _, _)| {
+            !matches!(t.as_str(), "hoi4_supply" | "hoi4_armies" | "hoi4_battles")
+        });
+        m.tools.reads.push((
+            "hoi4_supply".into(),
+            json!({"summary": false}),
+            read("supply"),
+        ));
+        m.tools
+            .reads
+            .push(("hoi4_armies".into(), json!({}), read("armies")));
+        m.tools
+            .reads
+            .push(("hoi4_battles".into(), json!({}), read("battles")));
+    }
+
+    fn w18_setup(m: &mut Moment) {
+        m.state.war_active = false;
+    }
+
+    fn effect_rows(m: &Moment, subject: &str) -> Vec<Value> {
+        m.outcomes()
+            .into_iter()
+            .filter(|r| r["subject"] == json!(subject) && text(&r["id"]).starts_with("effect:"))
+            .collect()
+    }
+
+    /// F35 (w18a: the two detached divisions stood in 763 from day 1, on 3384 and 281, no enemy
+    /// and no battle there, and 763 stayed Polish ten days: nobody went to its victory point
+    /// 6332; the effect check said "the effect shows" because they stood in the state): a retake
+    /// is sent to the state's victory point first, and its effect is control: divisions standing
+    /// in a state that is still the enemy's are never "the effect seen".
+    #[test]
+    fn f35_a_retake_goes_to_the_victory_point_and_its_effect_is_control() {
+        let (mut m, _, _) = ticks_filled(
+            W18A,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18A, "d1");
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let into: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| a["divisions"].is_array() && a["state_id"] == json!(763))
+            .collect();
+        assert!(
+            !into.is_empty() && into.iter().all(|a| a["province_id"] == json!(6332)),
+            "moves into 763: {into:?}"
+        );
+        let subject = format!("{}:763", text(&into[0]["army"]));
+        // the bed's day 9: they stand on 3384 and 281, 763 still Polish
+        day(&mut m, W18A, "d9");
+        for _ in 0..2 {
+            m.now += DAY + LIVE_L0D_EVERY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let rows = effect_rows(&m, &subject);
+        let seen = rows.iter().any(|r| r["closed"] == json!("effect_seen"));
+        let told = rows.iter().any(|r| r["cause"].is_string());
+        assert!(!seen && told, "{subject}: {rows:#?}");
+    }
+
+    /// F35: a detachment standing on the victory point of a state still the enemy's after its
+    /// window is sent on to the state's next province the enemy controls.
+    #[test]
+    fn f35_a_detachment_in_a_state_still_lost_is_sent_on_to_its_next_enemy_province() {
+        let (mut m, _, _) = ticks_filled(
+            W18A,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18A, "d1");
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let first = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .find(|a| a["divisions"].is_array() && a["state_id"] == json!(763))
+            .expect("a detachment into 763");
+        let ids = strings(&first, "divisions");
+        for (t, a, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_supply" && a["summary"] == json!(false) {
+                for d in body["divisions"].as_array_mut().into_iter().flatten() {
+                    if ids.contains(&text(&d["id"]).to_string()) {
+                        d["province_id"] = first["province_id"].clone();
+                        d["state_id"] = json!(763);
+                    }
+                }
+            }
+        }
+        m.now += DAY + LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let on: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| strings(a, "divisions") == ids && a["province_id"] != first["province_id"])
+            .collect();
+        let rows = effect_rows(&m, &format!("{}:763", text(&first["army"])));
+        assert!(
+            on.iter().all(|a| a["state_id"] == json!(763))
+                && !on.is_empty()
+                && rows.iter().any(|r| r["closed"] == json!("sent_on")),
+            "sent on {on:?}; rows {rows:#?}"
+        );
+    }
+
+    /// The provinces of `states` and those bordering them (the test's own reading of the graph).
+    fn contact_of(graph: &Value, states: &[i64]) -> HashSet<i64> {
+        let mut out = HashSet::new();
+        for r in list(graph, "provinces") {
+            if r["state_id"].as_i64().is_some_and(|s| states.contains(&s)) {
+                out.extend(r["province"].as_i64());
+                out.extend(
+                    list(r, "borders")
+                        .iter()
+                        .filter_map(|b| b["province"].as_i64()),
+                );
+            }
+        }
+        out
+    }
+
+    /// The divisions per army standing in contact with 763 in the moment's division list.
+    fn contact_with_763(m: &Moment) -> HashMap<String, usize> {
+        let graph = m
+            .tools
+            .reads
+            .iter()
+            .find(|(t, _, _)| t == "hoi4_province_graph")
+            .map(|r| r.2.clone())
+            .unwrap();
+        let contact = contact_of(&graph, &[763]);
+        let supply = m
+            .tools
+            .reads
+            .iter()
+            .rev()
+            .find(|(t, _, _)| t == "hoi4_supply")
+            .map(|r| r.2.clone())
+            .unwrap();
+        let mut out: HashMap<String, usize> = HashMap::new();
+        for d in list(&supply, "divisions") {
+            if d["province_id"]
+                .as_i64()
+                .is_some_and(|p| contact.contains(&p))
+            {
+                *out.entry(text(&d["army"]).to_string()).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    /// F36 (w18b: Armee Nord's 24 divisions were counted against the landing while its front
+    /// stood along state 5 and 0 stood in 763; 3 fought at Königsberg and slowly lost): force
+    /// counts only if it can reach: every operation's own count is at most the divisions of its
+    /// armies in contact with the group (no reach read on this bed), and a group the reachable
+    /// force cannot carry gets a force wake naming the relief choice.
+    #[test]
+    fn f36_force_counts_only_if_it_can_reach() {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let contact = contact_with_763(&m);
+        let over: Vec<String> = m
+            .state
+            .oblige
+            .attacks
+            .values()
+            .filter(|a| a.states.contains(&763))
+            .filter(|a| {
+                let reach: usize = a
+                    .armies
+                    .iter()
+                    .map(|x| contact.get(x).copied().unwrap_or(0))
+                    .sum();
+                a.ours > reach as f64
+            })
+            .map(|a| format!("{} {:?} {:.0}", a.kind, a.armies, a.ours))
+            .collect();
+        let relief = m.state.gave_up.iter().any(|w| {
+            text(&w["reason"]).starts_with("obliged:force:763")
+                && w["evidence"]["relief"]["choice"].is_string()
+        });
+        assert!(
+            over.is_empty() && relief,
+            "counted beyond reach {over:?} (in contact {contact:?}); relief wake {relief}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F36 (also): an offensive's effect is contact: its divisions in or bordering the target
+    /// group, else effect_absent (w18b: "executing" with 0 divisions in 763, and no absent row
+    /// until the window's end). An army read that failed (F37: capability_unavailable at d3 and
+    /// d6) is no effect seen either.
+    #[test]
+    fn f36_an_offensive_without_divisions_in_contact_has_no_effect() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+                m.plan["obliged"]["attack_ratio"] = json!(0.05);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let attackers = attacking_armies(&m.tools.acts.borrow());
+        assert!(!attackers.is_empty(), "no offensive: {}", m.acts_said());
+        // the bed's line: every division of the attackers off the contact (a province of the
+        // army's state that borders no province of 763)
+        let graph = m
+            .tools
+            .reads
+            .iter()
+            .find(|(t, _, _)| t == "hoi4_province_graph")
+            .map(|r| r.2.clone())
+            .unwrap();
+        let contact = contact_of(&graph, &[763]);
+        let off = list(&graph, "provinces")
+            .iter()
+            .filter(|p| p["state_id"] == json!(5))
+            .filter_map(|p| p["province"].as_i64())
+            .find(|p| !contact.contains(p))
+            .unwrap();
+        for (t, a, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_supply" && a["summary"] == json!(false) {
+                for d in body["divisions"].as_array_mut().into_iter().flatten() {
+                    if attackers.contains(&text(&d["army"]).to_string()) {
+                        d["province_id"] = json!(off);
+                        d["state_id"] = json!(5);
+                    }
+                }
+            }
+        }
+        // first window: the army read failed (F37)
+        let armies = m
+            .tools
+            .reads
+            .iter()
+            .position(|(t, _, _)| t == "hoi4_armies")
+            .unwrap();
+        let kept = m.tools.reads.remove(armies);
+        m.tools.reads.push((
+            "hoi4_armies".into(),
+            json!({}),
+            json!({"code": "capability_unavailable"}),
+        ));
+        m.now += DAY + LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        // second window: the army read, its divisions off the contact
+        m.tools.reads.retain(|(t, _, _)| t != "hoi4_armies");
+        m.tools.reads.push(kept);
+        m.now += DAY + LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let rows = effect_rows(&m, &format!("{}:763", attackers[0]));
+        assert!(
+            rows.iter().any(|r| r["closed"] == json!("effect_absent"))
+                && rows.iter().any(|r| r["closed"] == json!("escalated"))
+                && !rows.iter().any(|r| r["closed"] == json!("effect_seen")),
+            "{rows:#?}"
         );
     }
 }
