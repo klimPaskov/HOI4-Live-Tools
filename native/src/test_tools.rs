@@ -39,8 +39,15 @@ const BACKSPACE: u16 = 51;
 const MAX_COMMAND: usize = 240;
 
 pub fn handles(name: &str) -> bool {
-    CONSOLE_ACTS.contains(&name) || name == LOGS_TOOL || name == crate::screenshot::TOOL
+    CONSOLE_ACTS.contains(&name)
+        || name == LOGS_TOOL
+        || name == crate::screenshot::TOOL
+        || name == PLAN_PROBE
 }
+
+/// round 22 (F47 probe): the engine fields of an army's or army group's battle-plan orders that decide where a new
+/// offensive attaches (test mode only; a read of the player's own orders, no input).
+pub const PLAN_PROBE: &str = "hoi4_plan_probe";
 
 const NOTE: &str = "Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.";
 
@@ -70,6 +77,7 @@ fn described() -> Vec<Value> {
         json!({"name":"hoi4_fire_event","description":format!("Fire an event through the console: `event <id> [TAG]`; then the open event windows are read (hoi4_events: title, text, options). Returns them with new error.log/game.log lines and the run mark in a campaign. {NOTE}"),"inputSchema":{"type":"object","properties":{"event":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.]+$","description":"event id, e.g. my_mod.1"},"tag":{"type":"string","pattern":"^[A-Z][A-Z0-9]{2}$"},"wait_s":{"type":"number","minimum":0,"maximum":10,"default":1.5},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["event","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":CHECK_TRIGGER,"description":format!("Evaluate a trigger in the running game for a country and answer true or false per top-level condition, with the unmet ones named. Each condition is asked through the console as `eval_effect [scope = {{ ]if = {{ limit = {{ <condition> }} log = \"<tag> TRUE\" else = {{ log = \"<tag> FALSE\" }} }}`, and the answer is read from game.log (the log effect writes there); nothing else in the game changes. `trigger` is the conditions as written in a script, with or without an outer `limit = {{ }}`. A condition longer than the console takes is reported as too long (split it yourself). Only top-level conditions are asked: a false OR/AND/scope block is not yet explained by its children here (the Python server does that). Also returns the console's reply image and new error.log lines. {NOTE}"),"inputSchema":{"type":"object","properties":{"trigger":{"type":"string","minLength":1,"maxLength":6000},"scope":{"type":"string","maxLength":16,"pattern":"^[A-Za-z0-9_]+$","description":"country tag or state id; omit for the player"},"wait_s":{"type":"number","minimum":0,"maximum":20,"default":6},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["trigger","request_id","lease_token"],"additionalProperties":false}}),
         crate::screenshot::tool(),
+        json!({"name":PLAN_PROBE,"description":format!("Read, for each battle-plan order of the named armies or army groups (the player's own, from memory, no input), the engine fields that decide where a new offensive attaches (COrderNewFrontCommand, 1.20.1 exec 0x100942a60, attach list 0x100903760): id, kind, the order's group (+0x38, by name), attach_byte (+0x269: 0 = the order itself is the attach point, else the orders named by attach_ids are), attach_ids (+0x270, count +0x27c), split (+0x340, a root's divide-among-armies flag), front_section (+0x230), divisions and children (depth 3). macOS 1.20.x layout; refused elsewhere. {NOTE}"),"inputSchema":{"type":"object","properties":{"groups":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":12,"description":"army or army group names as hoi4_armies lists them"}},"required":["groups"],"additionalProperties":false}}),
         json!({"name":"hoi4_logs","description":"Read the game logs (error.log, game.log, system, system_debug (the GUI \"illegal position\" lines: file, line, element, container), setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or your own), folded so a repeated line shows once with its count, optionally filtered (grep: plain case-insensitive text). set_mark records a mark now; tail gives the last N raw lines. Pure file read, allowed in every session, never a mark.","inputSchema":{"type":"object","properties":{"log":{"type":"string","enum":crate::game_logs::LOGS,"default":"error"},"since":{"type":"string","default":"session","description":"a mark name or 'all'"},"grep":{"type":"string","maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":2000,"default":100},"tail":{"type":"integer","minimum":1,"maximum":2000},"set_mark":{"type":"string","pattern":"^[A-Za-z0-9_-]+$","maxLength":64}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
     ]
 }
@@ -689,14 +697,16 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(names.len(), 6);
+        assert_eq!(names.len(), 7);
         assert!(names.iter().all(|n| handles(n)));
         // the read lane takes hoi4_logs (no lease); the acts need the input owner
         for t in tools() {
             let leased = t["inputSchema"]["properties"].get("lease_token").is_some();
             assert_eq!(
                 leased,
-                t["name"] != LOGS_TOOL && t["name"] != crate::screenshot::TOOL
+                t["name"] != LOGS_TOOL
+                    && t["name"] != crate::screenshot::TOOL
+                    && t["name"] != PLAN_PROBE
             );
         }
         for t in tools() {

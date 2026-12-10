@@ -170,8 +170,8 @@ fn click_open(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
         // An event that opened meanwhile lies over the screen centre: a click would answer it.
         let events = read(process, super::events::open_ids).unwrap_or_default();
         if !events.is_empty() {
-            return Err(Error::new(
-                "events_open",
+            return Err(Error::events_open(
+                &events,
                 format!(
                     "an event opened ({}): no click on the map",
                     events.join(", ")

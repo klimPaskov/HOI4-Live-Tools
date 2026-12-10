@@ -17,6 +17,18 @@ impl Error {
             data: None,
         }
     }
+    /// `events_open`: one of the player's own event windows lies over the screen, so no click was sent (transient:
+    /// the order is good and goes once the events are answered). Coordinator 9, 05:58 (w24e2: hoi4_air_mission
+    /// refused at the first tick behind germany_mefo_bills.1 with no typed data).
+    pub fn events_open(events: &[String], message: impl Into<String>) -> Self {
+        Self::new("events_open", message).with_data(serde_json::json!({
+            "blocked_by": "event",
+            "events": events,
+            "transient": true,
+            "retry": true,
+            "answer_with": "hoi4_event_choose",
+        }))
+    }
     /// The same error with structured facts for the caller.
     pub fn with_data(mut self, data: serde_json::Value) -> Self {
         self.data = Some(data);
@@ -56,6 +68,19 @@ impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_open_event_refusal_is_typed_transient_and_names_the_events() {
+        let e = super::Error::events_open(
+            &["germany_mefo_bills.1".to_string()],
+            "Answer the open event(s) first",
+        );
+        assert_eq!(e.code, "events_open");
+        let d = e.data.unwrap();
+        assert_eq!(d["blocked_by"], "event");
+        assert_eq!(d["events"][0], "germany_mefo_bills.1");
+        assert_eq!(d["retry"], true);
+        assert_eq!(d["transient"], true);
+    }
     use super::*;
     #[test]
     fn possible_input_keeps_cause_bounded_but_never_its_retryable_category() {

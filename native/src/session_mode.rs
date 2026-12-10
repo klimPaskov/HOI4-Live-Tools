@@ -38,6 +38,7 @@ pub const MARKING_TOOLS: &[&str] = &[
     "hoi4_eval_effect",
     "hoi4_fire_event",
     "hoi4_check_trigger",
+    "hoi4_plan_probe",
 ];
 /// Test tools that only read (logs, screenshots): allowed in every session, never a mark.
 pub const READING_TOOLS: &[&str] = &["hoi4_logs", "hoi4_screenshot"];

@@ -1384,8 +1384,8 @@ fn no_event_open(process: &dyn Process) -> Result<()> {
     if open.is_empty() {
         return Ok(());
     }
-    Err(Error::new(
-        "events_open",
+    Err(Error::events_open(
+        &open,
         format!(
             "An event opened while the camera moved ({}); no railway click was sent",
             open.join(", ")

@@ -154,6 +154,60 @@ fn i32_array(r: &Reader<'_>, at: u64, cap: usize) -> Result<Vec<i32>> {
         .collect())
 }
 
+/// round 22 (F47 probe, test mode): the attach fields of one order and its children (1.20.1 offsets, binary-read:
+/// NewFront's attach list 0x100903760 reads +0x269 and the id list +0x270/+0x27c, the owner group +0x38; NewRoot's
+/// exec 0x10093ac30 writes split +0x340 and the section +0x230).
+const ATTACH_BYTE: u64 = 0x269;
+const ATTACH_IDS: u64 = 0x270;
+const OWNER: u64 = 0x38;
+const SPLIT: u64 = 0x340;
+const SECTION: u64 = 0x230;
+
+pub(crate) fn attach_probe(
+    r: &Reader<'_>,
+    image: u64,
+    order: u64,
+    depth: usize,
+    name_of: &dyn Fn(u64) -> Option<String>,
+) -> Result<Value> {
+    let u = ui(r)?;
+    if r.u64(order)? != image + u.order_vtable {
+        return Err(Error::new(
+            "invalid_army_type",
+            "Exact battle-plan order required",
+        ));
+    }
+    let abi = r.string_abi();
+    let f = |mac: u64| fld(abi, &ORDER, mac);
+    let owner = r.u64(order + f(OWNER)?)?;
+    let mut row = json!({
+        "id": r.i32(order + f(ID)?)?,
+        "kind": r.i32(order + f(KIND)?)?,
+        "group": name_of(owner),
+        "attach_byte": r.read(order + f(ATTACH_BYTE)?, 1)?[0],
+        "attach_ids": i32_array(r, order + f(ATTACH_IDS)?, 256)?,
+        "split": r.read(order + f(SPLIT)?, 1)?[0],
+        "front_section": r.i32(order + f(SECTION)?)?,
+        "divisions": r.array_header(order + f(DIVISIONS)?)?.2,
+        "executing": r.read(order + f(EXECUTING)?, 1)?[0] != 0,
+    });
+    if depth < 3 {
+        let (_, data, count) = r.array_header(order + f(CHILDREN)?)?;
+        let mut kids = Vec::new();
+        for index in 0..count.min(32) as u64 {
+            kids.push(attach_probe(
+                r,
+                image,
+                r.u64(data + index * 8)?,
+                depth + 1,
+                name_of,
+            )?);
+        }
+        row["children"] = json!(kids);
+    }
+    Ok(row)
+}
+
 fn node(r: &Reader<'_>, image: u64, order: u64, depth: usize) -> Result<OrderNode> {
     let u = ui(r)?;
     if r.u64(order)? != image + u.order_vtable {

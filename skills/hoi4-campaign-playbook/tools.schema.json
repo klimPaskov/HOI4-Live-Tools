@@ -1097,6 +1097,10 @@
      "halt": {
       "type": "boolean"
      },
+     "hold": {
+      "description": "with divisions: take the named divisions off their battle-plan orders first (the plan bar's unassign, in process): a standing order (area defence, front) otherwise walks them back when they arrive. The answer's unassigned lists {order, divisions, plan_order_after} (0 = no order); hoi4_army_plan assign puts them back",
+      "type": "boolean"
+     },
      "lease_token": {
       "type": "string"
      },
@@ -4808,6 +4812,31 @@
     "type": "object"
    },
    "source": "--list-tools"
+  },
+  "hoi4_plan_probe": {
+   "description": "Read, for each battle-plan order of the named armies or army groups (the player's own, from memory, no input), the engine fields that decide where a new offensive attaches (COrderNewFrontCommand, 1.20.1 exec 0x100942a60, attach list 0x100903760): id, kind, the order's group (+0x38, by name), attach_byte (+0x269: 0 = the order itself is the attach point, else the orders named by attach_ids are), attach_ids (+0x270, count +0x27c), split (+0x340, a root's divide-among-armies flag), front_section (+0x230), divisions and children (depth 3). macOS 1.20.x layout; refused elsewhere. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "groups": {
+      "description": "army or army group names as hoi4_armies lists them",
+      "items": {
+       "maxLength": 128,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 12,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "groups"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools",
+   "test_tool": "marking"
   },
   "hoi4_plan_run": {
    "description": "Carry out the standing plan for up to `seconds` (default 60): answer news and single-option events, fill empty research slots and the focus slot from the plan's lists, make planned politics picks and decisions, keep the training queue, put idle military factories on the priority lines and spend idle civilian factories on planned construction. Every step is an ordinary verified action under the given lease; the game is never paused. Returns early when a choice event needs the model or a peace conference opens. Use it instead of hoi4_wait_for while nothing else needs attention.",
