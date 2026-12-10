@@ -204,6 +204,47 @@ class CountryScreenTests(unittest.TestCase):
         self.assertTrue(clicked[-1][1]["exact"])
         self.assertTrue(out["prepared"])
 
+    def test_first_screen_after_new_game_can_be_a_country_screen(self):
+        # a mod with one bookmark opens its country screen at once, without a Select Scenario screen
+        session = mock.Mock()
+        with mock.patch.object(menu.ui, "ocr_screen", return_value=(None, lines(*self.VANILLA))):
+            self.assertEqual(menu._wait_first_pregame_stage(session, timeout=30), "select_country")
+
+    def test_first_screen_after_new_game_waits_for_a_custom_screen_to_settle(self):
+        reads = [lines("Loading"), lines("Choose your nation", "Back to menu"),
+                 lines("Choose your nation", "Back to menu")]
+        session = mock.Mock()
+        with mock.patch.object(menu.ui, "ocr_screen", side_effect=[(None, r) for r in reads]) as ocr:
+            self.assertEqual(menu._wait_first_pregame_stage(session, timeout=30), "custom_country")
+        self.assertEqual(ocr.call_count, 3)
+
+    def test_first_screen_after_new_game_times_out_with_the_text_it_saw(self):
+        session = mock.Mock()
+        with mock.patch.object(menu.ui, "ocr_screen", return_value=(None, lines("Something else"))),                 mock.patch.object(menu.time, "time", side_effect=[0, 0, 5, 5, 999, 999]):
+            with self.assertRaises(ToolError) as cm:
+                menu._wait_first_pregame_stage(session, timeout=30)
+        self.assertEqual(cm.exception.details["error"], "pregame_screen_missing")
+        self.assertEqual(cm.exception.details["seen"], ["Something else"])
+
+    def test_a_renamed_country_heading_from_the_profile_is_a_country_screen(self):
+        from hoi4_live.perception import uiprofile
+        p = uiprofile.Profile()
+        p.add_label("setup", "select_country", "Select Realm", "test")
+        uiprofile.activate(p)
+        self.addCleanup(uiprofile.reset)
+        self.assertEqual(menu.pregame_stage(["Select Realm", "Back to menu"]), "custom_country")
+        self.assertIsNone(menu.pregame_stage(["Realm records", "Back to menu"]))
+
+    def test_new_game_from_the_menu_skips_the_scenario_step_when_the_game_does(self):
+        session = mock.Mock()
+        clicked = []
+        with mock.patch.object(menu.ui, "classify", return_value=({"screen": "single_player_menu"}, None)),                 mock.patch.object(menu.ui, "ocr_screen", return_value=(None, lines("New Game", "Load"))),                 mock.patch.object(menu, "_wait_first_pregame_stage", return_value="select_country"),                 mock.patch.object(menu, "_wait_text"),                 mock.patch.object(menu.ui, "click_text",
+                                  side_effect=lambda s, pat, **kw: clicked.append(pat) or {"text": pat}):
+            out = menu.new_game(session, country="Germany", start=False)
+        self.assertNotIn(menu._rx("setup", "select_scenario", r"select\s*scenario"), clicked[1:])
+        self.assertIn("Germany", clicked)
+        self.assertTrue(out["prepared"])
+
     def test_a_custom_screen_without_the_country_says_what_to_do(self):
         session = mock.Mock()
         with mock.patch.object(menu.ui, "click_text", side_effect=ToolError("not found", {"seen": ["Tag A", "Tag B"]})):
