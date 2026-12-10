@@ -151,7 +151,9 @@ pub(super) fn request2(
     let (arity, provs, divs_need, divs_may) = match op {
         "orders2.new_root" => (4, false, false, true),
         "orders2.assign" => (1, false, true, true),
-        "orders2.unassign" => (0, false, true, true),
+        // round 22: the plan bar's unassign (1.20.1 UI 0x1025c1890) posts flags (ungroup 0, parents 1): off their
+        // orders, still in the army; ungroup 1 (the factory's default) would take them out of the army
+        "orders2.unassign" => (2, false, true, true),
         "orders2.fallback" => (0, true, false, true),
         "orders2.edit_root" => (3, false, false, false),
         "orders2.invasion_target" | "orders2.paradrop_target" => (2, false, false, false),
@@ -201,7 +203,15 @@ pub(super) fn request2(
         }
         _ => {}
     }
-    if op != "orders2.new_root" && op != "orders2.paradrop_source" && arity >= 1 && vals[0] <= 0 {
+    if op == "orders2.unassign" && vals != [0, 1] {
+        return bad("unassign: vals [0, 1] (the plan bar's flags: stay in the army, the army group's orders too)");
+    }
+    if op != "orders2.new_root"
+        && op != "orders2.paradrop_source"
+        && op != "orders2.unassign"
+        && arity >= 1
+        && vals[0] <= 0
+    {
         return bad("vals[0]: an order id");
     }
     if (op == "orders2.new_root") != front.is_some() {
@@ -851,7 +861,10 @@ mod tests {
             request2("orders2.assign", 0x10, &[5], &[], &[], None).is_err(),
             "assign needs divisions"
         );
-        assert!(request2("orders2.unassign", 0x10, &[], &[], &[0x1], None).is_ok());
+        assert!(request2("orders2.unassign", 0x10, &[0, 1], &[], &[0x1], None).is_ok());
+        // round 22: only the plan bar's flags; ungroup 1 would take the divisions out of the army
+        assert!(request2("orders2.unassign", 0x10, &[], &[], &[0x1], None).is_err());
+        assert!(request2("orders2.unassign", 0x10, &[1, 0], &[], &[0x1], None).is_err());
         assert!(
             request2(
                 "orders2.edit_root",

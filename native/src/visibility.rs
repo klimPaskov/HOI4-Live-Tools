@@ -135,6 +135,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         "the game's own log files on the player's disk",
     ),
     ("hoi4_screenshot", Class::Test, "the player's own screen"),
+    (
+        "hoi4_plan_probe",
+        Class::Test,
+        "test mode only (session_mode.rs): the player's own battle-plan orders' engine fields",
+    ),
     // public: map, diplomacy screens, install files, the world clock
     (
         "hoi4_capabilities",

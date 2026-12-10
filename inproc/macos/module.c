@@ -2229,7 +2229,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     } else if (!strncmp(op, "orders2.", 8)) {
         /* engineer 74: the rest of the battle plan. ONE orders group. vals by op:
          *   new_root: section id, from, to (0..100000), split (0/1); obj2 = the CFront; divs = the divisions to assign
-         *   assign: order id; divs (1..)      unassign: no vals; divs (1..)
+         *   assign: order id; divs (1..)      unassign: 0, 1 (ungroup, parents: the plan bar's flags); divs (1..)
          *   fallback: no vals; provs (the line, drawing order); divs (0..)
          *   edit_root: order id, from, to     invasion_target / paradrop_target: order id, province id
          *   paradrop_source (engineer 106): order id (0 = a new paradrop order), the departure province id; divs (1.. with
@@ -2238,7 +2238,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         int64_t lim_hi = 100000;
         int want = !strcmp(op, "orders2.new_root") ? 4 : !strcmp(op, "orders2.edit_root") ? 3 :
                    (!strcmp(op, "orders2.invasion_target") || !strcmp(op, "orders2.paradrop_target") ||
-                    !strcmp(op, "orders2.paradrop_source")) ? 2 :
+                    !strcmp(op, "orders2.paradrop_source") || !strcmp(op, "orders2.unassign")) ? 2 :
                    (!strcmp(op, "orders2.assign") || !strcmp(op, "orders2.spearhead")) ? 1 : 0;
         int wants_provs = !strcmp(op, "orders2.fallback") || !strcmp(op, "orders2.spearhead");
         int wants_divs = !strcmp(op, "orders2.assign") || !strcmp(op, "orders2.unassign");
@@ -2247,14 +2247,16 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         if (j->n != 1) why = "orders2: exactly one orders group per request";
         else if (nv != want) why = "vals: the wrong number of values for this op";
         else if (flag) why = "orders2 ops take no flag";
-        else if (want >= 1 && strcmp(op, "orders2.new_root") && (j->val[0] < (source ? 0 : 1) || j->val[0] > 100000000))
+        else if (!strcmp(op, "orders2.unassign") && (j->val[0] != 0 || j->val[1] != 1))
+            why = "unassign vals: 0,1 (the plan bar's flags: off the orders, still in the army; the army group's orders too)";
+        else if (want >= 1 && strcmp(op, "orders2.new_root") && strcmp(op, "orders2.unassign") && (j->val[0] < (source ? 0 : 1) || j->val[0] > 100000000))
             why = source ? "vals[0]: an order id (0 = a new paradrop order)" : "vals[0]: an order id";
         else if (!strcmp(op, "orders2.new_root") && (j->val[0] < 0 || j->val[0] > 100000000 || j->val[1] < 0 || j->val[1] > lim_hi ||
                                                     j->val[2] < 0 || j->val[2] > lim_hi || j->val[1] >= j->val[2] || (j->val[3] != 0 && j->val[3] != 1)))
             why = "new_root vals: section id, from < to within 0..100000, split 0/1";
         else if (!strcmp(op, "orders2.edit_root") && (j->val[1] < 0 || j->val[1] > lim_hi || j->val[2] < 0 || j->val[2] > lim_hi || j->val[1] >= j->val[2]))
             why = "edit_root vals: order id, from < to within 0..100000";
-        else if (want == 2 && (j->val[1] < 1 || j->val[1] > 1000000)) why = "vals[1]: a province id";
+        else if (want == 2 && strcmp(op, "orders2.unassign") && (j->val[1] < 1 || j->val[1] > 1000000)) why = "vals[1]: a province id";
         else if (wants_provs && (j->nprov = parse_list_i32(provs ? provs : "", j->provs, J2_PROVS)) < 1)
             why = "provs: 1 to 1024 comma-separated province ids in drawing order";
         else if (!wants_provs && provs && *provs) why = "this op takes no provs";
@@ -2264,7 +2266,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         else if (source && j->val[0] == 0 && j->ndiv < 1) why = "divs: a new paradrop order needs its paratroopers";
         else if (source && j->val[0] != 0 && j->ndiv) why = "divs: only a new paradrop order (order 0) takes divisions";
         else {
-            j->order_id = want >= 1 && strcmp(op, "orders2.new_root") ? (int32_t)j->val[0] : 0;
+            j->order_id = want >= 1 && strcmp(op, "orders2.new_root") && strcmp(op, "orders2.unassign") ? (int32_t)j->val[0] : 0;
             j->blitz = !strcmp(op, "orders2.spearhead");
             for (int a = 0; !why && a < j->nprov; a++) for (int b = a + 1; b < j->nprov; b++) if (j->provs[a] == j->provs[b]) why = "a province is listed twice";
         }
