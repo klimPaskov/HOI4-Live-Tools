@@ -22,6 +22,38 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+/// SDL 2.0.20 window flags (the game links its own copy): OPENGL 0x2, SHOWN 0x4, INPUT_FOCUS 0x200, MOUSE_FOCUS 0x400,
+/// VULKAN 0x10000000, METAL 0x20000000.
+const SDL_OPENGL: u32 = 0x2;
+const SDL_SHOWN: u32 = 0x4;
+const SDL_INPUT_FOCUS: u32 = 0x200;
+const SDL_MOUSE_FOCUS: u32 = 0x400;
+const SDL_VULKAN: u32 = 0x1000_0000;
+const SDL_METAL: u32 = 0x2000_0000;
+
+/// The window modes qualified for input (pure): shown and input-focused, windowed, with exactly one graphics API, the
+/// one each build creates its window with. 1.19.4 to 1.20.2 pass OPENGL (an OpenGL context). The 1.20.3 open beta
+/// renders through bgfx/Metal: its window creation (A7252CC4 0x102807710, the call into SDL_CreateWindow at
+/// 0x102807a9f) passes METAL << 29 when the renderer is Metal, SHOWN (or HIDDEN) and FULLSCREEN_DESKTOP only in
+/// fullscreen, so its windowed game is METAL | SHOWN | INPUT_FOCUS. A window with both bits (SDL's own default when no
+/// API is asked) or Vulkan is not a mode either build creates and is refused; mouse focus may come and go.
+pub(crate) fn window_mode_accepted(flags: u32) -> bool {
+    let api = flags & (SDL_OPENGL | SDL_METAL | SDL_VULKAN);
+    let need = SDL_SHOWN | SDL_INPUT_FOCUS;
+    (api == SDL_OPENGL || api == SDL_METAL)
+        && flags & need == need
+        && flags & !(api | need | SDL_MOUSE_FOCUS) == 0
+}
+
+/// The passive shown/windowed check (pure): the same qualified graphics API and SHOWN; keyboard and mouse focus may
+/// be either way (they grant nothing).
+pub(crate) fn window_shown_mode(flags: u32) -> bool {
+    let api = flags & (SDL_OPENGL | SDL_METAL | SDL_VULKAN);
+    (api == SDL_OPENGL || api == SDL_METAL)
+        && flags & SDL_SHOWN == SDL_SHOWN
+        && flags & !(api | SDL_SHOWN | SDL_INPUT_FOCUS | SDL_MOUSE_FOCUS) == 0
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Geometry {
     // Internal ownership witnesses; never exposed in tool responses.
@@ -59,11 +91,11 @@ impl Geometry {
                 "Mac input requires matching native and logical 1920x1080 at GUI scale 1",
             ));
         }
-        // Accept only the observed OpenGL, shown, input-focused window mode.
+        // Accept only the observed shown, input-focused window modes.
         // Cocoa handlers prove SHOWN=4, HIDDEN=8, MINIMIZED=0x40 and
         // INPUT_FOCUS=0x200. Mouse focus (0x400) may change with cursor motion.
         // Other window modes require separate qualification.
-        if self.flags & 0x206 != 0x206 || self.flags & !0x606 != 0 {
+        if !window_mode_accepted(self.flags) {
             return Err(Error::new(
                 "input_target_not_frontmost",
                 "Mac input requires the shown focused windowed SDL game",
@@ -538,6 +570,26 @@ mod tests {
         let mut other = g.clone();
         other.flags = 0x206;
         other.require_profile().unwrap();
+        // the 1.20.3 open beta's Metal window: shown, focused, with or without mouse focus
+        for flags in [0x2000_0204, 0x2000_0604] {
+            let mut metal = g.clone();
+            metal.flags = flags;
+            metal.require_profile().unwrap();
+        }
+        // both API bits (SDL's default when none is asked), Vulkan, or a hidden / minimised / fullscreen Metal window
+        for flags in [
+            0x2000_0206,
+            0x1000_0204,
+            0x2000_0004,
+            0x2000_020c,
+            0x2000_0244,
+            0x2000_1204,
+            0x0000_0204,
+        ] {
+            let mut other = g.clone();
+            other.flags = flags;
+            assert!(other.require_profile().is_err(), "{flags:#x}");
+        }
         assert!(g.same_binding(&other));
         other.scale = 1.25;
         assert!(other.require_profile().is_err());

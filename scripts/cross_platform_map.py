@@ -67,6 +67,57 @@ CACHE_VERSION = 3
 # Pure helpers (unit tested without game binaries)
 # ---------------------------------------------------------------------------
 
+def apply_external_relocations(d):
+    """Images linked without dyld info (the 1.20.3 open beta: no LC_DYLD_INFO, no chained fixups, not PIE) bind
+    through the classic external relocations: a pointer to a weak or exported symbol (typeinfo names, many typeinfos
+    and vtable slots) holds only its addend on disk. Returns (bytes, count): where the symbol is defined in this
+    image, the copy gets the value dyld writes (symbol + addend); imports stay as they are. The file is not touched.
+    x86_64: r_address counts from the first writable segment. Same rule as scripts/bindings/macho.py."""
+    if len(d) < 32 or struct.unpack_from('<I', d, 0)[0] != 0xFEEDFACF:
+        return d, 0
+    ncmds = struct.unpack_from('<I', d, 16)[0]
+    off, segs, symtab, dysymtab = 32, [], None, None
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from('<II', d, off)
+        if cmd == 0x19:
+            vmaddr, vmsize, fileoff, filesize, _maxprot, initprot = struct.unpack_from('<QQQQii', d, off + 24)
+            segs.append((vmaddr, vmsize, fileoff, filesize, initprot))
+        elif cmd == 0x2:
+            symtab = struct.unpack_from('<IIII', d, off + 8)
+        elif cmd == 0xB:
+            dysymtab = struct.unpack_from('<18I', d, off + 8)
+        off += size
+    if not symtab or not dysymtab or not dysymtab[15]:
+        return d, 0
+    extreloff, nextrel = dysymtab[14], dysymtab[15]
+    symoff, nsyms = symtab[0], symtab[1]
+    rbase = next((s[0] for s in segs if s[4] & 2), None)
+    if rbase is None:
+        return d, 0
+
+    def file_offset(addr):
+        for vmaddr, vmsize, fileoff, filesize, _ in segs:
+            if vmaddr <= addr < vmaddr + min(vmsize, filesize):
+                return fileoff + addr - vmaddr
+        return None
+    out, n = bytearray(d), 0
+    for i in range(nextrel):
+        r_address, info = struct.unpack_from('<iI', d, extreloff + 8 * i)
+        symnum, pcrel, length, extern, rtype = (info & 0xFFFFFF, (info >> 24) & 1, (info >> 25) & 3,
+                                                (info >> 27) & 1, info >> 28)
+        if not extern or pcrel or length != 3 or rtype != 0 or symnum >= nsyms:
+            continue
+        _strx, n_type, n_sect, _desc, n_value = struct.unpack_from('<IBBhQ', d, symoff + 16 * symnum)
+        if (n_type & 0x0E) != 0x0E or not n_sect:
+            continue
+        fo = file_offset(rbase + r_address)
+        if fo is None or fo + 8 > len(out):
+            continue
+        struct.pack_into('<Q', out, fo, (struct.unpack_from('<Q', out, fo)[0] + n_value) & 0xFFFFFFFFFFFFFFFF)
+        n += 1
+    return bytes(out), n
+
+
 def uleb128(data, i):
     value = shift = 0
     while True:
@@ -427,7 +478,7 @@ class Image:
         return self.starts[i] if i >= 0 else None
 
     def sha256(self):
-        return hashlib.sha256(self.data).hexdigest()
+        return hashlib.sha256(getattr(self, 'raw', self.data)).hexdigest()
 
 
 class MachO(Image):
@@ -439,6 +490,10 @@ class MachO(Image):
         magic, cputype, _, _, ncmds, _, _, _ = struct.unpack_from('<IiiIIIII', d, 0)
         if magic != 0xFEEDFACF or cputype != 0x01000007:
             raise SystemExit(f'{path}: not a thin x86_64 Mach-O')
+        # the file's own bytes keep the identity hash; reads see the pointers as dyld writes them
+        self.raw = d
+        self.data, self.extrel_applied = apply_external_relocations(d)
+        d = self.data
         self.base = MACHO_BASE
         off = 32
         symtab = dysymtab = fstarts = None
@@ -745,7 +800,9 @@ def _capstone():
 
 def build_index(img, cache_dir):
     """{start: (ninsn, calls, refs)}; calls are direct call / tail-jump targets, refs RIP-relative targets."""
-    key = f'{img.kind}-{img.sha256()[:24]}-v{CACHE_VERSION}.pickle'
+    # an index read through the applied external relocations is its own entry (pointer reads differ)
+    x = '-x' if getattr(img, 'extrel_applied', 0) else ''
+    key = f'{img.kind}-{img.sha256()[:24]}-v{CACHE_VERSION}{x}.pickle'
     path = pathlib.Path(cache_dir) / key if cache_dir else None
     if path and path.exists():
         with open(path, 'rb') as f:

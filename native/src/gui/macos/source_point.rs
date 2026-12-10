@@ -98,7 +98,7 @@ pub(crate) fn from_reader(
     }
     // This is a passive shown/windowed-mode check. Keyboard or mouse focus
     // flags alone do not grant foreground, event or input authority.
-    if geometry.flags & 0x6 != 0x6 || geometry.flags & !0x606 != 0 {
+    if !super::window_shown_mode(geometry.flags) {
         return Err(Error::new(
             "input_source_unavailable",
             "Ordinary shown Mac SDL window flags required",
@@ -488,12 +488,28 @@ mod tests {
         g.flags = 0x406;
         let now = f.observe(&g, Some(original.binding())).unwrap();
         assert_eq!(now.point(), [1919, 0]);
+        // the 1.20.3 open beta's Metal window passes the same passive check
+        g.flags = 0x2000_0604;
+        assert_eq!(
+            f.observe(&g, Some(original.binding())).unwrap().point(),
+            [1919, 0]
+        );
         assert!(original.binding().same_binding(now.binding()));
     }
 
     #[test]
     fn hidden_minimized_unknown_or_unshown_window_refuses_before_coordinates() {
-        for flags in [0, 2, 4, 0x60e, 0x646, 0x1606] {
+        for flags in [
+            0,
+            2,
+            4,
+            0x60e,
+            0x646,
+            0x1606,
+            0x2000_0206,
+            0x1000_0004,
+            0x2000_000c,
+        ] {
             let mut g = geometry();
             g.flags = flags;
             let f = Fixture::new();

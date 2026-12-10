@@ -134,6 +134,7 @@ mod loc;
 mod mapdata;
 mod mapmode;
 mod maptarget;
+pub mod menu;
 mod menu_guard;
 mod mgmt;
 mod mio_act;
