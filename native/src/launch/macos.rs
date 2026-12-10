@@ -50,6 +50,7 @@ mod legibility_tool;
 mod operation_act;
 mod paradrop;
 mod railway;
+mod reach;
 mod volunteers;
 // Internal prospective click opener; no tool/configuration registration.
 mod construction_find_open;
@@ -1185,13 +1186,14 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_armies","description":"Own armies (name, division ids, division_limit: the divisions its commander leads without penalty, the game's base plus his traits; per army group army_limit: the armies its field marshal leads; threat: the share of the land around each army that others hold, encirclement_risk from 70%; fuel_use_base: held pieces x each variant's fuel_consumption summed over the army's divisions, the equipment's own figure before the defines' multipliers, 0 = its divisions burn no fuel, null = unreadable; fuel_burning_divisions: how many burn any) and unassigned division ids (unassigned_by_state: per state the ids and shared_with, the armies standing in the same provinces and how many of them each shares). Per army `planning` {mean, min, max} is its divisions' planning bonus (0..1, 0.3 = 30%); it grows while the army holds a front or plan and stops at a cap the game computes from generals, technology and the HQ distance (not stored: a value that has stopped rising has reached it). threat:false skips the threat reads. Per army and per army group `plan` reads every battle-plan order from the game itself (what the battle-plan bar and the map arrows show): kind (front, offensive, fallback, area_defense), id, executing, divisions assigned; for a line its provinces count, its two end provinces, the states along it, the owner's divisions standing on it and the most in one province; per front its offensives with the arrow's states and the target line (provinces, ends, states, i.e. how deep and wide the advance goes); an area defence lists its states. An army inside an army group whose own plan is [] follows the group's orders. Pure read; no lease needed. Every army tool takes an army by its name or by its plan role (army_layout name_hint such as \"North_strike\", the army the executor bound to it; the reply names it in army_resolved).","inputSchema":{"type":"object","properties":{"threat":{"type":"boolean"},"abroad":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":256,"description":"division ids sent abroad as volunteers (a send's receipt names them in detail.sent): they stand in the receiver's division list, so the read looks them up there and lists their army (commander, army group, states, plan) with the own ones; the ids are remembered for the rest of the session (every later read includes them)"}},"additionalProperties":false}}),
         json!({"name":"hoi4_army_state","description":"The player's own armies as ONE structure, read by the in-process module between two frames (any backend: a read never depends on the order backend; it needs only the loaded module): every own division (id, army, province, strength and organisation as [current, max] in the game's units, template, the plan order holding it) and every own army and army group (id, name, parent army group, commander, top plan order ids). Each answer has epoch and gen: send them back as epoch and since to get only the rows changed since then and the ids gone (full:false), a small answer while little moves. facts names where each field comes from (scanned from the game's code, or the build's verified layout). Own data only; other countries' units are never read here. Pure read; never pauses.","inputSchema":{"type":"object","properties":{"epoch":{"type":"string","maxLength":16},"since":{"type":"integer","minimum":0}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
         json!({"name":"hoi4_army_front","description":"Give an own army a front-line order along the border nearest a state. With an explicit in-process backend (not yet under auto) and the plan-root family usable, a state alone goes in process: the own border facing that state against its controller, bound to the game's own front sections (as against does: the line is the whole section there), nothing clicked (receipt action by_state); from_state / from_states always take the drag, which draws that stretch only. Otherwise: army card, front-line drawing (Z), Find view centres the state, one click on the nearest highlighted border; with from_state (an own state touching state_id) a drag along that stretch of border only, a narrow front for a mobile army; with from_states (2-12 own states side by side) a drag along the border between those states and the land of state_id's controller only: one army group's own piece of a border that two groups share. Verified by a battle-plan order id the army did not have (a front may take the place of its area defence). state_id may be left out with against (+ own_states): the in-process front along the contact of those own states with that enemy. When the game binds the new root to its whole theatre front section (wider than asked) the receipt is Verified with detail.wider_than_asked (the new orders, span_states: every state the line holds) and front_cut (the asked provinces no section holds), so an offensive can still be attached; narrow:true draws only the contact of own_states by the drag instead. A front not placed answers no_border (no land the player controls touches the state) or front_not_offered (the border exists; the own states facing it are named for an area defence or a move instead).","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"from_state":{"type":"integer","minimum":1,"maximum":4095},"from_states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":2,"maxItems":12},"provinces":{"type":"array","items":{"type":"integer","minimum":1,"maximum":99999},"minItems":1,"maxItems":1024,"description":"in-process only (family orders): the front's own provinces in drawing order; no drag. Each piece of the line on one theatre front section (the border against one enemy) becomes its own plan root (family orders2: one line per border for the whole group, the Shift+click form), all created in this call, each with its share of the group's divisions by length and place (the fronts the group already has included). Provinces no section holds are reported in in_process.coverage.uncovered and the receipt is Diverged (front_cut), never Verified"},"against":{"description":"in-process only: the front along the whole own border against this tag (or ?<index>, a country created in the game), or against each of several tags in one call (own_states narrows it): one plan root per border section, each with its share of the divisions; a tag with no border in the states is named in coverage.no_border","oneOf":[{"type":"string","minLength":3,"maxLength":6},{"type":"array","items":{"type":"string","minLength":3,"maxLength":6},"minItems":1,"maxItems":16}]},"own_states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":64},"narrow":{"type":"boolean","description":"with own_states (1..12 side by side) and state_id (the state across): the contact of those own states only, by the drag (as from_states), never the game's whole theatre section"},"host":{"type":"string","minLength":3,"maxLength":6,"description":"in-process only, with against: the country whose side of the border the front stands on (default the player): volunteers hold their host's front against its enemy (a tag, or ?<index> for a country created in the game); own_states then names the host's states"},"parent_order":{"type":"integer","minimum":1,"description":"in-process only: the plan order the new front hangs under (default: the army's one top order)"},"replace_order":{"type":"integer","minimum":1,"description":"in-process only: give this existing front order the new province path instead of adding a front (keeps its id). A front root (a plan root bound to one front section) takes no new path in the game: the pieces of the stated border that no standing root holds get roots of their own instead, the group's divisions shared over its fronts by length and place"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_army_move","description":"Order an own army to move to the centre of a state with one right click (army card, Find view, right click); a plain move attacks enemy units there. Verified by the army's divisions heading for the state or stopping short; use for mopping up, battle plans remain the main tool. With province_id the order goes to that one province (the whole army gathers on it: a strike on one objective); it is sent again while any division neither marches on it nor stands in it. halt:true (no state_id) cancels every march and attack order of the army with the unit panel's halt control (H): the divisions stay where they stand and recover; verified by the divisions no longer marching (hoi4_supply shows each division's heading_province). divisions (with province_id) orders only those divisions of the army, one at a time (each selected from the army's division list, then one right click); the rest keep their orders: a strike sized to what the province feeds, a garrison left behind.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"halt":{"type":"boolean"},"divisions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":48,"description":"Division ids as hoi4_armies or hoi4_supply list them; needs province_id"},"province_id":{"type":"integer","minimum":1,"maximum":29999,"description":"One province of the state to move to (an enemy-held province inside an own state, a port); hoi4_states with the state ID lists each province and its controller"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_army_move","description":"Order an own army to move to the centre of a state with one right click (army card, Find view, right click); a plain move attacks enemy units there. Without province_id (and without divisions) the whole army goes to the state's highest victory point another country controls, else the province another country controls nearest the army (action.province_chosen {province, why}); a state wholly ours keeps the any-province move. Verified by the army's divisions heading for the state or stopping short; use for mopping up, battle plans remain the main tool. With province_id the order goes to that one province (the whole army gathers on it: a strike on one objective); it is sent again while any division neither marches on it nor stands in it. halt:true (no state_id) cancels every march and attack order of the army with the unit panel's halt control (H): the divisions stay where they stand and recover; verified by the divisions no longer marching (hoi4_supply shows each division's heading_province). divisions (with province_id) orders only those divisions of the army, one at a time (each selected from the army's division list, then one right click); the rest keep their orders: a strike sized to what the province feeds, a garrison left behind.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"halt":{"type":"boolean"},"divisions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":48,"description":"Division ids as hoi4_armies or hoi4_supply list them; needs province_id"},"province_id":{"type":"integer","minimum":1,"maximum":29999,"description":"One province of the state to move to (an enemy-held province inside an own state, a port); hoi4_states with the state ID lists each province and its controller"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_plan","description":"Execute or stop an own army's battle plan with the army card's play or stop button (execute), and set how its battle plans are carried out (mode). Execute is verified by the card's executing state. mode sets the execution mode on the battle plan bar: careful (no attack on heavily fortified provinces, none that lengthens the front), balanced (the game's default) or rush (every province of the plan is attacked: it lengthens the front and can gather an army in one unsupplied province; it suits a weak or broken enemy line and is a plan decision). The army is selected, the bar's execution button opens the three choices, the wanted one is clicked and verified by the three buttons' frames (detail: frames_before, frames_after); the selection is cleared afterwards. Give execute, mode or both: with both the mode is set first (journalled as <request_id>:mode, returned as mode_receipt) and the execute or stop order follows only when the mode is verified. A failure of the mode step names the bar, the window, the rectangles and the frames it found.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"execute":{"type":"boolean","description":"true executes the plan, false stops it; may be left out only when mode is given"},"mode":{"type":"string","enum":["careful","balanced","rush"],"description":"execution mode of the army's battle plans; alone it only sets the mode"},"clear_orders":{"type":"boolean","description":"true deletes every battle-plan order of the army or army group (the bar's delete button, right click, confirmed); goes alone; verified by no order left"},"delete_order":{"type":"integer","minimum":1,"description":"deletes ONE battle-plan order by its id from the plan read-back (hoi4_armies plan: a front's offensives[].id) by the game's own delete command in process (HOI4_BACKEND=inprocess, family orders); without it the call is refused capability_unavailable before any input (the delete tool's clicks did not remove the order in the game). The front and every other order stay. An id not in the plan is invalid_arguments. Goes alone; verified by the id gone"},"assign":{"type":"object","description":"in-process only (family orders2: the plan bar's assign): divisions onto ONE order of the plan by its id (a front, or an offensive to put them in the attack): the listed division ids, or the count of the army's divisions standing nearest the order's line that it does not hold yet. Goes alone; verified by the order's division count read back","properties":{"order":{"type":"integer","minimum":1},"divisions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":512},"count":{"type":"integer","minimum":1,"maximum":512}},"required":["order"],"additionalProperties":false},"distribute":{"description":"in-process only (family orders2): the army group's (or army's) divisions over its fronts (plan roots) by each front's weight (weights by front order id, default the front's length in provinces) and by place: each front keeps the divisions standing by it, the rest go to the nearest front with room, at least one per front of weight above 0 while there are as many divisions as such fronts (a front weighed 0 gets none); a front's new divisions go to its one offensive when it has one. The game puts every division of a new front on that front, so a group with two fronts drawn one after the other holds them all on the newest: distribute right after drawing fronts and whenever a front reads 0 divisions. Goes alone; verified by the division counts read back per order","oneOf":[{"type":"boolean"},{"type":"object","properties":{"weights":{"type":"object","additionalProperties":{"type":"number","minimum":0}}},"required":["weights"],"additionalProperties":false}]},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_offensive","description":"Draw an offensive line for an own army that already holds a front line, into a target state: army card, offensive-line drawing (X), one right-button drag across the state, parallel to the army's front, so the whole front advances to it. With province_id (a province of the state, e.g. its victory point) the line runs through that province's depth; without it through the middle of the state. Verified by new battle-plan orders on the army; the receipt's detail.plan reads the army's orders back from the game (the target line's provinces, ends and states). With states the line runs across several states at once, the way the game's AI draws its offensive (its 1939 Poland line: 22 provinces through eight states, one arrow, the whole army group on it). Execute the plan afterwards.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"province_id":{"type":"integer","minimum":1,"maximum":29999,"description":"The objective inside the state: the line is drawn at its depth from the army"},"spearhead":{"type":"boolean","description":"Draw the game's spearhead order (battle-plan bar, Shift+X) instead of an offensive line: it takes the provinces as painted without adjusting, for encirclements and narrow thrusts (armour)"},"target_provinces":{"type":"array","items":{"type":"integer","minimum":1,"maximum":99999},"minItems":1,"maxItems":1024,"description":"in-process only: the exact target line in drawing order; with spearhead:true a new spearhead under parent_order (family orders2), with replace_order the new path of that existing order (family orders); a plain new offensive is still drawn by the stroke"},"parent_order":{"type":"integer","minimum":1},"replace_order":{"type":"integer","minimum":1},"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":2,"maxItems":12,"description":"A deep line across these target states side by side (the phase line: e.g. every state along a river across the enemy country): one bending stroke through the states' centres in the order given (list them side by side from one end of the line to the other, e.g. along a river); state_id is then only the state the camera finds first. No province_id."},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","state_id","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_fallback","description":"Draw a fallback line for an own army through own states (a defender's line on rivers, mountains or forts behind the front): army card, fallback-line drawing (C), one right-button stroke across the states at their middle depth, perpendicular to the way to the army. Verified by new battle-plan orders on the army. The army moves to the line when its plan is executed (hoi4_army_plan execute): a defender executes it when the front breaks or goes unfed.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":8,"description":"own states the line runs through, side by side"},"provinces":{"type":"array","items":{"type":"integer","minimum":1,"maximum":99999},"minItems":1,"maxItems":1024,"description":"in-process only (family orders2): the fallback line's own provinces in drawing order, posted as one fallback order; states is then the mouse path's line"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","states","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_area_defense","description":"Give an own army an area defence order over own states (the army spreads over them and holds what the order covers): army card, area defence (V), one right-click on each state (Find view first). Verified by new battle-plan orders on the army. Refused before input with no_commander when the army has no general (the game takes battle-plan orders only from a led army). `settings` (the order window's toggles: victory_points, ports, coastlines, airbases, borders, forts, rail, facility) is not yet built: refused with not_yet_built; the game's defaults apply.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":8},"settings":{"type":"array","items":{"type":"string","enum":["victory_points","ports","coastlines","airbases","borders","forts","rail","facility"]}},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","states","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_exercise","description":"Start or stop army exercises for own armies: the divisions train toward the game's training maximum and the country earns army experience (doctrines, templates and designs are paid with it), at the cost of extra attrition (equipment) and fuel. Start: the army's card selects it and the battle plan bar's exercise button (btn_exercise) is clicked; stop_at_max (default true) Shift+clicks it so each army stops by itself at the maximum. Stop (on:false): the card's stop-training button. Verified per army by its card: training_marker shown while it exercises, icn_exercise_stop_at_max with the stop at the maximum (hoi4_armies reports both as exercising and exercise_stop_at_max). An army already as asked is left alone. A disabled button (no division that can train, all at the maximum) is refused with exercise_unavailable for that army; the receipt's detail lists every army's card state.","inputSchema":{"type":"object","properties":{"armies":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":24},"on":{"type":"boolean"},"stop_at_max":{"type":"boolean","description":"start only: stop each army at the training maximum (default true)"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["armies","on","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_states","description":"States in one memory read (no interface input). A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level, resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":1000},"owned_only":{"type":"boolean"},"min_free_slots":{"type":"integer","minimum":0,"maximum":25},"building":{"type":"string"},"min_level":{"type":"integer","minimum":0},"max_level":{"type":"integer","minimum":0},"resource":{"type":"string"},"sort":{"type":"string","enum":["free_slots","factories","infrastructure","victory_points","level","resource","id","name"]},"limit":{"type":"integer","minimum":0,"maximum":1000},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}}),
+        json!({"name":"hoi4_states","description":"States in one memory read (no interface input). A state id as the query answers that one state: owner, controller, victory_points [{province, value, controller}] highest first, and provinces [{province, controller, is_port, coastal, terrain, victory_points, x, z}]. A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level, resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":1000},"owned_only":{"type":"boolean"},"min_free_slots":{"type":"integer","minimum":0,"maximum":25},"building":{"type":"string"},"min_level":{"type":"integer","minimum":0},"max_level":{"type":"integer","minimum":0},"resource":{"type":"string"},"sort":{"type":"string","enum":["free_slots","factories","infrastructure","victory_points","level","resource","id","name"]},"limit":{"type":"integer","minimum":0,"maximum":1000},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}}),
+        json!({"name":"hoi4_reach","description":"Which own divisions can reach a state by land: {state_id} or {state_ids:[..]} (up to 64; memory reads only, no input). Per state: own_border_provinces (provinces we control bordering it), ports [{province, state_id}] (naval bases we control in or next to it) and armies (each army, and the unassigned divisions): division_ids that walk there over own and passage ground nearest first, distance (provinces from the nearest division, the last step being the one into the state), path {distance, states, provinces, crosses [{controller, provinces}]} from that division, land_route. With no such division land_route is false, division_ids empty, distance null and path the shortest land path from the army's nearest division with the ground it crosses that is neither ours nor a passage country's. Passage = faction members, own subjects and countries giving us military access; straits count, impassable borders do not; a province whose controller is unread is never crossed. elapsed_ms states the cost.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":64}},"additionalProperties":false}}),
         json!({"name":"hoi4_wars","description":"Rows of occupied_own_states, threatened_own_states and enemy_held_adjacent_states carry enemy_divisions: the enemy divisions the player's map shows standing in that state (in a province we control or bordering one; never what fog hides; 0 = none seen, null = not read) and enemy_seen_at (the game date). Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files (strait crossings of adjacencies.csv count as borders: land units attack over them). Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1, with _limit and _basis) comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); the naval intel against each enemy (wars[].own_naval_intel) is not yet built and always null with a reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).","inputSchema":{"type":"object","properties":{"enemies":{"type":"array","items":{"type":"string","minLength":3,"maxLength":3},"maxItems":32},"max_states":{"type":"integer","minimum":1,"maximum":1100}},"additionalProperties":false}}),
         json!({"name":"hoi4_province_graph","description":"Land provinces of the given states and the provinces each one touches, from the install's map files (provinces.bmp, definition.csv, history/states): per province its id, its state and its land neighbours; its terrain with the terrain's combat width, support width, attack modifier, movement cost and attrition (common/terrain), whether it is coastal, and the bunker levels its state history sets (forts_in_history: start or the dated block; live levels are not read here); per border (borders[]) the river that draws it (small or large, with the attack penalty of the river defines; touches = a river meets the border only at a point, estimate) and special crossings of adjacencies.csv (sea strait with the sea province, impassable, canal rule); a strait crossing (type sea between two land provinces, no canal rule) is listed as a neighbour with special kind sea. Use it to see which provinces an objective can be attacked from and to find a way over land; who holds a province is in hoi4_states (a state id query lists its provinces with their controllers). Pure read; no lease, no game memory.","inputSchema":{"type":"object","properties":{"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":128}},"required":["states"],"additionalProperties":false}}),
         json!({"name":"hoi4_front_plan","description":"War plan for the named enemy tags (a tag, a comma list or an array): per contiguous border the own and enemy border states, ranked attack axes (cheapest route by terrain, infrastructure, urban and bunkers toward the enemy capital and valuable states, with the states along it), holding-line and second-line states for the other fronts, own divisions per front versus what is missing, and concrete hoi4_army_front / hoi4_army_offensive / hoi4_army_plan suggestions with state ids (add request_id and lease_token). Pure read; visible ownership and own division positions only, vanilla map files; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"},"description":"enemy tag(s), e.g. POL or [\"FRA\",\"BEL\"]"},"max_axes":{"type":"integer","minimum":1,"maximum":6}},"required":["enemy"],"additionalProperties":false}}),
@@ -1350,6 +1352,7 @@ impl Commands for MacClock {
                     | "hoi4_research_extras"
                     | "hoi4_states"
                     | "hoi4_wars"
+                    | "hoi4_reach"
                     | "hoi4_war_stats"
                     | "hoi4_battles"
                     | "hoi4_alerts"
@@ -2499,6 +2502,12 @@ impl MacClock {
                 special_projects::rules_arg(args.get("rules"))?,
             );
         }
+        if name == "hoi4_reach" {
+            allowed(args, &["state_id", "state_ids"])?;
+            // gate seat names (coordinator 9, 02:22): {"state_id": n} or {"state_ids": [..]}
+            let ids = reach_state_args(args)?;
+            return reach_read(process, &ids);
+        }
         if name == "hoi4_army_state" {
             allowed(args, &["epoch", "since"])?;
             let epoch = match args.get("epoch") {
@@ -2533,7 +2542,20 @@ impl MacClock {
                     "give epoch and since together, or neither",
                 ));
             }
-            return inproc_armies::state(epoch, since);
+            // live F37: one call always answers: the module's read (tried up to three times), else the memory reader
+            return match inproc_armies::state(epoch, since) {
+                Ok(v) => Ok(v),
+                Err(cause) => match armies::armies_with(process, None) {
+                    Ok(view) => Ok(inproc_armies::fallback_answer(view, &cause)),
+                    Err(e) => Err(Error::new(
+                        cause.code,
+                        format!(
+                            "{}; the memory reader also failed: {}: {}",
+                            cause.message, e.code, e.message
+                        ),
+                    )),
+                },
+            };
         }
         if name == "hoi4_armies" {
             allowed(args, &["threat", "abroad"])?;
@@ -9420,9 +9442,13 @@ impl MacClock {
             {
                 (Some(_), None, None, Some(line)) => {
                     let pos = mapdata::positions(&game_dir).ok();
-                    nearest_front(&plan_before, line, |p| {
-                        pos.as_ref().and_then(|m| m.get(&p).copied())
-                    })
+                    let land = land_distances(process, &game_dir, line);
+                    nearest_front(
+                        &plan_before,
+                        line,
+                        |p| pos.as_ref().and_then(|m| m.get(&p).copied()),
+                        land.as_ref(),
+                    )
                 }
                 _ => None,
             };
@@ -9645,6 +9671,19 @@ impl MacClock {
             let epoch = observed.epoch;
             authority.authorize(token, &epoch)?;
             let game_dir = mapdata::game_dir(&epoch.game.exe)?;
+            // live F35 (10 Dec): a state without a province goes to its best victory point not ours, else the
+            // province not ours nearest the army (whole-army move only; recorded as action.province_chosen)
+            let mut province_chosen = Value::Null;
+            let province = match (province, &only) {
+                (None, None) => {
+                    let chosen = move_default_province(process, &game_dir, state, army);
+                    if let Some((p, why)) = chosen {
+                        province_chosen = json!({"province": p, "why": why});
+                    }
+                    chosen.map(|c| c.0)
+                }
+                (p, _) => p,
+            };
             let wanted = match province {
                 Some(p) => {
                     if !mapdata::state_provinces(&game_dir, state)?.contains(&p) {
@@ -9756,8 +9795,11 @@ impl MacClock {
             }
             let heading = || ui::read(process, |r, i| armies::heading_for(r, i, army, &wanted));
             let retry = actions.receipt_exists(id);
-            let action =
+            let mut action =
                 json!({"kind":"army_move","army":army,"state_id":state,"province_id":province});
+            if !province_chosen.is_null() {
+                action["province_chosen"] = province_chosen;
+            }
             // Already on its way there or already standing there, every division: no input at all
             // (w24: the same three Somaliland provinces were ordered 17 times, each a card click,
             // a Find view and a right click). While some division does neither, the order is
@@ -10345,6 +10387,19 @@ impl MacClock {
             // bridge c9 slice 3: a front by state alone goes in process too when the plan-root family is usable: the
             // stated line is the own border facing that state (the highlighted line the front tool offers there),
             // bound to the game's own front sections as with `against`; the drag stays the fallback
+            // live F36 (10 Dec, w18): Armee Nord's fronts stood on state 5, with no land route to the exclave 763: a
+            // front asked on a state the army cannot walk to is refused before any input, with where it can stand
+            if let (Some(st), None, false) = (state, stated.as_ref(), retry) {
+                if let Some(e) = front_reach_refusal(process, army, st) {
+                    return Err(e);
+                }
+            }
+            // coordinator 9 (02:22): a front asked on state X stands on the border with X only, or says how much
+            // wider it is: the asked span is X and the own states bordering it
+            let border_asked: Option<Vec<i32>> = match (state, stated.as_ref(), segment.as_ref()) {
+                (Some(st), None, None) if !retry => front_border_states(process, st),
+                _ => None,
+            };
             let mut stated = stated;
             let mut by_state = false;
             let inproc_route = match stated {
@@ -10402,7 +10457,7 @@ impl MacClock {
                 }
                 // live F24 (9 Dec, w14b): a narrow drag answered Verified with a line over 9 states (64-69, 75
                 // occupied): a drawn stretch says what its line really holds
-                if let (Some(asked), false) = (segment.as_ref(), retry) {
+                if let (Some(asked), false) = (segment.as_ref().or(border_asked.as_ref()), retry) {
                     let plan = ui::read(process, |r, i| {
                         armies::orders::of_named(r, i, army, &Default::default())
                     })
@@ -11898,10 +11953,351 @@ fn split_unexecuted(all: Vec<(i32, usize)>) -> (Vec<(i32, usize)>, Vec<i32>) {
 
 /// live F25 (pure): with two or more front parts in the plan read back, the front whose line province lies nearest the
 /// objective line (None with one front or none: the module's single top order decides, as before).
+/// live F36 (pure): the target states of `hoi4_reach`: `state_id` or `state_ids` (1..64 ids 1..4095), not both.
+fn reach_state_args(args: &serde_json::Map<String, Value>) -> Result<Vec<i32>> {
+    let one = |v: &Value| v.as_i64().filter(|v| (1..4096).contains(v)).map(|v| v as i32);
+    let bad = || Error::new("invalid_arguments", "give state_id (1..4095) or state_ids (1 to 64 of them)");
+    match (args.get("state_id"), args.get("state_ids")) {
+        (Some(v), None) => Ok(vec![one(v).ok_or_else(bad)?]),
+        (None, Some(Value::Array(a))) if !a.is_empty() && a.len() <= 64 => {
+            a.iter().map(|v| one(v).ok_or_else(bad)).collect()
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// live F36: `hoi4_reach`: per target state, which own divisions reach it by land (reach.rs).
+fn reach_read(process: &dyn Process, ids: &[i32]) -> Result<Value> {
+    use std::collections::{BTreeSet, HashMap};
+    let started = std::time::Instant::now();
+    let exe = &process
+        .identity()
+        .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
+        .exe;
+    let dir = mapdata::game_dir(exe)?;
+    let nb = reach::neighbours(&dir)?;
+    let index = mapdata::state_province_index(&dir)?;
+    let view = armies::armies_with(process, inproc_armies::prefetch().as_ref())?;
+    let at = ui::read(process, armies::division_provinces)?;
+    let place = |id: &str| at.get(id).copied().flatten();
+    let mut armies_list: Vec<reach::Army> = view["armies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            let divs = a["divisions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|d| (d.to_string(), place(d)))
+                .collect();
+            (a["army"].as_str().unwrap_or("?").to_string(), divs)
+        })
+        .collect();
+    let loose: Vec<(String, Option<i32>)> = view["unassigned"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|d| (d.to_string(), place(d)))
+        .collect();
+    if !loose.is_empty() {
+        armies_list.push(("(unassigned)".to_string(), loose));
+    }
+    // ports: own naval bases (memory) plus the naval bases the target and neighbouring state files place
+    let mut ports: BTreeSet<i32> = ui::read(process, naval::naval_base_provinces)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut state_of: HashMap<i32, i32> = HashMap::new();
+    for (s, ps) in index.iter() {
+        for p in ps {
+            state_of.insert(*p, *s);
+        }
+    }
+    let mut files: BTreeSet<i32> = BTreeSet::new();
+    for id in ids {
+        files.insert(*id);
+        for p in index.get(id).into_iter().flatten() {
+            for q in nb.get(p).into_iter().flatten() {
+                if let Some(s) = state_of.get(q) {
+                    files.insert(*s);
+                }
+            }
+        }
+    }
+    for s in files {
+        if let Ok(t) = railway::state_text(&dir, s) {
+            ports.extend(railway::parse_naval_base_provinces(&t));
+        }
+    }
+    let empty: Vec<i32> = Vec::new();
+    let (own, passage, rows, read_count) = ui::read(process, |r, i| {
+        let (own, passage) = diplomacy_state::passage_tags(r, i)?;
+        let mut tags: HashMap<i32, String> = HashMap::new();
+        let mut cache: HashMap<i32, Option<String>> = HashMap::new();
+        let mut controller = |p: i32| -> Option<String> {
+            if let Some(c) = cache.get(&p) {
+                return c.clone();
+            }
+            let c = states::province_controller_id(r, i, p)
+                .ok()
+                .flatten()
+                .and_then(|t| {
+                    if let Some(n) = tags.get(&t) {
+                        return Some(n.clone());
+                    }
+                    let n = states::tag_name(r, i, t).ok()?;
+                    tags.insert(t, n.clone());
+                    Some(n)
+                });
+            cache.insert(p, c.clone());
+            c
+        };
+        let w = reach::World {
+            neighbours: &nb,
+            own: &own,
+            passage: &passage,
+            ports: &ports,
+            state_of: &state_of,
+        };
+        let rows: Vec<Value> = ids
+            .iter()
+            .map(|s| {
+                let provinces = index.get(s).unwrap_or(&empty);
+                reach::reach_one(
+                    &reach::Target { state: *s, provinces },
+                    &armies_list,
+                    &w,
+                    &mut controller,
+                )
+            })
+            .collect();
+        drop(controller);
+        Ok((own.clone(), passage.clone(), rows, cache.len()))
+    })?;
+    Ok(json!({
+        "states": rows,
+        "own": own,
+        "passage": passage,
+        "provinces_read": read_count,
+        "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0).round(),
+        "source": "land adjacency (provinces.bmp, straits, minus impassable) and the province controller read; \
+            passage = faction members, subjects and military access given to the player; an unread controller is \
+            never crossed",
+    }))
+}
+
+/// live F35: the move default's inputs: the state's victory points and controllers, the own tag and the army's
+/// centre (mean position of its divisions); None when any read fails (the old any-province move then).
+fn move_default_province(
+    process: &dyn Process,
+    dir: &std::path::Path,
+    state: i32,
+    army: &str,
+) -> Option<(i32, &'static str)> {
+    let provinces = mapdata::state_provinces(dir, state).ok()?;
+    let vps = mapdata::state_victory_points(dir)
+        .ok()
+        .and_then(|m| m.get(&state).cloned())
+        .unwrap_or_default();
+    let (ctl, own) = ui::read(process, |r, i| {
+        Ok((
+            states::province_controllers(r, i, &provinces)?,
+            states::tag_name(r, i, fleetmem::own_tag(r, i)?)?,
+        ))
+    })
+    .ok()?;
+    let pos = mapdata::positions(dir).ok()?;
+    let ids = ui::read(process, |r, i| armies::army_division_ids(r, i, army)).unwrap_or_default();
+    let at = ui::read(process, armies::division_provinces).unwrap_or_default();
+    let pts: Vec<(f64, f64)> = ids
+        .iter()
+        .filter_map(|d| at.get(d).copied().flatten())
+        .filter_map(|p| pos.get(&p).copied())
+        .collect();
+    let from = (!pts.is_empty()).then(|| {
+        let n = pts.len() as f64;
+        (
+            pts.iter().map(|p| p.0).sum::<f64>() / n,
+            pts.iter().map(|p| p.1).sum::<f64>() / n,
+        )
+    });
+    states::default_province(&vps, &ctl, &own, from, &pos)
+}
+
+/// live F36 (coordinator 9, 02:22): state X and the own states holding a province that borders X by land (the
+/// span a front asked on X may hold); None when a read fails or no own province borders X.
+fn front_border_states(process: &dyn Process, state: i32) -> Option<Vec<i32>> {
+    let dir = mapdata::game_dir(&process.identity()?.exe).ok()?;
+    let nb = reach::neighbours(&dir).ok()?;
+    let index = mapdata::state_province_index(&dir).ok()?;
+    let inside = index.get(&state)?;
+    let around: Vec<i32> = inside
+        .iter()
+        .flat_map(|p| nb.get(p).into_iter().flatten().copied())
+        .filter(|q| !inside.contains(q))
+        .collect();
+    let (own, ctl) = ui::read(process, |r, i| {
+        Ok((
+            states::tag_name(r, i, fleetmem::own_tag(r, i)?)?,
+            states::province_controllers(r, i, &around)?,
+        ))
+    })
+    .ok()?;
+    let mut out: Vec<i32> = index
+        .iter()
+        .filter(|(_, ps)| ctl.iter().any(|(p, c)| *c == own && ps.contains(p)))
+        .map(|(s, _)| *s)
+        .collect();
+    if out.is_empty() {
+        return None;
+    }
+    out.push(state);
+    out.sort_unstable();
+    out.dedup();
+    Some(out)
+}
+
+/// live F36: `army_cannot_reach` when no division of `army` reaches `state` over own and passage ground (reach.rs),
+/// with the reach row and the own states bordering the state's controller the army can reach, nearest first. None
+/// (no refusal) when the army has no placed division or a read fails.
+fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<Error> {
+    use std::collections::HashMap;
+    let dir = mapdata::game_dir(&process.identity()?.exe).ok()?;
+    let nb = reach::neighbours(&dir).ok()?;
+    let index = mapdata::state_province_index(&dir).ok()?;
+    let provinces = index.get(&state)?.clone();
+    let (enemy, _) = front_plan::state_controller(process, &dir, state).ok()??;
+    let ids = ui::read(process, |r, i| armies::army_division_ids(r, i, army)).ok()?;
+    let at = ui::read(process, armies::division_provinces).ok()?;
+    let divs: Vec<(String, Option<i32>)> =
+        ids.iter().map(|d| (d.clone(), at.get(d).copied().flatten())).collect();
+    let start: Vec<i32> = divs.iter().filter_map(|d| d.1).collect();
+    if start.is_empty() {
+        return None;
+    }
+    let pos = mapdata::positions(&dir).ok()?;
+    let goal: Vec<(f64, f64)> = provinces.iter().filter_map(|p| pos.get(p).copied()).collect();
+    let far = |p: i32| {
+        pos.get(&p).map_or(f64::MAX, |q| {
+            goal.iter().map(|g| (g.0 - q.0).hypot(g.1 - q.1)).fold(f64::MAX, f64::min)
+        })
+    };
+    let mut state_of: HashMap<i32, i32> = HashMap::new();
+    for (s, ps) in index.iter() {
+        for p in ps {
+            state_of.insert(*p, *s);
+        }
+    }
+    let ports = std::collections::BTreeSet::new();
+    let army_row: Vec<reach::Army> = vec![(army.to_string(), divs)];
+    ui::read(process, |r, i| {
+        let (own, passage) = diplomacy_state::passage_tags(r, i)?;
+        let mut tags: HashMap<i32, String> = HashMap::new();
+        let mut cache: HashMap<i32, Option<String>> = HashMap::new();
+        let mut controller = |p: i32| -> Option<String> {
+            if let Some(c) = cache.get(&p) {
+                return c.clone();
+            }
+            let c = states::province_controller_id(r, i, p).ok().flatten().and_then(|t| {
+                if let Some(n) = tags.get(&t) {
+                    return Some(n.clone());
+                }
+                let n = states::tag_name(r, i, t).ok()?;
+                tags.insert(t, n.clone());
+                Some(n)
+            });
+            cache.insert(p, c.clone());
+            c
+        };
+        let w = reach::World {
+            neighbours: &nb,
+            own: &own,
+            passage: &passage,
+            ports: &ports,
+            state_of: &state_of,
+        };
+        let row = reach::reach_one(
+            &reach::Target { state, provinces: &provinces },
+            &army_row,
+            &w,
+            &mut controller,
+        );
+        if row["armies"][0]["reachable_count"].as_u64().unwrap_or(0) > 0 {
+            return Ok(None);
+        }
+        let near =
+            reach::reachable_border_states(&start, &w, &enemy, &state_of, &far, 5, &mut controller);
+        Ok(Some(
+            Error::new(
+                "army_cannot_reach",
+                format!(
+                    "no division of {army} can walk to state {state} over own or passage ground; nothing was placed. \
+                     Fronts it can stand on against {enemy}: {:?}",
+                    near.iter().map(|x| x.0).collect::<Vec<_>>()
+                ),
+            )
+            .with_data(json!({
+                "state": state,
+                "army": army,
+                "enemy": enemy,
+                "nearest_reachable_border_states": near
+                    .iter()
+                    .map(|(s, _)| json!({"state_id": s}))
+                    .collect::<Vec<_>>(),
+                "reach": row,
+            })),
+        ))
+    })
+    .ok()
+    .flatten()
+}
+
+/// live F36: province steps over own and passage ground from every province to `objective` (reach.rs); None when
+/// a read fails.
+fn land_distances(
+    process: &dyn Process,
+    dir: &std::path::Path,
+    objective: &[i32],
+) -> Option<std::collections::HashMap<i32, u32>> {
+    let nb = reach::neighbours(dir).ok()?;
+    let goal: std::collections::BTreeSet<i32> = objective.iter().copied().collect();
+    ui::read(process, |r, i| {
+        let (own, passage) = diplomacy_state::passage_tags(r, i)?;
+        let mut tags: std::collections::HashMap<i32, String> = std::collections::HashMap::new();
+        let mut pass = |p: i32| {
+            let Some(t) = states::province_controller_id(r, i, p).ok().flatten() else {
+                return false;
+            };
+            let name = match tags.get(&t) {
+                Some(n) => n.clone(),
+                None => match states::tag_name(r, i, t) {
+                    Ok(n) => {
+                        tags.insert(t, n.clone());
+                        n
+                    }
+                    Err(_) => return false,
+                },
+            };
+            name == own || passage.contains(&name)
+        };
+        Ok(reach::distances(&goal, &nb, &mut pass)
+            .into_iter()
+            .map(|(p, (d, _))| (p, d))
+            .collect())
+    })
+    .ok()
+}
+
+/// live F36 (10 Dec): a front that touches the objective over own ground (`land`: steps from each province to the
+/// objective over own and passage ground) is preferred over one nearer on the map; among those the fewest steps.
 fn nearest_front(
     plan: &Value,
     objective: &[i32],
     at: impl Fn(i32) -> Option<(f64, f64)>,
+    land: Option<&std::collections::HashMap<i32, u32>>,
 ) -> Option<i32> {
     let goal: Vec<(f64, f64)> = objective.iter().filter_map(|&p| at(p)).collect();
     let fronts: Vec<(i32, Vec<i32>)> = plan
@@ -11931,6 +12327,17 @@ fn nearest_front(
             })
             .fold(f64::INFINITY, f64::min)
     };
+    let steps = |ids: &[i32]| -> Option<u32> {
+        let land = land?;
+        ids.iter().filter_map(|p| land.get(p).copied()).min()
+    };
+    if let Some((id, _, _)) = fronts
+        .iter()
+        .filter_map(|(id, ids)| Some((*id, steps(ids)?, dist(ids))))
+        .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
+    {
+        return Some(id);
+    }
     fronts
         .iter()
         .map(|(id, ids)| (*id, dist(ids)))
@@ -12876,6 +13283,17 @@ mod bridge_slice3_tests {
     }
 
     #[test]
+    fn reach_takes_one_state_id_or_a_list_never_both() {
+        let m = |v: Value| v.as_object().unwrap().clone();
+        assert_eq!(reach_state_args(&m(json!({"state_id":763}))).unwrap(), vec![763]);
+        assert_eq!(reach_state_args(&m(json!({"state_ids":[5,763]}))).unwrap(), vec![5, 763]);
+        assert!(reach_state_args(&m(json!({"state_id":763,"state_ids":[5]}))).is_err());
+        assert!(reach_state_args(&m(json!({"state_ids":[]}))).is_err());
+        assert!(reach_state_args(&m(json!({"state_id":0}))).is_err());
+        assert!(reach_state_args(&m(json!({}))).is_err());
+    }
+
+    #[test]
     fn with_two_front_parts_the_offensive_hangs_under_the_one_nearest_its_objective() {
         // live F25 (10 Dec, w15e): Armee Nord fronts 67 (state 5) and 68 (state 188); 763's objective 6332
         let plan = json!([{"id":67,"kind":"front","line":{"ids":[10,11]}},
@@ -12886,9 +13304,13 @@ mod bridge_slice3_tests {
             6332 => Some((5.0, 10.0)),
             _ => None,
         };
-        assert_eq!(nearest_front(&plan, &[6332], at), Some(67));
+        assert_eq!(nearest_front(&plan, &[6332], at, None), Some(67));
         let one = json!([{"id":67,"kind":"front","line":{"ids":[10]}}]);
-        assert_eq!(nearest_front(&one, &[6332], at), None);
+        assert_eq!(nearest_front(&one, &[6332], at, None), None);
+        // live F36 (w18): 67 stands on state 5, nearer on the map but with no land route over own ground; 68 has
+        // one: the front that touches the objective by land wins
+        let land: std::collections::HashMap<i32, u32> = [(20, 3), (21, 2)].into_iter().collect();
+        assert_eq!(nearest_front(&plan, &[6332], at, Some(&land)), Some(68));
     }
 
     #[test]

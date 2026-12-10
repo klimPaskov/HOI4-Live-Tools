@@ -556,6 +556,30 @@ pub(super) fn coastal_provinces(
     cache.lock().unwrap().insert(dir.to_path_buf(), out.clone());
     Ok(out)
 }
+/// live F35 (10 Dec): each land province's terrain (map/definition.csv column 7), cached per game directory.
+type TerrainIndex = std::sync::Arc<HashMap<i32, String>>;
+pub(super) fn province_terrain(dir: &Path) -> Result<TerrainIndex> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, TerrainIndex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(found) = cache.lock().unwrap().get(dir) {
+        return Ok(found.clone());
+    }
+    let text = std::fs::read_to_string(dir.join("map/definition.csv"))
+        .map_err(|_| Error::new("map_data_unavailable", "Province definitions unreadable"))?;
+    let out = std::sync::Arc::new(parse_terrain(&text));
+    cache.lock().unwrap().insert(dir.to_path_buf(), out.clone());
+    Ok(out)
+}
+pub(super) fn parse_terrain(text: &str) -> HashMap<i32, String> {
+    text.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(';').collect();
+            (f.len() > 6 && f[4].trim() == "land")
+                .then(|| Some((f[0].trim().parse::<i32>().ok()?, f[6].trim().to_string())))
+                .flatten()
+        })
+        .collect()
+}
 pub(super) fn parse_coastal(text: &str) -> std::collections::HashSet<i32> {
     text.lines()
         .filter_map(|line| {
@@ -570,6 +594,13 @@ pub(super) fn parse_coastal(text: &str) -> std::collections::HashSet<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terrain_is_the_seventh_column_of_land_rows() {
+        let t = parse_terrain("0;0;0;0;land;false;unknown;0\n12;1;2;3;land;true;hills;1\n13;1;2;4;sea;true;ocean;0\n");
+        assert_eq!(t.get(&12).map(String::as_str), Some("hills"));
+        assert!(!t.contains_key(&13));
+    }
+
     #[test]
     fn a_state_file_name_with_spaces_around_the_dash_names_its_state() {
         assert_eq!(state_file_id("7-Holland.txt"), Some(7));

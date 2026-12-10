@@ -233,13 +233,55 @@ pub(super) fn prefetch() -> Option<Snapshot> {
 
 /// `hoi4_army_state`: the module's answer itself (a delta when the caller names the epoch and generation it saw).
 pub(super) fn state(epoch: Option<&str>, since: Option<u64>) -> Result<Value> {
-    let mut ch = route().ok_or_else(|| {
-        Error::new(
-            "capability_unavailable",
-            "the in-process armies read needs the loaded module (any backend) whose army facts resolved",
-        )
-    })?;
-    let reply = ch.call_raw(request(epoch, since))?;
+    // live F37 (10 Dec, w18a days 3 and 6): the read answered capability_unavailable now and then: route() drops the
+    // cause, and a channel busy with another call's post (the executor's) is a refusal like any other. Up to three
+    // tries a quarter second apart; the last failure is returned with its own code and every try's cause.
+    let mut causes: Vec<String> = Vec::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let got = (|| -> Result<Value> {
+            if inproc::os_unavailable().is_some() {
+                return Err(Error::new("capability_unavailable", "no in-process module on this OS"));
+            }
+            let mut ch = Channel::connect_checked()?;
+            if !read_allowed(inproc::mode(), &ch.hello) {
+                return Err(Error::new(
+                    "capability_unavailable",
+                    "the module's army facts did not resolve on this build (hello armies_read false)",
+                ));
+            }
+            ch.call_raw(request(epoch, since))
+        })();
+        match got {
+            Ok(reply) => return state_answer(reply, attempt, causes.as_slice()),
+            Err(e) if transient(e.code) && attempt < 2 => causes.push(format!("{}: {}", e.code, e.message)),
+            Err(mut e) => {
+                causes.push(format!("{}: {}", e.code, e.message));
+                e.message = format!("{} (tries: {})", e.message, causes.join(" | "));
+                return Err(e);
+            }
+        }
+    }
+    unreachable!()
+}
+
+/// live F37 (pure): a failure worth one more try inside the call (the channel busy, a broken connection, a timeout).
+pub(super) fn transient(code: &str) -> bool {
+    code.starts_with("inproc_queue") || matches!(code, "io_error" | "inproc_channel" | "inproc_hello_failed")
+}
+
+/// live F37 (pure): the memory reader's armies view standing in for the module's read: always a full answer (no
+/// delta against a module generation), with the module's failure as its cause.
+pub(super) fn fallback_answer(mut view: Value, cause: &Error) -> Value {
+    view["full"] = json!(true);
+    view["source"] = json!("memory reader (the in-process read failed; fallback)");
+    view["fallback_cause"] = json!({"code": cause.code, "message": cause.message});
+    view
+}
+
+fn state_answer(reply: Value, attempt: usize, causes: &[String]) -> Result<Value> {
     // the same checks as the kept snapshot (own-row shape, truncation), on a scratch copy
     let mut probe = Snapshot::default();
     let mut as_full = reply.clone();
@@ -252,6 +294,9 @@ pub(super) fn state(epoch: Option<&str>, since: Option<u64>) -> Result<Value> {
     out["source"] = json!(
         "in-process module: one read between two frames of the player's own divisions and groups"
     );
+    if attempt > 0 {
+        out["tries"] = json!({"count": attempt + 1, "causes": causes});
+    }
     Ok(out)
 }
 
@@ -347,6 +392,26 @@ mod tests {
             .apply(&json!({"ok":false,"reason":"army facts unresolved on this build"}))
             .unwrap_err();
         assert!(e.message.contains("army facts unresolved"));
+    }
+
+    #[test]
+    fn a_busy_channel_is_tried_again_and_a_missing_module_is_not() {
+        // live F37 (10 Dec): capability_unavailable on days 3 and 6 with no cause
+        assert!(transient("inproc_queue_wait"));
+        assert!(transient("inproc_queue_full"));
+        assert!(transient("inproc_channel"));
+        assert!(!transient("capability_unavailable"));
+        assert!(!transient("invalid_type"));
+    }
+
+    #[test]
+    fn a_failed_module_read_answers_from_the_memory_reader_with_its_cause() {
+        let e = Error::new("inproc_queue_wait", "busy");
+        let v = fallback_answer(json!({"armies": []}), &e);
+        assert_eq!(v["full"], json!(true));
+        assert_eq!(v["fallback_cause"]["code"], json!("inproc_queue_wait"));
+        assert!(v["source"].as_str().unwrap().contains("fallback"));
+        assert_eq!(v["armies"], json!([]));
     }
 
     #[test]

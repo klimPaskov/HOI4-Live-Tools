@@ -91,7 +91,7 @@ pub(super) fn parse_victory_points(text: &str) -> Vec<(i32, f64)> {
     out
 }
 
-fn state_text(dir: &Path, state: i32) -> Result<String> {
+pub(super) fn state_text(dir: &Path, state: i32) -> Result<String> {
     let entries = std::fs::read_dir(dir.join("history/states"))
         .map_err(|_| Error::new("map_data_unavailable", "State history unreadable"))?;
     for entry in entries.flatten() {

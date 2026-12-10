@@ -342,7 +342,7 @@ fn parse_definition_rows(text: &str) -> Vec<ProvinceRow> {
 }
 
 /// `adjacencies.csv` rows of type `impassable`, as unordered province pairs.
-fn parse_impassable(text: &str) -> HashSet<(i32, i32)> {
+pub(super) fn parse_impassable(text: &str) -> HashSet<(i32, i32)> {
     let mut out = HashSet::new();
     for line in text.lines() {
         let f: Vec<&str> = line.split(';').collect();

@@ -270,6 +270,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         "own incoming requests",
     ),
     ("hoi4_wars", Class::Own, "own wars, borders and states"),
+    (
+        "hoi4_reach",
+        Class::Own,
+        "own divisions; province controllers the map shows",
+    ),
     ("hoi4_armies", Class::Own, "own armies"),
     (
         "hoi4_army_state",
