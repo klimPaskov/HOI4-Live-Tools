@@ -162,11 +162,16 @@ class MonitorTest(unittest.TestCase):
         det.snapshot(snap("1940.05.15.06", [f]))
         it = det.issues["battle_reserve_waiting:Neufchateau"]
         assert it["state"] == "open" and it["seen"] == 2 and it["lane"] == "war"
-        det.snapshot(snap("1940.05.16.06", []))
-        assert it["state"] == "resolved"
+        # the battle goes on with the reserve spread: answered
+        det.snapshot(snap("1940.05.16.06", [], battles={"readable": True, "list": [{"province": "Neufchateau"}]}))
+        assert it["state"] == "resolved" and it["cause"] == "answered"
         det.flush()
         kinds = [e["event"] for e in events(str(tmp_path))]
         assert kinds == ["open", "resolved"]
+        # gone with the battle and no read of how it ended: the end has no known cause
+        det.snapshot(snap("1940.05.17.06", [f]))
+        det.snapshot(snap("1940.05.18.06", []))
+        assert it["state"] == "ended_unknown" and it["cause"] == "unreadable"
 
 
     def test_idle_dockyards_from_a_real_snapshot_go_overdue_after_a_week_at_peace(self):
@@ -563,7 +568,8 @@ class MonitorTest(unittest.TestCase):
         tmp_path = self.tmp
         esc = Escalator(str(tmp_path), live=False)
         base = {"class": "tool_use", "severity": "low", "lane": "construction", "state": "open", "text": "x"}
-        acted = [dict(base, id=f"I{i}", key=f"k{i}", code="construction_refused", acts=2) for i in range(3)]
+        acted = [dict(base, id=f"I{i}", key=f"k{i}", code="construction_refused", acts=2,
+                      fix_kinds=["construction_add"]) for i in range(3)]
         recs = [esc.consider("overdue", it, "1940.05.20.00") for it in acted]
         assert all(r and r["why"] == ACTED and r["tier"] == 1 for r in recs)
         assert esc.consider("overdue", acted[0], "1940.05.21.00") is None   # one answer per issue

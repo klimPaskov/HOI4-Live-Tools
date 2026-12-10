@@ -159,6 +159,26 @@ impl Record {
         }
         validate(&self.epoch, &self.context())
     }
+    /// live A8 (9 Dec, test mode only, pure): the record after the console's `tag` switch to `context.player`: the
+    /// same game, playthrough, roots, setup and no regressed date; only the player moves.
+    fn followed(&self, context: &ClockContext) -> Result<Record> {
+        if context.playthrough_id != self.playthrough || context.anchors != self.anchors {
+            return Err(changed("Controller epoch playthrough or roots differ"));
+        }
+        if context.difficulty != self.difficulty || context.historical_raw != self.historical_raw {
+            return Err(changed("Controller epoch campaign setup differs"));
+        }
+        if context.date_raw < self.high_water_date {
+            return Err(changed(
+                "Controller epoch timeline regressed below its persisted high water",
+            ));
+        }
+        let mut next = self.clone();
+        next.epoch.player = context.player.clone();
+        next.high_water_date = context.date_raw;
+        validate(&next.epoch, context)?;
+        Ok(next)
+    }
     fn accepts(&self, proposed: &Epoch, context: &ClockContext) -> Result<()> {
         // Only a newly proposed nonce may differ on reopen. This does not
         // normalize identities or accept a new process/player/campaign scope.
@@ -438,6 +458,19 @@ impl ControllerEpoch {
         }
         result
     }
+    /// live A8: a test-mode country switch moves the persisted epoch to the new player (see `Record::followed`).
+    pub(super) fn follow_player(&mut self, context: &ClockContext) -> Result<Epoch> {
+        self.check()?;
+        let next = self.record.followed(context)?;
+        self.store
+            .replace(&serde_json::to_vec(&next).map_err(|e| invalid(&e.to_string()))?)?;
+        let pinned = PinnedFile::open(&self.path)?;
+        self.store.check()?;
+        pinned.check(&self.path)?;
+        self.pinned = pinned;
+        self.record = next;
+        Ok(self.record.epoch.clone())
+    }
     pub(super) fn blocked(&self) -> bool {
         self.poisoned
     }
@@ -549,6 +582,32 @@ mod tests {
         assert_eq!(guard.pinned.stamp, stamp);
         assert_eq!(fs::read(t.path()).unwrap(), before);
         assert_eq!(read(&t.path())["version"], 1);
+    }
+
+    #[test]
+    fn a_test_mode_country_switch_moves_the_epoch_and_nothing_else() {
+        // live A8 (9 Dec, w14a): after `tag POL` the next switch was refused invalid_controller_epoch
+        let t = Temp::new();
+        let mut guard = t.open();
+        let mut pol = context();
+        pol.player = "POL".into();
+        pol.date_raw += 1;
+        let moved = guard.follow_player(&pol).unwrap();
+        assert_eq!(moved.player, "POL");
+        assert_eq!(moved.campaign, epoch('a').campaign);
+        guard.observe(&moved, &pol).unwrap();
+        // and back
+        let mut ger = pol.clone();
+        ger.player = "GER".into();
+        assert_eq!(guard.follow_player(&ger).unwrap(), epoch('a'));
+        // another playthrough never follows
+        let mut other = ger.clone();
+        other.player = "POL".into();
+        other.playthrough_id = "aabbccdd-1122-4344-8566-000000000000".into();
+        assert_eq!(
+            guard.follow_player(&other).unwrap_err().code,
+            "ownership_changed"
+        );
     }
 
     #[test]

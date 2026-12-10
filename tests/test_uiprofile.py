@@ -2,6 +2,7 @@
 derived from a mod's own files, a mod-supplied profile, the named failures, and the vanilla path left unchanged.
 Everything runs offline on the synthetic fixture tests/fixtures/overhaul (invented names)."""
 
+import needs  # noqa: E402  (tests that need cv2 skip without it)
 import json
 import os
 import re
@@ -151,6 +152,7 @@ class DateTests(ProfileCase):
         self.assertIn("'Xyq'", err["hint"])
         self.assertIn("mod profile", err["hint"])
 
+    @needs.needs_cv2
     def test_the_time_tool_names_the_month(self):
         from hoi4_live.tools import time_tools
         d = {"error": "date not readable", "unrecognised_month": "Xyq", "known_months": SHORT}
@@ -206,6 +208,7 @@ class ScreenTests(ProfileCase):
 
 
 class FailureTests(ProfileCase):
+    @needs.needs_cv2
     def test_launch_names_the_missing_main_menu_anchors(self):
         from hoi4_live.game.logs import Logs
         from hoi4_live.tools import session_tools
@@ -287,6 +290,7 @@ class FailureTests(ProfileCase):
                 session_tools.hoi4_launch.__wrapped__(session, args)
         return cm.exception, polls
 
+    @needs.needs_cv2
     def test_a_vanilla_launch_with_text_on_a_settled_screen_waits_to_the_timeout(self):
         # PR #448's early stop ended vanilla launches: a slow load with text on screen, or a garbled read of
         # "Single Player" six polls in a row, is not a mod's own main menu
@@ -295,6 +299,7 @@ class FailureTests(ProfileCase):
         self.assertIn("timed out waiting for the main menu", str(e))
         self.assertGreater(len(polls), session_tools.MENU_UNRECOGNISED_POLLS)
 
+    @needs.needs_cv2
     def test_a_mod_launch_reading_a_garbled_main_menu_label_waits_to_the_timeout(self):
         from hoi4_live.tools import session_tools
         uiprofile.activate(self.derived())
@@ -384,6 +389,7 @@ class EnsureTests(ProfileCase):
         self.assertEqual(p.extra("panels", "trade"), ["Markets"])
         self.assertEqual(p.errors, [])
 
+    @needs.needs_cv2
     def test_an_invalid_config_profile_is_an_error_and_launch_refuses(self):
         from hoi4_live.tools import session_tools
         session = self.session({"ui_profile": {"months": {"short": ["x"]}}})

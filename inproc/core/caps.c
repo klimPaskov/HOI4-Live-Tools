@@ -1,5 +1,6 @@
 /* HOI4 Live Tools in-process module: the capability table. See caps.h. */
 #include "caps.h"
+#include "bindings.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -12,11 +13,17 @@ static const caps_fields FIELDS[] = {
     {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0 0c4f macOS", 0x428, 0x47c, 0x4d8, 0x679, 0x10371ced0, 24},
     /* 1.20.1.0 724a: the code of 1.20.0.0 in place (scripts/game_migrate.py same-code: no image value touched) */
     {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0 724a macOS", 0x428, 0x47c, 0x4d8, 0x679, 0x10371ced0, 24},
+    /* 1.20.2.0 1ca0: code moved (75 MB, +39 KB); fields unchanged (no field binding changed); the tag array root by the
+     * chained migration map (native/layouts/migrations/macos-DFA875A5-to-AA9181B3.json, signature, medium) */
+    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0 1ca0 macOS", 0x428, 0x47c, 0x4d8, 0x679, 0x1037260d0, 24},
 };
 
 int caps_resolve(const scan_image *im, caps_table *t) {
     memset(t, 0, sizeof *t);
     int ok = 0;
+    scan_intel_ledger(im, &t->intel[0], &t->intel[1], &t->intel[2]);
+    scan_surrender(im, &t->surrender[0], &t->surrender[1]);
+    scan_naval_dominance(im, &t->dominance[0], &t->dominance[1], &t->dominance[2]); /* F73: optional, never counted in resolved */
     ok += scan_post_function(im, &t->cap[CAP_POST]);
     ok += scan_queue_root(im, t->cap[CAP_POST].ok ? t->cap[CAP_POST].value : 0, &t->cap[CAP_QUEUE_ROOT]);
     scan_command_factory(im, "CSetResearchCommand", &t->cap[CAP_RESEARCH_FACTORY], &t->cap[CAP_RESEARCH_VTABLE],
@@ -25,6 +32,12 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     t->cap[CAP_RESEARCH_FACTORY].name = "research_factory";
     t->cap[CAP_RESEARCH_VTABLE].name = "research_vtable";
     t->cap[CAP_RESEARCH_TYPE_ID].name = "research_type_id";
+    /* bindings: every scanned type id must equal the resolved id for this build (bindings.h); else it is off */
+    if (t->cap[CAP_RESEARCH_TYPE_ID].ok &&
+        !bind_type_id(im->uuid, "CSetResearchCommand", (uint32_t)t->cap[CAP_RESEARCH_TYPE_ID].value,
+                      t->cap[CAP_RESEARCH_TYPE_ID].evidence, sizeof t->cap[CAP_RESEARCH_TYPE_ID].evidence)) {
+        t->cap[CAP_RESEARCH_TYPE_ID].ok = 0; ok--;
+    }
     ok += scan_class_vtable(im, "17CCurrentGameState", &t->cap[CAP_GAMESTATE_VTABLE]);
     t->cap[CAP_GAMESTATE_VTABLE].name = "gamestate_vtable";
     ok += scan_class_vtable(im, "12CInGameIdler", &t->cap[CAP_IDLER_VTABLE]);
@@ -40,12 +53,21 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     scan_cap *c = &t->cap[CAP_POST_LAYOUT];
     c->name = "post_layout"; snprintf(c->source, sizeof c->source, "scan");
     c->ok = scan_post_layout(im, t->cap[CAP_POST].ok ? t->cap[CAP_POST].value : 0, &t->post);
+    if (c->ok) { /* the authorisation slot every command type is read through: the resolved id for this build, or off */
+        char why[120];
+        if (!bind_auth_slot(im->uuid, t->post.auth_slot, why, sizeof why)) {
+            c->ok = t->post.ok = 0;
+            snprintf(t->post.evidence, sizeof t->post.evidence, "%s", why);
+        }
+    }
     c->value = t->post.auth_slot; c->extra = t->post.sender_src;
     snprintf(c->evidence, sizeof c->evidence, "%.159s", t->post.evidence);
     ok += c->ok;
     c = &t->cap[CAP_SPEED_CMD];
     c->name = "speed_command"; snprintf(c->source, sizeof c->source, "export+rtti+scan");
     c->ok = scan_speed_command(im, &t->post, &t->speed);
+    if (c->ok && !bind_type_id(im->uuid, "CSetGameSpeedCommand", t->speed.type_id, t->speed.evidence, sizeof t->speed.evidence))
+        c->ok = t->speed.ok = 0;
     c->value = t->speed.type_id; c->extra = t->speed.payload_off;
     snprintf(c->evidence, sizeof c->evidence, "%.159s", t->speed.evidence);
     ok += c->ok;
@@ -58,6 +80,15 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     c = &t->cap[CAP_STAGE2_COMMON];
     c->name = "stage2_common"; snprintf(c->source, sizeof c->source, "scan");
     int on = scan_stage2(im, &t->post, t->speed.ok ? t->speed.gs_global : 0, &t->st2);
+    for (int i = 0; i < t->st2.n; i++) { /* each stage-2 type's id against the resolved one */
+        cmd_type *ct = &t->st2.t[i];
+        char why[200];
+        if (!(ct->conf & C_TYPEID) || bind_type_id(im->uuid, ct->spec->cls, ct->type_id, why, sizeof why)) continue;
+        ct->conf &= ~(unsigned)C_TYPEID;
+        /* review 1210 S3-5: the catalog rows (the last ndyn) are not in scan_stage2's count: only hand-written rows count */
+        if (ct->ok) { ct->ok = 0; if (i < t->st2.n - t->st2.ndyn) on--; }
+        snprintf(ct->evidence, sizeof ct->evidence, "%s", why);
+    }
     c->ok = t->st2.common.ok; c->value = (uint64_t)on; c->extra = (uint64_t)t->st2.n;
     snprintf(c->evidence, sizeof c->evidence, "%.159s", t->st2.common.evidence);
     ok += c->ok;

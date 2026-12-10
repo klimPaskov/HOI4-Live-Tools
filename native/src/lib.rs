@@ -1,5 +1,8 @@
 pub mod actions;
 pub mod alarms;
+pub mod analytics_bridge;
+pub mod answer_shapes;
+pub mod arg_check;
 pub mod autopilot;
 pub mod builds;
 pub mod calendar;
@@ -36,6 +39,7 @@ pub mod research;
 pub mod research_folders;
 pub mod research_ui;
 pub mod resident;
+pub mod save_edit;
 pub mod screenshot;
 pub(crate) mod script;
 pub mod session_mode;
@@ -44,6 +48,8 @@ mod target_node;
 pub mod tech_tree;
 pub mod technology;
 pub mod test_tools;
+pub mod testplan;
+pub mod visibility;
 pub mod watch;
 pub(crate) mod xlayout;
 

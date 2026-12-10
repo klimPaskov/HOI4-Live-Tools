@@ -17,7 +17,7 @@ sys.path.insert(0, ROOT)
 from hoi4_live.analytics import import_run, mcp, open_store, store  # noqa: E402
 from hoi4_live.protocol.schema import check_schema  # noqa: E402
 
-FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "live1206b_mini")
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "synthetic_mini")
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in (store.ROLE_ENV, mcp.STORE_ENV)}
 
 

@@ -1,0 +1,699 @@
+{
+ "family": "layout_tools",
+ "members": {
+  "0x27b8910": [
+   "launch/macos/construction_place/point.rs"
+  ],
+  "0x27bc4c0": [
+   "launch/macos/construction_place/point.rs"
+  ],
+  "0x27bcdc0": [
+   "launch/macos/construction_place/point.rs"
+  ],
+  "0x34ac5f8": [
+   "launch/macos/airread.rs",
+   "launch/macos/airui.rs"
+  ],
+  "0x34ac6c0": [
+   "launch/macos/airread.rs"
+  ],
+  "0x34ace60": [
+   "launch/macos/armies.rs"
+  ],
+  "0x34b0ab0": [
+   "launch/macos/battles.rs"
+  ],
+  "0x34b0bd8": [
+   "launch/macos/battles.rs"
+  ],
+  "0x34b1930": [
+   "launch/macos/battles.rs"
+  ],
+  "0x34b1b90": [
+   "launch/macos/battles.rs"
+  ],
+  "0x34b2928": [
+   "launch/macos/economy_detail.rs",
+   "launch/macos/resources.rs"
+  ],
+  "0x34bd248": [
+   "launch/macos/occupation.rs"
+  ],
+  "0x34fb310": [
+   "launch/macos/units.rs"
+  ],
+  "0x34fb370": [
+   "launch/macos/units.rs"
+  ],
+  "0x34fbb48": [
+   "launch/macos/events.rs"
+  ],
+  "0x34fc2e8": [
+   "launch/macos/naval.rs"
+  ],
+  "0x35044e8": [
+   "launch/macos/battles.rs",
+   "launch/macos/bop.rs",
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x35089d8": [
+   "launch/macos/agency_act.rs",
+   "launch/macos/air.rs",
+   "launch/macos/airui.rs"
+  ],
+  "0x350ad90": [
+   "launch/macos/economy_detail.rs"
+  ],
+  "0x350cdc0": [
+   "launch/macos/economy_detail.rs"
+  ],
+  "0x35105d0": [
+   "launch/macos/occupation.rs"
+  ],
+  "0x3512bf0": [
+   "launch/macos/armies.rs"
+  ],
+  "0x3516b78": [
+   "launch/macos/armies.rs"
+  ],
+  "0x3518868": [
+   "launch/macos/occupation.rs"
+  ],
+  "0x3519a20": [
+   "launch/macos/naval.rs"
+  ],
+  "0x3519c88": [
+   "launch/macos/airread.rs"
+  ],
+  "0x3519d08": [
+   "launch/macos/airread.rs"
+  ],
+  "0x3519d70": [
+   "launch/macos/airread.rs"
+  ],
+  "0x351cf18": [
+   "launch/macos/naval.rs"
+  ],
+  "0x351e438": [
+   "launch/macos/resources.rs"
+  ],
+  "0x351e498": [
+   "launch/macos/resources.rs"
+  ],
+  "0x351e5e0": [
+   "launch/macos/resources.rs"
+  ],
+  "0x351e958": [
+   "launch/macos/units.rs"
+  ],
+  "0x351f208": [
+   "launch/macos/naval.rs",
+   "launch/macos/navalui.rs"
+  ],
+  "0x351fe78": [
+   "launch/macos/battles.rs"
+  ],
+  "0x3525bf8": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x352ee30": [
+   "launch/macos/supplymem.rs",
+   "launch/macos/units.rs"
+  ],
+  "0x352f828": [
+   "launch/macos/supplymem.rs",
+   "launch/macos/units.rs"
+  ],
+  "0x352fa88": [
+   "launch/macos/construction.rs",
+   "launch/macos/supplymem.rs"
+  ],
+  "0x3530150": [
+   "launch/macos/politics.rs",
+   "launch/macos/special_projects.rs"
+  ],
+  "0x3530728": [
+   "launch/macos/naval.rs",
+   "launch/macos/special_projects.rs",
+   "launch/macos/units.rs"
+  ],
+  "0x3530f20": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x3531290": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x3536180": [
+   "launch/macos/faction.rs"
+  ],
+  "0x353a060": [
+   "launch/macos/faction.rs"
+  ],
+  "0x353e188": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x3540478": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x35438d8": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x35439a8": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x3543b30": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x3543c00": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x3543d00": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x3544048": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x3544268": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a170": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a240": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a310": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a3e0": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a4b0": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a580": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a650": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a720": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a7f0": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354a8c0": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354aa60": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354abc0": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354b628": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x354e610": [
+   "launch/macos/doctrine_act.rs",
+   "launch/macos/panelkit.rs"
+  ],
+  "0x354e920": [
+   "launch/macos/doctrine_act.rs",
+   "launch/macos/panelkit.rs"
+  ],
+  "0x357bad8": [
+   "launch/macos/fleetmem.rs",
+   "launch/macos/production.rs",
+   "launch/macos/resources.rs"
+  ],
+  "0x357ccd8": [
+   "launch/macos/design_ui.rs",
+   "launch/macos/fleetmem.rs"
+  ],
+  "0x357ce80": [
+   "launch/macos/design_ui.rs"
+  ],
+  "0x357cef8": [
+   "launch/macos/stockpile.rs"
+  ],
+  "0x357d1b8": [
+   "launch/macos/fleetmem.rs",
+   "launch/macos/production.rs",
+   "launch/macos/resources.rs"
+  ],
+  "0x357e388": [
+   "launch/macos/armies.rs",
+   "launch/macos/deployment.rs",
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x357f020": [
+   "launch/macos/fleetmem.rs"
+  ],
+  "0x357f410": [
+   "launch/macos/fleetmem.rs",
+   "launch/macos/occupation.rs",
+   "launch/macos/units.rs"
+  ],
+  "0x3587fd0": [
+   "launch/macos/diplomacy_state.rs"
+  ],
+  "0x35882b8": [
+   "launch/macos/economy_detail.rs",
+   "launch/macos/mios.rs"
+  ],
+  "0x3589e48": [
+   "launch/macos/economy_detail.rs",
+   "launch/macos/mios.rs"
+  ],
+  "0x358a268": [
+   "launch/macos/bop.rs"
+  ],
+  "0x358a2c8": [
+   "launch/macos/bop.rs"
+  ],
+  "0x358a5b8": [
+   "launch/macos/bop.rs"
+  ],
+  "0x358a6a0": [
+   "launch/macos/bop.rs"
+  ],
+  "0x358a750": [
+   "launch/macos/bop.rs"
+  ],
+  "0x358c220": [
+   "launch/macos/mios.rs"
+  ],
+  "0x358c418": [
+   "production_lines/output.rs"
+  ],
+  "0x358ca80": [
+   "launch/macos/designs.rs",
+   "launch/macos/resources.rs"
+  ],
+  "0x358cc00": [
+   "launch/macos/resources.rs"
+  ],
+  "0x358ce80": [
+   "launch/macos/resources.rs",
+   "launch/macos/stockpile.rs",
+   "production_lines/output.rs"
+  ],
+  "0x358d580": [
+   "launch/macos/economy_detail.rs"
+  ],
+  "0x358d5c0": [
+   "launch/macos/economy_detail.rs"
+  ],
+  "0x358d600": [
+   "launch/macos/economy_detail.rs"
+  ],
+  "0x358d640": [
+   "launch/macos/economy_detail.rs"
+  ],
+  "0x358d680": [
+   "launch/macos/economy_detail.rs"
+  ],
+  "0x358d850": [
+   "launch/macos/deployment.rs"
+  ],
+  "0x358dff8": [
+   "launch/macos/deployment.rs"
+  ],
+  "0x358e0c8": [
+   "launch/macos/designs.rs",
+   "launch/macos/economy_detail.rs",
+   "launch/macos/resources.rs"
+  ],
+  "0x358e878": [
+   "launch/macos/resources.rs"
+  ],
+  "0x358ff80": [
+   "launch/macos/kit.rs",
+   "launch/macos/special_projects.rs"
+  ],
+  "0x359c918": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x359ca08": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x359d7f8": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x359f820": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x359f8b0": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x359f990": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x359fa60": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x359fdb0": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x35a0300": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x35a1018": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x35a1970": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x35a1b08": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x35a1cb8": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x35a2910": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x35a3908": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x35a4000": [
+   "launch/macos/supplymem.rs"
+  ],
+  "0x35a4748": [
+   "launch/macos/supplymem.rs"
+  ],
+  "0x35a47a8": [
+   "launch/macos/supplymem.rs"
+  ],
+  "0x35a4838": [
+   "launch/macos/supplymem.rs"
+  ],
+  "0x35a8b50": [
+   "launch/macos/resources.rs"
+  ],
+  "0x35d8db0": [
+   "launch/macos/units.rs"
+  ],
+  "0x35e5c88": [
+   "launch/macos/events.rs"
+  ],
+  "0x35e77d8": [
+   "launch/macos/airui.rs"
+  ],
+  "0x360b170": [
+   "launch/macos/design_ui.rs"
+  ],
+  "0x360b818": [
+   "launch/macos/design_ui.rs"
+  ],
+  "0x360db18": [
+   "launch/macos/design_ui.rs"
+  ],
+  "0x36106d8": [
+   "launch/macos/focus.rs"
+  ],
+  "0x3611108": [
+   "launch/macos/focus.rs"
+  ],
+  "0x3611298": [
+   "launch/macos/focus.rs"
+  ],
+  "0x3613100": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x36208e0": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x3621f70": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x3622a70": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x36249c0": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x36257e8": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x3626830": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x362a5b8": [
+   "launch/macos/events.rs"
+  ],
+  "0x362cd98": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x362d5b0": [
+   "launch/macos/mio_act.rs",
+   "launch/macos/panelkit.rs"
+  ],
+  "0x362de58": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x362e210": [
+   "launch/macos/politics.rs"
+  ],
+  "0x362e238": [
+   "launch/macos/politics.rs"
+  ],
+  "0x3632080": [
+   "launch/macos/research.rs"
+  ],
+  "0x3633588": [
+   "launch/macos/research.rs"
+  ],
+  "0x3633a80": [
+   "launch/macos/research.rs"
+  ],
+  "0x363b690": [
+   "launch/macos/kit.rs",
+   "launch/macos/ui.rs"
+  ],
+  "0x363b9d8": [
+   "launch/macos/kit.rs"
+  ],
+  "0x363d530": [
+   "launch/macos/armies.rs"
+  ],
+  "0x363d598": [
+   "launch/macos/armies.rs"
+  ],
+  "0x363d5c0": [
+   "launch/macos/armies.rs"
+  ],
+  "0x363d658": [
+   "launch/macos/armies.rs"
+  ],
+  "0x3640050": [
+   "launch/macos/leader_act.rs"
+  ],
+  "0x3643990": [
+   "launch/macos/ui.rs"
+  ],
+  "0x3643ac0": [
+   "launch/macos/ui.rs"
+  ],
+  "0x3647398": [
+   "launch/macos/construction.rs"
+  ],
+  "0x364a878": [
+   "launch/macos/deployment.rs"
+  ],
+  "0x364aa18": [
+   "launch/macos/diplomacy.rs"
+  ],
+  "0x36511f0": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x365b4d0": [
+   "launch/macos/kit.rs"
+  ],
+  "0x365b5f8": [
+   "launch/macos/faction.rs",
+   "launch/macos/kit.rs"
+  ],
+  "0x365b720": [
+   "launch/macos/faction.rs",
+   "launch/macos/kit.rs"
+  ],
+  "0x365b848": [
+   "launch/macos/faction.rs",
+   "launch/macos/kit.rs"
+  ],
+  "0x365b970": [
+   "launch/macos/faction.rs",
+   "launch/macos/kit.rs"
+  ],
+  "0x3661350": [
+   "launch/macos/kit.rs"
+  ],
+  "0x36634f0": [
+   "launch/macos/design_ui.rs"
+  ],
+  "0x3663518": [
+   "launch/macos/design_ui.rs"
+  ],
+  "0x3665308": [
+   "launch/macos/construction_place/point.rs"
+  ],
+  "0x3670a20": [
+   "launch/macos/armies.rs"
+  ],
+  "0x367efa0": [
+   "launch/macos/politics.rs"
+  ],
+  "0x367f050": [
+   "launch/macos/politics.rs"
+  ],
+  "0x367f210": [
+   "launch/macos/politics.rs"
+  ],
+  "0x367fd40": [
+   "launch/macos/kit.rs"
+  ],
+  "0x3680170": [
+   "launch/macos/ui.rs"
+  ],
+  "0x3680288": [
+   "launch/macos/ui.rs"
+  ],
+  "0x36803a0": [
+   "launch/macos/ui.rs"
+  ],
+  "0x36804b8": [
+   "launch/macos/ui.rs"
+  ],
+  "0x36805d0": [
+   "launch/macos/ui.rs"
+  ],
+  "0x36806e8": [
+   "launch/macos/ui.rs"
+  ],
+  "0x3680800": [
+   "launch/macos/ui.rs"
+  ],
+  "0x3685b58": [
+   "launch/macos/design_ui.rs"
+  ],
+  "0x3686b08": [
+   "launch/macos/production.rs"
+  ],
+  "0x3686c50": [
+   "launch/macos/production.rs"
+  ],
+  "0x368b8a8": [
+   "launch/macos/ui.rs"
+  ],
+  "0x3695460": [
+   "launch/macos/ui.rs"
+  ],
+  "0x3697918": [
+   "launch/macos/agency_act.rs",
+   "launch/macos/alerts.rs"
+  ],
+  "0x3698030": [
+   "launch/macos/trade.rs"
+  ],
+  "0x36998b0": [
+   "launch/macos/kit.rs"
+  ],
+  "0x369bd60": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x369beb0": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x36a1f88": [
+   "launch/macos/ui.rs"
+  ],
+  "0x36a2a78": [
+   "launch/macos/panelkit.rs"
+  ],
+  "0x36a40e8": [
+   "launch/macos/politics.rs"
+  ],
+  "0x36a4d00": [
+   "launch/macos/politics.rs"
+  ],
+  "0x36b6880": [
+   "gui_tree.rs",
+   "launch/macos/air.rs"
+  ],
+  "0x36b9738": [
+   "gui_tree.rs"
+  ],
+  "0x36ba080": [
+   "gui_tree.rs"
+  ],
+  "0x36ba978": [
+   "gui_tree.rs"
+  ],
+  "0x36bc6a0": [
+   "launch/macos/design_ui.rs",
+   "launch/macos/navalui.rs"
+  ],
+  "0x36be530": [
+   "gui_tree.rs"
+  ],
+  "0x36c04b8": [
+   "launch/macos/navalui.rs"
+  ],
+  "0x36cbb20": [
+   "launch/macos/mio_act.rs"
+  ],
+  "0x36cc528": [
+   "gui_tree.rs",
+   "launch/macos/air.rs"
+  ],
+  "0x36cca80": [
+   "launch/macos/air.rs",
+   "launch/macos/armies.rs",
+   "launch/macos/construction.rs"
+  ],
+  "0x36cee08": [
+   "gui_tree.rs"
+  ],
+  "0x3704b10": [
+   "launch/macos/intelligence.rs"
+  ],
+  "0x3705890": [
+   "launch/macos/mios.rs"
+  ],
+  "0x37058c0": [
+   "launch/macos/resources.rs"
+  ],
+  "0x3705fe0": [
+   "launch/macos/special_projects.rs"
+  ],
+  "0x371dae8": [
+   "production_lines/output.rs"
+  ],
+  "0x371daf8": [
+   "production_lines/output.rs"
+  ],
+  "0x372bec0": [
+   "production_lines/output.rs"
+  ],
+  "0x372c530": [
+   "launch/macos/airui.rs"
+  ],
+  "0x384b480": [
+   "launch/macos/construction_place/point.rs"
+  ],
+  "0xf6f510": [
+   "launch/macos/war_stats.rs"
+  ],
+  "0xfd8350": [
+   "launch/macos/war_stats.rs"
+  ],
+  "0xfd8410": [
+   "launch/macos/war_stats.rs"
+  ]
+ },
+ "schema": "hoi4-bindings-members/1",
+ "what": "layout key -> runtime source files that read it (from the layout coverage)"
+}

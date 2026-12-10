@@ -1,26 +1,39 @@
-"""Portable typed reads derived from smerss/Clausewitz-MCP calling/mem.py.
+"""Little-endian scalar reads shared by the Windows, macOS and Linux memory readers.
 
-Upstream commit: 97c85437081904d5ad07bae1623ec58d1c0a5b9e.
-Copyright (c) 2026 smerss. MIT license: see the adjacent LICENSE file.
-
-Local adaptation: extract typed primitives from Proc. Platforms implement exact,
-bounded, ownership-checked read(); this layer neither discovers processes nor
-opens native handles. No write, injector or ABI-specific string decoder is exposed.
+Each platform subclasses ReadPrimitives and supplies one exact, bounded,
+ownership-checked read(address, size). This layer only turns those bytes into
+numbers: it neither finds processes, opens native handles, writes memory nor
+decodes ABI-specific strings.
 """
 import struct
 
+# name -> struct code; the byte count is the code's own size.
+_SCALARS = {
+    "u8": "B", "u16": "H", "u32": "I", "i32": "i",
+    "u64": "Q", "i64": "q", "f32": "f", "f64": "d",
+}
+
+
+def _decode(code):
+    layout = struct.Struct("<" + code)
+
+    def scalar(self, address):
+        return layout.unpack(self.read(address, layout.size))[0]
+
+    scalar.__doc__ = "Read one little-endian %r value at address." % code
+    return scalar
+
 
 class ReadPrimitives:
-    """Clausewitz typed-read API shared by Windows, macOS and Linux adapters."""
+    """Typed scalar reads over a platform's exact read()."""
 
     def read(self, address, size):
         raise NotImplementedError("the platform must supply an exact guarded read")
 
-    def u8(self, a): return self.read(a, 1)[0]
-    def u16(self, a): return struct.unpack("<H", self.read(a, 2))[0]
-    def u32(self, a): return struct.unpack("<I", self.read(a, 4))[0]
-    def i32(self, a): return struct.unpack("<i", self.read(a, 4))[0]
-    def u64(self, a): return struct.unpack("<Q", self.read(a, 8))[0]
-    def i64(self, a): return struct.unpack("<q", self.read(a, 8))[0]
-    def f32(self, a): return struct.unpack("<f", self.read(a, 4))[0]
-    def f64(self, a): return struct.unpack("<d", self.read(a, 8))[0]
+
+for _name, _code in _SCALARS.items():
+    _method = _decode(_code)
+    _method.__name__ = _name
+    _method.__qualname__ = "ReadPrimitives." + _name
+    setattr(ReadPrimitives, _name, _method)
+del _name, _code, _method

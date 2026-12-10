@@ -1,7 +1,45 @@
-// Derived typed/SSO/array semantics: Clausewitz-MCP calling/{mem,game}.py.
-// Copyright (c) 2026 smerss, MIT; see ../LICENSE.clausewitz.
+//! Bounded typed reads of the game's memory: scalars, the three C++ string layouts, the engine's
+//! pointer arrays and RTTI class checks. Every read is budgeted per snapshot.
 use crate::error::{Error, Result};
 use std::cell::Cell;
+/// Size of a libstdc++ `basic_string` object: data pointer, length, 16-byte local buffer.
+pub(crate) const GNU_STRING_SIZE: usize = 32;
+/// Where a libstdc++ string keeps its characters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GnuPayload {
+    /// In the object's own buffer: this byte range of the 32-byte header.
+    Local(std::ops::Range<usize>),
+    /// In a separate allocation: `bytes` bytes at `address` (none to read when zero).
+    Remote { address: u64, bytes: usize },
+}
+/// Classify a libstdc++ string header read at `object`. `unit` is the character width
+/// (1 for `string`, 4 for `wstring`); `limit` bounds the length in characters. The local
+/// buffer is in use exactly when the data pointer names it (object + 16); it holds at most
+/// 16 / unit - 1 characters before the terminator. None: the header is not a bounded string.
+pub(crate) fn gnu_payload(
+    header: &[u8],
+    object: u64,
+    unit: usize,
+    limit: usize,
+) -> Option<GnuPayload> {
+    if header.len() < GNU_STRING_SIZE || !matches!(unit, 1 | 2 | 4) {
+        return None;
+    }
+    let word = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+    let (data, length) = (word(0), word(8));
+    if length > limit as u64 || data % unit as u64 != 0 {
+        return None;
+    }
+    let bytes = length as usize * unit;
+    if data == object.wrapping_add(16) {
+        (bytes < 16).then_some(GnuPayload::Local(16..16 + bytes))
+    } else {
+        Some(GnuPayload::Remote {
+            address: data,
+            bytes,
+        })
+    }
+}
 pub const READ_BATCH_COUNT: usize = 65_536;
 pub fn validate_read_batch(requests: &[(u64, usize)]) -> Result<usize> {
     if requests.len() > READ_BATCH_COUNT {
@@ -159,23 +197,23 @@ impl<'a> Reader<'a> {
             return String::from_utf8(bytes)
                 .map_err(|_| Error::new("invalid_string", "Invalid UTF-8"));
         }
-        let header = self.read(a, 32)?;
-        let ptr = u64::from_le_bytes(header[..8].try_into().unwrap());
-        let size = u64::from_le_bytes(header[8..16].try_into().unwrap());
-        if size > limit as u64 || (ptr == a + 16 && size > 15) {
-            return Err(Error::new("invalid_string", "Invalid bounded SSO string"));
-        }
-        let bytes = if ptr == a + 16 {
-            header[16..16 + size as usize].to_vec()
-        } else if size == 0 {
-            Vec::new()
-        } else {
-            self.read(ptr, size as usize)?
+        let bytes = self.gnu_string(a, 1, limit, "Invalid bounded SSO string")?;
+        String::from_utf8(bytes).map_err(|_| Error::new("invalid_string", "Invalid UTF-8"))
+    }
+    /// Raw character bytes of the libstdc++ string at `a`, its header read again afterwards so a
+    /// string replaced during the read is refused.
+    fn gnu_string(&self, a: u64, unit: usize, limit: usize, refusal: &str) -> Result<Vec<u8>> {
+        let header = self.read(a, GNU_STRING_SIZE)?;
+        let bytes = match gnu_payload(&header, a, unit, limit) {
+            None => return Err(Error::new("invalid_string", refusal)),
+            Some(GnuPayload::Local(range)) => header[range].to_vec(),
+            Some(GnuPayload::Remote { bytes: 0, .. }) => Vec::new(),
+            Some(GnuPayload::Remote { address, bytes }) => self.read(address, bytes)?,
         };
-        if self.read(a, 32)? != header {
+        if self.read(a, GNU_STRING_SIZE)? != header {
             return Err(Error::new("torn_read", "String header changed"));
         }
-        String::from_utf8(bytes).map_err(|_| Error::new("invalid_string", "Invalid UTF-8"))
+        Ok(bytes)
     }
     /// A libstdc++ `std::wstring` (four-byte code points; pointer, length, then a 16-byte buffer
     /// that holds up to three characters inline), at most `limit` characters.
@@ -196,23 +234,7 @@ impl<'a> Reader<'a> {
                 "Wide strings are read only on the libstdc++ layout",
             ));
         }
-        let header = self.read(a, 32)?;
-        let ptr = u64::from_le_bytes(header[..8].try_into().unwrap());
-        let size = u64::from_le_bytes(header[8..16].try_into().unwrap());
-        if size > limit as u64 || ptr % 4 != 0 || (ptr == a + 16 && size > 3) {
-            return Err(Error::new("invalid_string", "Invalid bounded wide string"));
-        }
-        let bytes = if ptr == a + 16 {
-            header[16..16 + 4 * size as usize].to_vec()
-        } else if size == 0 {
-            Vec::new()
-        } else {
-            self.read(ptr, 4 * size as usize)?
-        };
-        if self.read(a, 32)? != header {
-            return Err(Error::new("torn_read", "String header changed"));
-        }
-        bytes
+        self.gnu_string(a, 4, limit, "Invalid bounded wide string")?
             .chunks_exact(4)
             .map(|c| char::from_u32(u32::from_le_bytes(c.try_into().unwrap())))
             .collect::<Option<String>>()
@@ -531,6 +553,48 @@ mod tests {
                 .code,
             "invalid_string"
         );
+    }
+    #[test]
+    fn gnu_payload_separates_local_and_remote_text_and_refuses_overruns() {
+        let object = 0x20000u64;
+        let header = |data: u64, length: u64| {
+            let mut h = vec![0u8; GNU_STRING_SIZE];
+            h[..8].copy_from_slice(&data.to_le_bytes());
+            h[8..16].copy_from_slice(&length.to_le_bytes());
+            h
+        };
+        let local = object + 16;
+        assert_eq!(
+            gnu_payload(&header(local, 0), object, 1, 64),
+            Some(GnuPayload::Local(16..16))
+        );
+        assert_eq!(
+            gnu_payload(&header(local, 15), object, 1, 64),
+            Some(GnuPayload::Local(16..31))
+        );
+        assert_eq!(gnu_payload(&header(local, 16), object, 1, 64), None);
+        assert_eq!(
+            gnu_payload(&header(local, 3), object, 4, 64),
+            Some(GnuPayload::Local(16..28))
+        );
+        assert_eq!(gnu_payload(&header(local, 4), object, 4, 64), None);
+        assert_eq!(
+            gnu_payload(&header(0x30000, 40), object, 1, 64),
+            Some(GnuPayload::Remote {
+                address: 0x30000,
+                bytes: 40
+            })
+        );
+        assert_eq!(
+            gnu_payload(&header(0x30000, 5), object, 4, 64),
+            Some(GnuPayload::Remote {
+                address: 0x30000,
+                bytes: 20
+            })
+        );
+        assert_eq!(gnu_payload(&header(0x30002, 5), object, 4, 64), None);
+        assert_eq!(gnu_payload(&header(0x30000, 65), object, 1, 64), None);
+        assert_eq!(gnu_payload(&header(local, 1)[..31], object, 1, 64), None);
     }
     #[test]
     fn a_disabled_module_address_is_refused_before_any_read() {

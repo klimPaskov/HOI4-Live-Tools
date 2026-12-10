@@ -1696,7 +1696,9 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
             row["owner_silent"] = json!(silent);
         }
     }
-    crate::watch::feed().set_omissions(Value::Array(omissions));
+    // the gameplay duties ride ahead of these idle items (C3, `plan_run::wake_list`)
+    state.oblige.idle_rows = omissions;
+    crate::watch::feed().set_omissions(Value::Array(super::wake_list(state, tools, plan, now)));
     crate::watch::feed().set_lane_turns(super::lane_turns(state, now));
     let line = if lines.is_empty() {
         "no alerts".to_string()
@@ -10464,6 +10466,10 @@ fn overdrawn_rule(
                 area_held.contains(a)
                     || super::plan_military::holding(state, a)
                     || super::plan_military::invading(state, plan, a)
+                    // WAR-LANE REVIEW M1: an army an operation owns, or a temporary army of
+                    // the own-soil chain, is not this rule's to move
+                    || state.op_owned.contains_key(a)
+                    || state.oblige.temp_armies.values().any(|t| t.name == a)
             },
         ) else {
             lines.push(format!("province {pid}: no army whose divisions may leave"));
@@ -10509,6 +10515,9 @@ fn overdrawn_rule(
                 province: to_province,
                 since: now,
             });
+        } else if super::own_hold(&why) {
+            // (WAR-LANE REVIEW M1: the executor's own refusal says nothing of the province)
+            state.skip(now, "spread", &pid.to_string(), DAY);
         } else {
             // The order to that province did not take (g17b: "No division of the army took a
             // march order to province 241", four times, with other groups standing on it):
@@ -14431,6 +14440,32 @@ fn balance_once(
                 }
             }
         }
+    }
+    // An equipment the fielded divisions lack that no line makes, no training template names and
+    // the plan's production never names is opened by its base type (hoi4_production_add takes it
+    // and picks the producible design; a refusal for want of one holds it by `mark_no_design`).
+    // Without it the dated allocation found the archetype unmakeable and gave the idle factories
+    // to the rifles while the game's missing_equipment_production alert stood lit (C8, 10 Dec
+    // 2026), the missing-line rule being off while the allocation is on. An equipment the plan's
+    // production names is the plan's to time by its rows.
+    let named: HashSet<String> = list(plan, "production")
+        .iter()
+        .map(|e| text(&e["equipment"]))
+        .filter(|e| !e.is_empty())
+        .map(|e| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string()))
+        .collect();
+    for row in list(&stock, "equipment") {
+        let a = text(&row["archetype"]);
+        if a.is_empty()
+            || named.contains(a)
+            || row["fielded_short"].as_f64().unwrap_or(0.0) <= 0.0
+            || b.lines.iter().any(|l| l.archetype == a)
+        {
+            continue;
+        }
+        b.variant
+            .entry(a.to_string())
+            .or_insert_with(|| a.to_string());
     }
     // A production entry built in dockyards (convoys, hulls) is no military target: its line is a
     // naval line the military list never shows, so the balance saw "a target with no line" and
@@ -19336,6 +19371,28 @@ mod tests {
         ]);
         let out = step(&mut State::default(), &tools, &plan, "l", START).unwrap();
         assert!(out.is_some_and(|s| s.contains("3 of A's divisions")));
+    }
+
+    /// WAR-LANE REVIEW M1 (coordinator 9, 10 Dec; REVIEW-WAR-LANE-1210 M1): the overdrawn
+    /// rule leaves an army an operation owns (or a temporary army of the own-soil chain) alone:
+    /// no order of it reaches the tools, and no destination province is put out of use for the
+    /// other armies by the executor's own refusal. Before, the move was refused
+    /// owned_by_operation every game day and blacklisted a good province each time.
+    #[test]
+    fn wl_m1_an_owned_army_is_not_spread_and_blacklists_nothing() {
+        let tools = fake(vec![("hoi4_supply", overdrawn_read(20.0, 2.0))]);
+        let plan = json!({"manage": {}});
+        let mut state = State::default();
+        state.op_owned.insert("A".into(), "op".into());
+        let _ = step(&mut state, &tools, &plan, "l", START).unwrap();
+        let moved = actions(&tools)
+            .iter()
+            .any(|(n, a)| n == "hoi4_army_move" && a["army"] == "A");
+        assert!(
+            !moved && !state.skipped(START + 1, "spreadto", "200"),
+            "moved {moved}; 200 out of use {}",
+            state.skipped(START + 1, "spreadto", "200")
+        );
     }
 
     #[test]

@@ -13,11 +13,10 @@
 //! comes from `HOI4_INPROC_SOCK`; without it the backend is off.
 use crate::error::{Error, Result};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
-use std::os::unix::net::UnixStream;
+pub(super) use std::os::unix::net::UnixStream;
 #[cfg(not(unix))]
-use transport::UnixStream;
+pub(super) use transport::UnixStream;
 
 /// Why no in-process route exists on this system, when the reason is the system itself: the module is a macOS
 /// dylib reached over a Unix socket; elsewhere every tool takes its mouse path (and a by-command-only call names this).
@@ -89,6 +88,23 @@ pub(super) fn mode() -> Mode {
     mode_from(std::env::var("HOI4_BACKEND").ok().as_deref())
 }
 
+/// The module's hello fields the runtime requires (one list with the module's own check, inproc/tools/hello_fields.py).
+pub(super) const HELLO_FIELDS: &str = include_str!("hello_fields.txt");
+
+/// The required hello paths a hello lacks (pure).
+pub(super) fn hello_missing(hello: &Value) -> Vec<&'static str> {
+    HELLO_FIELDS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|p| {
+            p.split('.')
+                .try_fold(hello, |v, k| v.get(k))
+                .is_none_or(Value::is_null)
+        })
+        .collect()
+}
+
 /// Whether the hello's family state allows posting this family in this mode.
 pub(super) fn family_usable(hello: &Value, family: &str, mode: Mode) -> bool {
     let f = &hello["families"][family];
@@ -100,52 +116,65 @@ pub(super) fn family_usable(hello: &Value, family: &str, mode: Mode) -> bool {
     }
 }
 
+/// The channel for one tool call: a lease of the session's one connection (inproc_session.rs, bridge c9). Before,
+/// every call opened its own connection and said hello; now the connection and its hello are reused, a broken one
+/// is reopened with a clean hello, and every post carries the call's request id.
 pub(super) struct Channel {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
-    next_id: i64,
+    lease: super::inproc_session::Lease,
     pub hello: Value,
 }
 
 impl Channel {
-    /// Connect and authenticate; None when no channel is configured or the module is not serving (the GUI path runs).
+    /// Lease the session connection; None when no channel is configured, the module is not serving, or the bounded
+    /// queue refused (the GUI path runs; a queue refusal is logged with its reason).
     pub(super) fn connect() -> Option<Channel> {
         let path = std::env::var("HOI4_INPROC_SOCK").ok()?;
-        let token = std::fs::read_to_string(format!("{path}.token")).ok()?;
-        let stream = UnixStream::connect(&path).ok()?;
-        stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-        let writer = stream.try_clone().ok()?;
-        let mut ch = Channel {
-            reader: BufReader::new(stream),
-            writer,
-            next_id: 1,
-            hello: Value::Null,
-        };
-        let hello = ch.call(json!({"op":"hello","token":token.trim()})).ok()?;
-        if hello["ok"].as_bool() != Some(true) {
-            return None;
-        }
-        ch.hello = hello;
-        Some(ch)
+        Self::connect_at(&super::inproc_session::SESSION, &path)
     }
 
-    fn call(&mut self, mut req: Value) -> Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
-        req["v"] = json!(1);
-        req["id"] = json!(id);
-        let line = request_line(&req)?;
-        self.writer
-            .write_all(line.as_bytes())
-            .map_err(|e| Error::new("inproc_channel", format!("write: {e}")))?;
-        let mut reply = String::new();
-        self.reader
-            .read_line(&mut reply)
-            .map_err(|e| Error::new("inproc_channel", format!("read: {e}")))?;
-        let v: Value = serde_json::from_str(reply.trim())
-            .map_err(|e| Error::new("inproc_channel", format!("reply: {e}")))?;
-        if v["id"].as_i64() != Some(id) {
-            return Err(Error::new("inproc_channel", "reply id mismatch"));
+    pub(super) fn connect_at(
+        session: &'static super::inproc_session::Session,
+        path: &str,
+    ) -> Option<Channel> {
+        match session.lease(path) {
+            Ok(lease) => {
+                let hello = lease.hello().clone();
+                (hello["ok"].as_bool() == Some(true)).then_some(Channel { lease, hello })
+            }
+            Err(e) => {
+                if e.code.starts_with("inproc_queue") {
+                    eprintln!("[inproc] {}: {}", e.code, e.message);
+                }
+                None
+            }
+        }
+    }
+
+    /// live F37 (10 Dec): `connect` with the reason kept (the channel busy, no socket, a hello that failed), so a
+    /// read that cannot get the module says why instead of a bare "unavailable".
+    pub(super) fn connect_checked() -> Result<Channel> {
+        let path = std::env::var("HOI4_INPROC_SOCK").map_err(|_| {
+            crate::error::Error::new(
+                "capability_unavailable",
+                "no in-process module in this session (HOI4_INPROC_SOCK unset)",
+            )
+        })?;
+        let lease = super::inproc_session::SESSION.lease(&path)?;
+        let hello = lease.hello().clone();
+        if hello["ok"].as_bool() != Some(true) {
+            return Err(crate::error::Error::new(
+                "inproc_hello_failed",
+                format!("the module's hello was not ok: {}", hello["error"]),
+            ));
+        }
+        Ok(Channel { lease, hello })
+    }
+
+    fn call(&mut self, req: Value) -> Result<Value> {
+        let v = self.lease.call(req)?;
+        let hello = self.lease.hello();
+        if !hello.is_null() && *hello != self.hello {
+            self.hello = hello.clone();
         }
         Ok(v)
     }
@@ -161,13 +190,15 @@ impl Channel {
         obj2: Option<u64>,
         flag: Option<i64>,
     ) -> Result<Value> {
-        let req = post_request(op, objs, vals, obj2, flag)?;
+        // bridge c9: the request id is chosen once, so the rate-limit retry and a resend after a re-hello carry the same
+        let req = super::inproc_session::with_rid(post_request(op, objs, vals, obj2, flag)?);
         for attempt in 0..2 {
             space_posts();
             let reply = self.call(req.clone())?;
             if attempt == 0 && rate_limited(&reply) {
                 continue;
             }
+            super::inproc_session::note_post(&reply);
             return Ok(reply);
         }
         unreachable!()
@@ -182,12 +213,14 @@ impl Channel {
 
     /// A stage-2 post built by the caller, spaced and retried once on a rate limit like `post`.
     pub(super) fn post_raw(&mut self, req: Value) -> Result<Value> {
+        let req = super::inproc_session::with_rid(req);
         for attempt in 0..2 {
             space_posts();
             let reply = self.call(req.clone())?;
             if attempt == 0 && rate_limited(&reply) {
                 continue;
             }
+            super::inproc_session::note_post(&reply);
             return Ok(reply);
         }
         unreachable!()
@@ -255,7 +288,7 @@ pub(super) fn post_request(
     Ok(req)
 }
 
-fn request_line(req: &Value) -> Result<String> {
+pub(super) fn request_line(req: &Value) -> Result<String> {
     let line =
         serde_json::to_string(req).map_err(|e| Error::new("inproc_channel", e.to_string()))? + "\n";
     // the module reads lines up to about 9 KB (engineer 73: a front's province list); older modules 1 KiB, but they
@@ -279,6 +312,17 @@ pub(super) fn route(family: &str) -> Option<Channel> {
     family_usable(&ch.hello, family, m).then_some(ch)
 }
 
+/// bridge c9 slices 2-3: a route whose commands passed live but whose new use has not (a front named by a state, a
+/// battle-plan order deleted by command): only under an explicit in-process backend, never under `auto`, until its
+/// own bed passes (BED-front-by-state.md).
+pub(super) fn route_unproven(family: &str) -> Option<Channel> {
+    if mode() != Mode::InProcess || os_unavailable().is_some() {
+        return None;
+    }
+    let ch = Channel::connect()?;
+    family_usable(&ch.hello, family, Mode::InProcess).then_some(ch)
+}
+
 /// What one in-process route decided: every command posted, the game's own check refused the change (the answer:
 /// the GUI would send the same refused order, so it is not tried), or hand the call to the GUI path.
 #[derive(Debug)]
@@ -286,6 +330,38 @@ pub(super) enum Routed {
     Done(Value),
     Refused(String),
     Gui,
+}
+
+/// review 1210 S1-5: a channel error after the request may have reached the module (written, or its reply not read):
+/// the post may have run, so the mouse path must not act again; only errors before the send (token, connect, no
+/// connection, a request that could not be built) leave the mouse free.
+pub(super) fn maybe_sent(e: &crate::error::Error) -> bool {
+    e.code == "inproc_channel"
+        && ["write:", "read:", "reply"]
+            .iter()
+            .any(|p| e.message.starts_with(p))
+}
+
+/// review 1210 S1-5: the answer when the request may have been posted but no reply says so: Done (the settle reads
+/// the game and judges), never the mouse with the whole request again.
+pub(super) fn uncertain_post(e: &crate::error::Error) -> Routed {
+    Routed::Done(serde_json::json!({"backend":"inprocess","posted":"unknown",
+        "transport_error":e.message,"note":"the request may have been posted: the read-back judges, nothing is re-sent by the mouse"}))
+}
+
+/// review 1210 S1-5 (the same class in every family): a post's channel error: Gui only when nothing was sent.
+pub(super) fn after_error(e: &crate::error::Error) -> Routed {
+    if maybe_sent(e) {
+        uncertain_post(e)
+    } else {
+        Routed::Gui
+    }
+}
+
+/// review 1210 S1-5: some objects posted, not all: Done with the reply (the settle judges the whole); the mouse is
+/// free only when nothing was posted.
+pub(super) fn partly_posted(reply: &Value) -> bool {
+    reply["posted"].as_i64().is_some_and(|n| n > 0)
 }
 
 /// The game's own "can do" check refused every object and nothing was posted: the change is not legal now (for
@@ -917,6 +993,58 @@ pub(super) fn mouse_declined(what: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_hello_path_the_runtime_reads_is_in_the_one_list() {
+        // live round -zp: group_tree read stage2.common.handle_off, which the module's hello never sent
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let listed: Vec<&str> = HELLO_FIELDS
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut missing = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(root)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let s = std::fs::read_to_string(&p).unwrap();
+                    for (at, _) in s.match_indices("hello[\"") {
+                        // the consecutive ["key"] segments after `hello`
+                        let mut rest = &s[at + "hello".len()..];
+                        let mut path: Vec<&str> = Vec::new();
+                        while let Some(r) = rest.strip_prefix("[\"") {
+                            let Some(end) = r.find("\"]") else { break };
+                            path.push(&r[..end]);
+                            rest = &r[end + 2..];
+                        }
+                        let dotted = path.join(".");
+                        // an error text is read only from a refused hello; a family is looked up under `families`
+                        if dotted == "error"
+                            || dotted == "families"
+                            || listed.contains(&dotted.as_str())
+                        {
+                            continue;
+                        }
+                        missing.push(format!("{}: {dotted}", p.display()));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "hello paths read but not in native/src/launch/macos/hello_fields.txt: {missing:?}"
+        );
+        let ok = serde_json::json!({"ok": true, "post": {"enabled": true}, "families": {}, "armies_read": true,
+            "stage2": {"common": {"handle_off": 8}}});
+        assert!(hello_missing(&ok).is_empty());
+        let mut old = ok.clone();
+        old["stage2"] = Value::Null;
+        assert_eq!(hello_missing(&old), vec!["stage2.common.handle_off"]);
+    }
+
     use super::*;
 
     #[test]

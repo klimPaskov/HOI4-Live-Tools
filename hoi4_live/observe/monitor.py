@@ -9,13 +9,22 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from collections import deque
 
+from ..analytics import war_value
 from . import answer, budget, cleanliness, costs, gamerules
-from .escalation import ESCALATIONS_PER_YEAR, Escalator, gate_kind, gate_packet
+from . import issue_rules
+from .escalation import ESCALATIONS_PER_YEAR, ONSET, Escalator, gate_kind, gate_packet, rank as esc_rank
+
+ESCALATING = ("open", "overdue", "recurred", "stale", "worse", "acted_no_effect")
+
+
+def esc_family(code):
+    return issue_rules.family(code)
 from .issues import Detector, _atomic
-from .lessons import LessonStore, lessons_from_issue, store_dir
+from .lessons import LESSON_EVENTS, RUN_LESSONS, LessonStore, lessons_from_issue, refusal_cause, store_dir
 from .runlogs import RunLogs, body_date, now_snapshot
 
 
@@ -29,11 +38,14 @@ def _load(path, default=None):
 
 class Monitor:
     def __init__(self, run_dir, out_dir=None, replay=False, store=None, game_version=None, per_year=None,
-                 history=None):
+                 history=None, bed=None):
         self.run = run_dir
         self.out = out_dir or run_dir
         os.makedirs(self.out, exist_ok=True)
         self.name = os.path.basename(os.path.abspath(run_dir))
+        # a test bed's stated preconditions ({"name", "preconditions"}), given by the bed harness:
+        # every lesson this run writes carries them
+        self.bed = bed
         self.replaying = replay
         self.plan = _load(os.path.join(run_dir, "plan.json"), {}) or {}
         if not os.environ.get("HOI4_GAME_DIR") and not gamerules.DEFAULT_DIR:
@@ -44,6 +56,9 @@ class Monitor:
         self.store_path = store or store_dir(run_dir)
         hist = history if history is not None else _load(os.path.join(self.store_path, "tool_stats.json"), {})
         self.lessons = LessonStore(self.store_path, game_version or os.environ.get("HOI4_GAME_VERSION", ""))
+        # the run's own repeat lessons (one order refused unchanged): in the run folder, read by the executor
+        self.run_lessons = LessonStore(os.path.join(self.out, RUN_LESSONS),
+                                       game_version or os.environ.get("HOI4_GAME_VERSION", ""))
         self.det = Detector(self.out, plan=self.plan, plan_state=self._plan_state(), history=hist)
         # the yearly count only stops a runaway; the money caps (budget.py) bound the spend (24 here
         # skipped 86 of 117 escalations in cmps1 and 102 of 127 in cmph1, 27 Nov 2026)
@@ -51,6 +66,9 @@ class Monitor:
                              run_name=self.name,
                              live=not replay)
         self.budget = budget.Budget()
+        # escalate on news only (HOI4_MONITOR_STANDING=1 restores escalating standing conditions,
+        # for the replay comparison)
+        self.onset_only = os.environ.get("HOI4_MONITOR_STANDING") != "1"
         self.reviews = {}            # game year -> gate reviews asked
         self.last_sync = 0.0
         self.stop_written = False
@@ -63,9 +81,23 @@ class Monitor:
         self.last_snap_date = None
         self.last_gate_date = None   # game date of the last gate (or of the first snapshot): the 60-day gate
         self.poll_ms = []
+        # one "are we winning" value per war per game day (hoi4_live/analytics/war_value.py), written beside the
+        # issues: RUN/war_value.jsonl is what the judge, the stage writer and the post-mortem read
+        self.war_value = war_value.Recorder(self.out, self.plan)
+        self.esc.war_values = lambda: dict(self.war_value.rows)
         self.gates = []
         self.lesson_events = 0
+        self._esc_queue = []         # (event, issue) raised since the last flush (flush_escalations)
         self.full_seen = False
+
+    def _replayable(self):
+        """The run records snapshots (RUN/state): a replay can check what it teaches."""
+        if not getattr(self, "_has_state", False):
+            try:
+                self._has_state = any(n.endswith(".json") for n in os.listdir(os.path.join(self.run, "state")))
+            except OSError:
+                self._has_state = False
+        return self._has_state
 
     def _plan_state(self):
         return _load(os.path.join(self.run, "plan_state.json"), {}) or {}
@@ -73,17 +105,54 @@ class Monitor:
     # --- events -------------------------------------------------------------------------------
 
     def _on_event(self, event, issue):
-        if event in ("overdue", "recurred", "stale"):
-            rec = self.esc.consider(event, issue, self.det.date, self.det.at_war)
-            if rec:
-                self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"))
-        if event in ("resolved", "recurred", "overdue", "repeated"):
-            le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country)
+        if event in ESCALATING and self.esc.trigger(event, issue) or event == "worse":
+            # queued: the escalations raised at one read are sent together, own-soil loss first, then by
+            # severity (escalation.rank); before, they went out in detection order and the own-soil packet came
+            # 11th-12th (live round zr)
+            self._esc_queue.append((event, issue))
+        le = None
+        if event in LESSON_EVENTS and not issue.get("hand"):
+            le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country,
+                                    bed=self.bed, replayable=self._replayable(),
+                                    run_store=getattr(self, "run_lessons", None))
+        if event in ("resolved", "failed", "ended_unknown") and not le:
+            # the post-mortem's refused lessons: each close that taught nothing, with its cause
+            why = refusal_cause(issue, event) or "the store did not take it"
+            try:
+                with open(os.path.join(self.out, "lessons_refused.jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"date": self.det.date, "id": issue["id"], "key": issue["key"],
+                                        "event": event, "cause": issue.get("cause"), "why": why},
+                                       ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+        if event in LESSON_EVENTS and not issue.get("hand"):
             if le:
                 self.lesson_events += 1
                 self.det.pending.append({"t": round(time.time(), 1), "date": self.det.date, "event": "lesson",
                                          "id": issue["id"], "key": issue["key"], "lesson": le["id"],
                                          "confidence": le.get("confidence"), "outcome": le.get("outcome")})
+
+    def flush_escalations(self):
+        """Send the queued escalations in rank order (escalation.rank). Only news escalates: a standing condition
+        is the obligations' (deadlines); an onset issue (escalation.ONSET) is news on onset and again only when
+        its facts change (Escalator.consider, D19)."""
+        queue, self._esc_queue = self._esc_queue, []
+        seen = set()
+        for event, issue in sorted(queue, key=lambda q: esc_rank(q[1])):
+            if (event, issue["id"]) in seen:
+                continue
+            seen.add((event, issue["id"]))
+            code = issue.get("code")
+            open_same = sum(1 for i in self.det.issues.values() if i.get("code") == code
+                            and i.get("state") in ("open", "acted", "recurring"))
+            if esc_family(code) in ONSET:
+                news = "onset" if event in ("open", "recurred") else "facts checked"
+            else:
+                news = self.esc.news(event, issue, open_same) if self.onset_only else "standing allowed"
+            rec = self.esc.consider(event, issue, self.det.date, self.det.at_war, open_same=open_same) \
+                if news else None
+            if rec:
+                self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"), news=news)
 
     # --- feeding ------------------------------------------------------------------------------
 
@@ -100,8 +169,33 @@ class Monitor:
         rows.sort(key=lambda r: (r[0], r[1]))
         return rows
 
+    def _read_outcomes(self):
+        path = os.path.join(self.run, "issue_outcomes.jsonl")
+        out = []
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        continue
+                self.outcome_pos = f.tell()
+        except OSError:
+            return []
+        return sorted(out, key=lambda r: r.get("hour") or 0)
+
+    def _drain_outcomes(self, days):
+        """Replay: the outcomes whose game hour is at or before `days` (None: all that are left).
+        The executor's hour counts from year -5000 (HOI4's own calendar origin)."""
+        rows = getattr(self, "_replay_outcomes", None)
+        while rows and (days is None or (rows[0].get("hour") or 0) / 24.0 - 1825000 <= days):
+            self.det.outcome(rows.pop(0))
+
     def feed(self, rows):
+        self.det.player_model = os.path.exists(os.path.join(self.run, "player.json"))
         for utc, _, kind, rec in rows:
+            if self.replaying and getattr(self, "_replay_outcomes", None) and self.det.days is not None:
+                self._drain_outcomes(self.det.days)
             if kind == "call":
                 d = body_date(rec.get("body"))
                 b = rec.get("body") if isinstance(rec.get("body"), dict) else {}
@@ -125,6 +219,7 @@ class Monitor:
                 self.det.server_action(rec)
             elif kind == "snapshot":
                 self._snapshot(rec)
+            self.flush_escalations()
 
     def judge_rows(self, rows):
         """The operational judge's rows (mcp.stderr `[judge] {row}`) go to the watcher's output, one
@@ -149,6 +244,11 @@ class Monitor:
         self.det.clock(snap.get("date"), snap.get("paused"), snap.get("utc"))
         self.det.snapshot(snap, list(self.prev))
         self.det.executor_silent_check()
+        try:
+            self.war_value.snapshot(snap)
+        except (OSError, ValueError, TypeError, KeyError) as exc:  # a malformed snapshot never stops the monitor
+            print("war_value: %s" % exc, file=sys.stderr)
+        self.flush_escalations()
         kind = gate_kind(self.last_snap_date, snap, last_gate=self.last_gate_date)
         self.last_snap_date = snap.get("date") or self.last_snap_date
         self.last_gate_date = self.last_gate_date or snap.get("date")
@@ -196,10 +296,17 @@ class Monitor:
         polled = self.logs.poll()
         rows = self._stream(polled)
         self.judge_rows(polled.get("judge") or [])
+        # the executor's typed outcomes (RUN/issue_outcomes.jsonl, game hours) go in at their game
+        # time, between the rows: applied after the whole run they reached no open issue
+        self._replay_outcomes = self._read_outcomes()
         for i in range(0, len(rows), 200):
             self.feed(rows[i:i + 200])
             self.det.flush()
+        self._drain_outcomes(None)
         self._outcomes()
+        # the executor's final plan_state (a replay has no earlier one): its open offers
+        self.det.plan_state = self._plan_state()
+        self.det.offers_check()
         for r in polled["rss"]:
             self.det.rss(r)
         self.det.flush()

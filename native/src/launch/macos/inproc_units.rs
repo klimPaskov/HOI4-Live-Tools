@@ -80,13 +80,22 @@ pub(super) fn routed(reply: Value, what: &str) -> Routed {
     if all_posted(&reply) {
         return Routed::Done(json!({"backend":"inprocess","module":reply}));
     }
+    // review 1210 S1-5: 3 of 5 posted and the mouse then moved all 5: a part posted is judged by the read-back
+    if super::inproc::partly_posted(&reply) {
+        return Routed::Done(json!({"backend":"inprocess","module":reply,"partial":true}));
+    }
     Routed::Gui
 }
 
 fn post(ch: &mut Channel, req: Result<Value>, what: &str) -> Routed {
-    match req.and_then(|r| ch.post_raw(r)) {
+    let req = match req {
+        Ok(r) => r,
+        Err(_) => return Routed::Gui,
+    };
+    match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) if super::inproc::maybe_sent(&e) => super::inproc::uncertain_post(&e),
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
@@ -158,6 +167,24 @@ pub(super) fn army_group_new(ch: &mut Channel, armies: &[u64]) -> Routed {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_part_posted_or_a_lost_reply_never_hands_the_whole_request_to_the_mouse() {
+        let part = json!({"ok":true,"posted":3,"objects":5,"per_object":[]});
+        assert!(matches!(routed(part, "x"), Routed::Done(v) if v["partial"] == true));
+        let none = json!({"ok":true,"posted":0,"objects":5,"per_object":[]});
+        assert!(matches!(routed(none, "x"), Routed::Gui));
+        let read = crate::error::Error::new("inproc_channel", "read: timed out");
+        assert!(super::super::inproc::maybe_sent(&read));
+        assert!(
+            matches!(super::super::inproc::uncertain_post(&read), Routed::Done(v) if v["posted"] == "unknown")
+        );
+        for before in ["connect: refused", "token: none", "no connection"] {
+            assert!(!super::super::inproc::maybe_sent(
+                &crate::error::Error::new("inproc_channel", before)
+            ));
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -1,6 +1,5 @@
 //! Independently recovered current Linux own Army list/handle/location getters.
-//! Consulted smerss/Clausewitz-MCP calling/{game,combat,unitorders}.py, MIT;
-//! ../LICENSE.clausewitz. No native calls or action eligibility.
+//! No native calls or action eligibility.
 use crate::xlayout::UNMAPPED;
 use crate::{
     error::{Error, Result},

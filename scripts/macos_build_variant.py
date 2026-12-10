@@ -31,8 +31,15 @@ not the rest of the file.
 --verify DIR checks a generated tree (DIR/native) and exits 1 when any production literal there is still an
 old key of the map (a 1.19.4.1 address left behind, e.g. by a hand edit or a context the plan missed).
 Build scripts run it before cargo so a variant with a leftover address never compiles.
+
+Required cross-check with the binding ids (round 28, before any generation and with --check): the build's resolved
+result native/bindings/builds/bindings-<build id>.json must exist and name the map's executable (SHA-256), or with
+--binary EXE it is resolved afresh (scripts/bindings/resolve.py, about 3 s); scripts/bindings/to_migration_map.py then
+compares every image key the binding ids cover with the map, and any disagreement stops the build (exit 1). The
+in-process module's table (inproc/core/bindings_gen.c, scripts/bindings/gen_inproc.py --check) must be current too.
+--no-bindings-check skips this only for a map whose build has no Mach-O result by design (tests).
 """
-import argparse, json, pathlib, re, shutil, sys
+import argparse, json, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 MAC_PATH = re.compile(r'(launch/macos|/mac_|gui/macos|platform/macos|mac_ui|mac_find|mac_panel|mac_map_point|mac_projection)')
 ITEM = re.compile(r'^\s*(pub(\([a-z]+\))?\s+)?(const|static)\s+([A-Za-z0-9_]+)')
@@ -262,6 +269,45 @@ def builds_disabled(text, disabled, build_id):
                   'pub const DISABLED: &[(&str, &str)] = &[];', text)
 
 
+def bindings_cross_check(mapping, src, binary=None):
+    """The map against the resolved binding ids of its build: (ok, message lines). See the module doc."""
+    root = pathlib.Path(src).resolve().parent
+    tools = root / 'scripts' / 'bindings'
+    to = mapping.get('to') or {}
+    bid = to.get('build_id', '')
+    t0 = time.time()
+    msgs = []
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        if binary:
+            r = subprocess.run([sys.executable, str(tools / 'resolve.py'), '--binary', str(binary), '--out', str(tmp),
+                                '--label', to.get('game_version') or 'variant'], capture_output=True, text=True)
+            if r.returncode not in (0, 2):
+                return False, [f'BINDINGS resolve.py failed ({r.returncode}): {r.stderr.strip()[-300:]}']
+            res = tmp / f'bindings-{bid}.json'
+            if not res.exists():
+                return False, [f'BINDINGS {binary} is not build {bid} (no result under that id)']
+        else:
+            res = root / 'native' / 'bindings' / 'builds' / f'bindings-{bid}.json'
+            if not res.exists():
+                return False, [f'BINDINGS no resolved ids for build {bid}: run scripts/bindings/resolve.py (or pass --binary)']
+        rb = json.loads(read(res))['binary']
+        if to.get('sha256') and rb.get('sha256') != to['sha256']:
+            return False, [f"BINDINGS result {res.name} is executable {rb.get('sha256','')[:16]}, the map's is {to['sha256'][:16]}"]
+        tpl = tmp / 'template.json'
+        write(tpl, json.dumps(mapping))
+        r = subprocess.run([sys.executable, str(tools / 'to_migration_map.py'), str(res), '--template', str(tpl),
+                            '--out', str(tmp / 'from-ids.json')], capture_output=True, text=True)
+        msgs += [f'BINDINGS {x}' for x in r.stdout.strip().splitlines()[:21]]
+        if r.returncode != 0:
+            return False, msgs + [f'BINDINGS to_migration_map disagrees with the map (exit {r.returncode}): no build']
+    g = subprocess.run([sys.executable, str(tools / 'gen_inproc.py'), '--check'], capture_output=True, text=True)
+    if g.returncode != 0:
+        return False, msgs + ['BINDINGS ' + g.stderr.strip()]
+    msgs.append(f'BINDINGS cross-check passed in {time.time() - t0:.1f} s')
+    return True, msgs
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('map')
@@ -270,8 +316,16 @@ def main(argv=None):
     p.add_argument('--report')
     p.add_argument('--check', action='store_true')
     p.add_argument('--verify', metavar='DIR', help='check a generated tree for leftover old addresses')
+    p.add_argument('--binary', help='the build\'s executable: resolve its binding ids afresh for the cross-check')
+    p.add_argument('--no-bindings-check', action='store_true', help='tests only: skip the binding ids cross-check')
     a = p.parse_args(argv)
     mapping = load_map(a.map)
+    if not a.verify and not a.no_bindings_check:
+        ok, msgs = bindings_cross_check(mapping, a.src, a.binary)
+        for x in msgs:
+            print(x, file=sys.stderr)
+        if not ok:
+            return 1
     if a.verify:
         left = verify(pathlib.Path(a.verify) / 'native', mapping)
         for x in left[:60]:

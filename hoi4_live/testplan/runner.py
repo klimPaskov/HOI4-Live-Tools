@@ -31,7 +31,7 @@ def clean_loc(value):
 
 
 def _short(v, n=300):
-    s = v if isinstance(v, str) else json.dumps(v, default=str)
+    s = v if isinstance(v, str) else json.dumps(v, default=str, sort_keys=True)
     return s if len(s) <= n else s[:n] + "..."
 
 
@@ -89,6 +89,7 @@ def open_events(body):
                         "description": r.get("description") or r.get("text") or "",
                         "options": [o if isinstance(o, str) else (o.get("text") or o.get("label") or "")
                                     for o in opts],
+                        "option_keys": list(r.get("option_keys") or []),
                         "answerable": r.get("answerable", True)})
     return out
 
@@ -117,6 +118,7 @@ class Runner:
         self.baseline = None
         self.stopped = None
         self.screens = 0
+        self.tool_problems = []
         os.makedirs(os.path.join(out_dir, "screens"), exist_ok=True)
         self.t0 = now()
 
@@ -161,7 +163,7 @@ class Runner:
         dest = os.path.join(self.out, "screens", name)
         try:
             shutil.copyfile(path, dest)
-            return os.path.join("screens", name)
+            return "screens/" + name    # the report's own relative path: the same on every OS
         except OSError:
             return path
 
@@ -194,9 +196,20 @@ class Runner:
         for ev in events:
             eid = ev.get("event")
             fe = self.idx.events.get(eid) if (self.idx and eid) else None
-            texts = [("title", ev["title"], fe and fe["title"])] + \
-                [(f"option {i + 1}", t, fe and i < len(fe["options"]) and fe["options"][i]["name"])
-                 for i, t in enumerate(ev["options"])]
+            # a title with trigger-chosen variants has no one key; shown options map to the file's by the
+            # script names the game reports, by index only when no option of the file can be hidden
+            title_key = fe["title"] if (fe and not fe.get("title_conditional")) else None
+            by_index = bool(fe) and all(not o["has_trigger"] for o in fe["options"])
+            keys = ev.get("option_keys") or []
+
+            def okey(i):
+                if keys:
+                    return keys[i] if i < len(keys) else None
+                if by_index and i < len(fe["options"]):
+                    return fe["options"][i]["name"]
+                return None
+            texts = [("title", ev["title"], title_key)] + \
+                [(f"option {i + 1}", t, okey(i)) for i, t in enumerate(ev["options"])]
             if ev.get("description"):
                 texts.append(("description", ev["description"], fe and fe["desc"]))
             for part, shown, key in texts:
@@ -218,7 +231,8 @@ class Runner:
                                      f"localisation of {key}", where, {"shown": s[:200], "file_value": want[:200]},
                                      repro, "likely")
 
-    def mod_error_lines(self, lines, repro, about):
+    def mod_error_lines(self, lines, repro, about, forced=False):
+        """forced: the lines follow an event the test fired out of its own context (a neighbour of the change)."""
         seen = self.__dict__.setdefault("_seen_lines", set())
         for line in lines:
             if line in seen:                               # overlapping marks show one line many times
@@ -226,8 +240,11 @@ class Runner:
             seen.add(line)
             f = V.ids_in_line(line, self.idx) if self.idx else None
             if f:
-                self.finding("major", "error_log_line", _norm_line(line)[:200], {"file": f},
-                             {"log": [line], "during": about}, repro, "certain")
+                ev = {"log": [line], "during": about}
+                if forced:
+                    ev["from_forced_setup"] = "the event was fired by the test outside the context the mod fires it in"
+                self.finding("major", "error_log_line", _norm_line(line)[:200], {"file": f}, ev, repro,
+                             "likely" if forced else "certain")
 
     # -- phases -----------------------------------------------------------------------------------------------------
     def files_phase(self, items):
@@ -369,9 +386,12 @@ class Runner:
             except V.Refused:
                 continue
             self.call(tool, args, "restore", f"{c['id']} restore")
-        oks = [x["ok"] for x in row["checks"]]
+        oks = [x["ok"] for x in row["checks"] if "not_checkable" not in x or x["ok"] is False]
         if failed or self.stopped:
             row.update(verdict="FAIL", reason="; ".join(failed) or self.stopped)
+        elif not oks and row["checks"]:
+            row.update(verdict="NOT_CHECKABLE", reason="; ".join(x["not_checkable"] for x in row["checks"]
+                                                                 if x.get("not_checkable")))
         elif any(o is False for o in oks):
             row["verdict"] = "FAIL"
         elif any(o is None for o in oks):
@@ -408,7 +428,10 @@ class Runner:
                 r = self.call(tool, {} if tool == "hoi4_events" else {"action": "read"}, "check", f"{c['id']} events")
                 evs = open_events(r.get("body"))
             fe = self.idx.events.get(ch["event_open"]) if self.idx else None
-            title = clean_loc(self.idx.loc_value(fe["title"])) if (fe and fe["title"]) else None
+            conditional = bool(fe and fe.get("title_conditional"))
+            title = clean_loc(self.idx.loc_value(fe["title"])) if (fe and fe["title"] and not conditional) else None
+            if title == "":
+                title = None
             hit = [e for e in evs if e["event"] == ch["event_open"] or (title and e["title"] == title)]
             out.update(observed=[{"event": e["event"], "title": e["title"], "options": len(e["options"])}
                                  for e in evs])
@@ -420,10 +443,19 @@ class Runner:
                 if ch.get("title_from_loc") and title is not None and e["title"] != title:
                     problems.append(f"title {e['title']!r}, the loc file says {title!r}")
                 if "options" in ch and len(e["options"]) != ch["options"]:
-                    problems.append(f"{len(e['options'])} option(s), expected {ch['options']}")
+                    hidden = [f"{o['name'] or '?'}: {_short(o['trigger'], 120)}" for o in (fe or {}).get("options", [])
+                              if o.get("trigger")]
+                    if hidden and len(e["options"]) < ch["options"]:   # hidden by their trigger: never a FAIL
+                        out["not_checkable"] = (f"{len(e['options'])} of {ch['options']} option(s) shown; options with "
+                                                f"a trigger may be hidden for this country: {'; '.join(hidden)}")
+                    else:
+                        problems.append(f"{len(e['options'])} option(s), expected {ch['options']}")
             out["ok"] = not problems
-            if problems:
-                out["note"] = "; ".join(problems)
+            notes = list(problems)
+            if conditional and ch.get("title_from_loc"):
+                notes.append("the title has trigger-chosen variants: not compared with one loc key")
+            if notes:
+                out["note"] = "; ".join(notes)
         elif "read" in ch:
             r = self.call(ch["read"]["tool"], dict(ch["read"].get("args") or {}), "check", f"{c['id']} read")
             val = _path_get(r.get("body") or {}, ch["read"]["path"])
@@ -478,6 +510,9 @@ class Runner:
                        evidence={"screenshot": files[0] if files else None})
             if not files:
                 out["note"] = "no screenshot file came back: " + _short(r.get("text"), 160)
+            elif out["ok"] is None:                       # the testing agent looks: the image and a precise question
+                out["question"] = (f"Look at {files[0]}: {ch.get('look_for')}? Answer with hoi4_test op=verdict "
+                                   f"claim={c['id']} check={i} ok=true or false and a note saying what you saw.")
         return out
 
     def explore_item(self, it, sweeps):
@@ -487,9 +522,12 @@ class Runner:
             fire = {"fire_event": it["event"]}
             if it.get("tag"):
                 fire["tag"] = it["tag"]
+            # native events are chosen by the option's script name (hidden options shift the indexes)
+            option = it["option_key"] if (self.server == "native" and isinstance(it.get("option_key"), str)) \
+                else it["option"]
             try:
                 tool, args = V.step_call(fire, self.server, self.tools, self.idx)
-                ctool, cargs = V.step_call({"choose": {"event": it["event"], "option": it["option"]}}, self.server,
+                ctool, cargs = V.step_call({"choose": {"event": it["event"], "option": option}}, self.server,
                                            self.tools, self.idx)
             except V.Refused as r:
                 self.not_covered.append({"item": f"event_option {it['about']}", "reason": r.reason})
@@ -503,16 +541,26 @@ class Runner:
                              {"file": self.idx.events[it["event"]]["file"], "line": self.idx.events[it["event"]]["line"],
                               "key": it["event"]}, {"open_after_fire": [e["event"] for e in evs],
                                                     "step": r["row"]["n"]}, repro, "likely")
+            elif any(e["event"] == it["event"] and e.get("option_keys") and it.get("option_key") not in e["option_keys"]
+                     for e in evs):
+                # not offered to this country in this state (its trigger is false): not a defect
+                fe = self.idx.events[it["event"]]
+                trig = next((o.get("trigger") for o in fe["options"] if o["name"] == it.get("option_key")), None) or ""
+                self.not_covered.append({"item": f"event_option {it['about']}", "reason": "NOT_CHECKABLE: the option "
+                                         f"is not shown to this country in this state; its trigger: {_short(trig, 200)}"})
+                self.drain_events(repro, sweeps)
             else:
                 repro.append({"tool": ctool, "args": cargs})
                 c = self.call(ctool, cargs, "explore", it["about"])
-                if not c.get("ok"):
-                    self.finding("major", "option_failed", f"choosing {it['about']} failed",
-                                 {"key": it.get("option_key"), "file": self.idx.events[it["event"]]["file"]},
-                                 {"tool_answer": _short(c.get("text"), 200), "step": c["row"]["n"]}, repro, "likely")
+                if not c.get("ok") and "input_readback_failed" in (c.get("text") or ""):
+                    c = self.call(ctool, cargs, "explore", it["about"])   # a first click not taken: once more
+                if not c.get("ok"):                                     # the tool's or the input's problem, not the mod's
+                    self.tool_problems.append({"tool": ctool, "what": f"choosing {it['about']} failed",
+                                               "answer": _short(c.get("text"), 200), "step": c["row"]["n"],
+                                               "key": it.get("option_key")})
                 self.drain_events(repro, sweeps)
             lg = self.call("hoi4_logs", {"log": "error", "since": mark, "limit": 300}, "explore", it["about"])
-            self.mod_error_lines(log_lines(lg.get("body")), repro, it["about"])
+            self.mod_error_lines(log_lines(lg.get("body")), repro, it["about"], forced=it.get("depth", 0) > 0)
         elif it["kind"] == "trigger_fact":
             args = {"trigger": it["trigger"]}
             if it.get("tag"):
@@ -672,7 +720,8 @@ class Runner:
         self.start()
         refused = {r["claim"]: r["reason"] for r in v["refused"]}
         blockers = set(self.plan.get("blockers", []))
-        for c in self.plan["claims"]:
+        claims = self.plan["claims"]
+        for n, c in enumerate(claims):
             if self.stopped or self.out_of_time():
                 self.claims.append({"id": c["id"], "says": c["says"], "verdict": "NOT_RUN",
                                     "reason": self.stopped or "budget: real minutes spent"})
@@ -681,7 +730,11 @@ class Runner:
             self.claims.append(row)
             if row["verdict"] == "FAIL" and (c.get("blocker") or f"claim:{c['id']}" in blockers):
                 self.stopped = f"blocker claim {c['id']} failed"
-            self.drain_events([], sweeps)
+            # what is left open is answered before the next claim acts; a next claim with no steps of its own
+            # checks the state this one left (an event window, say)
+            nxt = claims[n + 1] if n + 1 < len(claims) else None
+            if nxt is None or nxt.get("setup") or nxt.get("act"):
+                self.drain_events([], sweeps)
         for it in [i for i in items if i["live"]]:
             if self.stopped or self.out_of_time():
                 self.not_covered.append({"item": f"{it['kind']} {it['about']}",

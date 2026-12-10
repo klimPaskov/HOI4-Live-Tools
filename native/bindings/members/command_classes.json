@@ -1,0 +1,1177 @@
+{
+ "schema": "hoi4-bindings-members/1",
+ "family": "command_class",
+ "members": [
+  {
+   "class": "CActivateActiveDecryptionBonuses",
+   "rtti": "32CActivateActiveDecryptionBonuses",
+   "type_id_known": 19072,
+   "ops": [],
+   "tools": [
+    "command-class:CActivateActiveDecryptionBonuses"
+   ]
+  },
+  {
+   "class": "CAddConstructionCommand",
+   "rtti": "23CAddConstructionCommand",
+   "type_id_known": 12151,
+   "ops": [
+    "construction.add"
+   ],
+   "tools": [
+    "command:construction.add"
+   ]
+  },
+  {
+   "class": "CAddConveyorLineCommand",
+   "rtti": "23CAddConveyorLineCommand",
+   "type_id_known": 13484,
+   "ops": [
+    "training.add_lines"
+   ],
+   "tools": [
+    "command:training.add_lines"
+   ]
+  },
+  {
+   "class": "CAddIdeaCommand",
+   "rtti": "15CAddIdeaCommand",
+   "type_id_known": 12303,
+   "ops": [
+    "politics.add"
+   ],
+   "tools": [
+    "command:politics.add"
+   ]
+  },
+  {
+   "class": "CAddIndustrialOrgTraitToQueueCommand",
+   "rtti": "36CAddIndustrialOrgTraitToQueueCommand",
+   "type_id_known": 16412,
+   "ops": [],
+   "tools": [
+    "command-class:CAddIndustrialOrgTraitToQueueCommand"
+   ]
+  },
+  {
+   "class": "CAddNavalInvasionTargetCommand",
+   "rtti": "30CAddNavalInvasionTargetCommand",
+   "type_id_known": 12661,
+   "ops": [
+    "orders2.invasion_target"
+   ],
+   "tools": [
+    "command:orders2.invasion_target"
+   ]
+  },
+  {
+   "class": "CAddProductionLineCommand",
+   "rtti": "25CAddProductionLineCommand",
+   "type_id_known": 13101,
+   "ops": [
+    "production2.add_line"
+   ],
+   "tools": [
+    "command:production2.add_line"
+   ]
+  },
+  {
+   "class": "CAddProductionLineFactoriesCommand",
+   "rtti": "34CAddProductionLineFactoriesCommand",
+   "type_id_known": 12149,
+   "ops": [
+    "production.add_factories"
+   ],
+   "tools": [
+    "command:production.add_factories"
+   ]
+  },
+  {
+   "class": "CArmyGroupCommand",
+   "rtti": "17CArmyGroupCommand",
+   "type_id_known": 14433,
+   "ops": [
+    "units.army_group_new"
+   ],
+   "tools": [
+    "command:units.army_group_new"
+   ]
+  },
+  {
+   "class": "CAssignAdmiralToNavyHeadquarter",
+   "rtti": "31CAssignAdmiralToNavyHeadquarter",
+   "type_id_known": 18857,
+   "ops": [
+    "navyhq.admiral"
+   ],
+   "tools": [
+    "command:navyhq.admiral"
+   ]
+  },
+  {
+   "class": "CAssignToArmyGroupCommand",
+   "rtti": "25CAssignToArmyGroupCommand",
+   "type_id_known": 14470,
+   "ops": [
+    "units.to_army_group"
+   ],
+   "tools": [
+    "command:units.to_army_group"
+   ]
+  },
+  {
+   "class": "CAttachAirWingToArmyCommand",
+   "rtti": "27CAttachAirWingToArmyCommand",
+   "type_id_known": 14636,
+   "ops": [
+    "airwing.attach"
+   ],
+   "tools": [
+    "command:airwing.attach"
+   ]
+  },
+  {
+   "class": "CAttachPolicyToIndustrialOrgCommand",
+   "rtti": "35CAttachPolicyToIndustrialOrgCommand",
+   "type_id_known": 16260,
+   "ops": [],
+   "tools": [
+    "command-class:CAttachPolicyToIndustrialOrgCommand"
+   ]
+  },
+  {
+   "class": "CAttachScientistCommand",
+   "rtti": "23CAttachScientistCommand",
+   "type_id_known": 16398,
+   "ops": [
+    "projects.attach"
+   ],
+   "tools": [
+    "command:projects.attach"
+   ]
+  },
+  {
+   "class": "CBecomeSpyMasterCommand",
+   "rtti": "23CBecomeSpyMasterCommand",
+   "type_id_known": 19119,
+   "ops": [],
+   "tools": [
+    "command-class:CBecomeSpyMasterCommand"
+   ]
+  },
+  {
+   "class": "CBuildRailwayCommand",
+   "rtti": "20CBuildRailwayCommand",
+   "type_id_known": 19705,
+   "ops": [],
+   "tools": [
+    "command-class:CBuildRailwayCommand"
+   ]
+  },
+  {
+   "class": "CChangeProductionLinePriorityCommand",
+   "rtti": "36CChangeProductionLinePriorityCommand",
+   "type_id_known": 12147,
+   "ops": [
+    "production2.priority"
+   ],
+   "tools": [
+    "command:production2.priority"
+   ]
+  },
+  {
+   "class": "CCreateConveyorCommand",
+   "rtti": "22CCreateConveyorCommand",
+   "type_id_known": 13479,
+   "ops": [
+    "training.create"
+   ],
+   "tools": [
+    "command:training.create"
+   ]
+  },
+  {
+   "class": "CDeleteAirWingCommand",
+   "rtti": "21CDeleteAirWingCommand",
+   "type_id_known": 13651,
+   "ops": [
+    "airwing.disband"
+   ],
+   "tools": [
+    "command:airwing.disband"
+   ]
+  },
+  {
+   "class": "CDeleteOrderGroupCommand",
+   "rtti": "24CDeleteOrderGroupCommand",
+   "type_id_known": 12366,
+   "ops": [
+    "units.delete_group"
+   ],
+   "tools": [
+    "command:units.delete_group"
+   ]
+  },
+  {
+   "class": "CDeployConveyorCommand",
+   "rtti": "22CDeployConveyorCommand",
+   "type_id_known": 13600,
+   "ops": [
+    "training.deploy"
+   ],
+   "tools": [
+    "command:training.deploy"
+   ]
+  },
+  {
+   "class": "CDetachAirWingFromArmyCommand",
+   "rtti": "29CDetachAirWingFromArmyCommand",
+   "type_id_known": 14637,
+   "ops": [
+    "airwing.detach"
+   ],
+   "tools": [
+    "command:airwing.detach"
+   ]
+  },
+  {
+   "class": "CDiplomaticActionCommand",
+   "rtti": "24CDiplomaticActionCommand",
+   "type_id_known": 10545,
+   "ops": [
+    "diplomacy.declare_war",
+    "diplomacy.guarantee",
+    "diplomacy.improve_relations",
+    "diplomacy.lend_lease",
+    "diplomacy.military_access",
+    "diplomacy.non_aggression",
+    "diplomacy.offer_military_access",
+    "diplomacy.recall_volunteers",
+    "diplomacy.send_attache",
+    "diplomacy.send_volunteers",
+    "diplomacy2.air_base_access",
+    "diplomacy2.call_ally",
+    "diplomacy2.cancel_licensed_production",
+    "diplomacy2.docking_rights",
+    "diplomacy2.embargo",
+    "diplomacy2.generate_war_goal",
+    "diplomacy2.increase_autonomy",
+    "diplomacy2.join_ally",
+    "diplomacy2.naval_blockade",
+    "diplomacy2.offer_air_base_access",
+    "diplomacy2.offer_docking_rights",
+    "diplomacy2.peace_proposal",
+    "diplomacy2.reduce_autonomy",
+    "diplomacy2.request_access_to_license_production",
+    "diplomacy2.request_licensed_production",
+    "diplomacy2.return_all_expeditionary_forces",
+    "diplomacy2.send_expeditionary_force"
+   ],
+   "tools": [
+    "command:diplomacy.declare_war",
+    "command:diplomacy.guarantee",
+    "command:diplomacy.improve_relations",
+    "command:diplomacy.lend_lease",
+    "command:diplomacy.military_access",
+    "command:diplomacy.non_aggression",
+    "command:diplomacy.offer_military_access",
+    "command:diplomacy.recall_volunteers",
+    "command:diplomacy.send_attache",
+    "command:diplomacy.send_volunteers",
+    "command:diplomacy2.air_base_access",
+    "command:diplomacy2.call_ally",
+    "command:diplomacy2.cancel_licensed_production",
+    "command:diplomacy2.docking_rights",
+    "command:diplomacy2.embargo",
+    "command:diplomacy2.generate_war_goal",
+    "command:diplomacy2.increase_autonomy",
+    "command:diplomacy2.join_ally",
+    "command:diplomacy2.naval_blockade",
+    "command:diplomacy2.offer_air_base_access",
+    "command:diplomacy2.offer_docking_rights",
+    "command:diplomacy2.peace_proposal",
+    "command:diplomacy2.reduce_autonomy",
+    "command:diplomacy2.request_access_to_license_production",
+    "command:diplomacy2.request_licensed_production",
+    "command:diplomacy2.return_all_expeditionary_forces",
+    "command:diplomacy2.send_expeditionary_force"
+   ]
+  },
+  {
+   "class": "CDropContinuousFocusCommand",
+   "rtti": "27CDropContinuousFocusCommand",
+   "type_id_known": 14050,
+   "ops": [],
+   "tools": [
+    "command-class:CDropContinuousFocusCommand"
+   ]
+  },
+  {
+   "class": "CEditAreaDefenseStateCommand",
+   "rtti": "28CEditAreaDefenseStateCommand",
+   "type_id_known": 13873,
+   "ops": [
+    "holds.area_defense"
+   ],
+   "tools": [
+    "command:holds.area_defense"
+   ]
+  },
+  {
+   "class": "CLearnTraitCommand",
+   "rtti": "18CLearnTraitCommand",
+   "type_id_known": 14525,
+   "ops": [
+    "leader.learn_trait"
+   ],
+   "tools": [
+    "command:leader.learn_trait"
+   ]
+  },
+  {
+   "class": "CMergeNaviesCommand",
+   "rtti": "19CMergeNaviesCommand",
+   "type_id_known": 13176,
+   "ops": [
+    "navy.merge"
+   ],
+   "tools": [
+    "command:navy.merge"
+   ]
+  },
+  {
+   "class": "CMoreGroundCrewsCommand",
+   "rtti": "23CMoreGroundCrewsCommand",
+   "type_id_known": 14785,
+   "ops": [],
+   "tools": [
+    "command-class:CMoreGroundCrewsCommand"
+   ]
+  },
+  {
+   "class": "CMoveCommand",
+   "rtti": "12CMoveCommand",
+   "type_id_known": 10402,
+   "ops": [
+    "move.division"
+   ],
+   "tools": [
+    "command:move.division"
+   ]
+  },
+  {
+   "class": "CNavalMissionAddRegionCommand",
+   "rtti": "29CNavalMissionAddRegionCommand",
+   "type_id_known": 12274,
+   "ops": [
+    "navy.add_region"
+   ],
+   "tools": [
+    "command:navy.add_region"
+   ]
+  },
+  {
+   "class": "CNavalMissionRemoveRegionCommand",
+   "rtti": "32CNavalMissionRemoveRegionCommand",
+   "type_id_known": 12275,
+   "ops": [
+    "navy.remove_region"
+   ],
+   "tools": [
+    "command:navy.remove_region"
+   ]
+  },
+  {
+   "class": "CNavalMissionSetTypeCommand",
+   "rtti": "27CNavalMissionSetTypeCommand",
+   "type_id_known": 12272,
+   "ops": [
+    "navy.mission"
+   ],
+   "tools": [
+    "command:navy.mission"
+   ]
+  },
+  {
+   "class": "COrderAssignCommand",
+   "rtti": "19COrderAssignCommand",
+   "type_id_known": 12350,
+   "ops": [
+    "orders2.assign",
+    "units.transfer"
+   ],
+   "tools": [
+    "command:orders2.assign",
+    "command:units.transfer"
+   ]
+  },
+  {
+   "class": "COrderDeleteCommand",
+   "rtti": "19COrderDeleteCommand",
+   "type_id_known": 12351,
+   "ops": [
+    "orders.delete"
+   ],
+   "tools": [
+    "command:orders.delete"
+   ]
+  },
+  {
+   "class": "COrderEditRootCommand",
+   "rtti": "21COrderEditRootCommand",
+   "type_id_known": 13097,
+   "ops": [
+    "orders2.edit_root"
+   ],
+   "tools": [
+    "command:orders2.edit_root"
+   ]
+  },
+  {
+   "class": "COrderExecuteCommand",
+   "rtti": "20COrderExecuteCommand",
+   "type_id_known": 12352,
+   "ops": [
+    "orders.execute"
+   ],
+   "tools": [
+    "command:orders.execute"
+   ]
+  },
+  {
+   "class": "COrderGroupCommand",
+   "rtti": "18COrderGroupCommand",
+   "type_id_known": 11983,
+   "ops": [
+    "units.new_army"
+   ],
+   "tools": [
+    "command:units.new_army"
+   ]
+  },
+  {
+   "class": "COrderNewFallbackCommand",
+   "rtti": "24COrderNewFallbackCommand",
+   "type_id_known": 13271,
+   "ops": [
+    "orders2.fallback"
+   ],
+   "tools": [
+    "command:orders2.fallback"
+   ]
+  },
+  {
+   "class": "COrderNewFrontCommand",
+   "rtti": "21COrderNewFrontCommand",
+   "type_id_known": 13095,
+   "ops": [
+    "orders.new_front",
+    "orders2.spearhead"
+   ],
+   "tools": [
+    "command:orders.new_front",
+    "command:orders2.spearhead"
+   ]
+  },
+  {
+   "class": "COrderNewRootCommand",
+   "rtti": "20COrderNewRootCommand",
+   "type_id_known": 13096,
+   "ops": [
+    "orders2.new_root"
+   ],
+   "tools": [
+    "command:orders2.new_root"
+   ]
+  },
+  {
+   "class": "COrderSetInvasionSourceCommand",
+   "rtti": "30COrderSetInvasionSourceCommand",
+   "type_id_known": 12643,
+   "ops": [
+    "orders2.invasion_source"
+   ],
+   "tools": [
+    "command:orders2.invasion_source"
+   ]
+  },
+  {
+   "class": "COrderSetParadropSourceCommand",
+   "rtti": "30COrderSetParadropSourceCommand",
+   "type_id_known": 12729,
+   "ops": [
+    "orders2.paradrop_source"
+   ],
+   "tools": [
+    "command:orders2.paradrop_source"
+   ]
+  },
+  {
+   "class": "COrderSetParadropTargetCommand",
+   "rtti": "30COrderSetParadropTargetCommand",
+   "type_id_known": 12730,
+   "ops": [
+    "orders2.paradrop_target"
+   ],
+   "tools": [
+    "command:orders2.paradrop_target"
+   ]
+  },
+  {
+   "class": "COrderSetPathCommand",
+   "rtti": "20COrderSetPathCommand",
+   "type_id_known": 12345,
+   "ops": [
+    "orders.set_path"
+   ],
+   "tools": [
+    "command:orders.set_path"
+   ]
+  },
+  {
+   "class": "COrderSetTrainingCommand",
+   "rtti": "24COrderSetTrainingCommand",
+   "type_id_known": 13215,
+   "ops": [
+    "exercise.set"
+   ],
+   "tools": [
+    "command:exercise.set"
+   ]
+  },
+  {
+   "class": "COrderUnassignCommand",
+   "rtti": "21COrderUnassignCommand",
+   "type_id_known": 12365,
+   "ops": [
+    "orders2.unassign"
+   ],
+   "tools": [
+    "command:orders2.unassign"
+   ]
+  },
+  {
+   "class": "CPromoteUnitLeaderCommand",
+   "rtti": "25CPromoteUnitLeaderCommand",
+   "type_id_known": 13306,
+   "ops": [
+    "promote.leader"
+   ],
+   "tools": [
+    "command:promote.leader"
+   ]
+  },
+  {
+   "class": "CRemoveConstructionCommand",
+   "rtti": "26CRemoveConstructionCommand",
+   "type_id_known": 13088,
+   "ops": [
+    "construction.remove"
+   ],
+   "tools": [
+    "command:construction.remove"
+   ]
+  },
+  {
+   "class": "CRemoveConveyorCommand",
+   "rtti": "22CRemoveConveyorCommand",
+   "type_id_known": 13601,
+   "ops": [
+    "training.remove"
+   ],
+   "tools": [
+    "command:training.remove"
+   ]
+  },
+  {
+   "class": "CRemoveFromArmyGroupCommand",
+   "rtti": "27CRemoveFromArmyGroupCommand",
+   "type_id_known": 14471,
+   "ops": [
+    "units.from_army_group"
+   ],
+   "tools": [
+    "command:units.from_army_group"
+   ]
+  },
+  {
+   "class": "CRemoveProductionLineCommand",
+   "rtti": "28CRemoveProductionLineCommand",
+   "type_id_known": 15235,
+   "ops": [
+    "production.remove_line"
+   ],
+   "tools": [
+    "command:production.remove_line"
+   ]
+  },
+  {
+   "class": "CReplaceIdeaCommand",
+   "rtti": "19CReplaceIdeaCommand",
+   "type_id_known": 13017,
+   "ops": [
+    "politics.replace"
+   ],
+   "tools": [
+    "command:politics.replace"
+   ]
+  },
+  {
+   "class": "CSelectDecisionCommand",
+   "rtti": "22CSelectDecisionCommand",
+   "type_id_known": 14345,
+   "ops": [],
+   "tools": [
+    "command-class:CSelectDecisionCommand"
+   ]
+  },
+  {
+   "class": "CSelectEventOptionCommand",
+   "rtti": "25CSelectEventOptionCommand",
+   "type_id_known": 10645,
+   "ops": [
+    "events.answer"
+   ],
+   "tools": [
+    "command:events.answer"
+   ]
+  },
+  {
+   "class": "CSetArmyLeaderCommand",
+   "rtti": "21CSetArmyLeaderCommand",
+   "type_id_known": 12369,
+   "ops": [
+    "units.leader"
+   ],
+   "tools": [
+    "command:units.leader"
+   ]
+  },
+  {
+   "class": "CSetArmyLeaderPreferredTacticCommand",
+   "rtti": "36CSetArmyLeaderPreferredTacticCommand",
+   "type_id_known": 19927,
+   "ops": [
+    "typed_land.leader_tactic"
+   ],
+   "tools": [
+    "command:typed_land.leader_tactic"
+   ]
+  },
+  {
+   "class": "CSetCarrierStickyMissionAreaCommand",
+   "rtti": "35CSetCarrierStickyMissionAreaCommand",
+   "type_id_known": 13713,
+   "ops": [],
+   "tools": [
+    "command-class:CSetCarrierStickyMissionAreaCommand"
+   ]
+  },
+  {
+   "class": "CSetContinuousFocusCommand",
+   "rtti": "26CSetContinuousFocusCommand",
+   "type_id_known": 14048,
+   "ops": [],
+   "tools": [
+    "command-class:CSetContinuousFocusCommand"
+   ]
+  },
+  {
+   "class": "CSetConveyorLocationCommand",
+   "rtti": "27CSetConveyorLocationCommand",
+   "type_id_known": 13481,
+   "ops": [
+    "training.location"
+   ],
+   "tools": [
+    "command:training.location"
+   ]
+  },
+  {
+   "class": "CSetConveyorSeriesCommand",
+   "rtti": "25CSetConveyorSeriesCommand",
+   "type_id_known": 13483,
+   "ops": [
+    "training.series"
+   ],
+   "tools": [
+    "command:training.series"
+   ]
+  },
+  {
+   "class": "CSetCountryRaidsPriorityCommand",
+   "rtti": "31CSetCountryRaidsPriorityCommand",
+   "type_id_known": 16737,
+   "ops": [],
+   "tools": [
+    "command-class:CSetCountryRaidsPriorityCommand"
+   ]
+  },
+  {
+   "class": "CSetFleetCommand",
+   "rtti": "16CSetFleetCommand",
+   "type_id_known": 15165,
+   "ops": [
+    "navy.assign"
+   ],
+   "tools": [
+    "command:navy.assign"
+   ]
+  },
+  {
+   "class": "CSetFleetHomeBaseCommand",
+   "rtti": "24CSetFleetHomeBaseCommand",
+   "type_id_known": 16738,
+   "ops": [
+    "typed.fleet_home"
+   ],
+   "tools": [
+    "command:typed.fleet_home"
+   ]
+  },
+  {
+   "class": "CSetFleetLeaderCommand",
+   "rtti": "22CSetFleetLeaderCommand",
+   "type_id_known": 12370,
+   "ops": [
+    "navy.leader"
+   ],
+   "tools": [
+    "command:navy.leader"
+   ]
+  },
+  {
+   "class": "CSetGameSpeedCommand",
+   "rtti": "20CSetGameSpeedCommand",
+   "type_id_known": 12098,
+   "ops": [
+    "set_game_speed"
+   ],
+   "tools": [
+    "command:set_game_speed"
+   ]
+  },
+  {
+   "class": "CSetIndustrialManufacturerCommand",
+   "rtti": "33CSetIndustrialManufacturerCommand",
+   "type_id_known": 14496,
+   "ops": [
+    "mio.line"
+   ],
+   "tools": [
+    "command:mio.line"
+   ]
+  },
+  {
+   "class": "CSetNationalFocusCommand",
+   "rtti": "24CSetNationalFocusCommand",
+   "type_id_known": 13245,
+   "ops": [],
+   "tools": [
+    "command-class:CSetNationalFocusCommand"
+   ]
+  },
+  {
+   "class": "CSetOrderGroupCohesionTypeCommand",
+   "rtti": "33CSetOrderGroupCohesionTypeCommand",
+   "type_id_known": 12189,
+   "ops": [
+    "typed.cohesion"
+   ],
+   "tools": [
+    "command:typed.cohesion"
+   ]
+  },
+  {
+   "class": "CSetOrderGroupNameCommand",
+   "rtti": "25CSetOrderGroupNameCommand",
+   "type_id_known": 13563,
+   "ops": [
+    "units.rename"
+   ],
+   "tools": [
+    "command:units.rename"
+   ]
+  },
+  {
+   "class": "CSetPreferredTacticCommand",
+   "rtti": "26CSetPreferredTacticCommand",
+   "type_id_known": 19911,
+   "ops": [],
+   "tools": [
+    "command-class:CSetPreferredTacticCommand"
+   ]
+  },
+  {
+   "class": "CSetProductionLineConvertCommand",
+   "rtti": "32CSetProductionLineConvertCommand",
+   "type_id_known": 14301,
+   "ops": [
+    "typed.line_convert"
+   ],
+   "tools": [
+    "command:typed.line_convert"
+   ]
+  },
+  {
+   "class": "CSetProductionLinePlacementCommand",
+   "rtti": "34CSetProductionLinePlacementCommand",
+   "type_id_known": 17412,
+   "ops": [
+    "construction.move"
+   ],
+   "tools": [
+    "command:construction.move"
+   ]
+  },
+  {
+   "class": "CSetResearchCommand",
+   "rtti": "19CSetResearchCommand",
+   "type_id_known": 12144,
+   "ops": [
+    "research.start"
+   ],
+   "tools": [
+    "command:research.start"
+   ]
+  },
+  {
+   "class": "CSetScorchedStateCommand",
+   "rtti": "24CSetScorchedStateCommand",
+   "type_id_known": 19918,
+   "ops": [],
+   "tools": [
+    "command-class:CSetScorchedStateCommand"
+   ]
+  },
+  {
+   "class": "CSetStateOverrideOccupationPolicyCommand",
+   "rtti": "40CSetStateOverrideOccupationPolicyCommand",
+   "type_id_known": 15324,
+   "ops": [],
+   "tools": [
+    "command-class:CSetStateOverrideOccupationPolicyCommand"
+   ]
+  },
+  {
+   "class": "CStartProjectCommand",
+   "rtti": "20CStartProjectCommand",
+   "type_id_known": 16402,
+   "ops": [
+    "projects.start"
+   ],
+   "tools": [
+    "command:projects.start"
+   ]
+  },
+  {
+   "class": "CStartStopDecryptionCommand",
+   "rtti": "27CStartStopDecryptionCommand",
+   "type_id_known": 19064,
+   "ops": [],
+   "tools": [
+    "command-class:CStartStopDecryptionCommand"
+   ]
+  },
+  {
+   "class": "CStopProjectCommand",
+   "rtti": "19CStopProjectCommand",
+   "type_id_known": 16403,
+   "ops": [
+    "projects.stop"
+   ],
+   "tools": [
+    "command:projects.stop"
+   ]
+  },
+  {
+   "class": "CStratAirConsolidateCommand",
+   "rtti": "27CStratAirConsolidateCommand",
+   "type_id_known": 12234,
+   "ops": [
+    "airwing.merge"
+   ],
+   "tools": [
+    "command:airwing.merge"
+   ]
+  },
+  {
+   "class": "CStratAirEnableMissionCommand",
+   "rtti": "29CStratAirEnableMissionCommand",
+   "type_id_known": 12222,
+   "ops": [
+    "air.enable_mission",
+    "airwing.region"
+   ],
+   "tools": [
+    "command:air.enable_mission",
+    "command:airwing.region"
+   ]
+  },
+  {
+   "class": "CStratAirSetMissionCommand",
+   "rtti": "26CStratAirSetMissionCommand",
+   "type_id_known": 12221,
+   "ops": [
+    "air.set_mission"
+   ],
+   "tools": [
+    "command:air.set_mission"
+   ]
+  },
+  {
+   "class": "CStratAirSplitCommand",
+   "rtti": "21CStratAirSplitCommand",
+   "type_id_known": 12231,
+   "ops": [
+    "airwing.split"
+   ],
+   "tools": [
+    "command:airwing.split"
+   ]
+  },
+  {
+   "class": "CStratAirTransferCommand",
+   "rtti": "24CStratAirTransferCommand",
+   "type_id_known": 12230,
+   "ops": [
+    "air.transfer"
+   ],
+   "tools": [
+    "command:air.transfer"
+   ]
+  },
+  {
+   "class": "CTriggerAbilityCommand",
+   "rtti": "22CTriggerAbilityCommand",
+   "type_id_known": 14513,
+   "ops": [
+    "ability.trigger"
+   ],
+   "tools": [
+    "command:ability.trigger"
+   ]
+  },
+  {
+   "class": "CUnattachScientistCommand",
+   "rtti": "25CUnattachScientistCommand",
+   "type_id_known": 16399,
+   "ops": [
+    "projects.unattach"
+   ],
+   "tools": [
+    "command:projects.unattach"
+   ]
+  },
+  {
+   "class": "CUnlockIndustrialOrganisationTrait",
+   "rtti": "34CUnlockIndustrialOrganisationTrait",
+   "type_id_known": 14495,
+   "ops": [],
+   "tools": [
+    "command-class:CUnlockIndustrialOrganisationTrait"
+   ]
+  },
+  {
+   "class": "N10NDoctrines25CUnlockSubDoctrineCommandE",
+   "rtti": "N10NDoctrines25CUnlockSubDoctrineCommandE",
+   "type_id_known": 16779,
+   "ops": [],
+   "tools": [
+    "command-class:N10NDoctrines25CUnlockSubDoctrineCommandE"
+   ]
+  },
+  {
+   "class": "N10NDoctrines27CUnlockGrandDoctrineCommandE",
+   "rtti": "N10NDoctrines27CUnlockGrandDoctrineCommandE",
+   "type_id_known": 16777,
+   "ops": [],
+   "tools": [
+    "command-class:N10NDoctrines27CUnlockGrandDoctrineCommandE"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet18CCancelRaidCommandE",
+   "rtti": "N6NRaids4NNet18CCancelRaidCommandE",
+   "type_id_known": 19209,
+   "ops": [
+    "raids.cancel"
+   ],
+   "tools": [
+    "command:raids.cancel"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet19CExecuteRaidCommandE",
+   "rtti": "N6NRaids4NNet19CExecuteRaidCommandE",
+   "type_id_known": 19194,
+   "ops": [
+    "raids.execute"
+   ],
+   "tools": [
+    "command:raids.execute"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "rtti": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "type_id_known": 19195,
+   "ops": [
+    "raids.auto_complete"
+   ],
+   "tools": [
+    "command:raids.auto_complete"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "rtti": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "type_id_known": 19526,
+   "ops": [
+    "raids.auto_launch"
+   ],
+   "tools": [
+    "command:raids.auto_launch"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
+   "rtti": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
+   "type_id_known": 16602,
+   "ops": [
+    "raids.risk"
+   ],
+   "tools": [
+    "command:raids.risk"
+   ]
+  },
+  {
+   "class": "N9NFactions22CAddFactionGoalCommandE",
+   "rtti": "N9NFactions22CAddFactionGoalCommandE",
+   "type_id_known": 19604,
+   "ops": [],
+   "tools": [
+    "command-class:N9NFactions22CAddFactionGoalCommandE"
+   ]
+  },
+  {
+   "class": "N9NFactions25CAddFactionProgramCommandE",
+   "rtti": "N9NFactions25CAddFactionProgramCommandE",
+   "type_id_known": 12711,
+   "ops": [
+    "faction2.program"
+   ],
+   "tools": [
+    "command:faction2.program"
+   ]
+  },
+  {
+   "class": "N9NFactions30CFactionAttachScientistCommandE",
+   "rtti": "N9NFactions30CFactionAttachScientistCommandE",
+   "type_id_known": 10513,
+   "ops": [
+    "faction2.attach_scientist"
+   ],
+   "tools": [
+    "command:faction2.attach_scientist"
+   ]
+  },
+  {
+   "class": "N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE",
+   "rtti": "N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE",
+   "type_id_known": 10500,
+   "ops": [],
+   "tools": [
+    "command-class:N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE"
+   ]
+  },
+  {
+   "class": "CSetNavyEngagementCommand",
+   "rtti": "25CSetNavyEngagementCommand",
+   "type_id_known": 13357,
+   "ops": [
+    "typed_navair.engagement"
+   ],
+   "tools": [
+    "command:typed_navair.engagement"
+   ]
+  },
+  {
+   "class": "CNavySetUnderwayReplenishmentCommand",
+   "rtti": "36CNavySetUnderwayReplenishmentCommand",
+   "type_id_known": 16467,
+   "ops": [
+    "typed_navair.underway"
+   ],
+   "tools": [
+    "command:typed_navair.underway"
+   ]
+  },
+  {
+   "class": "CSetTaskForceAutoReinforcementCommand",
+   "rtti": "37CSetTaskForceAutoReinforcementCommand",
+   "type_id_known": 15170,
+   "ops": [
+    "typed_navair.auto_reinforce"
+   ],
+   "tools": [
+    "command:typed_navair.auto_reinforce"
+   ]
+  },
+  {
+   "class": "CStratAirDayNightCommand",
+   "rtti": "24CStratAirDayNightCommand",
+   "type_id_known": 12246,
+   "ops": [
+    "typed_navair.day_night"
+   ],
+   "tools": [
+    "command:typed_navair.day_night"
+   ]
+  },
+  {
+   "class": "CStratAirChangeAggressivnessCommand",
+   "rtti": "35CStratAirChangeAggressivnessCommand",
+   "type_id_known": 13637,
+   "ops": [
+    "typed_navair.aggressiveness"
+   ],
+   "tools": [
+    "command:typed_navair.aggressiveness"
+   ]
+  },
+  {
+   "class": "CAutomateHomebaseForFleetCommand",
+   "rtti": "32CAutomateHomebaseForFleetCommand",
+   "type_id_known": 10417,
+   "ops": [
+    "typed_navair.auto_home"
+   ],
+   "tools": [
+    "command:typed_navair.auto_home"
+   ]
+  },
+  {
+   "class": "CSetWingReinforcementPriorityCommand",
+   "rtti": "36CSetWingReinforcementPriorityCommand",
+   "type_id_known": 12615,
+   "ops": [
+    "typed_navair.wing_priority"
+   ],
+   "tools": [
+    "command:typed_navair.wing_priority"
+   ]
+  },
+  {
+   "class": "CSetAsReserveFleetCommand",
+   "rtti": "25CSetAsReserveFleetCommand",
+   "type_id_known": 15172,
+   "ops": [
+    "typed_navair.reserve"
+   ],
+   "tools": [
+    "command:typed_navair.reserve"
+   ]
+  }
+ ]
+}

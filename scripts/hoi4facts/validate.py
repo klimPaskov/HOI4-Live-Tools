@@ -134,6 +134,11 @@ def _entries(plan, good, key):
 
 def start_tech_set(game, meta):
     have = set(meta.get("completed_techs", []))
+    snap = meta.get("_snapshot")
+    if snap and isinstance((snap.get("research") or {}).get("completed"), list):
+        # a plan from a save: the save's researched list is the start; the history file's techs are the
+        # scenario's (a 1939 history holds techs the save has not researched)
+        return have
     ctx = ctx_of(meta, game)
     if ctx:
         have |= game.history_effects(meta.get("history_file", ""), ctx, start_of(meta))["techs"]
@@ -578,12 +583,35 @@ def check_decisions(game, plan, rep):
             rep.error(f"decisions[{i}]: unknown decision {k}")
 
 
+SNAPSHOT_OOB = "start_snapshot"
+
+
 def start_oobs(game, meta):
-    """The OOB names the history file loads at the start (ctx-aware), or []."""
+    """The OOB names the history file loads at the start (ctx-aware), or []. With a start snapshot that holds
+    templates or divisions: [SNAPSHOT_OOB], which oob_of answers from the snapshot."""
+    snap = meta.get("_snapshot")
+    if snap:
+        from . import start_snapshot
+        if start_snapshot.oob_rows(snap) is not None:
+            return [SNAPSHOT_OOB]
     ctx = ctx_of(meta, game)
     if not meta.get("history_file"):
         return []
     return game.history_effects(meta["history_file"], ctx, start_of(meta))["oobs"]
+
+
+def oob_of(game, name, ctx, meta):
+    """Game.oob(name, ctx), or the snapshot's own divisions and templates for SNAPSHOT_OOB. Division rows carry
+    "location" (a province, None when the snapshot gives only the state) and, from a snapshot, "state"."""
+    if name == SNAPSHOT_OOB and meta.get("_snapshot"):
+        from . import start_snapshot
+        return start_snapshot.oob_rows(meta["_snapshot"])
+    return game.oob(name, ctx)
+
+
+def division_state(d, pstate):
+    """The state of a start division row: its own "state", else its province's."""
+    return d.get("state") if d.get("state") is not None else pstate.get(d.get("location"))
 
 
 def check_training(game, plan, rep, meta=None):
@@ -645,7 +673,7 @@ def _check_training_line(game, tr, label, rep, meta, planned_names):
     oobs = start_oobs(game, meta) if ctx else []
     if oobs:
         # only the order of battle the history file loads with these DLCs
-        if not any(name in game.oob(o, ctx)["templates"] for o in oobs):
+        if not any(name in oob_of(game, o, ctx, meta)["templates"] for o in oobs):
             rep.warn(
                 f"{label}.template {name!r} is not in the start OOB "
                 f"{', '.join(oobs)} loaded with the active DLCs (fine if you create "
@@ -892,12 +920,12 @@ def check_army_layout(game, plan, meta, rep, good):
     templates = set()
     per_state = defaultdict(lambda: defaultdict(int))  # state -> template -> divisions
     for o in oobs:
-        ob = game.oob(o, ctx)
+        ob = oob_of(game, o, ctx, meta)
         if ob["file"] is None:
             rep.warn(f"army_layout: start OOB {o} has no history/units file")
         templates |= ob["templates"]
         for d in ob["divisions"]:
-            sid = pstate.get(d["location"])
+            sid = division_state(d, pstate)
             if sid is not None and d["template"]:
                 per_state[sid][d["template"]] += 1
     if not oobs:
@@ -1531,6 +1559,12 @@ def _world(game, meta):
     """A hoi4facts World for the plan's tag and start (designers, MIOs, agency, factions, naval OOB)."""
     from .world import World
     dlcs = tuple(d for d in meta.get("dlcs") or () if isinstance(d, str))
+    snap = meta.get("_snapshot")
+    if snap:
+        from . import start_snapshot
+        key = f"validate:world:{meta.get('tag', '')}:{start_of(meta)}:{dlcs}:snapshot:{meta.get('_snapshot_digest')}"
+        return game.cached(key, lambda: start_snapshot.apply(
+            World(game, meta.get("tag", ""), start_of(meta), dlcs, "fair"), snap))
     key = f"validate:world:{meta.get('tag', '')}:{start_of(meta)}:{dlcs}"
     return game.cached(key, lambda: World(game, meta.get("tag", ""), start_of(meta), dlcs, "fair"))
 
@@ -2067,10 +2101,38 @@ def resolve_meta(plan, game, rep):
     return meta
 
 
-def validate(plan, game, schema=None):
-    """(Report, counts). schema: the plan schema dict (default: plan.schema.json in the repo)."""
+def load_snapshot(plan, plan_path=None):
+    """(snapshot or None, error or None): the start snapshot _validator.start_snapshot names, relative to the plan
+    file (plan_path) or the working folder."""
+    from . import start_snapshot
+    v = plan.get("_validator") if isinstance(plan.get("_validator"), dict) else {}
+    value = v.get("start_snapshot")
+    if not value:
+        return None, None
+    path = start_snapshot.resolve_path(plan_path, value) if plan_path else value
+    try:
+        return start_snapshot.load(path), None
+    except (OSError, ValueError) as exc:
+        return None, f"_validator.start_snapshot: cannot read {path}: {exc}"
+
+
+def validate(plan, game, schema=None, snapshot=None, plan_path=None):
+    """(Report, counts). schema: the plan schema dict (default: plan.schema.json in the repo). A plan from a save
+    (_validator.start_snapshot, or `snapshot`) is checked against the save's readings, as the lint is: its
+    templates, divisions and their states, fleets, researched techs and completed focuses are the start, not the
+    history file's (which describes the 1936 or 1939 bookmark)."""
     rep = Report()
+    if snapshot is None:
+        snapshot, err = load_snapshot(plan, plan_path)
+        if err:
+            rep.error(err)
     meta = resolve_meta(plan, game, rep)
+    if snapshot:
+        from . import start_snapshot
+        if snapshot["tag"] != meta.get("tag"):
+            rep.error(f"_validator.start_snapshot is of {snapshot['tag']}, the plan of {meta.get('tag')}")
+        start_snapshot.merge_meta(meta, snapshot)
+        game = start_snapshot.SnapshotGame(game, snapshot)
     good = check_schema(plan, rep, schema)
     counts = {"research": check_research(game, plan, meta, rep)}
     check_focus(game, plan, meta, rep)

@@ -342,7 +342,7 @@ fn parse_definition_rows(text: &str) -> Vec<ProvinceRow> {
 }
 
 /// `adjacencies.csv` rows of type `impassable`, as unordered province pairs.
-fn parse_impassable(text: &str) -> HashSet<(i32, i32)> {
+pub(super) fn parse_impassable(text: &str) -> HashSet<(i32, i32)> {
     let mut out = HashSet::new();
     for line in text.lines() {
         let f: Vec<&str> = line.split(';').collect();
@@ -1873,9 +1873,46 @@ pub(super) fn border_front_provinces(
         return Err(Error::new(
             "no_border",
             format!("No border of {side} against {against} in the given states"),
-        ));
+        )
+        .with_data(json!({"side": side, "against": against, "own_states": own_states, "facing_state": facing})));
     }
     Ok(chains)
+}
+
+/// bridge c9 slice 3: who controls `state` on the player's map, and the player: (controller, player). None when the
+/// state is unknown. Visible control only (no hidden enemy information).
+pub(super) fn state_controller(
+    process: &dyn Process,
+    dir: &Path,
+    state: i32,
+) -> Result<Option<(String, String)>> {
+    let g = live_graph(process, dir, BTreeSet::new())?;
+    Ok(g.controller
+        .get(&state)
+        .map(|c| (c.clone(), g.player.clone())))
+}
+
+/// live F10 (9 Dec): the facts of a front toward `state` the front tool did not offer: (the state's controller, the
+/// player, the states next to it the player controls). Visible control only.
+pub(super) fn facing_facts(
+    process: &dyn Process,
+    dir: &Path,
+    state: i32,
+) -> Result<(String, String, Vec<i32>)> {
+    let g = live_graph(process, dir, BTreeSet::new())?;
+    let controller = g.controller.get(&state).cloned().unwrap_or_default();
+    let mut own: Vec<i32> = g
+        .map
+        .adj
+        .get(&state)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|n| g.controller.get(n).is_some_and(|c| *c == g.player))
+        .collect();
+    own.sort_unstable();
+    own.dedup();
+    Ok((controller, g.player.clone(), own))
 }
 
 /// Explicit front provinces must lie in states the player controls (the UI's front tool only offers those; the game's

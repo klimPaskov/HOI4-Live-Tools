@@ -91,7 +91,7 @@ pub(super) fn parse_victory_points(text: &str) -> Vec<(i32, f64)> {
     out
 }
 
-fn state_text(dir: &Path, state: i32) -> Result<String> {
+pub(super) fn state_text(dir: &Path, state: i32) -> Result<String> {
     let entries = std::fs::read_dir(dir.join("history/states"))
         .map_err(|_| Error::new("map_data_unavailable", "State history unreadable"))?;
     for entry in entries.flatten() {
@@ -1384,8 +1384,8 @@ fn no_event_open(process: &dyn Process) -> Result<()> {
     if open.is_empty() {
         return Ok(());
     }
-    Err(Error::new(
-        "events_open",
+    Err(Error::events_open(
+        &open,
         format!(
             "An event opened while the camera moved ({}); no railway click was sent",
             open.join(", ")

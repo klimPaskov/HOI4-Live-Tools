@@ -138,6 +138,7 @@ pub(super) fn request(
 /// CFront. The arity rules are the module's own (`be_post2`), checked here first so a bad call never reaches it.
 /// vals: new_root [section, from, to, split]; assign [order]; unassign []; fallback []; edit_root [order, from, to];
 /// invasion_target / paradrop_target [order, province]; paradrop_source [order or 0, province] (divisions with 0);
+/// invasion_source [order or 0, province, use a port 0/1] (divisions with 0; F93);
 /// spearhead [parent order].
 pub(super) fn request2(
     op: &str,
@@ -151,11 +152,14 @@ pub(super) fn request2(
     let (arity, provs, divs_need, divs_may) = match op {
         "orders2.new_root" => (4, false, false, true),
         "orders2.assign" => (1, false, true, true),
-        "orders2.unassign" => (0, false, true, true),
+        // round 22: the plan bar's unassign (1.20.1 UI 0x1025c1890) posts flags (ungroup 0, parents 1): off their
+        // orders, still in the army; ungroup 1 (the factory's default) would take them out of the army
+        "orders2.unassign" => (2, false, true, true),
         "orders2.fallback" => (0, true, false, true),
         "orders2.edit_root" => (3, false, false, false),
         "orders2.invasion_target" | "orders2.paradrop_target" => (2, false, false, false),
         "orders2.paradrop_source" => (2, false, false, true),
+        "orders2.invasion_source" => (3, false, false, true),
         "orders2.spearhead" => (1, true, false, false),
         _ => return bad("unknown orders2 op"),
     };
@@ -181,19 +185,41 @@ pub(super) fn request2(
     let range = |a: i64, b: i64| (0..=100_000).contains(&a) && (0..=100_000).contains(&b) && a < b;
     match op {
         "orders2.new_root"
-            if !(vals[0] >= 0 && range(vals[1], vals[2]) && (vals[3] == 0 || vals[3] == 1)) =>
+            if !(vals[0] >= 0 && range(vals[1], vals[2]) && (0..=1).contains(&vals[3])) =>
         {
-            return bad("new_root: section, from < to in 0..100000, split 0/1")
+            return bad("new_root: section, from < to in 0..100000, split 0 or 1");
+        }
+        // F56 (w25g probe 4 posted split 1 with no divisions: root 71 stayed empty, no army fronts). 1.20.1 binary:
+        // NewRoot's exec 0x10093ac30 assigns only the command's own division list (+0x30, an in-place
+        // COrderAssignCommand), and the army split (0x1008fa850: kind 2, army group +0x39, root +0x1bc == 0) runs only
+        // on a root holding divisions (+0x1ec != 0), each army a sub-front with a range by its share of divisions.
+        // The UI (0x1025bb2d0) posts split 1 for an army group with the selected divisions, between a
+        // CCancelMovementCommand and a CAutoMergeOrdersCommand(front, section); no per-army command follows.
+        "orders2.new_root" if vals[3] == 1 && divisions.is_empty() => {
+            return bad("new_root: split 1 needs the divisions (an empty split root makes no army fronts, F56)");
         }
         "orders2.edit_root" if !range(vals[1], vals[2]) => {
             return bad("edit_root: from < to in 0..100000")
         }
-        "orders2.invasion_target" | "orders2.paradrop_target" | "orders2.paradrop_source"
+        "orders2.invasion_target"
+        | "orders2.paradrop_target"
+        | "orders2.paradrop_source"
+        | "orders2.invasion_source"
             if vals[1] <= 0 =>
         {
             return bad("a province id")
         }
-        "orders2.paradrop_source" if vals[0] < 0 => return bad("vals[0]: an order id or 0"),
+        "orders2.paradrop_source" | "orders2.invasion_source" if vals[0] < 0 => {
+            return bad("vals[0]: an order id or 0")
+        }
+        "orders2.invasion_source" if !(0..=1).contains(&vals[2]) => {
+            return bad("vals[2]: use a port, 0 or 1")
+        }
+        "orders2.invasion_source" if (vals[0] == 0) == divisions.is_empty() => {
+            return bad(
+                "invasion_source: divisions with order 0 (a new order), none with an order id",
+            )
+        }
         "orders2.paradrop_source" if (vals[0] == 0) == divisions.is_empty() => {
             return bad(
                 "paradrop_source: divisions with order 0 (a new order), none with an order id",
@@ -201,7 +227,16 @@ pub(super) fn request2(
         }
         _ => {}
     }
-    if op != "orders2.new_root" && op != "orders2.paradrop_source" && arity >= 1 && vals[0] <= 0 {
+    if op == "orders2.unassign" && vals != [0, 1] {
+        return bad("unassign: vals [0, 1] (the plan bar's flags: stay in the army, the army group's orders too)");
+    }
+    if op != "orders2.new_root"
+        && op != "orders2.paradrop_source"
+        && op != "orders2.invasion_source"
+        && op != "orders2.unassign"
+        && arity >= 1
+        && vals[0] <= 0
+    {
         return bad("vals[0]: an order id");
     }
     if (op == "orders2.new_root") != front.is_some() {
@@ -447,7 +482,11 @@ pub(super) fn tree_division_values(tree: &Value) -> Vec<u64> {
 /// stood on the order already (+3, then +0). The value is matched as the division's own address, else as its handle
 /// (the u64 at the division + the module's handle offset: `handles`), else by the one address offset that maps most
 /// values onto divisions (a base inside the object), only when it maps at least half of them. Pure.
-pub(super) fn match_divisions(values: &[u64], group: &[(u64, u64)]) -> BTreeMap<u64, u64> {
+pub(super) fn match_divisions(
+    values: &[u64],
+    group: &[(u64, u64)],
+    entry: u64,
+) -> BTreeMap<u64, u64> {
     let mut out = BTreeMap::new();
     let by_ptr: BTreeSet<u64> = group.iter().map(|(d, _)| *d).collect();
     let by_handle: BTreeMap<u64, u64> = group
@@ -460,33 +499,13 @@ pub(super) fn match_divisions(values: &[u64], group: &[(u64, u64)]) -> BTreeMap<
             out.insert(*v, *v);
         } else if let Some(d) = by_handle.get(v) {
             out.insert(*v, *d);
-        }
-    }
-    let left: Vec<u64> = values
-        .iter()
-        .copied()
-        .filter(|v| !out.contains_key(v))
-        .collect();
-    if left.is_empty() {
-        return out;
-    }
-    let mut votes: BTreeMap<i64, usize> = BTreeMap::new();
-    for v in &left {
-        for (d, _) in group {
-            let delta = *v as i64 - *d as i64;
-            if delta != 0 && delta.abs() <= 0x1000 && delta % 8 == 0 {
-                *votes.entry(delta).or_default() += 1;
-            }
-        }
-    }
-    if let Some((delta, n)) = votes.into_iter().max_by_key(|(d, n)| (*n, -d.abs())) {
-        if n * 2 >= left.len() {
-            for v in left {
-                let d = (v as i64 - delta) as u64;
-                if by_ptr.contains(&d) {
-                    out.insert(v, d);
-                }
-            }
+        } else if let Some(d) = v
+            .checked_sub(entry)
+            .filter(|d| entry > 0 && by_ptr.contains(d))
+        {
+            // review 1210 S2-7: an order's list holds the division's membership base at the layout's own entry offset
+            // (F55: CArmy + 0xb8 on 1.20.1); no offset is guessed by votes (one leftover once took any neighbour)
+            out.insert(*v, d);
         }
     }
     out
@@ -513,6 +532,19 @@ pub(super) fn translate_divisions(tree: &mut Value, matched: &BTreeMap<u64, u64>
         Value::Array(a) => a.iter_mut().for_each(|x| translate_divisions(x, matched)),
         _ => {}
     }
+}
+
+/// review 1210 S1-3: the new root of a post: the module's own read-back (a root bound to the asked front section that
+/// was not there before) when no earlier read holds it, else the first top id that `known` (the ids before the call
+/// and the roots its earlier pieces made) does not hold; None while none has appeared.
+pub(super) fn pick_new_root(
+    module_root: Option<i32>,
+    ids: &[i32],
+    known: &BTreeSet<i32>,
+) -> Option<i32> {
+    module_root
+        .filter(|r| *r > 0 && !known.contains(r))
+        .or_else(|| ids.iter().copied().find(|id| !known.contains(id)))
 }
 
 /// The group's plan roots from the module's order tree (top list, kind 2), in the tree's order.
@@ -601,6 +633,20 @@ pub(super) fn path_target(nodes: &[(List, OrderNode)], id: i32) -> i32 {
         .filter(|n| n.kind == 1)
         .and_then(|n| n.children.iter().find(|c| c.kind == 2))
         .map_or(id, |line| line.id)
+}
+
+/// review 1210 S2-1: the provinces of order `id` anywhere in the plan (None: no such order).
+pub(super) fn order_line(nodes: &[(List, OrderNode)], id: i32) -> Option<Vec<i32>> {
+    fn find(n: &OrderNode, id: i32) -> Option<&OrderNode> {
+        if n.id == id {
+            return Some(n);
+        }
+        n.children.iter().find_map(|c| find(c, id))
+    }
+    nodes
+        .iter()
+        .find_map(|(_, n)| find(n, id))
+        .map(|n| n.provinces.clone())
 }
 
 /// Shares of `n` divisions by `weights` (largest remainder; ties to the earlier target), every target with a weight
@@ -740,6 +786,56 @@ pub(super) type Piece = (u64, i32, Vec<i32>);
 /// Luxembourg borders read back as the 8 on the Dutch one), so a line over several borders needs one root per
 /// section. Returns (front, section, the line's provinces in it) in the line's order of first appearance, and the
 /// provinces no section holds. A province two sections hold goes to the lower section id.
+/// F62: the provinces of section `sec` of front `front` in the game's own order (the section's list +0x30, as the
+/// module's fronts read gives it).
+pub(super) fn section_provinces(fronts: &Value, front: u64, sec: i32) -> Vec<i32> {
+    fronts["fronts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| {
+            f["front"]
+                .as_str()
+                .and_then(|a| u64::from_str_radix(a.trim_start_matches("0x"), 16).ok())
+                == Some(front)
+        })
+        .flat_map(|f| f["sections"].as_array().into_iter().flatten())
+        .filter(|s| s["id"].as_i64() == Some(i64::from(sec)))
+        .flat_map(|s| s["provinces"].as_array().into_iter().flatten())
+        .filter_map(|p| p.as_i64().map(|p| p as i32))
+        .collect()
+}
+
+/// F62 (pure, 1.20.1 binary-read): a plan root's span in its section as NewRoot's [from, to] (0..100000). The root
+/// stores them at +0x238/+0x240 (0x100908d80) and 0x100b07b60 maps each to the province index (count - 1) x
+/// fraction of the section's list (+0x30, count +0x3c), converted from fixed point; the piece's first and last index
+/// in that list are sent rounded up so either rounding lands on them. A piece not in the list keeps the whole section.
+pub(super) fn section_range(section: &[i32], piece: &[i32]) -> (i64, i64) {
+    let at: Vec<usize> = piece
+        .iter()
+        .filter_map(|p| section.iter().position(|q| q == p))
+        .collect();
+    let (Some(lo), Some(hi)) = (at.iter().min(), at.iter().max()) else {
+        return (0, 100_000);
+    };
+    let n = section.len();
+    if n < 2 {
+        return (0, 100_000);
+    }
+    let f = |i: usize| ((i as i64 * 100_000 + (n as i64 - 2)) / (n as i64 - 1)).min(100_000);
+    let (a, b) = (f(*lo), f(*hi));
+    if a < b {
+        (a, b)
+    } else {
+        // one province: the narrowest span that still holds it ([a, a + 1]; at the section's end [a - 1, a])
+        if a < 100_000 {
+            (a, a + 1)
+        } else {
+            (a - 1, a)
+        }
+    }
+}
+
 pub(super) fn section_pieces(fronts: &Value, line: &[i32]) -> (Vec<Piece>, Vec<i32>) {
     let mut holder: BTreeMap<i32, (i32, u64)> = BTreeMap::new();
     for f in fronts["fronts"].as_array().into_iter().flatten() {
@@ -796,6 +892,24 @@ pub(super) fn pieces_off_roots(pieces: Vec<Piece>, roots: &[RootRow]) -> Vec<Pie
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_root_of_an_earlier_piece_is_never_taken_for_a_later_one() {
+        let mut known: BTreeSet<i32> = [70, 71].into_iter().collect();
+        // piece 1 posted; its root 80 has not appeared yet
+        assert_eq!(pick_new_root(None, &[70, 71], &known), None);
+        // it appears: piece 1 takes it
+        assert_eq!(pick_new_root(None, &[70, 71, 80], &known), Some(80));
+        known.insert(80);
+        // piece 2 posted: the tree still shows only 80 as new: not piece 2's root
+        assert_eq!(pick_new_root(None, &[70, 71, 80], &known), None);
+        assert_eq!(pick_new_root(None, &[70, 71, 80, 81], &known), Some(81));
+        // the module's own root wins when no earlier read holds it, and never when one does
+        assert_eq!(pick_new_root(Some(82), &[], &known), Some(82));
+        assert_eq!(pick_new_root(Some(80), &[70, 71, 80], &known), None);
+        // a root that stood before the call is never new
+        assert_eq!(pick_new_root(Some(70), &[70, 71], &known), None);
+    }
+
     use super::*;
 
     #[test]
@@ -825,6 +939,77 @@ mod tests {
     }
 
     #[test]
+    fn a_root_spans_the_stated_piece_of_its_section() {
+        // F62 (w27b): the border with 61 is provinces 11444, 3207 of an 11-province section
+        let sec = [
+            349, 3312, 11444, 3207, 375, 11359, 9238, 9264, 6298, 9320, 11331,
+        ];
+        let (a, b) = section_range(&sec, &[11444, 3207]);
+        assert_eq!((a, b), (20_000, 30_000));
+        // the game's mapping (count - 1) x fraction lands on indices 2 and 3 whether it floors or rounds
+        let idx = |f: i64| (10 * f) as f64 / 100_000.0;
+        assert_eq!(idx(a).floor() as usize, 2);
+        assert_eq!(idx(b).round() as usize, 3);
+        // uneven division: index 1 of 7 (1/6 = 16666.67): sent 16667 floors to 1
+        let s7 = [1, 2, 3, 4, 5, 6, 7];
+        let (a, b) = section_range(&s7, &[2, 5]);
+        assert_eq!((a, b), (16_667, 66_667));
+        assert_eq!((6 * a) / 100_000, 1);
+        assert_eq!((6 * b) / 100_000, 4);
+        // the whole section, a piece not in it, a one-province piece
+        assert_eq!(section_range(&s7, &[1, 7]), (0, 100_000));
+        assert_eq!(section_range(&s7, &[99]), (0, 100_000));
+        let one = section_range(&s7, &[4]);
+        assert_eq!(one, (50_000, 50_001));
+        assert_eq!(((6 * one.0) / 100_000, (6 * one.1) / 100_000), (3, 3));
+        // round 28, both roundings over every section of 2..60 provinces and every piece: the game's index
+        // (count - 1) x fraction lands on the piece's first and last province whether it floors or rounds
+        for n in 2..=60usize {
+            let sec: Vec<i32> = (1..=n as i32).collect();
+            let at = |f: i64| ((n - 1) as i64 * f) as f64 / 100_000.0;
+            for lo in 0..n {
+                for hi in lo..n {
+                    let (a, b) = section_range(&sec, &sec[lo..=hi]);
+                    assert!(
+                        a < b && (0..=100_000).contains(&a) && b <= 100_000,
+                        "{n} {lo} {hi}"
+                    );
+                    assert_eq!(
+                        at(a).round() as usize,
+                        lo,
+                        "from rounds, n {n} piece {lo}..{hi}"
+                    );
+                    assert_eq!(
+                        at(b).round() as usize,
+                        hi,
+                        "to rounds, n {n} piece {lo}..{hi}"
+                    );
+                    assert_eq!(
+                        at(b).floor() as usize,
+                        hi,
+                        "to floors, n {n} piece {lo}..{hi}"
+                    );
+                    if !(lo == hi && hi == n - 1) {
+                        assert_eq!(
+                            at(a).floor() as usize,
+                            lo,
+                            "from floors, n {n} piece {lo}..{hi}"
+                        );
+                    } else {
+                        // the section's last province alone: [99999, 100000]; its from floors to the one before
+                        // (from == to is refused), only the rounding lands on it
+                        assert_eq!((a, b), (99_999, 100_000));
+                    }
+                }
+            }
+        }
+        let fronts =
+            json!({"fronts": [{"front": "0x10", "sections": [{"id": 4, "provinces": [5, 6]}]}]});
+        assert_eq!(section_provinces(&fronts, 0x10, 4), vec![5, 6]);
+        assert!(section_provinces(&fronts, 0x10, 5).is_empty());
+    }
+
+    #[test]
     fn orders2_requests_follow_the_module_arity() {
         let r = request2(
             "orders2.new_root",
@@ -851,7 +1036,10 @@ mod tests {
             request2("orders2.assign", 0x10, &[5], &[], &[], None).is_err(),
             "assign needs divisions"
         );
-        assert!(request2("orders2.unassign", 0x10, &[], &[], &[0x1], None).is_ok());
+        assert!(request2("orders2.unassign", 0x10, &[0, 1], &[], &[0x1], None).is_ok());
+        // round 22: only the plan bar's flags; ungroup 1 would take the divisions out of the army
+        assert!(request2("orders2.unassign", 0x10, &[], &[], &[0x1], None).is_err());
+        assert!(request2("orders2.unassign", 0x10, &[1, 0], &[], &[0x1], None).is_err());
         assert!(
             request2(
                 "orders2.edit_root",
@@ -889,6 +1077,30 @@ mod tests {
             "front needed"
         );
         assert!(
+            request2(
+                "orders2.new_root",
+                0x10,
+                &[7, 0, 100_000, 1],
+                &[],
+                &[],
+                Some(0x99)
+            )
+            .is_err(),
+            "F56: split 1 without divisions"
+        );
+        assert!(
+            request2(
+                "orders2.new_root",
+                0x10,
+                &[7, 0, 100_000, 1],
+                &[],
+                &[0x7000],
+                Some(0x99)
+            )
+            .is_ok(),
+            "F56: split 1 with the divisions, as the UI posts it for an army group"
+        );
+        assert!(
             request2("orders2.fallback", 0x10, &[], &[3, 3], &[], None).is_err(),
             "duplicate province"
         );
@@ -918,6 +1130,70 @@ mod tests {
         .is_err());
         assert!(request2("orders2.paradrop_source", 0x10, &[7, 6521], &[], &[], None).is_ok());
         assert!(request2("orders2.paradrop_source", 0x10, &[0, 0], &[], &[0x20], None).is_err());
+        // F93: the invasion source takes the divisions with order 0, the departure province and the port flag
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521, 0],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_ok());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521, 1],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_ok());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521, 2],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_err());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521, 0],
+            &[],
+            &[],
+            None
+        )
+        .is_err());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[7, 6521, 0],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_err());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 0, 0],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_err());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_err());
         assert!(
             request2("orders2.edit_root", 0x10, &[5, 0, 100], &[], &[0x1], None).is_err(),
             "no divisions"
@@ -1033,21 +1309,22 @@ mod tests {
     fn an_orders_division_values_are_matched_to_the_groups_divisions() {
         let group = [(0x1000, 0x51), (0x2000, 0x52), (0x3000, 0x53)];
         // the same addresses
-        let m = match_divisions(&[0x1000, 0x3000], &group);
+        let m = match_divisions(&[0x1000, 0x3000], &group, 0x10);
         assert_eq!(m.get(&0x3000), Some(&0x3000));
         // handles
-        let m = match_divisions(&[0x52, 0x53], &group);
+        let m = match_divisions(&[0x52, 0x53], &group, 0x10);
         assert_eq!((m.get(&0x52), m.get(&0x53)), (Some(&0x2000), Some(&0x3000)));
-        // a base inside the object: one offset for all
-        let m = match_divisions(&[0x1010, 0x2010, 0x3010], &group);
+        // the layout's membership base: the entry offset, exactly
+        let m = match_divisions(&[0x1010, 0x2010, 0x3010], &group, 0x10);
         assert_eq!(m.len(), 3);
         assert_eq!(m.get(&0x2010), Some(&0x2000));
-        // no offset that maps half: nothing guessed
-        assert!(match_divisions(&[0x1010, 0x2420, 0x9999990], &group).is_empty());
+        // review 1210 S2-7: any other offset maps nothing (no votes: a lone neighbour is never taken)
+        assert!(match_divisions(&[0x1010, 0x2420, 0x9999990], &group, 0xb8).is_empty());
+        assert!(match_divisions(&[0x1008], &group, 0x10).is_empty());
         // the tree reads back in the group's own addresses; an unknown value is dropped
         let mut tree = json!({"lists": [{"orders": [{"id": 5, "division_ptrs": ["0x1010", "0x77"],
             "children": [{"id": 6, "division_ptrs": ["0x2010"]}]}]}]});
-        let m = match_divisions(&tree_division_values(&tree), &group);
+        let m = match_divisions(&tree_division_values(&tree), &group, 0x10);
         translate_divisions(&mut tree, &m);
         assert_eq!(
             tree["lists"][0]["orders"][0]["division_ptrs"],

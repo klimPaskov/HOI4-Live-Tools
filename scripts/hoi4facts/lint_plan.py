@@ -3,6 +3,11 @@
 
 Usage:
     lint_plan.py PLAN.json [--game DIR] [--userdir DIR] [--mod PATH ...] [--front-distance K] [--json] [--hand]
+                 [--start-snapshot FILE]
+
+A plan for a loaded save names its start with --start-snapshot (or _validator.start_snapshot, a path relative to
+the plan): the world starts from the save's own readings (start_snapshot.py; scripts/collect_start_snapshot.py
+writes the file) instead of the scenario start. Without one nothing changes.
 
 validate_plan.py checks that every key is something the game and the executor know. The lint checks
 that the plan is a sound strategy against the game files: nothing researched ahead of time, no
@@ -112,7 +117,8 @@ Rules (error unless marked; rule ids match skills/hoi4-campaign-playbook/referen
                            short of the aim; a main target the others do not need to reach the aim; a main target
                            while a skipped enemy VP province worth as much costs VP_DOMINANCE of it or less; and,
                            for one army, a target taken before a later one worth as much at that share of the
-                           cost. Cost = route cost (terrain, infrastructure, rivers) from the land held by then +
+                           cost. A target that names the pocket it closes (closes_pocket) is kept, as info: the
+                           price below does not hold the armies a closed pocket destroys. Cost = route cost (terrain, infrastructure, rivers) from the land held by then +
                            VP_GARRISON_COST per enemy start division in the state (META plans only: positions
                            are private in FAIR) + VP_SUPPLY_COST per point of
                            estimated supply under REACH_OK; facts.vp_selection gives each target's cost and value,
@@ -151,6 +157,9 @@ Rules (error unless marked; rule ids match skills/hoi4-campaign-playbook/referen
   conquest.by_order        (warning) `by` dates going backwards for one army
   conquest.skipped_near    (warning) an enemy VP province next to own land or a planned target is never
                            taken while the plan takes targets farther away
+  plan.continuous          a campaign plan (any mode but test) without continuous planning on
+                           (continuous.enabled true): the executor's revise duties then only wake the
+                           player, and a run never re-plans (live zwo1-3, 10 Dec 2026: 116 of them)
   plan.horizons            horizons out of order, overlapping or not starting at the start (lint_horizons.py)
   win.goal                 no goal.predicates
   win.deadline             goal.deadline differs from a scenario mission timer (info when the goal
@@ -414,6 +423,10 @@ module's docstring has the detail:
   formations.keep          a formations.keep name that is neither a start nor a plan template (lint_support.py)
   diplomacy.borders_unheld  a declaration whose border states (gained ones included) no army covers
   plan.stop_date           stop_on_date before the run's end in a no-pause run
+  plan.start_snapshot      (error) the start snapshot cannot be read or is of another country; (info) the plan's
+                           start_date differs from the snapshot's day (the lint starts on the snapshot's day)
+  force.enemy_unread       (warning) a plan from a save whose snapshot holds no player read of an enemy's divisions
+                           (start_snapshot.enemy_view: another country's strength is only what the player sees)
   manage.owner             an inventory item or alert with neither owner nor written reason
   production.start_lines   a start line no production entry names
   production.duplicate_line  a second add, or a new tier beside a running line of the family (with
@@ -534,8 +547,9 @@ if __package__ in (None, ""):
     from hoi4facts.validate import (Report, ctx_of, load_schema, parse_predicate, parse_when,  # noqa: E402
                                     predicate_dates, predicate_table, resolve_meta, start_of, start_oobs,
                                     start_tech_set, template_columns,
-                                    predicate_can_hold, parse_atom)
+                                    predicate_can_hold, parse_atom, oob_of, division_state)
     from hoi4facts.validate import _world as world_of  # noqa: E402
+    from hoi4facts import start_snapshot  # noqa: E402
 else:
     from . import calc as calcmod
     from . import content, derive, mapgraph, plan_gates, plan_keys, schema_check, script
@@ -546,8 +560,9 @@ else:
     from . import research as researchmod
     from .validate import (Report, ctx_of, load_schema, parse_predicate, parse_when, predicate_dates,
                            predicate_table, resolve_meta, start_of, start_oobs, start_tech_set, template_columns,
-                           predicate_can_hold, parse_atom)
+                           predicate_can_hold, parse_atom, oob_of, division_state)
     from .validate import _world as world_of
+    from . import start_snapshot
 
 DEFAULT_GAME_DIR = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/Hearts of Iron IV")
 FRONT_K = 2
@@ -789,23 +804,55 @@ def template_layouts(lint):
 
 
 class Lint:
-    def __init__(self, plan, game, k=FRONT_K, schema=None, hand=None, decisions=None):
+    def __init__(self, plan, game, k=FRONT_K, schema=None, hand=None, decisions=None, snapshot=None):
         self.plan = plan
         self.decisions = decisions  # the run's decision table text (decisions.md) or None
-        self.game = game
         self.k = k
         self.schema = schema if schema is not None else load_schema()
         meta = plan.get("_meta") if isinstance(plan.get("_meta"), dict) else {}
         self.hand = bool(hand) if hand is not None else meta.get("source") == "hand"
         self.findings = []
         self.facts = {}
+        snapshot, snap_error = self._snapshot_of(plan, snapshot)
+        self.snapshot = snapshot
+        self.game = start_snapshot.SnapshotGame(game, snapshot) if snapshot else game
         self.meta = resolve_meta(plan, game, Report())
+        if snap_error:
+            self.add("error", "plan.start_snapshot", "_validator.start_snapshot", snap_error)
+        if snapshot:
+            if snapshot["tag"] != self.meta.get("tag"):
+                self.add("error", "plan.start_snapshot", "_validator.start_snapshot",
+                         f"the snapshot is of {snapshot['tag']}, the plan of {self.meta.get('tag')}")
+            if self.meta.get("start_date") and derive.day(self.meta["start_date"]) != \
+                    derive.day(start_snapshot.date_of(snapshot)):
+                self.add("info", "plan.start_snapshot", "_validator.start_date",
+                         f"start_date {self.meta['start_date']} differs from the snapshot's day "
+                         f"{start_snapshot.date_of(snapshot)}: the lint starts on the snapshot's day")
+            start_snapshot.merge_meta(self.meta, snapshot)
+            self.facts["start_snapshot"] = start_snapshot.summary(snapshot)
         self.tag = self.meta.get("tag", "")
         self.ctx = ctx_of(self.meta, game)
         self.start = start_of(self.meta)
         self.stop = self.meta.get("stop_date") or plan.get("stop_on_date")
         self.war = plan.get("war") if isinstance(plan.get("war"), dict) else {}
         self.goal = plan.get("goal") if isinstance(plan.get("goal"), dict) else {}
+
+    @staticmethod
+    def _snapshot_of(plan, snapshot):
+        """(snapshot dict or None, error text or None): the given snapshot, else the file
+        _validator.start_snapshot names (absolute, or relative to the working folder; main() resolves it
+        against the plan file)."""
+        if snapshot is not None:
+            bad = start_snapshot.problems(snapshot)
+            return (None, "not a usable start snapshot: " + "; ".join(bad)) if bad else (snapshot, None)
+        v = plan.get("_validator") if isinstance(plan.get("_validator"), dict) else {}
+        path = v.get("start_snapshot")
+        if not path:
+            return None, None
+        try:
+            return start_snapshot.load(path), None
+        except (OSError, ValueError) as exc:
+            return None, f"cannot read the start snapshot {path}: {exc}"
 
     # ------------------------------------------------------------------ helpers
     def add(self, severity, rule, where, message):
@@ -886,6 +933,8 @@ class Lint:
                 continue
             for tag in re.findall(r"capitulated:([A-Z][A-Z0-9]{2})", json.dumps([c.get("must"), c.get("done")])):
                 out[tag] = min(out.get(tag, d), d)
+        if self.snapshot:
+            start_snapshot.capitulation_days(self.snapshot, derive.day(self.start), out)
         return out
 
     def targets(self):
@@ -1672,6 +1721,9 @@ class Lint:
             for e in self.list_of("construction"):
                 if e.get("building") in buildings:
                     planned[pool] += int(e.get("count", 1) or 1) * max(1, len(e.get("states") or []))
+        if self.snapshot:
+            have["military"] = start_snapshot.factory_total(self.snapshot, "military", have["military"])
+            have["dockyards"] = start_snapshot.factory_total(self.snapshot, "naval", have["dockyards"])
         mils = have["military"]
         lines = self.list_of("production")
         start = derive.day(self.start)
@@ -1780,10 +1832,10 @@ class Lint:
         templates = set()
         per_state = defaultdict(Counter)
         for o in oobs:
-            ob = game.oob(o, self.ctx)
+            ob = oob_of(game, o, self.ctx, self.meta)
             templates |= ob["templates"]
             for d in ob["divisions"]:
-                sid = pstate.get(d["location"])
+                sid = division_state(d, pstate)
                 if sid is not None and d["template"]:
                     per_state[sid][d["template"]] += 1
         shared = defaultdict(list)  # state -> [(where, templates, count)] of the start entries
@@ -2409,7 +2461,8 @@ class Lint:
         ctl = set(start)
         for k, e in enumerate(main):
             later = main[k + 1:]
-            anchor = (pstate.get(e["province"]) in must
+            pocket = str(e.get("closes_pocket") or "").strip()
+            anchor = (pstate.get(e["province"]) in must or bool(pocket)
                       or any(e["province"] in legs.get(u["province"], ()) for u in later))
             own = sum(ev(p) for p in dict.fromkeys(self.captures(e)) if p not in start
                       and set(main_caps.get(p, ())) == {e["province"]})
@@ -2438,6 +2491,11 @@ class Lint:
                         self.add("error", "conquest.vp_selection", where,
                                  f"order: {o['province']} later in the list holds {o['vp']} VP at cost {o['cost']:g} "
                                  f"from here, against {me['vp']} at {me['cost']:g} for this one: take it first")
+                if me and pocket and cap is not None:
+                    # a pocket's value (the armies cut off) is not in the price, which counts route and supply
+                    self.add("info", "conquest.vp_selection", where,
+                             f"{me['vp']} VP at cost {me['cost']:g}, kept for the pocket it closes ({pocket}): the "
+                             f"price counts the route and supply, not the armies a closed pocket destroys")
                 if me:
                     rows[targets.index(e)].update({"cost": me["cost"], "value": me["value"]})
             ctl.update(self.captures(e))
@@ -3428,6 +3486,10 @@ class Lint:
         priced = [x for x in (t.get("xp"), ref.get("cost")) if isinstance(x, (int, float)) and not isinstance(x, bool)]
         price = max(priced) if priced else None
         support = [u for u in t.get("support") or [] if isinstance(u, str)]
+        held = layouts.get(name) if isinstance(name, str) else None
+        if held is not None and Counter(u for c in held[0] for u in c) == Counter(u for c in cols for u in c) \
+                and set(held[1]) == set(support):
+            return  # the template already stands with these battalions and companies (the start's or an earlier row's)
         before = layouts.get(base) if isinstance(base, str) else None
         if before is None:
             charge = template_create_cost(cols, len(support))
@@ -3466,7 +3528,7 @@ class Lint:
         oobs = start_oobs(self.game, self.meta)
         start = set()
         for o in oobs:
-            start |= self.game.oob(o, self.ctx)["templates"]
+            start |= oob_of(self.game, o, self.ctx, self.meta)["templates"]
         for sev, where, msg in cleanup_findings(self.plan, start if oobs else None):
             self.add(sev, "templates.cleanup", where, msg)
 
@@ -3801,6 +3863,30 @@ class Lint:
                     if isinstance(ov, dict):
                         out.append((f"{label}.alarms", ov.get("alarms")))
         return [(label, a) for label, a in out if isinstance(a, dict)]
+
+    def continuous_planning(self):
+        """A campaign plan re-plans while it runs: `continuous.enabled` true. The campaign is read as the
+        executor's session reads it (session_mode.rs plan_mode): the first nested mode of _validator, _meta,
+        run_spec, _run_spec, else the top-level mode; only test or testing is no campaign."""
+        mode = ""
+        for key in ("_validator", "_meta", "run_spec", "_run_spec"):
+            v = self.plan.get(key)
+            if isinstance(v, dict) and isinstance(v.get("mode"), str) and v["mode"].strip():
+                mode = v["mode"].strip().lower()
+                break
+        else:
+            if isinstance(self.plan.get("mode"), str):
+                mode = self.plan["mode"].strip().lower()
+        if mode in ("test", "testing"):
+            return
+        c = self.plan.get("continuous")
+        if isinstance(c, dict) and c.get("enabled") is True:
+            return
+        self.add("error", "plan.continuous", "continuous",
+                 "a campaign plan without continuous planning on (continuous: {\"enabled\": true}): every revise "
+                 "duty of the run then only wakes the player and the plan is never revised while the game runs; "
+                 "turn it on (and run the stage writer, python -m hoi4_live.planner.stage RUN --watch), or mark "
+                 "the plan as a test (_validator.mode \"test\")")
 
     def alarms_silenced(self):
         """An alarm switched off needs its reason next to it: `why` of the same alarms object names the code."""
@@ -4327,7 +4413,8 @@ class Lint:
 
     def production_balance(self):
         """production.balance: for every equipment family the start divisions need, the planned output
-        against the start shortfall (each division's start_equipment_factor, less the history stockpile)
+        against the start shortfall (each division's start_equipment_factor, less the stockpile: the history's,
+        or the start snapshot's; stock beyond the shortfall counts against the losses)
         and the losses of the theatre's divisions at war (EQUIPMENT_LOSS_SHARE of their equipment a month),
         day by day to the goal deadline or the horizon."""
         if not self.tag:
@@ -4378,7 +4465,9 @@ class Lint:
         rows, cache = {}, {}
         for fam in sorted(f for f in full if full[f] > 0):
             loss = front[fam] * EQUIPMENT_LOSS_SHARE / 30.0
-            balance = -max(0.0, short[fam])
+            # the stock beyond the start shortfall is equipment in hand: it covers losses before any line does
+            # (it was discarded here, so a save with 76,977 rifles in store read as short of 107)
+            balance = -short[fam]
             made = lost = 0.0
             covered = start if balance >= 0 else None
             worst = balance
@@ -4396,6 +4485,7 @@ class Lint:
                 elif balance < 0:
                     covered = None
             row = {"divisions_need": round(full[fam]), "start_shortfall": round(max(0.0, short[fam])),
+                   "start_stock_beyond_need": round(max(0.0, -short[fam])),
                    "front_need": round(front[fam]), "front_divisions": divs[fam],
                    "loss_per_month": round(loss * 30, 1), "made": round(made), "lost": round(lost),
                    "end_balance": round(balance), "covered": derive.fmt(derive.date_of(covered)) if covered else None}
@@ -4420,7 +4510,8 @@ class Lint:
             elif balance < 0:
                 self.add("error", "production.balance", "production",
                          f"{fam}: the planned lines make about {row['made']} by "
-                         f"{derive.fmt(derive.date_of(end))} against a start shortfall of {row['start_shortfall']} "
+                         f"{derive.fmt(derive.date_of(end))} (with {row['start_stock_beyond_need']} in stock beyond "
+                         f"the divisions' need) against a start shortfall of {row['start_shortfall']} "
                          f"and about {row['lost']} lost at war ({EQUIPMENT_LOSS_SHARE:.0%} a month of the "
                          f"{divs[fam]} theatre divisions' {row['front_need']}): {-row['end_balance']} short at the "
                          f"end; add factories to its line or start it earlier")
@@ -4727,9 +4818,16 @@ class Lint:
                 bad.append(f"{name} width {width:g} (fill {s:.2f}, {main} {m:.2f})")
                 worst = "error" if "error" in (sev, worst) else "warning"
         if bad:
+            snap = getattr(self, "snapshot", None)
+            pool = (snap or {}).get("experience") if isinstance(snap, dict) else None
+            missing = (" The plan starts from a save whose army experience pool is not read (start snapshot field "
+                       "experience.army: no read tool returns it, a bridge read): the edit's price against the pool "
+                       "cannot be checked here, the error stands until the plan edits or says why not"
+                       if snap and not (isinstance(pool, dict) and isinstance(pool.get("army"), (int, float))) else "")
             self.add(worst, "army.width_terrain", "army_layout",
                      f"start templates the armies field fill the theatre's battles poorly: {'; '.join(bad)}; {tail}: "
-                     f"plan templates near the best width (templates[] with base) or merge the small divisions")
+                     f"plan templates near the best width (templates[] with base) or merge the small divisions"
+                     + missing)
 
     def army_width_stack(self):
         """Line and armour template widths against the battle width of the theatre's main terrain at 1 and 2
@@ -4974,17 +5072,27 @@ class Lint:
         c = self.world.idea_cost(idea) if isinstance(idea, str) else None
         if c is not None:
             return float(c)
-        for ch in self.world.characters(self.tag, "advisor") if isinstance(idea, str) else []:
+        for ch in self.advisor_characters() if isinstance(idea, str) else []:
             for r in ch["roles"]:
                 if r["role"] == "advisor" and idea in (ch["id"], r.get("idea_token")) and r.get("cost") is not None:
                     return float(r["cost"])
         return None
 
+    def advisor_characters(self):
+        """world.characters(tag, "advisor"), read once per lint (the world and tag do not change during one lint;
+        idea_gate and the cost lookup asked for it once per idea, 118 times a lint)."""
+        key = (id(self.world), self.tag)
+        memo = getattr(self, "_advisor_memo", None)
+        if memo is None or memo[0] != key:
+            memo = (key, self.world.characters(self.tag, "advisor"))
+            self._advisor_memo = memo
+        return memo[1]
+
     def idea_gate(self, idea):
         """The `available` trigger block of an advisor (by character id or idea token) or a law idea, or None."""
         if not isinstance(idea, str):
             return None
-        for ch in self.world.characters(self.tag, "advisor"):
+        for ch in self.advisor_characters():
             for r in ch["roles"]:
                 if r["role"] == "advisor" and idea in (ch["id"], r.get("idea_token")):
                     return r.get("available_block")
@@ -5238,7 +5346,7 @@ class Lint:
         if isinstance(d.get("consolidate"), dict):
             used = Counter()
             for o in start_oobs(self.game, self.meta):
-                for div in self.game.oob(o, self.ctx)["divisions"]:
+                for div in oob_of(self.game, o, self.ctx, self.meta)["divisions"]:
                     if div.get("template"):
                         used[div["template"]] += 1
             free = sum(n for t, n in used.items() if t not in locked)
@@ -5958,7 +6066,8 @@ class Lint:
         have = start_tech_set(g, self.meta)
         tmods = derive.tech_modifiers(g)
         imods = derive.idea_modifiers(g)
-        ideas = derive.start_ideas(g, self.tag, self.ctx, self.start, self.meta.get("history_file"))
+        ideas = {f["v"] for f in self.world.country(self.tag)["ideas"] if f.get("v")} if self.snapshot else \
+            derive.start_ideas(g, self.tag, self.ctx, self.start, self.meta.get("history_file"))
 
         def total(key):
             parts = [(t, tmods.get(t, {}).get(key, 0.0)) for t in sorted(have)] + \
@@ -6306,7 +6415,7 @@ class Lint:
                  self.convoy_size, self.xp_unspent, self.hub_cost, self.supply_axis_reach, self.air_bases, self.air_deploy, self.templates, self.laws, self.incoming, self.doctrine_defaults, self.gather, self.call_allies, self.occupation, self.peace, self.manage, self.supply_overdrawn,
                  self.manage_convoys, self.manage_fuel,
                  self.template_cleanup, self.special_projects,
-                 self.alarms_silenced,
+                 self.alarms_silenced, self.continuous_planning,
                  self.production_changes, self.unreadable,
                  # tactics research rules (production.day0 reads production's factory count, pp_budget the focus
                  # timeline)
@@ -6339,6 +6448,8 @@ class Lint:
         __import__((__package__ or "hoi4facts") + ".lint_support", fromlist=["check"]).check(self)
         # every entry carries a sourced why; switches agree with sections (lint_trace.py)
         __import__((__package__ or "hoi4facts") + ".lint_trace", fromlist=["check"]).check(self)
+        if self.snapshot:  # another country's strength in a plan from a save: what the player sees (force.enemy_unread)
+            __import__((__package__ or "hoi4facts") + ".start_snapshot", fromlist=["enemy_unread"]).enemy_unread(self)
         order = {s: i for i, s in enumerate(SEVERITIES)}
         self.findings.sort(key=lambda f: (order[f["severity"]], f["rule"]))
         return self
@@ -6463,11 +6574,13 @@ def match_or_none(name, table):
     return derive.match_commander(name, table)
 
 
-def lint(plan, game, k=FRONT_K, schema=None, hand=None, decisions=None):
+def lint(plan, game, k=FRONT_K, schema=None, hand=None, decisions=None, snapshot=None):
     """{"errors": n, "warnings": n, "infos": n, "findings": [...], "facts": {...}}. hand: True reports
     the coverage-build rules as warnings (default: when _meta.source is "hand"). decisions: the text of the run's
-    decision table (decisions.md), which [D row] sources and decisions.coverage check against."""
-    lt = Lint(plan, game, k, schema, hand, decisions).run()
+    decision table (decisions.md), which [D row] sources and decisions.coverage check against. snapshot: a start
+    snapshot (start_snapshot.py) the world starts from instead of the scenario start (default: the file
+    _validator.start_snapshot names, if any)."""
+    lt = Lint(plan, game, k, schema, hand, decisions, snapshot).run()
     count = Counter(f["severity"] for f in lt.findings)
     return {"errors": count["error"], "warnings": count["warning"], "infos": count["info"],
             "findings": lt.findings, "facts": lt.facts}
@@ -6519,6 +6632,10 @@ def main(argv=None):
                     help="hand-written plan: report the coverage-build rules as warnings (as _meta.source hand)")
     ap.add_argument("--decisions", default=None,
                     help="the run's decision table (default: decisions.md beside the plan, when it exists)")
+    ap.add_argument("--start-snapshot", default=None,
+                    help="a start snapshot (scripts/hoi4facts/start_snapshot.py; written by "
+                         "scripts/collect_start_snapshot.py from a loaded save): the lint's world starts from it "
+                         "instead of the scenario start (default: _validator.start_snapshot, relative to the plan)")
     ap.add_argument("--lessons", default=os.environ.get("HOI4_LIVE_LEARNED"),
                     help="a learned store (learned/): lessons of scope plan/country/any that a plan row contradicts "
                          "are warnings (rule lesson:<id>)")
@@ -6548,8 +6665,18 @@ def main(argv=None):
     elif args.decisions:
         print(f"decision table not found: {args.decisions}", file=sys.stderr)
         return 2
+    snap_path = args.start_snapshot or start_snapshot.resolve_path(
+        args.plan, (plan.get("_validator") or {}).get("start_snapshot") if isinstance(plan.get("_validator"), dict)
+        else None)
+    snapshot = None
+    if snap_path:
+        try:
+            snapshot = start_snapshot.load(snap_path)
+        except (OSError, ValueError) as exc:
+            print(f"cannot read the start snapshot: {exc}", file=sys.stderr)
+            return 2
     out = lint(plan, load_game(args.game, args.userdir, args.mod), args.front_distance, hand=args.hand or None,
-               decisions=decisions)
+               decisions=decisions, snapshot=snapshot)
     if args.lessons:
         out = add_lessons(out, plan, args.lessons)
     if args.json:

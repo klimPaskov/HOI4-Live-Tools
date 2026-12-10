@@ -43,6 +43,9 @@ struct Game {
     calls: RefCell<Vec<(String, Value)>>,
     /// the roster does not show a stop (a read taken before the stop landed)
     stale_stop: RefCell<bool>,
+    /// hoi4_supply does not show a detach yet (a read taken before the move landed: the live
+    /// in-process division list lagged the verified detach, c9r-l0b F6)
+    stale_detach: RefCell<bool>,
     /// every front drawn as a segment (`from_state`) refused
     refuse_segment: RefCell<bool>,
     /// the own states on the Polish border, as hoi4_wars lists them (none when empty)
@@ -96,6 +99,7 @@ impl Game {
             graph: RefCell::new(None),
             calls: RefCell::new(vec![]),
             stale_stop: RefCell::new(false),
+            stale_detach: RefCell::new(false),
             refuse_segment: RefCell::new(false),
             own_border: RefCell::new(vec![]),
             battles: RefCell::new(None),
@@ -332,7 +336,8 @@ impl Tools for Game {
                     }
                 };
                 let ids = strings(args, "divisions");
-                for d in self.divs.borrow_mut().iter_mut() {
+                let stale = *self.stale_detach.borrow();
+                for d in self.divs.borrow_mut().iter_mut().filter(|_| !stale) {
                     if ids.contains(&d.0) {
                         d.1 = into.clone();
                     }
@@ -1022,6 +1027,43 @@ fn a_mobile_formation_gathers_its_templates_from_the_other_armies_but_not_from_a
     burst(&mut state, &game, &plan, START + DAY / 4 + 1);
     assert!(!game.orders().iter().any(|(n, _)| n == "hoi4_army_rename"));
     assert_eq!(resolve(&state, "Schnell"), "Army 9");
+}
+
+/// F6 (c9r-l0b, 9 Dec 2026): each of op_poland's three assembly detaches went out twice under
+/// consecutive request ids, both Verified: the division list read after the first did not show
+/// it yet, and the next step chose the same order again. An order the game took is not sent
+/// again unchanged in the same game hour; its effect is read first.
+#[test]
+fn f6_a_taken_detach_is_not_sent_again_while_the_reads_lag_it() {
+    let game = Game::new();
+    let d = |id: &str, army: &str, t: &str| (id.to_string(), army.to_string(), t.to_string());
+    *game.divs.borrow_mut() = vec![
+        d("d1", "Mitte", "Pz"),
+        d("d2", "Mitte", "Inf"),
+        d("d3", "WestA", "Pz"),
+        d("d4", "WestA", "Pz"),
+        d("d5", "WestA", "Inf"),
+    ];
+    *game.stale_detach.borrow_mut() = true;
+    let mut plan = plan();
+    plan["operations"][0]["formations"][2] = json!({"army": "Schnell", "role": "mobile",
+        "divisions": {"Pz": 4}, "front": {"enemy": "POL", "own_states": [67]},
+        "offensive": {"axis": [67, 10], "target_line": [10]}});
+    let mut state = State::default();
+    burst(&mut state, &game, &plan, START);
+    let detaches: Vec<Value> = game
+        .orders()
+        .into_iter()
+        .filter(|(n, _)| n == "hoi4_army_detach")
+        .map(|(_, a)| a)
+        .collect();
+    let mut once = detaches.clone();
+    once.dedup();
+    assert!(!detaches.is_empty());
+    assert_eq!(
+        detaches, once,
+        "the same detach was sent twice: {detaches:?}"
+    );
 }
 
 #[test]
@@ -5426,7 +5468,17 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
             "the second rests 4 days"
         );
         *game.refuse_all.borrow_mut() = false;
-        assert_eq!(tries(&mut st, t0 + 6 * DAY + 2), 1);
+        // F77 (live zra: an offensive refused army_has_no_front 18 times): a third identical
+        // send waits for a changed fact (the held try rests the front again); once one has
+        // come, it goes after that rest
+        assert_eq!(
+            tries(&mut st, t0 + 6 * DAY + 2),
+            0,
+            "no third unchanged send"
+        );
+        st.inputs_changed();
+        let again = (7..=20).find(|d| tries(&mut st, t0 + d * DAY + 3) == 1);
+        assert!(again.is_some(), "sent again once a fact changed");
         assert!(!st.done.contains_key(&key("op", "opbfail:Army Group 1:110")));
     }
     // the group's own line offensive never counts the border front's arrow
@@ -11614,4 +11666,355 @@ fn c15p_every_armys_order_goes_in_the_declarations_own_tick() {
     // the same tick again sends nothing more (each army once per hour)
     let (again, _) = orders_before_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
     assert!(again.is_empty(), "{again:?}");
+}
+
+/// Coordinator 9, 03:11 (l0, l0b, l1l2, w19a: offensives went to "Army Group 2"): an order the
+/// server refuses `army_group_not_army` goes to each army the refusal names, by the same tool.
+#[test]
+fn an_order_refused_for_an_army_group_goes_to_the_groups_armies() {
+    struct Groups(RefCell<Vec<(String, Value)>>);
+    impl Tools for Groups {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if name == "hoi4_army_offensive" && args["army"] == json!("Group A") {
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "an army group")
+                        .with_data(json!({"army_group": "Group A", "armies": ["One", "Two"]})),
+                );
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Groups(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    let line = order(
+        &mut state,
+        &tools,
+        "lease",
+        "op_x",
+        "offensive of Group A",
+        "hoi4_army_offensive",
+        json!({"army": "Group A", "state_id": 7}),
+    )
+    .unwrap();
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    assert_eq!(sent, ["Group A", "One", "Two"], "{line}");
+    assert!(line.contains("to the group's armies"), "{line}");
+}
+
+/// Coordinator 9 (03:42): an operation addresses a group's armies directly for a tool that
+/// takes one army; the call the server refuses for a group is never sent.
+#[test]
+fn an_order_for_an_army_group_goes_to_its_armies_once_the_server_refused_it() {
+    struct Groups(RefCell<Vec<(String, Value)>>);
+    impl Tools for Groups {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if name == "hoi4_armies" {
+                return Ok(
+                    json!({"army_groups": [{"army_group": "Group A"}], "armies": [
+                    {"army": "One", "army_group": "Group A", "division_count": 4},
+                    {"army": "Two", "army_group": "Group A", "division_count": 3},
+                    {"army": "Three", "army_group": null, "division_count": 3}]}),
+                );
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Group A") {
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "an army group")
+                        .with_data(json!({"army_group": "Group A", "armies": ["One", "Two"]})),
+                );
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Groups(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    let mut lines = Vec::new();
+    for _ in 0..2 {
+        lines.push(
+            order(
+                &mut state,
+                &tools,
+                "lease",
+                "op_x",
+                "offensive of Group A",
+                "hoi4_army_offensive",
+                json!({"army": "Group A", "state_id": 7}),
+            )
+            .unwrap(),
+        );
+    }
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    // the first refusal teaches it; the second order is never sent to the group
+    assert_eq!(sent, ["Group A", "One", "Two", "One", "Two"], "{lines:?}");
+}
+
+/// F47 (bridge 61c3354c; live w21c: the per-army offensives NotApplied, the armies had no front
+/// of their own once the group's offensive was refused): with the server's own refusal shapes
+/// (answer_shapes), an army the group refusal names without a front gets its own front first,
+/// then the offensive; an army refused `army_has_no_front` gets its front and the offensive
+/// again.
+#[test]
+fn an_army_without_its_own_front_gets_one_before_its_offensive() {
+    struct Server(RefCell<Vec<(String, Value)>>, RefCell<bool>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            let refusal = |n: &str| {
+                let e = crate::answer_shapes::sample(n).unwrap()["error"].clone();
+                let code: &'static str = Box::leak(text(&e["code"]).to_string().into_boxed_str());
+                Err(crate::error::Error::new(code, text(&e["message"]))
+                    .with_data(e["data"].clone()))
+            };
+            if name == "hoi4_army_offensive" && args["army"] == json!("Heeresgruppe Nord") {
+                return refusal("hoi4_army_offensive.army_group_not_army");
+            }
+            // Armee Nord has a front of its own; once, the server says it has none
+            if name == "hoi4_army_offensive"
+                && args["army"] == json!("Armee Nord")
+                && !*self.1.borrow()
+            {
+                *self.1.borrow_mut() = true;
+                return refusal("hoi4_army_offensive.army_has_no_front");
+            }
+            if let Some(r) = border_reads(name) {
+                return Ok(r);
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(RefCell::new(Vec::new()), RefCell::new(false));
+    let mut state = State::default();
+    let line = order(
+        &mut state,
+        &tools,
+        "lease",
+        "op_x",
+        "offensive of Heeresgruppe Nord",
+        "hoi4_army_offensive",
+        json!({"army": "Heeresgruppe Nord", "state_id": 78}),
+    )
+    .unwrap();
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive" || n == "hoi4_army_front")
+        .map(|(n, a)| {
+            format!(
+                "{} {}",
+                n.trim_start_matches("hoi4_army_"),
+                text(&a["army"])
+            )
+        })
+        .collect();
+    // (bridge 13597159: the refusal's front_states name 3. Armee's state across: 85 from 64)
+    let third: Vec<Value> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_front" && a["army"] == json!("3. Armee"))
+        .map(|(_, a)| a.clone())
+        .collect();
+    assert!(
+        !third.is_empty()
+            && third
+                .iter()
+                .all(|a| a["state_id"] == json!(85) && a["from_states"] == json!([64])),
+        "{third:?}"
+    );
+    assert_eq!(
+        sent,
+        [
+            "offensive Heeresgruppe Nord",
+            "offensive Armee Nord",
+            "front Armee Nord",
+            "offensive Armee Nord",
+            "front 3. Armee",
+            "offensive 3. Armee"
+        ],
+        "{line}"
+    );
+}
+
+/// The reads an army's own front is drawn from (F54): Armee Nord stands in 5 and 6, 3. Armee in
+/// 7; hostile 78 borders 5 and 7, hostile 79 borders 6; 90 (the far target) borders none.
+fn border_reads(name: &str) -> Option<Value> {
+    match name {
+        "hoi4_armies" => Some(json!({"armies": [
+            {"army": "Armee Nord", "army_group": "Heeresgruppe Nord", "states": {"5": 4, "6": 2}, "division_count": 6},
+            {"army": "3. Armee", "army_group": "Heeresgruppe Nord", "states": {"7": 3}, "division_count": 3}],
+            "army_groups": [{"army_group": "Heeresgruppe Nord", "armies": ["Armee Nord", "3. Armee"]}]})),
+        "hoi4_wars" => {
+            Some(json!({"borders": [{"hostile": true, "neighbour_states": [78, 79, 90]}]}))
+        }
+        "hoi4_province_graph" => Some(json!({"provinces": [
+            {"province": 50, "state_id": 5, "borders": [{"province": 780}]},
+            {"province": 60, "state_id": 6, "borders": [{"province": 790}]},
+            {"province": 70, "state_id": 7, "borders": [{"province": 781}]},
+            {"province": 780, "state_id": 78, "borders": []},
+            {"province": 781, "state_id": 78, "borders": []},
+            {"province": 790, "state_id": 79, "borders": []},
+            {"province": 900, "state_id": 90, "borders": []}]})),
+        _ => None,
+    }
+}
+
+/// F54 (w24a: every army's own front toward the operation's far target refused
+/// army_cannot_reach, 42 refusal lines, no offensive): the army's own front goes onto the
+/// hostile state across the border it stands on (from the own states touching it), the
+/// offensive toward the target after it; a refused front is asked once, never again.
+#[test]
+fn an_armys_own_front_is_drawn_on_the_border_it_stands_on_and_asked_once() {
+    struct Server(RefCell<Vec<(String, Value)>>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if let Some(r) = border_reads(name) {
+                return Ok(r);
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Heeresgruppe Nord") {
+                let e = crate::answer_shapes::sample("hoi4_army_offensive.army_group_not_army")
+                    .unwrap()["error"]
+                    .clone();
+                let mut data = e["data"].clone();
+                data["armies"] = json!(["Armee Nord", "3. Armee"]);
+                data["army_fronts"] = json!([{"army": "Armee Nord", "fronts": []},
+                    {"army": "3. Armee", "fronts": []}]);
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_front" && args["army"] == json!("3. Armee") {
+                return Err(crate::error::Error::new("army_cannot_reach", "no"));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    for _ in 0..2 {
+        order(
+            &mut state,
+            &tools,
+            "lease",
+            "op_x",
+            "offensive of Heeresgruppe Nord",
+            "hoi4_army_offensive",
+            json!({"army": "Heeresgruppe Nord", "state_id": 90}),
+        )
+        .unwrap();
+    }
+    let fronts: Vec<Value> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_front" && a.get("request_id").is_some())
+        .map(|(_, a)| a.clone())
+        .collect();
+    let nord: Vec<&Value> = fronts
+        .iter()
+        .filter(|a| a["army"] == json!("Armee Nord"))
+        .collect();
+    let third = fronts
+        .iter()
+        .filter(|a| a["army"] == json!("3. Armee"))
+        .count();
+    assert!(
+        nord.first()
+            .is_some_and(|a| a["state_id"] == json!(78) && a["from_states"] == json!([5]))
+            && third == 1,
+        "{fronts:?}"
+    );
+}
+
+/// F57 (coordinator 9, 06:53; w26a, plan-op-1796878038-68 to 84: Armee Mitte's offensive was
+/// refused army_has_no_front 13 times in about 60 s, its own front never went: the own-soil
+/// guard refused an army-wide front while one of its divisions was out on a strike): the
+/// army's own front goes for the divisions it has free (the one out left out), and after a
+/// typed refusal the offensive is not sent again unchanged: three order steps send it at most
+/// twice (once, and once after its front).
+#[test]
+fn an_armys_front_goes_for_its_free_divisions_and_a_refusal_is_not_met_twice_unchanged() {
+    struct Server(RefCell<Vec<(String, Value)>>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if name == "hoi4_supply" {
+                return Ok(json!({"divisions": [
+                    {"id": "m1", "army": "Armee Mitte", "province_id": 1, "state_id": 63},
+                    {"id": "m2", "army": "Armee Mitte", "province_id": 1, "state_id": 63},
+                    {"id": "m3", "army": "Armee Mitte", "province_id": 1, "state_id": 63}]}));
+            }
+            if let Some(r) = border_reads(name) {
+                return Ok(r);
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Army Group 2") {
+                let e = crate::answer_shapes::sample("hoi4_army_offensive.army_group_not_army")
+                    .unwrap()["error"]
+                    .clone();
+                let mut data = e["data"].clone();
+                data["armies"] = json!(["Armee Mitte"]);
+                data["army_fronts"] = json!([{"army": "Armee Mitte", "fronts": [{"id": 78}],
+                    "front_states": [{"state_id": 90, "controller": "POL", "borders": 5}]}]);
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_offensive" && args.get("request_id").is_some() {
+                return Err(crate::error::Error::new("army_has_no_front", "no front"));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    state
+        .oblige
+        .detached
+        .insert("m1".into(), ("Armee Mitte".into(), 61, vec![61], 0));
+    for _ in 0..3 {
+        order(
+            &mut state,
+            &tools,
+            "lease",
+            "op_x",
+            "offensive of Army Group 2",
+            "hoi4_army_offensive",
+            json!({"army": "Army Group 2", "state_id": 90}),
+        )
+        .unwrap();
+    }
+    let sent = |tool: &str| -> Vec<Value> {
+        tools
+            .0
+            .borrow()
+            .iter()
+            .filter(|(n, a)| {
+                n == tool && a.get("request_id").is_some() && a["army"] == json!("Armee Mitte")
+            })
+            .map(|(_, a)| a.clone())
+            .collect()
+    };
+    let fronts = sent("hoi4_army_front");
+    let offensives = sent("hoi4_army_offensive").len();
+    assert!(
+        fronts.len() == 1
+            && fronts[0]["divisions"] == json!(["m2", "m3"])
+            && fronts[0]["state_id"] == json!(90)
+            && offensives <= 2,
+        "fronts {fronts:?}; offensives {offensives}"
+    );
 }

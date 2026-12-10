@@ -1,4 +1,7 @@
 """A known locked desktop must fail before a launch or configuration mutation."""
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
@@ -26,6 +29,7 @@ class LaunchPreflightTests(unittest.TestCase):
         s.window.find.return_value = False
         s.cfg = type('Config', (dict,), {})(s.cfg)
         s.cfg.user_dir = 'unused'
+        s.cfg.game_dir = None
         s.platform.preflight_game_launch.side_effect = CapabilityUnavailable('input','macos','desktop is locked')
         args={'restart':False,'debug':False,'wait_menu':False,'timeout_s':60}
         with patch.object(session_tools.process,'running_pids',return_value=[]), \

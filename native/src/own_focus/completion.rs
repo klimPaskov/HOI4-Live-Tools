@@ -1,6 +1,6 @@
 //! Own completed membership, independently recovered from this Linux build's
-//! CHasCompletedNationalFocusTrigger. Upstream's FP_COMPLETED (+0x20) is not
-//! used: the current engine predicate scans progress+0x40, count+0x4c.
+//! CHasCompletedNationalFocusTrigger: the current engine predicate scans
+//! progress+0x40, count+0x4c (an older table's +0x20 label is not this array).
 use super::*;
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

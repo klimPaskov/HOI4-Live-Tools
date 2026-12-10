@@ -56,6 +56,11 @@ struct Ui {
     army_group: u64,
     /// Division movement target province id (the field `heading_for` uses).
     heading_for: u64,
+    /// live F67 (-zu): the division's movement path, a vector of province ids (data +0, count +0xc): the next province
+    /// first, the destination last. 1.20.1: the unit tooltip's MOVING_TO_* line (0x1023d1040) reads it through
+    /// 0x10192b160 (unit +0x200) and the path cost 0x1019275f0 walks it from the location (+0x1f0). None where the
+    /// build's layout does not map it (the path ends are then not read).
+    move_path: Option<u64>,
     /// CContainerWindow's embedded container.
     container_base: u64,
 }
@@ -104,6 +109,7 @@ const MACOS: Ui = Ui {
     // 18 October 2026 after grouping Army 7 and Army 8.
     army_group: 0x1b0,
     heading_for: 0x2ac,
+    move_path: Some(0x200),
     container_base: 0x30,
 };
 /// Owners of the fields above (macOS 1.19.4.1 RTTI names and vtables; 0 where
@@ -177,6 +183,7 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         container_vtable: img(abi, m.container_vtable)?,
         army_group: f(&GROUP, m.army_group)?,
         heading_for: f(&DIVISION, m.heading_for)?,
+        move_path: m.move_path.and_then(|o| f(&DIVISION, o).ok()),
         container_base: f(&CONTAINER, m.container_base)?,
     })
 }
@@ -430,6 +437,38 @@ fn own_division_ptrs(r: &Reader<'_>, image: u64, u: &Ui, country: u64) -> Result
     Ok(out)
 }
 
+/// live F66 (-zq): division id -> its army's name (None outside an army), for the divisions named.
+pub(super) fn division_army_names(
+    r: &Reader<'_>,
+    image: u64,
+    ids: &[String],
+) -> Result<BTreeMap<String, Option<String>>> {
+    let m = membership(r, image)?;
+    ids.iter()
+        .map(|d| {
+            let name = match m.get(d).copied().unwrap_or(0) {
+                0 => None,
+                g => Some(army_name(r, g)?),
+            };
+            Ok((d.clone(), name))
+        })
+        .collect()
+}
+
+/// The divisions whose army changed between two reads (pure): [{division, from, to}].
+pub(super) fn army_changes(
+    before: &BTreeMap<String, Option<String>>,
+    after: &BTreeMap<String, Option<String>>,
+) -> Vec<Value> {
+    before
+        .iter()
+        .filter_map(|(d, b)| {
+            let a = after.get(d)?;
+            (a != b).then(|| json!({"division": d, "from": b, "to": a}))
+        })
+        .collect()
+}
+
 /// division id -> army (orders group pointer or 0).
 fn membership(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, u64>> {
     let u = ui(r)?;
@@ -523,6 +562,37 @@ pub(super) fn division_states(r: &Reader<'_>, image: u64) -> Result<BTreeMap<Str
 }
 /// division id -> state id of another country's divisions (the same CCountry division list the
 /// own read walks; the caller passes a country pointer of the game state's country table).
+/// live F26 (10 Dec): (state, province) of each division of `country` (None when moving or unreadable): the same walk
+/// as `division_states_of`, with the province id the location object carries.
+pub(super) fn division_places_of(
+    r: &Reader<'_>,
+    image: u64,
+    country: u64,
+) -> Result<Vec<(u64, i32, i32)>> {
+    let u = ui(r)?;
+    let l = crate::construction::layout(r);
+    let (_, data, count) = r.array_header(country + u.country_divisions)?;
+    let mut out = Vec::new();
+    for index in 0..count.min(4096) as u64 {
+        let division = r.u64(data + index * 8)?;
+        let location = r.u64(division + u.division_location)?;
+        if location == 0 || r.u64(location)? != image + l.province_vtable {
+            continue;
+        }
+        let state = r.u64(location + l.province_state)?;
+        if state == 0 || r.u64(state)? != image + l.state_vtable {
+            continue;
+        }
+        // the division object's address: one division counted once, whatever list holds it twice
+        out.push((
+            division,
+            r.i32(state + l.state_id)?,
+            r.i32(location + l.province_id)?,
+        ));
+    }
+    Ok(out)
+}
+
 pub(super) fn division_states_of(
     r: &Reader<'_>,
     image: u64,
@@ -598,6 +668,142 @@ pub(super) fn division_headings(r: &Reader<'_>, image: u64) -> Result<BTreeMap<S
     }
     Ok(out)
 }
+/// live F67 (-zu): division id -> the last province of its movement path (the march's destination; absent when the
+/// path is empty). A battle plan moves divisions by this path while the order target (+heading_for) stays 0, so
+/// moving_to read null on divisions that were walking to the line.
+pub(super) fn division_path_ends(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, i32>> {
+    let u = ui(r)?;
+    let Some(path) = u.move_path else {
+        return Err(Error::new(
+            "layout_unmapped",
+            "The movement path is not mapped on this build",
+        ));
+    };
+    let country = own_country(r, image)?;
+    let mut out = BTreeMap::new();
+    for division in own_division_ptrs(r, image, &u, country)? {
+        let handle = r.read(division + u.division_handle, 8)?;
+        let id = format!(
+            "{:08x}:{:08x}",
+            u32::from_le_bytes(handle[..4].try_into().unwrap()),
+            u32::from_le_bytes(handle[4..].try_into().unwrap())
+        );
+        let data = r.u64(division + path)?;
+        let count = r.i32(division + path + 0xc)?;
+        if let Some(last) = path_last(data, count, |a| r.i32(a).ok()) {
+            out.insert(id, last);
+        }
+    }
+    Ok(out)
+}
+
+/// F67 (pure): the last province id of a path vector (data, count); None when empty, implausible or unreadable.
+pub(super) fn path_last(data: u64, count: i32, read: impl Fn(u64) -> Option<i32>) -> Option<i32> {
+    if data == 0 || !(1..=20_000).contains(&count) {
+        return None;
+    }
+    read(data + (count as u64 - 1) * 4).filter(|p| *p > 0)
+}
+
+/// live c9 READ 1 (10 Dec): per own division what it is ordered to do: `moving_to` (the march target, CArmy heading
+/// +heading_for, when it is not the province it stands in; null when it is not marching), `plan_order` (the deepest
+/// battle-plan order whose division list holds it: an offensive before its front; 0 = none; null = the orders were
+/// not read) and `in_combat` (it stands on a side of a land combat the combat manager lists; null when unread).
+pub(super) fn division_orders(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, Value>> {
+    let mut headings = division_headings(r, image)?;
+    // F67: the movement path's destination first (battle-plan marches), the order target where there is no path
+    if let Ok(ends) = division_path_ends(r, image) {
+        headings.extend(ends);
+    }
+    let at = division_provinces(r, image)?;
+    let members = membership(r, image)?;
+    let u = ui(r)?;
+    // every own army and its army group
+    let mut groups: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    for g in members.values().copied().filter(|g| *g != 0) {
+        groups.insert(g);
+        if let Ok(parent) = r.u64(g + u.army_group) {
+            if parent != 0 {
+                groups.insert(parent);
+            }
+        }
+    }
+    let mut per_order: Vec<BTreeMap<i32, Vec<String>>> = Vec::new();
+    let mut orders_read = true;
+    for g in groups {
+        match orders::order_division_ids(r, image, g) {
+            Ok(m) => per_order.push(m),
+            Err(_) => orders_read = false,
+        }
+    }
+    let assigned = deepest_order(&per_order);
+    let combat: Option<std::collections::BTreeSet<String>> = (|| {
+        let gs = r.u64(image + crate::game::layout(r).gs_global).ok()?;
+        let (battles, _) = super::battles::combats(r, image, gs).ok()?;
+        Some(
+            battles
+                .iter()
+                .flat_map(|b| b.sides.iter())
+                .flat_map(|s| s.engaged.iter().chain(&s.reserve))
+                .map(|d| d.id.clone())
+                .collect(),
+        )
+    })();
+    Ok(division_order_rows(
+        members.keys(),
+        &at,
+        &headings,
+        orders_read.then_some(&assigned),
+        combat.as_ref(),
+    ))
+}
+
+/// D14 (pure): the `division_orders` rows: per division moving_to, plan_order (0 = none, null = the orders were not
+/// read) and in_combat (null = the battles were not read).
+pub(super) fn division_order_rows<'a>(
+    ids: impl Iterator<Item = &'a String>,
+    at: &BTreeMap<String, Option<i32>>,
+    headings: &BTreeMap<String, i32>,
+    assigned: Option<&BTreeMap<String, i32>>,
+    combat: Option<&std::collections::BTreeSet<String>>,
+) -> BTreeMap<String, Value> {
+    ids.map(|id| {
+        let here = at.get(id).copied().flatten();
+        let heading = headings.get(id).copied().filter(|h| *h > 0);
+        (
+            id.clone(),
+            json!({
+                "moving_to": moving_to(heading, here),
+                "plan_order": assigned.map_or(Value::Null, |a| json!(a.get(id).copied().unwrap_or(0))),
+                "in_combat": combat.map(|c| c.contains(id)),
+            }),
+        )
+    })
+    .collect()
+}
+
+/// READ 1 (pure): the march target when it is not where the division stands.
+pub(super) fn moving_to(heading: Option<i32>, here: Option<i32>) -> Option<i32> {
+    heading.filter(|h| Some(*h) != here)
+}
+
+/// READ 1 (pure): division id -> the order holding it; a division in an offensive and its front is the offensive's
+/// (the order ids of one walk come front first, then its arrows: the last holder wins).
+pub(super) fn deepest_order(per_group: &[BTreeMap<i32, Vec<String>>]) -> BTreeMap<String, i32> {
+    let mut out = BTreeMap::new();
+    for m in per_group {
+        // fronts (lower nesting) first is not the id order; an id that holds fewer divisions is the narrower order
+        let mut orders: Vec<(&i32, &Vec<String>)> = m.iter().collect();
+        orders.sort_by_key(|(_, ids)| std::cmp::Reverse(ids.len()));
+        for (order, ids) in orders {
+            for id in ids {
+                out.insert(id.clone(), *order);
+            }
+        }
+    }
+    out
+}
+
 /// How many of the listed divisions march on a province other than the one they stand in.
 pub(super) fn marching(
     headings: &BTreeMap<String, i32>,
@@ -692,7 +898,11 @@ pub(super) fn add_threats(
 /// encirclement needs an enemy: at peace (or with the war list unread) there is none, so no
 /// risk. pr9a 1936.03.01 (peace): "Panzergruppe Ost at risk of encirclement" on the border; pr7b
 /// 1939 (peace): Legion Condor in Spain and Armee Süd on foreign borders (builder 281, round 6).
-fn threat(held: &[(i32, String)], me: &str, enemies: Option<&BTreeSet<String>>) -> Value {
+pub(super) fn threat(
+    held: &[(i32, String)],
+    me: &str,
+    enemies: Option<&BTreeSet<String>>,
+) -> Value {
     let hostile = held.iter().filter(|(_, c)| c.as_str() != me).count();
     let enemy = enemies.map_or(0, |e| held.iter().filter(|(_, c)| e.contains(c)).count());
     let share = if held.is_empty() {
@@ -887,6 +1097,14 @@ pub(super) fn army_name(r: &Reader<'_>, group: u64) -> Result<String> {
 }
 /// Own armies with their division ids, plus unassigned division ids.
 pub(super) fn armies(process: &dyn Process) -> Result<Value> {
+    armies_with(process, None)
+}
+/// bridge c9 slice 4: `pre` = the in-process module's one-read snapshot of the own divisions (membership and
+/// provinces); None = the memory reads below.
+pub(super) fn armies_with(
+    process: &dyn Process,
+    pre: Option<&super::inproc_armies::Snapshot>,
+) -> Result<Value> {
     let limits = super::command_limit::limits(process);
     read(process, |r, image| {
         // each commander's traits for the command limits (divisions an army commander and armies a
@@ -906,7 +1124,10 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
                 l.divisions(&t)
             })
         };
-        let members = membership(r, image)?;
+        let members = match pre {
+            Some(p) => p.membership(),
+            None => membership(r, image)?,
+        };
         let mut groups: BTreeMap<u64, Vec<String>> = BTreeMap::new();
         let mut unassigned = Vec::new();
         for (id, group) in members {
@@ -918,7 +1139,10 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
         }
         let places = division_states(r, image)?;
         let planning = planning(r, image).unwrap_or_default();
-        let provinces = division_provinces(r, image).unwrap_or_default();
+        let provinces = match pre {
+            Some(p) => p.provinces(),
+            None => division_provinces(r, image).unwrap_or_default(),
+        };
         // the fuel each division's held equipment burns (exercises skip armies that burn fuel
         // while the stock is under the plan's floor)
         let fuel = super::units::fuel_use(r, image).ok();
@@ -997,17 +1221,27 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
                 } else {
                     Some(army_name(r, parent)?)
                 };
-                Ok(
-                    json!({"army":name,"army_group":army_group,"commander":commander,"battle_plan_orders":orders,
-                    "defensive_orders":defensive,
-                    "plan_executing":executing,"exercising":exercise.map(|e| e.exercising),
-                    "exercise_stop_at_max":exercise.map(|e| e.stop_at_max),"planning":planning_of(&planning, &ids),
-                    "division_count":ids.len(),"division_limit":limit_of(commander.as_ref(), false),
-                    "fuel_use_base":fuel_use_base,"fuel_burning_divisions":fuel_burning,
-                    "divisions":ids,"plan":plan_of(group),
-                    "states":standing,"main_state":main_state,
-                    "motorization":(r.i32(group + fld(r.string_abi(), &GROUP, MOTORIZATION)?)? as u32) & 0xff}),
-                )
+                let limit = limit_of(commander.as_ref(), false);
+                Ok(army_json(&ArmyFacts {
+                    name,
+                    army_group,
+                    commander,
+                    orders,
+                    defensive,
+                    executing,
+                    exercise: exercise.map(|e| (e.exercising, e.stop_at_max)),
+                    planning: planning_of(&planning, &ids),
+                    ids: &ids,
+                    limit,
+                    fuel_use_base,
+                    fuel_burning,
+                    plan: plan_of(group),
+                    standing,
+                    main_state,
+                    motorization: (r.i32(group + fld(r.string_abi(), &GROUP, MOTORIZATION)?)?
+                        as u32)
+                        & 0xff,
+                }))
             })
             .collect::<Result<Vec<_>>>()?;
         let mut by_state: BTreeMap<i32, Vec<&String>> = BTreeMap::new();
@@ -1019,7 +1253,11 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
         // Which armies stand in the same province as an unassigned division: a click or a box on
         // such a stack takes that army's divisions too, so only that army can receive it.
         let mut groups_at: BTreeMap<i32, BTreeSet<u64>> = BTreeMap::new();
-        for (id, group) in membership(r, image)? {
+        let members_again = match pre {
+            Some(p) => p.membership(),
+            None => membership(r, image)?,
+        };
+        for (id, group) in members_again {
             if group != 0 {
                 if let Some(Some(p)) = provinces.get(&id) {
                     groups_at.entry(*p).or_default().insert(group);
@@ -1041,10 +1279,7 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
                     *shared.entry(names[g].clone()).or_default() += 1;
                 }
             }
-            by_state_rows.push(
-                json!({"state_id":state,"divisions":ids.len(),"division_ids":ids,
-                "shared_with":shared}),
-            );
+            by_state_rows.push(unassigned_json(state, &ids, &shared));
         }
         let by_state = by_state_rows;
         let groups = army_groups(r, image)?
@@ -1056,17 +1291,107 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
                 } else {
                     Some(r.string_bounded(leader + ui(r)?.leader_name, 128)?)
                 };
-                Ok(
-                    json!({"army_group":army_name(r, g)?,"field_marshal":marshal,
-                    "army_limit":limit_of(marshal.as_ref(), true),"plan":plan_of(g)}),
-                )
+                let mut plan = plan_of(g);
+                // F83: each group front states the game's own split-by-army byte, and a split root with no army
+                // fronts under it says so instead of leaving the key out
+                if let Ok(splits) = orders::front_splits(r, image, g) {
+                    mark_splits(&mut plan, &splits);
+                }
+                Ok(group_json(
+                    &army_name(r, g)?,
+                    marshal.as_deref(),
+                    limit_of(marshal.as_ref(), true),
+                    plan,
+                ))
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(
-            json!({"army_groups":groups,"armies":armies,"unassigned":unassigned,
-            "unassigned_by_state":by_state}),
-        )
+        Ok(view_json(groups, armies, &unassigned, by_state))
     })
+}
+
+/// D14: one army row of `hoi4_armies` from its read facts.
+pub(super) struct ArmyFacts<'a> {
+    pub name: String,
+    pub army_group: Option<String>,
+    pub commander: Option<String>,
+    pub orders: usize,
+    pub defensive: usize,
+    pub executing: Option<bool>,
+    /// (exercising, stop at max)
+    pub exercise: Option<(bool, bool)>,
+    pub planning: Value,
+    pub ids: &'a [String],
+    pub limit: Option<i64>,
+    pub fuel_use_base: Option<f64>,
+    pub fuel_burning: Option<usize>,
+    pub plan: Value,
+    pub standing: serde_json::Map<String, Value>,
+    pub main_state: Option<i32>,
+    pub motorization: u32,
+}
+
+pub(super) fn army_json(f: &ArmyFacts<'_>) -> Value {
+    json!({"army":f.name,"army_group":f.army_group,"commander":f.commander,"battle_plan_orders":f.orders,
+    "defensive_orders":f.defensive,
+    "plan_executing":f.executing,"exercising":f.exercise.map(|e| e.0),
+    "exercise_stop_at_max":f.exercise.map(|e| e.1),"planning":f.planning,
+    "division_count":f.ids.len(),"division_limit":f.limit,
+    "fuel_use_base":f.fuel_use_base,"fuel_burning_divisions":f.fuel_burning,
+    "divisions":f.ids,"plan":f.plan,
+    "states":f.standing,"main_state":f.main_state,
+    "motorization":f.motorization})
+}
+
+/// F83 (pure): on each top front of a group's plan, `split_by_army` from the game's byte (+0x340); a split root without
+/// army fronts under it carries `sub_fronts: []` and a note, so a missing split is told apart from a split not yet made.
+pub(super) fn mark_splits(plan: &mut Value, splits: &[(i32, u8)]) {
+    let rows = match plan {
+        Value::Array(a) => a,
+        Value::Object(o) => match o.get_mut("plan") {
+            Some(Value::Array(a)) => a,
+            _ => return,
+        },
+        _ => return,
+    };
+    for row in rows.iter_mut() {
+        let Some(&(_, s)) = row["id"]
+            .as_i64()
+            .and_then(|id| splits.iter().find(|(i, _)| i64::from(*i) == id))
+        else {
+            continue;
+        };
+        row["split_by_army"] = json!(s != 0);
+        if s != 0 && row.get("sub_fronts").is_none() {
+            row["sub_fronts"] = json!([]);
+            row["sub_fronts_note"] = json!("the game holds split by army on this root but has made no army front under it (the root keeps its divisions itself)");
+        }
+    }
+}
+
+pub(super) fn group_json(
+    name: &str,
+    marshal: Option<&str>,
+    limit: Option<i64>,
+    plan: Value,
+) -> Value {
+    json!({"army_group":name,"field_marshal":marshal,"army_limit":limit,"plan":plan})
+}
+
+pub(super) fn unassigned_json(
+    state: i32,
+    ids: &[&String],
+    shared: &BTreeMap<String, usize>,
+) -> Value {
+    json!({"state_id":state,"divisions":ids.len(),"division_ids":ids,"shared_with":shared})
+}
+
+pub(super) fn view_json(
+    groups: Vec<Value>,
+    armies: Vec<Value>,
+    unassigned: &[String],
+    by_state: Vec<Value>,
+) -> Value {
+    json!({"army_groups":groups,"armies":armies,"unassigned":unassigned,"unassigned_by_state":by_state})
 }
 /// Most divisions the planner puts into one army.
 pub(super) const ARMY_CAP: usize = 24;
@@ -2555,6 +2880,35 @@ fn select_rows(
         Vec::new()
     })
 }
+/// The shown list row of one own division, made ready the way a player does it (seat G, 10 Dec:
+/// one unit in a stack as a target of the generic route): its army's card opens the division
+/// list and the list is scrolled to its row. Returns the army's name and the row. A division in
+/// no army is refused (the game shows no list row for it): `invalid_target`.
+pub(super) fn division_row_ready(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    id: &str,
+) -> Result<(String, Rect)> {
+    let army = read(process, |r, i| division_army_names(r, i, &[id.to_string()]))?
+        .remove(id)
+        .flatten()
+        .ok_or_else(|| {
+            Error::new(
+                "invalid_target",
+                format!("Division {id} is not an own division in an army (ids as hoi4_armies lists them)"),
+            )
+        })?;
+    clear_notices(process, keys)?;
+    select_army(process, keys, &army)?;
+    let row = division_row_scrolled(process, keys, id)?;
+    Ok((army, row))
+}
+
+/// The division ids selected now (None when the selection holds no divisions).
+pub(super) fn selected_now(process: &dyn Process) -> Result<Option<Vec<String>>> {
+    read(process, selected_divisions)
+}
+
 /// Move the chosen divisions of `army` into `into` (an own army) or, without it, into one
 /// new army, one division at a time with the game's controls: the army's card opens its
 /// division list, a click on a division's row selects that division alone, then the new-army
@@ -2749,6 +3103,27 @@ pub(super) fn debug_rows(process: &dyn Process, army: &str) -> Result<Value> {
             .collect::<Vec<_>>()))
     })
 }
+/// An order's address with (id, executing, divisions assigned).
+pub(super) type KindOrder = (u64, (i32, bool, usize));
+/// round 31 (`hoi4_invasion_gates`): every own order of `kind` (3 = naval invasion) of every own army and army group,
+/// once.
+pub(super) fn own_orders_of_kind(r: &Reader<'_>, image: u64, kind: i32) -> Result<Vec<KindOrder>> {
+    let mut groups: BTreeSet<u64> = membership(r, image)?
+        .into_values()
+        .filter(|g| *g != 0)
+        .collect();
+    groups.extend(army_groups(r, image)?);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for g in groups {
+        for (order, id, executing, divisions) in orders::orders_of_kind(r, image, g, kind)? {
+            if seen.insert(order) {
+                out.push((order, (id, executing, divisions)));
+            }
+        }
+    }
+    Ok(out)
+}
 /// Own army groups (from the own armies).
 fn army_groups(r: &Reader<'_>, image: u64) -> Result<BTreeSet<u64>> {
     let u = ui(r)?;
@@ -2842,6 +3217,7 @@ pub(super) fn detach_targets(
     image: u64,
     army: &str,
     ids: &[String],
+    allow_empty: bool,
 ) -> Result<Vec<u64>> {
     let source = group_named(r, image, army)?;
     let members = membership(r, image)?;
@@ -2853,7 +3229,9 @@ pub(super) fn detach_targets(
             ));
         }
     }
-    if ids.len() >= members.values().filter(|g| **g == source).count() {
+    // D17 (07:33): the return of a temporary army's divisions into their home army may empty it (in process, with
+    // `into`): the game drops an army left without divisions (every live hoi4_army_merge: the source is gone after)
+    if !allow_empty && ids.len() >= members.values().filter(|g| **g == source).count() {
         return Err(Error::new(
             "invalid_target",
             "That would empty the army; use hoi4_army_merge to move a whole army",
@@ -2876,6 +3254,15 @@ pub(super) fn first_divisions(view: &Value, army: &str, count: usize) -> Option<
         .take(count)
         .collect();
     (ids.len() == count).then_some(ids)
+}
+
+/// F93: the orders group (army) each division belongs to (division +0xc0 on the macOS builds), in the order given.
+pub(super) fn division_groups(r: &Reader<'_>, divisions: &[u64]) -> Result<Vec<u64>> {
+    let u = ui(r)?;
+    divisions
+        .iter()
+        .map(|d| r.u64(d + u.division_group))
+        .collect()
 }
 
 /// engineer 75: the own divisions named by id (`TYPE:TOKEN`, as hoi4_armies lists them), in the order given: their
@@ -2978,6 +3365,313 @@ fn group_named(r: &Reader<'_>, image: u64, army: &str) -> Result<u64> {
     }
     found.ok_or_else(|| Error::new("invalid_target", "No own army with this name"))
 }
+/// live F39 (w19a): when `name` is an own army group (not an army), the names of its armies, sorted; None for an
+/// army or an unknown name.
+pub(super) fn group_armies(r: &Reader<'_>, image: u64, name: &str) -> Result<Option<Vec<String>>> {
+    let u = ui(r)?;
+    let mut armies: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for g in membership(r, image)?.into_values().filter(|g| *g != 0) {
+        let parent = r.u64(g + u.army_group)?;
+        if parent != 0 {
+            let list = armies.entry(parent).or_default();
+            if !list.contains(&g) {
+                list.push(g);
+            }
+        }
+    }
+    for (group, list) in armies {
+        if army_name(r, group)? == name {
+            let mut names = list
+                .into_iter()
+                .map(|a| army_name(r, a))
+                .collect::<Result<Vec<_>>>()?;
+            names.sort();
+            return Ok(Some(names));
+        }
+    }
+    Ok(None)
+}
+
+/// The ids of the front orders (kind "front") of a plan as `orders::of_named` reads it.
+pub(super) fn front_ids(plan: &Value) -> Vec<i64> {
+    plan.as_array()
+        .or_else(|| plan["plan"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|o| o["kind"] == "front")
+        .filter_map(|o| o["id"].as_i64())
+        .collect()
+}
+
+/// round 22 (F47 probe, test mode): every battle-plan order of the army or army group `name` (top list and the
+/// defensive lists) with its attach fields (orders::attach_probe); the group's own parent (its army group) by name.
+pub(super) fn plan_probe(r: &Reader<'_>, image: u64, name: &str) -> Result<Value> {
+    let u = ui(r)?;
+    let group = group_named(r, image, name)?;
+    let name_of = |g: u64| (g != 0).then(|| army_name(r, g).ok()).flatten();
+    let mut rows = Vec::new();
+    let lists = std::iter::once(("top", Some(u.group_orders)))
+        .chain(u.group_fallback_lists.into_iter().map(|l| ("defensive", l)));
+    for (list, at) in lists {
+        let Some(at) = at else { continue };
+        let (_, data, count) = r.array_header(group + at)?;
+        for index in 0..count.min(64) as u64 {
+            let mut row = orders::attach_probe(r, image, r.u64(data + index * 8)?, 0, &name_of)?;
+            row["list"] = json!(list);
+            rows.push(row);
+        }
+    }
+    let parent = r.u64(group + u.army_group)?;
+    Ok(
+        json!({"group": name, "address": format!("0x{group:x}"), "army_group": name_of(parent), "orders": rows}),
+    )
+}
+
+/// live F39 / F47 (pure): the refusal of an offensive addressed to an army group. The game's NewFront (1.20.1 exec
+/// 0x100942a60) attaches the new arrow to the parent's attach list (0x100903760: the parent itself, or, when its byte
+/// +0x269 is set, the orders named by its id list +0x270/+0x27c) and creates nothing when no listed order has a path to
+/// the target line; an army group's field-marshal root took every post and created nothing (w19a: "posted; not seen
+/// executed" x3), so the offensive goes per army. `group_fronts` are the group's own front orders, `armies` each army
+/// with its own front ids: an army without one needs hoi4_army_front first (w21a: 9 offensives to armies without a
+/// front, NotApplied).
+/// round 24 (pure): whether an offensive for an army group posts (None) or why it is refused. w25g probe step 3: under
+/// Army Group 1's split-0 front the module's NewFront made an offensive child with all 48 divisions (attach byte 0,
+/// no attach ids: the root attaches itself); F56: a split-1 root took no divisions and made no army fronts.
+pub(super) fn group_offensive_refusal_why(splits: &[(i32, u8)]) -> Option<&'static str> {
+    if splits.is_empty() {
+        Some("group_without_front")
+    } else if splits.iter().any(|s| s.1 == 0) {
+        None
+    } else {
+        Some("group_front_split_1")
+    }
+}
+
+/// round 24 (pure): the offensive a group post made, read back: a new offensive under one of the group's fronts that
+/// carries divisions, as {offensive, front, divisions}; None while there is none.
+pub(super) fn group_attached(before: &Value, after: &Value) -> Option<Value> {
+    let ids = |plan: &Value| -> BTreeSet<i64> {
+        plan.as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|r| r["offensives"].as_array().into_iter().flatten())
+            .filter_map(|o| o["id"].as_i64())
+            .collect()
+    };
+    let old = ids(before);
+    after.as_array()?.iter().find_map(|row| {
+        row["offensives"].as_array()?.iter().find_map(|o| {
+            let id = o["id"].as_i64()?;
+            let n = o["divisions"].as_i64().unwrap_or(0);
+            (!old.contains(&id) && n > 0)
+                .then(|| json!({"offensive": id, "front": row["id"], "divisions": n}))
+        })
+    })
+}
+
+/// round 24 (pure, w25g: drawing Army Group 1's front emptied Armee Pommern's own front and removed Armee Mitte's
+/// area defence): per army of a group, the orders a group front took away (gone) or emptied (divisions before >
+/// 0, after 0), from each army's plan rows before and after.
+pub(super) fn front_replaced(before: &[(String, Value)], after: &[(String, Value)]) -> Value {
+    let rows = |plan: &Value| -> BTreeMap<i64, (String, i64)> {
+        plan.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                Some((
+                    r["id"].as_i64()?,
+                    (
+                        r["kind"].as_str().unwrap_or("?").to_string(),
+                        r["divisions"].as_i64().unwrap_or(0),
+                    ),
+                ))
+            })
+            .collect()
+    };
+    let out: Vec<Value> = before
+        .iter()
+        .filter_map(|(army, plan)| {
+            let was = rows(plan);
+            let is = after
+                .iter()
+                .find(|(a, _)| a == army)
+                .map(|(_, p)| rows(p))
+                .unwrap_or_default();
+            let removed: Vec<Value> = was
+                .iter()
+                .filter(|(id, _)| !is.contains_key(id))
+                .map(|(id, (k, n))| json!({"order": id, "kind": k, "divisions": n}))
+                .collect();
+            let emptied: Vec<Value> = was
+                .iter()
+                .filter_map(|(id, (k, n))| {
+                    let now = is.get(id)?.1;
+                    (*n > 0 && now == 0)
+                        .then(|| json!({"order": id, "kind": k, "divisions_before": n}))
+                })
+                .collect();
+            (!removed.is_empty() || !emptied.is_empty())
+                .then(|| json!({"army": army, "removed": removed, "emptied": emptied}))
+        })
+        .collect();
+    Value::from(out)
+}
+
+/// coordinator 9, 06:53 (w26e1/w26e2: containment divisions moved with hold:true walked home under their armies'
+/// standing orders 66, 58, 40): a front for named divisions only, as the UI draws one for a partial selection. Pure:
+/// from the army's plan rows before and after (with division_ids), which divisions each order held before
+/// (`taken_from`), the new top order and what it holds, the asked divisions it misses or the others it took, and
+/// whether every order that stood before still stands. Some(true) when the new order holds exactly the asked set and
+/// no old order is gone, Some(false) when an order came but differs, None while no new order stands.
+pub(super) fn partial_front(
+    before: &Value,
+    after: &Value,
+    ids: &[String],
+) -> (Option<bool>, Value) {
+    let rows = |plan: &Value| -> BTreeMap<i64, BTreeSet<String>> {
+        plan.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let held = r["division_ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| d.as_str().map(str::to_string))
+                    .collect();
+                Some((r["id"].as_i64()?, held))
+            })
+            .collect()
+    };
+    let (was, is) = (rows(before), rows(after));
+    let asked: BTreeSet<String> = ids.iter().cloned().collect();
+    let taken_from: Vec<Value> = was
+        .iter()
+        .filter_map(|(o, held)| {
+            let d: Vec<&String> = held.intersection(&asked).collect();
+            (!d.is_empty()).then(|| json!({"order": o, "divisions": d}))
+        })
+        .collect();
+    let gone: Vec<i64> = was
+        .keys()
+        .filter(|o| !is.contains_key(o))
+        .copied()
+        .collect();
+    let new = is.iter().find(|(o, _)| !was.contains_key(o));
+    let mut detail = json!({"taken_from": taken_from, "old_orders_gone": gone,
+        "old_orders_standing": was.keys().filter(|o| is.contains_key(o)).collect::<Vec<_>>()});
+    let Some((order, held)) = new else {
+        detail["new_order"] = Value::Null;
+        return (None, detail);
+    };
+    let missing: Vec<&String> = asked.difference(held).collect();
+    let extra: Vec<&String> = held.difference(&asked).collect();
+    detail["new_order"] = json!(order);
+    detail["holds"] = json!(held);
+    detail["missing"] = json!(missing);
+    detail["extra"] = json!(extra);
+    (
+        Some(missing.is_empty() && extra.is_empty() && gone.is_empty()),
+        detail,
+    )
+}
+
+/// F61 (pure; 1.20.1 binary-read): an army's area defence takes back every division of the army once a game day.
+/// The order's update 0x1009079d0 runs, at the hour when (game hour % 24) == (order id % 24), 0x1008fc570(group,
+/// order, 1), which collects each member of the army (group +0x50, count +0x5c) not already on that order (other
+/// orders included) and assigns them with a COrderAssignCommand built in place (0x1009325f0, check 0x100933cf0, exec
+/// 0x1009329a0, which takes them off their other orders). An army group's area defence takes only members on no
+/// order. So a division of an army under an area defence does not stay off it: unassigned or on another order of the
+/// same army, it is back within a game day. Null when the plan holds no area defence.
+pub(super) fn area_defence_retake(plan: &Value, except: Option<i64>) -> Value {
+    plan.as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["kind"] == "area_defense" && r["id"].as_i64() != except)
+        .and_then(|r| r["id"].as_i64())
+        .map_or(Value::Null, |id| {
+            json!({"order": id, "within_game_hours": 24, "at_hour_of_day": id % 24,
+                "why": "an army's area defence takes every division of the army back once a game day (the order's own daily update)",
+                "alternative": {"tool": "hoi4_army_detach",
+                    "why": "a division in another army is not the area defence's: detach the divisions into an army of their own, then give that army the front or area defence"}})
+        })
+}
+
+pub(super) fn army_group_refusal(
+    group: &str,
+    why: &str,
+    group_fronts: &[i64],
+    armies: &[(String, Vec<i64>)],
+    front_states: &BTreeMap<String, Vec<Value>>,
+) -> Error {
+    let names: Vec<&str> = armies.iter().map(|a| a.0.as_str()).collect();
+    let steps: Vec<Value> = armies
+        .iter()
+        .flat_map(|(a, fronts)| {
+            let mut s = Vec::new();
+            if fronts.is_empty() {
+                // coordinator 9, 05:58: the state to draw it on (the first hostile state bordering where the
+                // army stands), so the step runs as given; the others are the candidates
+                let states = front_states.get(a).cloned().unwrap_or_default();
+                let mut step = json!({"tool": "hoi4_army_front", "army": a});
+                match states.first() {
+                    Some(f) => {
+                        step["state_id"] = f["state_id"].clone();
+                        step["candidates"] = Value::from(states.clone());
+                    }
+                    None => step["why_no_state"] = json!("no_hostile_state_borders_its_divisions"),
+                }
+                s.push(step);
+            }
+            s.push(json!({"tool": "hoi4_army_offensive", "army": a}));
+            s
+        })
+        .collect();
+    // review 1210 S2-6: the step follows from why: a group with a split-1 front already has one (drawing it again
+    // would duplicate it); its armies hold the sub-fronts the game gave them
+    let step = match why {
+        "group_front_split_1" => "its front is split by army (split 1): the game gave each army a sub-front; an \
+             offensive goes to one of its armies on its own sub-front (hoi4_army_offensive with that army); do not \
+             draw the group's front again"
+            .to_string(),
+        "group_without_front" => format!(
+            "it has no front: an offensive goes to one of its armies ({}), each on a front of its own \
+             (hoi4_army_front for an army without one, then hoi4_army_offensive), or draw the group's front first \
+             (hoi4_army_front with the group, split 0)",
+            names.join(", ")
+        ),
+        _ => format!(
+            "a group offensive attaches only under a split-0 group front: an offensive goes to one of its armies ({}), \
+             each on a front of its own (hoi4_army_front, then hoi4_army_offensive)",
+            names.join(", ")
+        ),
+    };
+    Error::new(
+        "army_group_not_army",
+        format!("{group} is an army group ({why}): {step}; nothing was sent"),
+    )
+    .with_data(
+        json!({"army_group": group, "armies": names, "why": why, "group_fronts": group_fronts,
+        "army_fronts": armies.iter().map(|(a, f)| json!({"army": a, "fronts": f,
+            "front_states": front_states.get(a).cloned().unwrap_or_default()})).collect::<Vec<_>>(),
+        "alternative": steps}),
+    )
+}
+
+/// live F47 (pure): an offensive for an army without a front order of its own (w21a: 9 offensives and 3 executes
+/// NotApplied with plan [] for armies whose front was their army group's): refused before input, naming the step.
+pub(super) fn no_front_refusal(army: &str) -> Error {
+    Error::new(
+        "army_has_no_front",
+        format!(
+            "{army} has no front order of its own (an army group's front is not its own); give it one with \
+             hoi4_army_front, then the offensive; nothing was sent"
+        ),
+    )
+    .with_data(json!({"army": army, "alternative": [{"tool": "hoi4_army_front", "army": army},
+        {"tool": "hoi4_army_offensive", "army": army}]}))
+}
+
 /// Battle-plan orders assigned to an army.
 pub(super) fn orders(r: &Reader<'_>, image: u64, army: &str) -> Result<usize> {
     let group = group_named(r, image, army)?;
@@ -3843,7 +4537,9 @@ pub(super) fn front(
             "This state is own and own-controlled; choose a state the enemy owns or occupies",
         ));
     }
-    let before = read(process, |r, i| orders(r, i, army))?;
+    // live F10 (9 Dec): placed = a top order id that was not there (a front can take the place of the army's area
+    // defence, so the count alone stays the same)
+    let before = read(process, |r, i| top_order_ids(r, i, army))?;
     // The highlighted fronts are drawn for the army whose panel has opened: keep the panel wait
     // (with the quick selection no front was ever highlighted, live 8 Nov 2026).
     let card = select_army(process, keys, army)?;
@@ -4142,7 +4838,7 @@ pub(super) fn front(
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
             while std::time::Instant::now() < deadline {
-                if read(process, |r, i| orders(r, i, army))? > before {
+                if new_order(&before, &read(process, |r, i| top_order_ids(r, i, army))?) {
                     let _ = keys.press(Key::Escape);
                     return Ok(());
                 }
@@ -4164,6 +4860,7 @@ pub(super) fn front(
         Ok(army_groups(r, i)?.contains(&group_named(r, i, army)?))
     })
     .unwrap_or(false);
+    let clicked = candidates.len();
     for (x, y) in candidates {
         if group_front {
             keys.shift_click(GAME, x, y)?;
@@ -4172,7 +4869,7 @@ pub(super) fn front(
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
         while std::time::Instant::now() < deadline {
-            if read(process, |r, i| orders(r, i, army))? > before {
+            if new_order(&before, &read(process, |r, i| top_order_ids(r, i, army))?) {
                 return Ok(());
             }
             crate::phase::sleep(std::time::Duration::from_millis(40));
@@ -4180,11 +4877,61 @@ pub(super) fn front(
     }
     // Leave front-line drawing without touching the map.
     let _ = keys.press(Key::Escape);
-    Err(Error::new(
-        "input_readback_failed",
-        "No front line was placed: no highlighted front toward this country near the state \
-         (the border may already be fully covered by other fronts)",
-    ))
+    Err(front_not_placed(process, state, clicked))
+}
+
+/// live F10 (9 Dec): why no front was placed toward `state`, from the map and visible control, in words and fields an
+/// executor can act on (an own state held by the enemy came back "no highlighted front" with nothing to do next).
+fn front_not_placed(process: &dyn Process, state: i32, clicked: usize) -> Error {
+    let facts = process
+        .identity()
+        .and_then(|id| super::mapdata::game_dir(&id.exe).ok())
+        .and_then(|dir| super::front_plan::facing_facts(process, &dir, state).ok());
+    match facts {
+        Some((controller, player, own)) => front_reason(state, &controller, &player, &own, clicked),
+        None => front_reason(state, "", "", &[], clicked),
+    }
+}
+
+/// The reason of `front_not_placed` (pure). no_border: no land the player controls touches the state, so no front
+/// can face it. front_not_offered: the border exists and the front tool drew no line there for this army that a
+/// click took (a border another army's front already holds, or an army that cannot reach it); the own states
+/// facing it are named for an area defence or a move instead.
+pub(super) fn front_reason(
+    state: i32,
+    controller: &str,
+    player: &str,
+    own_facing: &[i32],
+    clicked: usize,
+) -> Error {
+    let data = serde_json::json!({"state": state,
+        "controller": (!controller.is_empty()).then_some(controller),
+        "player": (!player.is_empty()).then_some(player),
+        "own_facing_states": own_facing, "highlighted_points_clicked": clicked});
+    if !controller.is_empty() && own_facing.is_empty() {
+        return Error::new(
+            "no_border",
+            format!(
+                "No front line was placed: state {state} (held by {controller}) touches no state {player} controls, \
+                 so no front can face it; move into it by sea or air, or hold the states around it"
+            ),
+        )
+        .with_data(data);
+    }
+    let held = if controller.is_empty() {
+        String::new()
+    } else {
+        format!(" (held by {controller})")
+    };
+    Error::new(
+        "front_not_offered",
+        format!(
+            "No front line was placed toward state {state}{held}: the front tool offered no line there that a click \
+             took ({clicked} highlighted points clicked; the border may be held by another army's front); own states \
+             facing it: {own_facing:?} (area defence of those states, or a move into state {state}, holds it instead)"
+        ),
+    )
+    .with_data(data)
 }
 
 /// Whether the army's battle plan is executing (the card's execute animation). builder 241: an
@@ -4258,6 +5005,7 @@ pub(super) fn unexecuted_attack_orders(
 }
 
 /// The words for orders that stand unexecuted: "order 386 (0 divisions), order 9 (5 divisions)".
+#[cfg(test)]
 pub(super) fn unexecuted_words(orders: &[(i32, usize)]) -> String {
     orders
         .iter()
@@ -4281,41 +5029,53 @@ pub(super) fn execute(
             "This army has no battle plan; draw a front line first",
         ));
     }
-    if read(process, |r, i| executing(r, i, army))? == run {
-        // the card executes, but an order drawn on an executing front starts unexecuted and the
-        // card offers only its stop button: an execute cannot start it, and saying it was done
-        // is what kept an arrow standing (p129a, 28 Nov 2026: six executes of Army 7 read back
-        // Verified over 5.3 days while its arrow 386 stayed unexecuted)
-        if run {
-            let all = read(process, |r, i| unexecuted_orders(r, i, army))?;
-            // an order with no divisions is started by no execute and no stop: it needs divisions
-            let (idle, empty): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, d)| *d > 0);
-            if idle.is_empty() && !empty.is_empty() {
-                return Err(Error::new(
-                    "plan_order_without_divisions",
-                    format!(
-                        "The army's plan executes but {} of its orders have no divisions: {}. No execute or \
-                         stop starts an order without divisions: give it divisions (assign) or delete it",
-                        empty.len(),
-                        unexecuted_words(&empty)
-                    ),
-                ));
-            }
-            if !idle.is_empty() {
-                return Err(Error::new(
-                    "plan_partly_executing",
-                    format!(
-                        "The army's plan executes but {} of its orders do not: {}. The card offers only its stop \
-                         button while the plan executes, so an execute cannot start them: stop the plan \
-                         (execute:false), then execute it",
-                        idle.len(),
-                        unexecuted_words(&idle)
-                    ),
-                ));
-            }
+    // live F30 (10 Dec, w16b): five of eight executes were refused plan_partly_executing: the card executed already
+    // and the new offensives stood unexecuted. A player presses stop and execute; the tool does the same.
+    let all = if run {
+        read(process, |r, i| unexecuted_orders(r, i, army))?
+    } else {
+        Vec::new()
+    };
+    match execute_step(read(process, |r, i| executing(r, i, army))?, run, &all) {
+        ExecuteStep::Done => Ok(()),
+        ExecuteStep::Press => press_plan(process, keys, army, run),
+        ExecuteStep::Restart => {
+            press_plan(process, keys, army, false)?;
+            press_plan(process, keys, army, true)
         }
-        return Ok(());
+        // every order with divisions runs: the receipt names the orders without any (plan_order_without_divisions)
+        ExecuteStep::NoDivisions(_) => Ok(()),
     }
+}
+
+/// What an execute (`run`) or stop does (pure): nothing, one press, a stop-then-execute when the card runs but orders
+/// with divisions do not, or the orders without divisions when nothing else is left.
+#[derive(Debug, PartialEq)]
+pub(super) enum ExecuteStep {
+    Done,
+    Press,
+    Restart,
+    NoDivisions(Vec<(i32, usize)>),
+}
+pub(super) fn execute_step(executing: bool, run: bool, unexecuted: &[(i32, usize)]) -> ExecuteStep {
+    if executing != run {
+        return ExecuteStep::Press;
+    }
+    if !run {
+        return ExecuteStep::Done;
+    }
+    let (idle, empty): (Vec<_>, Vec<_>) = unexecuted.iter().copied().partition(|(_, d)| *d > 0);
+    if !idle.is_empty() {
+        ExecuteStep::Restart
+    } else if !empty.is_empty() {
+        ExecuteStep::NoDivisions(empty)
+    } else {
+        ExecuteStep::Done
+    }
+}
+
+/// One press of the card's execute (`run`) or stop button, read back by the card's state.
+fn press_plan(process: &dyn Process, keys: &dyn GameInput, army: &str, run: bool) -> Result<()> {
     let name = if run { "btn_execute" } else { "btn_stop" };
     let rect = settled(process, "plan button", |r, i| {
         let button = card_widget(r, i, army, name)?;
@@ -4410,6 +5170,20 @@ pub(super) fn orders_left(r: &Reader<'_>, image: u64, army: &str) -> Result<Stri
 }
 
 /// Every order id of `army` (fronts, their arrows and targets, defensive lists).
+/// The ids of the army's top battle-plan orders (fronts, area defences).
+pub(super) fn top_order_ids(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i32>> {
+    let group = group_named(r, image, army)?;
+    Ok(orders::group_orders(r, image, group)?
+        .into_iter()
+        .map(|(_, n)| n.id)
+        .collect())
+}
+
+/// Whether `now` holds an order id `before` did not (pure).
+pub(super) fn new_order(before: &[i32], now: &[i32]) -> bool {
+    now.iter().any(|id| !before.contains(id))
+}
+
 pub(super) fn order_ids(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i32>> {
     let group = group_named(r, image, army)?;
     let mut out = Vec::new();
@@ -4422,6 +5196,20 @@ pub(super) fn order_ids(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i3
         stack.extend(n.children);
     }
     Ok(out)
+}
+
+/// review 1210 S1-4: the divisions (CArmy addresses) each order of `army` holds, the identity read-back of an
+/// assignment.
+pub(super) fn order_division_set(
+    r: &Reader<'_>,
+    image: u64,
+    army: &str,
+) -> Result<BTreeMap<i32, std::collections::BTreeSet<u64>>> {
+    let group = group_named(r, image, army)?;
+    Ok(orders::order_division_entries(r, image, group)?
+        .into_iter()
+        .map(|(o, v)| (o, v.into_iter().map(|(d, _)| d).collect()))
+        .collect())
 }
 
 /// engineer 95: the divisions each order of `army` holds (every order id: fronts, their arrows and targets, the
@@ -4442,124 +5230,6 @@ pub(super) fn order_divisions(
         stack.extend(n.children);
     }
     Ok(out)
-}
-
-/// The order `id` of `army` and the front it hangs on (None when the army has no such order).
-fn find_order(
-    r: &Reader<'_>,
-    image: u64,
-    army: &str,
-    id: i32,
-) -> Result<Option<(orders::OrderNode, Option<i32>)>> {
-    let group = group_named(r, image, army)?;
-    for (_, top) in orders::group_orders(r, image, group)? {
-        if top.id == id {
-            return Ok(Some((top, None)));
-        }
-        for c in &top.children {
-            if c.id == id || c.children.iter().any(|t| t.id == id) {
-                return Ok(Some((c.clone(), Some(top.id))));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// Where to click an order: the map point (x, z), its province, and the order's two ends.
-type OrderPoint = ((f64, f64), i32, (f64, f64), (f64, f64));
-
-/// The point to click on an order: the middle of its arrow (the arrow's provinces in drawing
-/// order), else the middle of its target line (map x, z) and the province there.
-pub(super) fn order_click_point(
-    node: &orders::OrderNode,
-    pos: &dyn Fn(i32) -> Option<(f64, f64)>,
-) -> Option<OrderPoint> {
-    let pick = |provinces: &[i32]| -> Option<OrderPoint> {
-        let pts: Vec<(i32, (f64, f64))> = provinces
-            .iter()
-            .filter_map(|p| pos(*p).map(|xz| (*p, xz)))
-            .collect();
-        let (p, mid) = *pts.get(pts.len() / 2)?;
-        Some((mid, p, pts.first()?.1, pts.last()?.1))
-    };
-    pick(&node.provinces).or_else(|| {
-        node.children
-            .iter()
-            .find(|t| t.kind == 2)
-            .and_then(|t| pick(&t.provinces))
-    })
-}
-
-/// Delete ONE battle-plan order of `army` (an offensive arrow, by its read-back id) the way a
-/// player does: the bar's delete tool (left click), then a click on the arrow's middle on the
-/// map. The front and every other order stay (the planning bonus of the front's divisions with
-/// them). Verified by the id gone; the caller reads what else is left.
-pub(super) fn delete_order(
-    process: &dyn Process,
-    keys: &dyn GameInput,
-    game_dir: &std::path::Path,
-    army: &str,
-    id: i32,
-) -> Result<Value> {
-    clear_notices(process, keys)?;
-    let Some((node, front)) = read(process, |r, i| find_order(r, i, army, id))? else {
-        return Err(Error::new(
-            "invalid_target",
-            format!("{army} has no battle-plan order {id}"),
-        ));
-    };
-    let pos = super::mapdata::positions(game_dir)?;
-    let Some((mid, province, a, b)) = order_click_point(&node, &|p| pos.get(&p).copied()) else {
-        return Err(Error::new(
-            "invalid_target",
-            format!("order {id} of {army} has no province on the map to click"),
-        ));
-    };
-    let state = read(process, |r, i| {
-        Ok(orders::state_of_province(r, i, province))
-    })?;
-    let area = (420.0, 140.0, 1700.0, 880.0);
-    let framed = super::screenmap::frame_two(process, keys, a, b, area, || match state {
-        Some(s) => find_state(process, keys, s),
-        None => Ok(()),
-    })?;
-    let inside =
-        |p: &(f64, f64)| (area.0..area.2).contains(&p.0) && (area.1..area.3).contains(&p.1);
-    let at = match framed {
-        None => None,
-        Some(_) => read(process, |r, i| {
-            super::screenmap::to_screen(r, i, mid.0, mid.1)
-        })?
-        .filter(inside),
-    };
-    let Some(at) = at else {
-        let _ = keys.press(Key::Escape);
-        return Err(Error::new(
-            "input_geometry_unverified",
-            format!("the middle of order {id} (province {province}) is not on the screen"),
-        ));
-    };
-    let button = mode::delete_tool(process, keys, army)?;
-    keys.click(GAME, at.0, at.1)?;
-    // the game asks "Are you sure you want to DELETE ... order?" (CONFIRM_DELETE_ORDER_TEXT)
-    let _ = super::ui::accept_command_until(process, keys, |r, i| {
-        Ok(!order_ids(r, i, army)?.contains(&id))
-    });
-    let gone = wait(process, "order deleted", |r, i| {
-        Ok(!order_ids(r, i, army)?.contains(&id))
-    });
-    let _ = keys.press(Key::Escape);
-    let _ = clear_selection(process, keys);
-    let left = read(process, |r, i| order_ids(r, i, army)).unwrap_or_default();
-    let detail = json!({"army": army, "order": id, "front": front, "province": province,
-        "clicked": [at.0, at.1], "delete_button": [button.x, button.y, button.w, button.h],
-        "front_kept": front.map(|f| left.contains(&f)), "orders_left": left.len()});
-    gone.map(|_| detail.clone()).map_err(|_| {
-        Error::new(
-            "input_readback_failed",
-            format!("the delete tool clicked on order {id} of {army} at {at:?} (province {province}) and the order stayed: {detail}"),
-        )
-    })
 }
 
 /// Draw an offensive line for `army` (which must already hold a front line)
@@ -5267,35 +5937,10 @@ pub(super) fn divisions_heading_for(
     }
     Ok((heading, listed))
 }
-/// Box-select the own divisions standing in `state` (Find view, then the usual boxes) until the
-/// selection holds exactly `expected` divisions; refuses with `selection_mismatch` otherwise.
 /// Back to the default map mode (F1, mapmodes_interface.gui): in the air map mode left by the
 /// air tools the division counters are hidden and a box selection picks nothing.
 fn default_map_mode(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
     super::ui::leave_strategic_modes(process, keys).map(|_| ())
-}
-pub(super) fn box_select_exact(
-    process: &dyn Process,
-    keys: &dyn GameInput,
-    state: i32,
-    expected: usize,
-) -> Result<()> {
-    default_map_mode(process, keys)?;
-    find_state(process, keys, state)?;
-    let mut sizes = Vec::new();
-    for (from, to) in ASSIGN_BOXES {
-        keys.drag(GAME, from, to)?;
-        crate::phase::sleep(std::time::Duration::from_millis(350));
-        let size = (read(process, selection_size)? & 0xffff_ffff) as usize;
-        sizes.push(size);
-        if size == expected {
-            return Ok(());
-        }
-    }
-    Err(Error::new(
-        "selection_mismatch",
-        format!("The box selections held {sizes:?} divisions but exactly {expected} were wanted; nothing was ordered"),
-    ))
 }
 /// Order `army` to move to the centre of state `state` (select the army by
 /// its card, Find view centres the state, one right click). A plain move order
@@ -5418,7 +6063,7 @@ fn twice(points: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     points.into_iter().flat_map(|p| [p, p]).collect()
 }
 /// The province of a naval base in `state`, when the state has one.
-fn state_port(process: &dyn Process, state: i32) -> Option<i32> {
+pub(super) fn state_port(process: &dyn Process, state: i32) -> Option<i32> {
     let identity = process.identity()?;
     let dir = super::mapdata::game_dir(&identity.exe).ok()?;
     let provinces = super::mapdata::state_provinces(&dir, state).ok()?;
@@ -6165,6 +6810,266 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_split_root_states_its_split_and_missing_army_fronts() {
+        let mut plan = serde_json::json!([{"id": 68, "kind": "front"}, {"id": 69, "kind": "front", "sub_fronts": [{"id": 72}]}, {"id": 70, "kind": "front"}]);
+        super::mark_splits(&mut plan, &[(68, 1), (69, 1), (70, 0)]);
+        assert_eq!(plan[0]["split_by_army"], true);
+        assert_eq!(plan[0]["sub_fronts"], serde_json::json!([]));
+        assert!(plan[0]["sub_fronts_note"].is_string());
+        assert_eq!(plan[1]["sub_fronts"][0]["id"], 72);
+        assert!(plan[1].get("sub_fronts_note").is_none());
+        assert_eq!(plan[2]["split_by_army"], false);
+        assert!(plan[2].get("sub_fronts").is_none());
+    }
+
+    #[test]
+    fn an_assign_that_moves_a_division_into_another_army_says_so() {
+        // F66: the game's Assign moves a division of an army outside the order's group into the group's army
+        let before: BTreeMap<String, Option<String>> = [
+            ("a".to_string(), Some("Armee Mitte".to_string())),
+            ("b".to_string(), Some("Armee Nord".to_string())),
+        ]
+        .into_iter()
+        .collect();
+        let after: BTreeMap<String, Option<String>> = [
+            ("a".to_string(), Some("Armee Mitte".to_string())),
+            ("b".to_string(), Some("Armee Mitte".to_string())),
+        ]
+        .into_iter()
+        .collect();
+        let c = army_changes(&before, &after);
+        assert_eq!(
+            c,
+            vec![json!({"division": "b", "from": "Armee Nord", "to": "Armee Mitte"})]
+        );
+    }
+
+    #[test]
+    fn an_offensive_for_an_army_group_is_refused_naming_its_armies() {
+        // live F39 (w19a): "Army Group 2" took four offensives, each NotApplied with zeroed division ids; F47 (w21a):
+        // its armies had no front of their own, so the refusal names the front step for those
+        let e = army_group_refusal(
+            "Army Group 2",
+            "group_front_split_1",
+            &[78],
+            &[
+                ("Armee Nord".into(), vec![69]),
+                ("Armee Pommern".into(), vec![]),
+                ("Armee Ost".into(), vec![]),
+            ],
+            &[(
+                "Armee Pommern".to_string(),
+                vec![
+                    json!({"state_id": 85, "controller": "POL", "borders": 64, "divisions": 6}),
+                    json!({"state_id": 86, "controller": "POL", "borders": 65, "divisions": 2}),
+                ],
+            )]
+            .into(),
+        );
+        assert_eq!(e.code, "army_group_not_army");
+        let d = e.data.unwrap();
+        assert_eq!(
+            d["armies"],
+            json!(["Armee Nord", "Armee Pommern", "Armee Ost"])
+        );
+        assert_eq!(d["why"], "group_front_split_1");
+        // coordinator 9, 05:58: the front step names the state to draw it on (runs as given)
+        assert_eq!(
+            d["alternative"],
+            json!([{"tool":"hoi4_army_offensive","army":"Armee Nord"},
+                {"tool":"hoi4_army_front","army":"Armee Pommern","state_id":85,
+                 "candidates":[{"state_id":85,"controller":"POL","borders":64,"divisions":6},
+                               {"state_id":86,"controller":"POL","borders":65,"divisions":2}]},
+                {"tool":"hoi4_army_offensive","army":"Armee Pommern"},
+                {"tool":"hoi4_army_front","army":"Armee Ost","why_no_state":"no_hostile_state_borders_its_divisions"},
+                {"tool":"hoi4_army_offensive","army":"Armee Ost"}])
+        );
+        assert_eq!(d["army_fronts"][1]["front_states"][0]["state_id"], 85);
+        // 06:53: a front for named divisions: the new order holds exactly them, the old one stands with the rest
+        let before =
+            json!([{"id": 40, "kind": "area_defense", "division_ids": ["a", "b", "c", "d"]}]);
+        let after = json!([{"id": 40, "kind": "area_defense", "division_ids": ["c", "d"]},
+            {"id": 90, "kind": "front", "division_ids": ["a", "b"]}]);
+        let ids = vec!["a".to_string(), "b".to_string()];
+        let (ok, d) = partial_front(&before, &after, &ids);
+        assert_eq!(ok, Some(true));
+        assert_eq!(
+            d["taken_from"],
+            json!([{"order": 40, "divisions": ["a", "b"]}])
+        );
+        assert_eq!(d["new_order"], 90);
+        assert_eq!(d["old_orders_standing"], json!([40]));
+        assert_eq!(partial_front(&before, &before, &ids).0, None);
+        // the front took the whole army (the old order gone) or missed one: not Verified
+        let all = json!([{"id": 90, "kind": "front", "division_ids": ["a", "b", "c", "d"]}]);
+        let (ok, d) = partial_front(&before, &all, &ids);
+        assert_eq!(ok, Some(false));
+        assert_eq!(d["extra"], json!(["c", "d"]));
+        assert_eq!(d["old_orders_gone"], json!([40]));
+        // F61: an army under an area defence gets its divisions taken back within a game day
+        let plan = json!([{"id": 40, "kind": "area_defense"}, {"id": 67, "kind": "front"}]);
+        assert_eq!(area_defence_retake(&plan, None)["order"], 40);
+        assert_eq!(area_defence_retake(&plan, None)["at_hour_of_day"], 16);
+        assert_eq!(area_defence_retake(&plan, Some(40)), Value::Null);
+        // round 28: the hour is the order id modulo 24 (0x1009079d0: game hour % 24 == id % 24)
+        for (id, hour) in [(23, 23), (24, 0), (47, 23), (48, 0), (71, 23), (1, 1)] {
+            let p = json!([{"id": id, "kind": "area_defense"}]);
+            assert_eq!(
+                area_defence_retake(&p, None)["at_hour_of_day"],
+                hour,
+                "order {id}"
+            );
+            assert_eq!(area_defence_retake(&p, None)["within_game_hours"], 24);
+        }
+        assert_eq!(
+            area_defence_retake(&json!([{"id": 66, "kind": "front"}]), None),
+            Value::Null
+        );
+        let split = army_group_refusal("AG", "group_front_split_1", &[1], &[], &BTreeMap::new());
+        assert!(
+            !split.message.contains("draw the group's front first")
+                && split
+                    .message
+                    .contains("do not draw the group's front again"),
+            "review 1210 S2-6: a split-1 group is never sent to draw its front again"
+        );
+        let bare = army_group_refusal("AG", "group_without_front", &[], &[], &BTreeMap::new());
+        assert_eq!(bare.data.unwrap()["why"], "group_without_front");
+        // round 24: a split-0 group front posts; split 1 only is refused (F56); none is refused
+        assert_eq!(group_offensive_refusal_why(&[(78, 0)]), None);
+        assert_eq!(group_offensive_refusal_why(&[(71, 1), (78, 0)]), None);
+        assert_eq!(
+            group_offensive_refusal_why(&[(71, 1)]),
+            Some("group_front_split_1")
+        );
+        assert_eq!(
+            group_offensive_refusal_why(&[]),
+            Some("group_without_front")
+        );
+        // the read-back: a new offensive with divisions under the group's root (w25g: 48)
+        let before = json!([{"id": 70, "kind": "front", "divisions": 48, "offensives": null}]);
+        let empty = json!([{"id": 70, "kind": "front", "divisions": 48,
+            "offensives": [{"id": 72, "divisions": 0}]}]);
+        assert_eq!(group_attached(&before, &empty), None);
+        let after = json!([{"id": 70, "kind": "front", "divisions": 48,
+            "offensives": [{"id": 72, "divisions": 48}]}]);
+        assert_eq!(
+            group_attached(&before, &after),
+            Some(json!({"offensive": 72, "front": 70, "divisions": 48}))
+        );
+        assert_eq!(group_attached(&after, &after), None);
+        // round 28: a standing offensive that grew is not the new one; the new one under a second root is found
+        let two_before = json!([{"id": 70, "offensives": [{"id": 72, "divisions": 10}]},
+            {"id": 80, "offensives": null}]);
+        let two_after = json!([{"id": 70, "offensives": [{"id": 72, "divisions": 30}]},
+            {"id": 80, "offensives": [{"id": 81, "divisions": 18}]}]);
+        assert_eq!(
+            group_attached(&two_before, &two_after),
+            Some(json!({"offensive": 81, "front": 80, "divisions": 18}))
+        );
+        let grew_only = json!([{"id": 70, "offensives": [{"id": 72, "divisions": 30}]}]);
+        assert_eq!(group_attached(&two_before, &grew_only), None);
+        assert_eq!(group_attached(&two_before, &json!(null)), None);
+        // w25g: the group front emptied Armee Pommern's front and removed Armee Mitte's area defence
+        let was = vec![
+            (
+                "Armee Pommern".to_string(),
+                json!([{"id": 61, "kind": "front", "divisions": 12}]),
+            ),
+            (
+                "Armee Mitte".to_string(),
+                json!([{"id": 40, "kind": "area_defense", "divisions": 20}]),
+            ),
+            (
+                "Armee Nord".to_string(),
+                json!([{"id": 62, "kind": "front", "divisions": 9}]),
+            ),
+        ];
+        let is = vec![
+            (
+                "Armee Pommern".to_string(),
+                json!([{"id": 61, "kind": "front", "divisions": 0}]),
+            ),
+            ("Armee Mitte".to_string(), json!([])),
+            (
+                "Armee Nord".to_string(),
+                json!([{"id": 62, "kind": "front", "divisions": 9}]),
+            ),
+        ];
+        assert_eq!(
+            front_replaced(&was, &is),
+            json!([{"army": "Armee Pommern", "removed": [],
+                    "emptied": [{"order": 61, "kind": "front", "divisions_before": 12}]},
+                   {"army": "Armee Mitte", "removed": [{"order": 40, "kind": "area_defense", "divisions": 20}],
+                    "emptied": []}])
+        );
+        let plan = json!([{"id":78,"kind":"front"},{"id":80,"kind":"offensive"},{"id":81,"kind":"area_defense"}]);
+        assert_eq!(front_ids(&plan), vec![78]);
+        assert!(front_ids(&json!([])).is_empty());
+        let n = no_front_refusal("Armee Mitte");
+        assert_eq!(n.code, "army_has_no_front");
+        assert_eq!(n.data.unwrap()["alternative"][0]["tool"], "hoi4_army_front");
+    }
+
+    #[test]
+    fn a_division_says_where_it_marches_and_which_order_holds_it() {
+        // live c9 READ 1 (10 Dec): "moving to" could only be guessed from position
+        assert_eq!(super::moving_to(Some(281), Some(6402)), Some(281));
+        assert_eq!(super::moving_to(Some(281), Some(281)), None);
+        assert_eq!(super::moving_to(None, Some(281)), None);
+        // F67: a path's last province; empty, null or implausible paths give none
+        let mem = |a: u64| {
+            Some(match a {
+                0x1000 => 11,
+                0x1004 => 22,
+                0x1008 => 33,
+                _ => 0,
+            })
+        };
+        assert_eq!(super::path_last(0x1000, 3, mem), Some(33));
+        assert_eq!(super::path_last(0x1000, 0, mem), None);
+        assert_eq!(super::path_last(0, 3, mem), None);
+        assert_eq!(super::path_last(0x1000, -1, mem), None);
+        // front 67 holds a, b, c; its offensive 70 holds b, c: b and c are the offensive's
+        let m: BTreeMap<i32, Vec<String>> = [
+            (67, vec!["a".to_string(), "b".into(), "c".into()]),
+            (70, vec!["b".to_string(), "c".into()]),
+        ]
+        .into_iter()
+        .collect();
+        let d = super::deepest_order(&[m]);
+        assert_eq!(d["a"], 67);
+        assert_eq!(d["b"], 70);
+    }
+
+    #[test]
+    fn a_front_not_placed_names_a_reason_the_executor_can_act_on() {
+        // live F10 (9 Dec): own states 51, 5, 763 held by the enemy answered "no highlighted front" twice
+        let e = super::front_reason(763, "POL", "GER", &[3, 764], 3);
+        assert_eq!(e.code, "front_not_offered");
+        assert!(e.message.contains("held by POL") && e.message.contains("[3, 764]"));
+        let d = e.data.unwrap();
+        assert_eq!(d["own_facing_states"], serde_json::json!([3, 764]));
+        assert_eq!(
+            (d["state"].as_i64(), d["controller"].as_str()),
+            (Some(763), Some("POL"))
+        );
+        assert_eq!(
+            serde_json::to_value(super::front_reason(5, "", "", &[], 2)).unwrap()["data"]
+                ["controller"],
+            serde_json::Value::Null
+        );
+        let e = super::front_reason(51, "ENG", "GER", &[], 0);
+        assert_eq!(e.code, "no_border");
+        assert!(e.message.contains("touches no state GER controls"));
+        // unreadable control: still the actionable code, no invented facts
+        assert_eq!(
+            super::front_reason(5, "", "", &[], 2).code,
+            "front_not_offered"
+        );
+        assert!(super::new_order(&[40], &[52]) && !super::new_order(&[40, 52], &[40]));
+    }
 
     #[test]
     fn a_card_click_that_selected_nothing_reached_the_map() {
@@ -6363,38 +7268,6 @@ mod tests {
         // and one in the far row
         let (a, b) = super::offensive_span(&own, &target, Some((0.0, 70.0))).unwrap();
         assert_eq!((a.1, b.1), (70.0, 70.0));
-    }
-
-    #[test]
-    fn the_delete_tool_clicks_the_middle_of_the_arrow_else_of_its_target_line() {
-        let pos = |p: i32| (p != 99).then(|| (f64::from(p), 2.0 * f64::from(p)));
-        let line = |provinces: Vec<i32>| orders::OrderNode {
-            kind: 2,
-            provinces,
-            ..Default::default()
-        };
-        let arrow = orders::OrderNode {
-            kind: 1,
-            id: 41,
-            provinces: vec![10, 11, 99, 12, 13],
-            children: vec![line(vec![20, 21, 22])],
-            ..Default::default()
-        };
-        // the provinces with a map position: 10 11 12 13, the middle one 12
-        let (at, province, a, b) = order_click_point(&arrow, &pos).unwrap();
-        assert_eq!((at, province), ((12.0, 24.0), 12));
-        assert_eq!((a, b), ((10.0, 20.0), (13.0, 26.0)));
-        // an arrow with no province on the map: the middle of its target line
-        let bare = orders::OrderNode {
-            provinces: vec![99],
-            ..arrow.clone()
-        };
-        assert_eq!(order_click_point(&bare, &pos).unwrap().1, 21);
-        let none = orders::OrderNode {
-            children: vec![],
-            ..bare
-        };
-        assert!(order_click_point(&none, &pos).is_none());
     }
 
     #[test]

@@ -260,13 +260,35 @@ fn blocked_error(count: usize, shown: &[u64], events: &[String]) -> Error {
 /// a click counts when any notice closes (a covered OK lands harmlessly on the
 /// covering pop-up's body).
 pub(super) fn clear_notices(process: &dyn Process, keys: &dyn GameInput) -> Result<usize> {
+    clear_notices_for(process, keys, Clearing::Action)
+}
+/// Who clears the screen: an action acknowledges our own one-option news on the way; a save answers no event at all
+/// (live F19, 9 Dec: the save answered our own news.22).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Clearing {
+    Action,
+    Save,
+}
+/// live F19 (pure): whether this clearing may acknowledge one-option news.
+pub(super) fn acknowledges_news(c: Clearing) -> bool {
+    c == Clearing::Action
+}
+pub(super) fn clear_notices_for(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    clearing: Clearing,
+) -> Result<usize> {
     let _phase = crate::phase::enter("notices");
     let started = Instant::now();
-    let out = clear_notices_inner(process, keys);
+    let out = clear_notices_inner(process, keys, clearing);
     trace("clear_notices", started);
     out
 }
-fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<usize> {
+fn clear_notices_inner(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    clearing: Clearing,
+) -> Result<usize> {
     close_menu(process, keys)?;
     let _ = super::panelkit::close_focus_tree(process, keys);
     close_state_view(process, keys)?;
@@ -274,7 +296,9 @@ fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<us
     super::construction::leave(process, keys);
     // A confirmation left open by an interrupted action blocks every click.
     decline_stale(process, keys)?;
-    acknowledge_news(process, keys)?;
+    if acknowledges_news(clearing) {
+        acknowledge_news(process, keys)?;
+    }
     let cleared = match dismiss_notices(process, keys) {
         Ok(n) => n,
         Err(e) => {
@@ -282,8 +306,8 @@ fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<us
             // the event: say so instead of ui_blocked (seen live in the Italy test campaign).
             let open = read(process, super::events::open_ids).unwrap_or_default();
             if !open.is_empty() {
-                return Err(Error::new(
-                    "events_open",
+                return Err(Error::events_open(
+                    &open,
                     format!("Answer the open event(s) first: {} (a notice behind them stays until then)", open.join(", ")),
                 ));
             }
@@ -292,7 +316,9 @@ fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<us
     };
     // One-option events (news) decide nothing: acknowledge them instead of refusing the action
     // (a news event refused every army action live, 6 Nov 2026). Real choices stay with the player.
-    acknowledge_news(process, keys)?;
+    if acknowledges_news(clearing) {
+        acknowledge_news(process, keys)?;
+    }
     // An event window is drawn over panels; clicks would land on it, so the
     // player answers events before anything else.
     let open = read(process, super::events::open_ids)?;
@@ -316,8 +342,20 @@ fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<us
             }
             return Ok(cleared);
         }
-        return Err(Error::new(
-            "events_open",
+        // live F19: another country's window is not the player's to answer: say so (the executor's event step and
+        // the end save stop asking for an answer that never comes)
+        if let Some(e) = super::events::foreign_open(process)
+            .ok()
+            .and_then(|f| super::events::foreign_blocker(&open, &f))
+        {
+            // live F19 (w14a): the game saves with another country's window open; the save leaves it alone
+            if clearing == Clearing::Save {
+                return Ok(cleared);
+            }
+            return Err(e);
+        }
+        return Err(Error::events_open(
+            &open,
             format!("Answer the open event(s) first: {}", open.join(", ")),
         ));
     }
@@ -641,7 +679,7 @@ fn save_game_once(
     };
     let before = newest().map(|(t, _)| t);
     save_step("start");
-    clear_notices(process, keys)?;
+    clear_notices_for(process, keys, Clearing::Save)?;
     save_step("notices cleared");
     tidy_map(process, keys)?;
     save_step("map tidy");
@@ -1390,6 +1428,13 @@ pub(super) fn settled<T: PartialEq>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_save_acknowledges_no_news() {
+        // live F19 (9 Dec, w14a/f19_save.json): the save answered our own news.22
+        assert!(!super::acknowledges_news(super::Clearing::Save));
+        assert!(super::acknowledges_news(super::Clearing::Action));
+    }
+
     use super::*;
     #[test]
     fn pr8b_the_area_orders_information_box_is_a_notice_closed_by_its_ok() {
@@ -1456,8 +1501,8 @@ mod tests {
             "input_geometry_unverified",
             "One owned OS window must match the fresh native content rectangle"
         )));
-        assert!(!save_retryable(&Error::new(
-            "events_open",
+        assert!(!save_retryable(&Error::events_open(
+            &["news.1".to_string()],
             "Answer the open event(s) first"
         )));
     }

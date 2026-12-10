@@ -39,13 +39,20 @@ const BACKSPACE: u16 = 51;
 const MAX_COMMAND: usize = 240;
 
 pub fn handles(name: &str) -> bool {
-    CONSOLE_ACTS.contains(&name) || name == LOGS_TOOL || name == crate::screenshot::TOOL
+    CONSOLE_ACTS.contains(&name)
+        || name == LOGS_TOOL
+        || name == crate::screenshot::TOOL
+        || name == PLAN_PROBE
 }
 
-const NOTE: &str = "Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.";
+/// round 22 (F47 probe): the engine fields of an army's or army group's battle-plan orders that decide where a new
+/// offensive attaches (test mode only; a read of the player's own orders, no input).
+pub const PLAN_PROBE: &str = "hoi4_plan_probe";
 
-/// Every testing tool, each flagged in its MCP `_meta` (`hoi4_live/test_tool`: "marking" when a
-/// campaign use marks the run, "reading" for pure reads) so a client sees it without parsing text.
+const NOTE: &str = "Testing tool: open in a testing session (the default); in a campaign (fair or meta) it is refused (test_tool_not_in_campaign) and changes nothing. Campaign automation never calls it.";
+
+/// Every testing tool, each flagged in its MCP `_meta` (`hoi4_live/test_tool`: "marking" for the
+/// tools a campaign refuses, "reading" for pure reads) so a client sees it without parsing text.
 pub fn tools() -> Vec<Value> {
     let mut list = described();
     for t in &mut list {
@@ -65,11 +72,12 @@ fn described() -> Vec<Value> {
     let key = json!({"type":"integer","minimum":0,"maximum":127,"description":"virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)"});
     let blind = json!({"type":"boolean","default":false,"description":"skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image"});
     vec![
-        json!({"name":"hoi4_console","description":format!("Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Whether the console is open is read from the screen before (an open console is not toggled again) and after (the close is checked). Returns what was typed, the console's reply as an image (its output area, captured after the last command and saved under the run folder), the new error.log and game.log lines, and (in a campaign) the run mark. keep_open leaves the console open. Characters: letters, digits, space and _ . , - = + : ; ' \" / ( ) [ ] {{ }} < > ! ? @ # % & *. {NOTE}"),"inputSchema":{"type":"object","properties":{"commands":{"type":"array","items":{"type":"string","minLength":1,"maxLength":MAX_COMMAND},"minItems":1,"maxItems":30},"toggle_key_code":key,"keep_open":{"type":"boolean","default":false},"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["commands","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_eval_effect","description":format!("Execute an inline effect through the console: `eval_effect <scope> = {{ <effect> }}`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign. {NOTE}"),"inputSchema":{"type":"object","properties":{"effect":{"type":"string","minLength":1,"maxLength":200,"description":"effect script, e.g. add_political_power = 50"},"scope":{"type":"string","maxLength":16,"pattern":"^[A-Za-z0-9_]+$","description":"country tag or state id; omit for the player"},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["effect","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_console","description":format!("Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Whether the console is open is read from the screen before (an open console is not toggled again) and after (the close is checked). Returns what was typed, the console's reply as an image (its output area, captured after the last command and saved under the run folder), the new error.log and game.log lines, and (in a campaign) the run mark. keep_open leaves the console open. Characters: letters, digits, space and _ . , - = + : ; ' \" / \\ | ( ) [ ] {{ }} < > ! ? @ # % & * (a quote inside a script string is written \\\", as in a script file). {NOTE}"),"inputSchema":{"type":"object","properties":{"commands":{"type":"array","items":{"type":"string","minLength":1,"maxLength":MAX_COMMAND},"minItems":1,"maxItems":30},"toggle_key_code":key,"keep_open":{"type":"boolean","default":false},"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["commands","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_eval_effect","description":format!("Execute an inline effect through the console: `eval_effect <scope> = {{ <effect> }}`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign. {NOTE}"),"inputSchema":{"type":"object","properties":{"effect":{"type":"string","minLength":1,"maxLength":200,"description":"effect script, e.g. add_political_power = 50; a quote inside a script string is escaped as in a script file. create_unit runs only in a STATE scope (in a country scope the game logs 'create_unit -- invalid scope state'; the game's own events call it inside a state scope) and places the division INSIDE that scope state (prioritize_location does not move it to another state; a template the owner lacks logs 'Division template not found'): scope = the state where the division must stand (a state the owner controls, or with allow_spawning_on_enemy_provs = yes one the enemy holds), e.g. scope 97 (Bialystok, POL), effect create_unit = { division = \"name = \\\"L1a\\\" division_template = \\\"Dywizja Piechoty\\\"\" owner = POL prioritize_location = 281 allow_spawning_on_enemy_provs = yes }"},"scope":{"type":"string","maxLength":16,"pattern":"^[A-Za-z0-9_]+$","description":"country tag or state id; omit for the player"},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["effect","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_fire_event","description":format!("Fire an event through the console: `event <id> [TAG]`; then the open event windows are read (hoi4_events: title, text, options). Returns them with new error.log/game.log lines and the run mark in a campaign. {NOTE}"),"inputSchema":{"type":"object","properties":{"event":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.]+$","description":"event id, e.g. my_mod.1"},"tag":{"type":"string","pattern":"^[A-Z][A-Z0-9]{2}$"},"wait_s":{"type":"number","minimum":0,"maximum":10,"default":1.5},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["event","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":CHECK_TRIGGER,"description":format!("Evaluate a trigger in the running game for a country and answer true or false per top-level condition, with the unmet ones named. Each condition is asked through the console as `eval_effect [scope = {{ ]if = {{ limit = {{ <condition> }} log = \"<tag> TRUE\" else = {{ log = \"<tag> FALSE\" }} }}`, and the answer is read from game.log (the log effect writes there); nothing else in the game changes. `trigger` is the conditions as written in a script, with or without an outer `limit = {{ }}`. A condition longer than the console takes is reported as too long (split it yourself). Only top-level conditions are asked: a false OR/AND/scope block is not yet explained by its children here (the Python server does that). Also returns the console's reply image and new error.log lines. {NOTE}"),"inputSchema":{"type":"object","properties":{"trigger":{"type":"string","minLength":1,"maxLength":6000},"scope":{"type":"string","maxLength":16,"pattern":"^[A-Za-z0-9_]+$","description":"country tag or state id; omit for the player"},"wait_s":{"type":"number","minimum":0,"maximum":20,"default":6},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["trigger","request_id","lease_token"],"additionalProperties":false}}),
         crate::screenshot::tool(),
+        json!({"name":PLAN_PROBE,"description":format!("Read, for each battle-plan order of the named armies or army groups (the player's own, from memory, no input), the engine fields that decide where a new offensive attaches (COrderNewFrontCommand, 1.20.1 exec 0x100942a60, attach list 0x100903760): id, kind, the order's group (+0x38, by name), attach_byte (+0x269: 0 = the order itself is the attach point, else the orders named by attach_ids are), attach_ids (+0x270, count +0x27c), split (+0x340, a root's divide-among-armies flag), front_section (+0x230), divisions and children (depth 3). macOS 1.20.x layout; refused elsewhere. {NOTE}"),"inputSchema":{"type":"object","properties":{"groups":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":12,"description":"army or army group names as hoi4_armies lists them"}},"required":["groups"],"additionalProperties":false}}),
         json!({"name":"hoi4_logs","description":"Read the game logs (error.log, game.log, system, system_debug (the GUI \"illegal position\" lines: file, line, element, container), setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or your own), folded so a repeated line shows once with its count, optionally filtered (grep: plain case-insensitive text). set_mark records a mark now; tail gives the last N raw lines. Pure file read, allowed in every session, never a mark.","inputSchema":{"type":"object","properties":{"log":{"type":"string","enum":crate::game_logs::LOGS,"default":"error"},"since":{"type":"string","default":"session","description":"a mark name or 'all'"},"grep":{"type":"string","maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":2000,"default":100},"tail":{"type":"integer","minimum":1,"maximum":2000},"set_mark":{"type":"string","pattern":"^[A-Za-z0-9_-]+$","maxLength":64}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
     ]
 }
@@ -104,6 +112,9 @@ pub fn key_for(c: char) -> Option<(u16, bool)> {
         '{' => (33, true),
         ']' => (30, false),
         '}' => (30, true),
+        // live F12 (9 Dec): the console takes script string escapes; a create_unit division string needs \"
+        '\\' => (42, false),
+        '|' => (42, true),
         '!' => (DIGITS[1], true),
         '@' => (DIGITS[2], true),
         '#' => (DIGITS[3], true),
@@ -541,8 +552,37 @@ fn close(
     ))
 }
 
+/// live A8 (pure): the country a console `tag XXX` command switches to (the last such command), else None.
+pub fn switch_target(commands: &[String]) -> Option<String> {
+    commands.iter().rev().find_map(|c| {
+        let mut w = c.split_whitespace();
+        match (w.next(), w.next(), w.next()) {
+            (Some(k), Some(t), None)
+                if k.eq_ignore_ascii_case("tag")
+                    && t.len() == 3
+                    && t.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) =>
+            {
+                Some(t.to_string())
+            }
+            _ => None,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_console_tag_command_names_the_country_switched_to() {
+        // live A8 (9 Dec, w14a): `tag POL` switched the country; the controller epoch must follow it
+        assert_eq!(
+            super::switch_target(&["tag POL".into()]),
+            Some("POL".into())
+        );
+        assert_eq!(super::switch_target(&["tag".into()]), None);
+        assert_eq!(super::switch_target(&["event news.24 ENG".into()]), None);
+    }
+
     use super::*;
 
     fn m(v: Value) -> Map<String, Value> {
@@ -635,22 +675,38 @@ mod tests {
     }
 
     #[test]
+    fn a_create_unit_with_an_escaped_division_string_is_typable() {
+        // live F12 (9 Dec, L1 setup): '\\' was refused, so no enemy division could be placed for the landing bed
+        let effect = r#"create_unit = { division = "name = \"L1a\" division_template = \"Infantry Division\"" owner = POL prioritize_location = 3281 }"#;
+        let built = commands(
+            "hoi4_eval_effect",
+            &m(json!({"effect": effect, "scope": "POL"})),
+        )
+        .unwrap();
+        assert_eq!(built, vec![format!("eval_effect POL = {{ {effect} }}")]);
+        assert!(typable(&built[0]).is_ok());
+        assert_eq!(key_for('\\'), Some((42, false)));
+    }
+
+    #[test]
     fn every_listed_character_is_typable_and_tools_are_described() {
-        for c in "azAZ09 _.,-=+:;'\"/()[]{}<>!?@#%&*".chars() {
+        for c in "azAZ09 _.,-=+:;'\"/\\|()[]{}<>!?@#%&*".chars() {
             assert!(key_for(c).is_some(), "{c}");
         }
         let names: Vec<String> = tools()
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(names.len(), 6);
+        assert_eq!(names.len(), 7);
         assert!(names.iter().all(|n| handles(n)));
         // the read lane takes hoi4_logs (no lease); the acts need the input owner
         for t in tools() {
             let leased = t["inputSchema"]["properties"].get("lease_token").is_some();
             assert_eq!(
                 leased,
-                t["name"] != LOGS_TOOL && t["name"] != crate::screenshot::TOOL
+                t["name"] != LOGS_TOOL
+                    && t["name"] != crate::screenshot::TOOL
+                    && t["name"] != PLAN_PROBE
             );
         }
         for t in tools() {

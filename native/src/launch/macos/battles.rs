@@ -398,6 +398,10 @@ fn side_json(side: &Side, role: &str, hours: i32, rows: bool) -> Value {
         "hours_until_broken": if rate > 0.0 { Some(round(org_now / rate, 1)) } else { None },
         "reserve_templates": templates,
     });
+    // live round 20 item 3: every engaged and reserve division id, whatever `divisions` asks (the executor counts how
+    // many of a strike's divisions are in the battle; reserve_divisions is cut to 12)
+    v["engaged_ids"] = json!(side.engaged.iter().map(|d| &d.id).collect::<Vec<_>>());
+    v["reserve_ids"] = json!(side.reserve.iter().map(|d| &d.id).collect::<Vec<_>>());
     if rows {
         v["engaged_divisions"] = side.engaged.iter().map(row).collect();
         v["reserve_divisions"] = side.reserve.iter().take(12).map(row).collect();
@@ -613,30 +617,75 @@ pub(super) fn battles(process: &dyn Process, args: &Map<String, Value>) -> Resul
         Ok((list, skipped, date, me))
     })?;
     let country = wanted.unwrap_or(me.clone());
-    let mut chosen: Vec<(&Battle, Option<usize>, usize)> = list
+    let picked = choose(&list, &country, all, limit);
+    let map = map_facts(process, &picked.1);
+    Ok(answer(
+        &list,
+        skipped,
+        date,
+        &me,
+        &country,
+        (&picked.0, picked.2),
+        &map,
+        rows,
+    ))
+}
+
+/// The battles of `country` (all battles with `all`), most divisions first, at most `limit`: (side index, count)
+/// per kept battle in `list` order of the answer, and the kept battles themselves.
+type Picked = (Vec<(usize, Option<usize>)>, Vec<Battle>, usize);
+fn choose(list: &[Battle], country: &str, all: bool, limit: usize) -> Picked {
+    let mut chosen: Vec<(usize, Option<usize>, usize)> = list
         .iter()
-        .filter_map(|b| {
-            let side = b.involves(&country);
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let side = b.involves(country);
             if !all && side.is_none() {
                 return None;
             }
             let n = side
-                .map(|i| b.sides[i].engaged.len() + b.sides[i].reserve.len())
+                .map(|s| b.sides[s].engaged.len() + b.sides[s].reserve.len())
                 .unwrap_or(0);
-            Some((b, side, n))
+            Some((i, side, n))
         })
         .collect();
-    chosen.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.province.cmp(&b.0.province)));
+    chosen.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then(list[a.0].province.cmp(&list[b.0].province))
+    });
     let total = chosen.len();
     chosen.truncate(limit);
-    let picked: Vec<Battle> = chosen.iter().map(|(b, _, _)| (*b).clone()).collect();
-    let map = map_facts(process, &picked);
+    let picked: Vec<Battle> = chosen.iter().map(|(i, _, _)| list[*i].clone()).collect();
+    (
+        chosen.iter().map(|(i, s, _)| (*i, *s)).collect(),
+        picked,
+        total,
+    )
+}
+
+/// D14 (pure): the `hoi4_battles` answer from the read battles and the kept ones (with the count before `limit`).
+#[allow(clippy::too_many_arguments)]
+fn answer(
+    list: &[Battle],
+    skipped: usize,
+    date: i32,
+    me: &str,
+    country: &str,
+    (chosen, total): (&[(usize, Option<usize>)], usize),
+    map: &MapFacts,
+    rows: bool,
+) -> Value {
     let out: Vec<Value> = chosen
         .iter()
-        .map(|(b, side, _)| battle_json(b, date, *side, &map, rows))
+        .map(|(i, side)| battle_json(&list[*i], date, *side, map, rows))
         .collect();
-    let summary = summary(&chosen.iter().map(|(b, s, _)| (*b, *s)).collect::<Vec<_>>());
-    Ok(json!({
+    let summary = summary(
+        &chosen
+            .iter()
+            .map(|(i, s)| (&list[*i], *s))
+            .collect::<Vec<_>>(),
+    );
+    json!({
         "country": country,
         "player": me,
         "date": date_json(date),
@@ -646,7 +695,80 @@ pub(super) fn battles(process: &dyn Process, args: &Map<String, Value>) -> Resul
         "unreadable_combats": skipped,
         "summary": summary,
         "list": out,
-    }))
+    })
+}
+
+/// D14 READ-SHAPE: `hoi4_battles` through `choose` and `answer` from two fixed battles (GER attacks in one, POL
+/// fights SOV in the other), with map facts (terrain attack, a river, a fort, the plane define).
+pub(super) fn shape_sample() -> Value {
+    let div = |id: &str, tag: &str, province: i32| Division {
+        id: id.into(),
+        tag: tag.into(),
+        template: Some("Infanterie-Division".into()),
+        width: Some(18.0),
+        strength: 214.0,
+        org: 41.5,
+        planning: 0.3,
+        supply: 1.0,
+        province: Some(province),
+    };
+    let side = |tactic: &str, engaged: Vec<Division>, reserve: Vec<Division>| Side {
+        tactic: Some(tactic.into()),
+        all: engaged.len() + reserve.len(),
+        engaged,
+        reserve,
+        org_taken: 3.5,
+        strength_taken: 1.25,
+    };
+    let list = vec![
+        Battle {
+            id: 7,
+            province: 6332,
+            state: Some(763),
+            hours: 30,
+            terrain: Some("plains".into()),
+            width: 90.0,
+            support_width: 30.0,
+            sides: [
+                side(
+                    "assault",
+                    vec![div("33:17", "GER", 6402)],
+                    vec![div("33:18", "GER", 6402); 3],
+                ),
+                side("defend", vec![div("44:1", "POL", 6332)], vec![]),
+            ],
+        },
+        Battle {
+            id: 8,
+            province: 900,
+            state: Some(85),
+            hours: 5,
+            terrain: None,
+            width: 90.0,
+            support_width: 30.0,
+            sides: [
+                side("attack", vec![div("55:1", "SOV", 901)], vec![]),
+                side("defend", vec![div("44:2", "POL", 900)], vec![]),
+            ],
+        },
+    ];
+    let map = MapFacts {
+        terrain_attack: [("plains".to_string(), 0.0)].into_iter().collect(),
+        rivers: [((6332, 6402), ("small", -0.3))].into_iter().collect(),
+        forts: [(6332, 1.0)].into_iter().collect(),
+        planes_per_enemy_width: Some(2.5),
+    };
+    let picked = choose(&list, "GER", false, 40);
+    answer(
+        &list,
+        1,
+        60788782,
+        "GER",
+        "GER",
+        (&picked.0, picked.2),
+        &map,
+        true,
+    )
 }
 
 /// Totals over the country's battles: how many divisions fight and how many wait.

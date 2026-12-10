@@ -19,6 +19,7 @@
     ]
   },
   "active": true,
+  "continuous": {"enabled": true},
   "stop_on_failure": false,
   "stop_on_date": "1938.01.01",
   "auto_events": true,

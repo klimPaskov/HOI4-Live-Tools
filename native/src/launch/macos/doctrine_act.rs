@@ -1266,6 +1266,14 @@ pub(super) fn officer_call(
                     .find(|s| s["view"] == json!(view) && s["index"] == json!(k))
                     .map(|s| s["taken"] == json!(true))
                     .unwrap_or(false);
+                // C12 (live c9: 64 picks of air:0, each Diverged with the slot taken before and after): a slot that
+                // already shows a spirit is refused before the click; the executor reads the slot instead
+                if before_taken {
+                    return Err(refuse(
+                        "slot_taken",
+                        format!("The officer corps slot {view}:{k} already holds a spirit"),
+                    ));
+                }
                 // the branch's experience against the price the window shows (every cost
                 // modifier applied): a pick the pool cannot pay is refused before the click with
                 // both numbers (g92b, 27 Nov 2026: Political Loyalty clicked three times, each
@@ -1309,27 +1317,14 @@ pub(super) fn officer_call(
             leave(process, keys);
             result
         }),
-        settle: Box::new(|_, seen| {
-            Ok(match seen {
-                // A pick holds when the slot shows a spirit it did not show before.
-                Some(v) if v.get("taken_after").is_some() => {
-                    if v["taken_after"] == json!(true) && v["taken_before"] != json!(true) {
-                        Outcome::Reached(json!({"tool": "officer_corps", "seen": v}))
-                    } else {
-                        Outcome::Diverged(json!({"tool": "officer_corps", "seen": v}))
-                    }
-                }
-                // Listing changes nothing: whatever it saw is its result.
-                Some(v) => Outcome::Reached(json!({"tool": "officer_corps", "seen": v})),
-                None => Outcome::Unobservable,
-            })
-        }),
+        // C12: the verdict is super::readback::officer_corps (replay-tested with the recorded readbacks)
+        settle: Box::new(|_, seen| Ok(super::readback::officer_corps(seen.cloned()))),
     };
     ui_action::run(job, id, token, process, keys, guard, authority, actions)
 }
 
 pub(super) fn officer_tool() -> Value {
-    json!({"name":"hoi4_officer_corps","description":"Live-verified read (pp18, pp23, 17 Nov 2026) and pick (fk1, 18 Nov 2026: army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot button's rect, selected, taken: a spirit shown in the slot) and closes it, changing nothing. With slot \"VIEW:INDEX\" (e.g. \"army:0\") it also opens that slot's spirit window and returns its title and the spirits offered (index, name, cost in the branch's experience, entry rect); the window closes with the view. With slot and spirit (a name the window shows) it picks that spirit: clicks its entry and verifies the slot shows a spirit it did not show before (taken_before/taken_after; Diverged otherwise, e.g. too little experience). Refusals while driving: slot_missing, spirit_unknown (lists the spirits offered). Results carry verification gui_only.","inputSchema":{"type":"object","properties":{"list":{"type":"boolean"},"slot":{"type":"string","maxLength":16},"spirit":{"type":"string","maxLength":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}})
+    json!({"name":"hoi4_officer_corps","description":"Live-verified read (pp18, pp23, 17 Nov 2026) and pick (fk1, 18 Nov 2026: army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot button's rect, selected, taken: a spirit shown in the slot) and closes it, changing nothing. With slot \"VIEW:INDEX\" (e.g. \"army:0\") it also opens that slot's spirit window and returns its title and the spirits offered (index, name, cost in the branch's experience, entry rect); the window closes with the view. With slot and spirit (a name the window shows) it picks that spirit: clicks its entry and verifies the slot shows a spirit it did not show before (taken_before/taken_after; Diverged otherwise, e.g. too little experience). Refusals while driving: slot_missing, spirit_unknown (lists the spirits offered), slot_taken (the slot already holds a spirit; before the click). Results carry verification gui_only.","inputSchema":{"type":"object","properties":{"list":{"type":"boolean"},"slot":{"type":"string","maxLength":16},"spirit":{"type":"string","maxLength":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}})
 }
 
 #[cfg(test)]

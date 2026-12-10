@@ -251,19 +251,186 @@ pub(super) fn started(state: &State, id: &str) -> bool {
     state.done.contains_key(&key(id, "prep")) && !state.done.contains_key(&key(id, "end"))
 }
 
+/// D5: how often (game hours) the abort rule reads the operations' home states.
+const ABORT_RULE_HOURS: GameHour = 6;
+
+/// D5: the done key that remembers an abort by rule (outside `op:<id>:`, so an operation the
+/// plan drops and adds again still finds it).
+pub(super) fn abort_key(id: &str) -> String {
+    format!("opabort:{id}")
+}
+
+/// D5 (c): how long (game hours) an operation aborted by rule stays out: the operation's own
+/// `patience` (days), else the plan's `war.abort_patience_days`, else its own `stall_days` (the
+/// time the plan gives its line to move), else the hold an obliged own-soil order keeps (the
+/// armies the abort freed answer the home states that long).
+fn patience(plan: &Value, op: &Value) -> GameHour {
+    let days = op["patience"]
+        .as_i64()
+        .or_else(|| plan["war"]["abort_patience_days"].as_i64())
+        .or_else(|| op["stall_days"].as_i64());
+    days.map_or_else(
+        || {
+            super::plan_oblige::deadline(plan, "high")
+                .unwrap_or(0)
+                .max(super::plan_oblige::OBLIGED_HOLD)
+        },
+        |d| d.max(0) * DAY,
+    )
+}
+
+/// D5: the own states an operation stands on: its front's and its formations' `own_states`.
+pub(super) fn core_states(op: &Value) -> Vec<i64> {
+    let mut out = ints(&op["front"]["own_states"]);
+    for f in list(op, "formations") {
+        for s in ints(&f["front"]["own_states"]) {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// D5 (a, b), THE ABORT RULE (c9 round 5, class C2; live1206b: operations kept their armies until
+/// the enemy's capitulation while home states were held, faults rows 18-21). A started operation
+/// the plan does not `hold` is aborted when the judge read it failing past its point of no return
+/// at `judge::ABORT_CHECKS` checks running, or when one of its core states ([`core_states`]) has
+/// been enemy-held (`hoi4_wars` occupied_own_states, since the monitor first saw it or this rule
+/// did) for longer than the high obliged deadline. The abort runs the operation's own finish
+/// path (orders cleared, echelons merged back, the armies released); the first of its
+/// `alternatives` rows ({operation, when}) whose `when` holds is started (prepares) at once.
+fn abort_by_rule(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    active: &[(String, Value)],
+    wars: &Value,
+    now: GameHour,
+) -> Vec<String> {
+    let high = super::plan_oblige::deadline(plan, "high").unwrap_or(2 * DAY);
+    let occupied: Vec<(i64, String)> = list(wars, "occupied_own_states")
+        .iter()
+        .filter_map(|r| Some((r["state_id"].as_i64()?, text(&r["controller"]).to_string())))
+        .collect();
+    let mut out = Vec::new();
+    for (id, op) in active {
+        if op["hold"] == json!(true) || state.done.contains_key(&key(id, "aborted")) {
+            continue;
+        }
+        let mut why: Option<String> = None;
+        for s in core_states(op) {
+            let k = key(id, &format!("coreheld:{s}"));
+            let Some((_, by)) = occupied.iter().find(|(o, _)| *o == s) else {
+                state.done.remove(&k);
+                continue;
+            };
+            let seen = state
+                .issues
+                .open
+                .iter()
+                .filter(|i| {
+                    i["key"].as_str() == Some(&format!("{}:{s}", super::plan_oblige::SOIL_CLASS))
+                })
+                .filter_map(|i| {
+                    let d = i["first_seen"].as_str()?;
+                    let hour = d
+                        .split('.')
+                        .nth(3)
+                        .and_then(|h| h.parse().ok())
+                        .unwrap_or(0);
+                    crate::plan_predicate::date_hour(d).map(|h| h + hour)
+                })
+                .min();
+            let since = *state.done.entry(k).or_insert(now);
+            let since = seen.map_or(since, |h| h.min(since));
+            if why.is_none() && now - since > high {
+                why = Some(format!(
+                    "its own state {s} has been held by {by} for {} days, past the high deadline",
+                    (now - since) / DAY
+                ));
+            }
+        }
+        let run = state
+            .done
+            .get(&format!("op:{id}:judge:pnr"))
+            .copied()
+            .unwrap_or(0);
+        if why.is_none() && run >= judge::ABORT_CHECKS {
+            why = Some(format!(
+                "the judge read it failing past its point of no return at {run} checks running"
+            ));
+        }
+        let Some(why) = why else {
+            continue;
+        };
+        state.done.insert(key(id, "aborted"), now);
+        state.done.insert(abort_key(id), now);
+        let mut line = format!("operation {id}: aborted by rule: {why}");
+        // (b) the first alternative whose `when` holds starts without a model
+        for alt in list(op, "alternatives") {
+            let Some(next) = alt["operation"].as_str() else {
+                continue;
+            };
+            let known = list(plan, "operations")
+                .iter()
+                .any(|o| o["id"].as_str() == Some(next));
+            let out_yet = state
+                .done
+                .get(&abort_key(next))
+                .is_some_and(|at| now < at + patience(plan, alt));
+            if !known
+                || out_yet
+                || state.done.contains_key(&key(next, "end"))
+                || !holds(state, tools, &alt["when"], now)
+            {
+                continue;
+            }
+            state.done.entry(key(next, "prep")).or_insert(now);
+            line.push_str(&format!("; alternative {next} prepares"));
+            break;
+        }
+        state.op_notes.insert(id.clone(), line.clone());
+        eprintln!("[operation] {line}");
+        out.push(line);
+    }
+    out
+}
+
 /// An operation the plan no longer holds leaves no executor state (C2, c9): its steps
 /// (`op:<id>:<step>` in the done-memory, so plan_state.json too) are forgotten, so it neither
 /// reads as executing or preparing (holding lanes and reads on the war's scale) nor owns an
 /// army. live1206b 1940.08.02.05: op_eastprussia, op_france and op_lowlands had left the plan
-/// and op_eastprussia still read "executing". Put back in the plan, it starts afresh. Only a
-/// plan with an `operations` list (empty or not) removes them: a plan without the key leaves
-/// the memory as it is.
+/// and op_eastprussia still read "executing". Put back in the plan, it starts afresh. A plan
+/// without the `operations` key holds no operation, so it keeps none (c9 round 4: the rule held
+/// only for a plan with the list, and a plan that dropped the key kept every operation's state).
 fn forget_removed(state: &mut State, ops: &[Value]) {
     let ids: HashSet<String> = ops.iter().enumerate().map(|(i, op)| op_id(op, i)).collect();
+    // an operation's memory is the one with a step of its life (due, prepared, ready, executing,
+    // ended); the order kinds outside any operation keep their ledger (`op:station:ledger:..`)
+    let removed: HashSet<String> = state
+        .done
+        .keys()
+        .filter_map(|k| {
+            let mut parts = k.splitn(3, ':');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some("op"), Some(id), Some(step))
+                    if !ids.contains(id)
+                        && matches!(step, "due" | "prep" | "ready" | "exec" | "end") =>
+                {
+                    Some(id.to_string())
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    if removed.is_empty() {
+        return;
+    }
     state.done.retain(|k, _| {
         let mut parts = k.splitn(3, ':');
         match (parts.next(), parts.next(), parts.next()) {
-            (Some("op"), Some(id), Some(_)) => ids.contains(id),
+            (Some("op"), Some(id), Some(_)) => !removed.contains(id),
             _ => true,
         }
     });
@@ -282,14 +449,28 @@ fn holds(state: &mut State, tools: &dyn Tools, when: &Value, now: GameHour) -> b
 /// and army group to its operation (`State::op_owned`). Reads only.
 pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
     let ops = list(plan, "operations");
-    if plan["operations"].is_array() {
-        forget_removed(state, ops);
-    }
+    forget_removed(state, ops);
     if ops.is_empty() || layout_pending(state, plan, now).is_some() {
         state.op_owned.clear();
         super::plan_volunteers::own(state, plan);
         publish(&state.op_owned);
         return;
+    }
+    // D5: an operation that cannot win any more, or whose home states stay lost, gives its
+    // armies back by rule (no model), checked every few game hours whatever else runs (the
+    // refresh runs every tick; the operation step may not be reached in a tick)
+    let active: Vec<(String, Value)> = ops
+        .iter()
+        .enumerate()
+        .map(|(i, op)| (op_id(op, i), op.clone()))
+        .filter(|(id, _)| started(state, id))
+        .collect();
+    if !active.is_empty() && !state.skipped(now, "opabort", "rule") {
+        state.skip(now, "opabort", "rule", ABORT_RULE_HOURS);
+        let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+        if !abort_by_rule(state, tools, plan, &active, &wars, now).is_empty() {
+            state.op_owned_at = None;
+        }
     }
     // s7m (24 Nov 2026): the paused setup stays in one game hour; Panzergruppe Nord formed after
     // the first read, was not counted as the operation's, and the idle-hold step sent it back to
@@ -311,6 +492,13 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
         let id = op_id(op, i);
         if state.done.contains_key(&key(&id, "prep")) || state.done.contains_key(&key(&id, "end")) {
             continue;
+        }
+        // D5 (c), no flip-flop: an operation aborted by rule is not entered again for its
+        // patience, unless a stage revision marks it `reenter`
+        if let Some(&at) = state.done.get(&abort_key(&id)) {
+            if now < at + patience(plan, op) && op["reenter"] != json!(true) {
+                continue;
+            }
         }
         // M3 abort before it started: the operation never prepares and owns nothing
         if !op["abort"].is_null()
@@ -401,12 +589,13 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
         state.done.insert(key(&id, "prep"), now);
     }
     // the operation that started first keeps an army both name (a free start takes only what no
-    // running operation holds)
+    // running operation holds); an aborted one owns nothing from the abort on (D5: its finish
+    // path clears its orders when its step comes, the armies are free at once)
     let mut active: Vec<(String, &Value)> = ops
         .iter()
         .enumerate()
         .map(|(i, op)| (op_id(op, i), op))
-        .filter(|(id, _)| started(state, id))
+        .filter(|(id, _)| started(state, id) && !state.done.contains_key(&key(id, "aborted")))
         .collect();
     active.sort_by_key(|(id, _)| state.done.get(&key(id, "prep")).copied().unwrap_or(0));
     let mut owned: HashMap<String, String> = HashMap::new();
@@ -425,10 +614,21 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
     // a landing army belongs to its invasion until a division is ashore: the operation that
     // follows the landing takes it over then (c13n, 6 Dec 2026)
     state.inv_owned = super::plan_military::landing_owned(state, plan);
+    // F89 (live zso2): an own-soil temporary army is the chain's alone (an operation taking it
+    // in by its name refused its front on the lost state)
+    let temps: HashSet<String> = state
+        .oblige
+        .temp_armies
+        .values()
+        .map(|t| t.name.clone())
+        .collect();
     for (id, op) in active {
         for name in owned_names(state, plan, op, &roster) {
             // an army an own-soil duty or an obliged stop released stays out for the hold (c8)
-            if !state.inv_owned.contains_key(&name) && !state.oblige.released(&name, now) {
+            if !state.inv_owned.contains_key(&name)
+                && !state.oblige.released(&name, now)
+                && !temps.contains(&name)
+            {
                 owned.entry(name).or_insert_with(|| id.clone());
             }
         }
@@ -3151,6 +3351,216 @@ pub(super) fn learn_centres(state: &mut State, tools: &dyn Tools, tags: &[String
 }
 
 /// One operation order through the ledger; the line names the operation and the unit.
+/// F47 (bridge 61c3354c; live w21c: Army 8 and Army 5): an offensive for an army whose only
+/// front is its group's is refused `army_has_no_front`; the route that works is the army's own
+/// front first (toward the same state the offensive names), then the offensive. `front_first`:
+/// the group refusal's `army_fronts` already said it has none. (ok, said)
+fn army_order(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    tool: &str,
+    args: Value,
+    front_first: bool,
+) -> Result<(bool, String)> {
+    // F54 (w24a: every army's own front toward the operation's target was refused
+    // army_cannot_reach, 42 refusal lines, no offensive): an army's own front is drawn on the
+    // border it STANDS on: across from the own states its divisions are in, onto the hostile
+    // state there (the operation's target when it borders them, else the one most of its
+    // states touch); the offensive then goes from it toward the target. A front refused once
+    // is not asked again for that army (one typed finding).
+    // F57 (w26a: the armies' own fronts were refused detachment_in_force by the own-soil guard,
+    // their divisions being out on a strike or screen): an army with divisions out gets its
+    // front for the divisions it has free (`hoi4_army_front divisions`, at most 48), which
+    // leaves those out where they are
+    let scoped = |state: &State, a: &mut Value| -> Option<String> {
+        let army = text(&a["army"]).to_string();
+        if !state.oblige.detached.values().any(|d| d.0 == army) {
+            return None;
+        }
+        let supply = tools
+            .call("hoi4_supply", &json!({"summary": false}))
+            .unwrap_or(Value::Null);
+        let free: Vec<String> = list(&supply, "divisions")
+            .iter()
+            .filter(|d| text(&d["army"]) == army.as_str())
+            .filter_map(|d| d["id"].as_str())
+            .filter(|d| !state.oblige.detached.contains_key(*d))
+            .take(48)
+            .map(str::to_string)
+            .collect();
+        if free.is_empty() {
+            return Some(format!(
+                "army_all_detached: every division of {army} is out on own-soil orders; no front of its own until they are back"
+            ));
+        }
+        a["divisions"] = json!(free);
+        None
+    };
+    let front = |state: &mut State| -> Result<(bool, String)> {
+        let army = text(&args["army"]).to_string();
+        if let Some(why) = state.oblige.front_refused.get(&army) {
+            return Ok((
+                false,
+                format!("own_front_refused_before: {why}; not asked again"),
+            ));
+        }
+        let target = args["state_id"].as_i64();
+        // the server's own front_states first (the operation's target when it is one of them)
+        if let Some(fs) = state.oblige.front_states.get(&army).cloned() {
+            let pick = fs
+                .iter()
+                .find(|f| f["state_id"].as_i64().is_some() && f["state_id"].as_i64() == target)
+                .or_else(|| fs.iter().find(|f| f["state_id"].as_i64().is_some()));
+            if let Some(f) = pick {
+                let mut a = json!({"army": army, "state_id": f["state_id"]});
+                if let Some(o) = f["borders"].as_i64() {
+                    a["from_states"] = json!([o]);
+                }
+                if let Some(why) = scoped(state, &mut a) {
+                    return Ok((false, why));
+                }
+                let (ok, w) = state.act(tools, lease, "hoi4_army_front", a, "of")?;
+                if !ok && !w.starts_with("deferred") {
+                    state.oblige.front_refused.insert(army, w.clone());
+                }
+                return Ok((ok, w));
+            }
+        }
+        let roster = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null);
+        let stands: Vec<i64> = army_row(&roster, &army)
+            .and_then(|r| r["states"].as_object().cloned())
+            .map(|o| {
+                o.iter()
+                    .filter(|(_, n)| n.as_i64().unwrap_or(1) > 0)
+                    .filter_map(|(k, _)| k.parse::<i64>().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+        let hostile: HashSet<i64> = list(&wars, "borders")
+            .iter()
+            .filter(|b| b["hostile"] == json!(true))
+            .flat_map(|b| {
+                b["neighbour_states"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let graph = tools
+            .call("hoi4_province_graph", &json!({"states": stands}))
+            .unwrap_or(Value::Null);
+        let adj = super::plan_oblige::state_adjacency(&graph);
+        let mut across: HashMap<i64, Vec<i64>> = HashMap::new();
+        for s in &stands {
+            for n in adj.get(s).into_iter().flatten() {
+                if hostile.contains(n) {
+                    across.entry(*n).or_default().push(*s);
+                }
+            }
+        }
+        let pick = target.filter(|t| across.contains_key(t)).or_else(|| {
+            across
+                .iter()
+                .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(a.0)))
+                .map(|(s, _)| *s)
+        });
+        let Some(across_state) = pick else {
+            let why = format!(
+                "{army} stands on no border with a hostile state (its states {stands:?}): no front of its own"
+            );
+            state.oblige.front_refused.insert(army, why.clone());
+            return Ok((false, format!("army_without_border: {why}")));
+        };
+        let mut from = across[&across_state].clone();
+        from.sort_unstable();
+        from.dedup();
+        let mut f = json!({"army": army, "state_id": across_state, "from_states": from});
+        if let Some(why) = scoped(state, &mut f) {
+            return Ok((false, why));
+        }
+        let (ok, w) = state.act(tools, lease, "hoi4_army_front", f, "of")?;
+        if !ok && !w.starts_with("deferred") {
+            state.oblige.front_refused.insert(army, w.clone());
+        }
+        Ok((ok, w))
+    };
+    let mut said = Vec::new();
+    let army = text(&args["army"]).to_string();
+    // F57 (w26a: Armee Mitte, Armee Sued and Panzergruppe Ost refused army_has_no_front 13 times
+    // in about 60 s; their own fronts never went): after a typed refusal the next call for that
+    // army and tool differs or waits: it is not sent again while the army's orders read as they
+    // did (a game day at most); an order of ours that took for the army clears it
+    let orders_now = |state: &State| -> String {
+        let roster = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null);
+        let mut ids: Vec<i64> = army_row(&roster, &army)
+            .map(|r| {
+                list(r, "plan")
+                    .iter()
+                    .filter_map(|o| o["id"].as_i64())
+                    .collect()
+            })
+            .unwrap_or_default();
+        ids.sort_unstable();
+        let out = state
+            .oblige
+            .detached
+            .values()
+            .filter(|d| d.0 == army)
+            .count();
+        format!("{ids:?}/{out}")
+    };
+    let key = (army.clone(), tool.to_string());
+    if let Some((code, was, at)) = state.oblige.op_refused.get(&key).cloned() {
+        // (the refusal's own answer, e.g. its front for army_has_no_front, went with it)
+        if was == orders_now(state) && state.last_hour.saturating_sub(at) < DAY {
+            return Ok((
+                false,
+                format!("waits: {tool} for {army} was refused {code} and nothing changed since"),
+            ));
+        }
+    }
+    if front_first && tool == "hoi4_army_offensive" {
+        let (k, w) = front(state)?;
+        said.push(format!("its own front first: {k} {w}"));
+    }
+    let (mut ok, mut why) = state.act(tools, lease, tool, args.clone(), "op")?;
+    if !ok
+        && tool == "hoi4_army_offensive"
+        && state.last_answer["code"] == json!("army_has_no_front")
+    {
+        let (k, w) = front(state)?;
+        said.push(format!("army_has_no_front: its own front: {k} {w}"));
+        if k {
+            // the front is what the refusal waited for: the offensive goes once more
+            state.ledger_forget(tool, &args);
+            (ok, why) = state.act(tools, lease, tool, args, "op")?;
+        }
+    }
+    let code = text(&state.last_answer["code"]).to_string();
+    if ok {
+        state.oblige.op_refused.remove(&key);
+    } else if !code.is_empty() && !why.starts_with("deferred") {
+        let fp = orders_now(state);
+        state
+            .oblige
+            .op_refused
+            .insert(key, (code, fp, state.last_hour));
+    }
+    if said.is_empty() {
+        Ok((ok, why))
+    } else {
+        Ok((ok, format!("{}; {why}", said.join("; "))))
+    }
+}
+
 fn order(
     state: &mut State,
     tools: &dyn Tools,
@@ -3161,7 +3571,78 @@ fn order(
     args: Value,
 ) -> Result<String> {
     let moved = refinement(what, tool, &args);
-    let (ok, why) = state.act(tools, lease, tool, args, "op")?;
+    // coordinator 9 (03:42): the group stays the unit of commitment, but a tool that takes one
+    // army (the server refuses a group there: `army_group_not_army`) is addressed to the group's
+    // armies directly, so no call known to be refused is sent
+    if state.army_only.iter().any(|t| t == tool) {
+        let roster = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null);
+        let name = text(&args["army"]);
+        if army_row(&roster, name).is_none() && group_row(&roster, name).is_some() {
+            let armies: Vec<String> = list(&roster, "armies")
+                .iter()
+                .filter(|r| r["army_group"].as_str() == Some(name))
+                .filter(|r| r["division_count"].as_i64().unwrap_or(1) > 0)
+                .map(|r| text(&r["army"]).to_string())
+                .collect();
+            if !armies.is_empty() {
+                let mut said = Vec::new();
+                let mut any = false;
+                for a in armies {
+                    let mut one = args.clone();
+                    one["army"] = json!(a);
+                    let (k, w) = army_order(state, tools, lease, tool, one, false)?;
+                    any |= k;
+                    said.push(format!("{a}: {k} {w}"));
+                }
+                return Ok(format!(
+                    "{what}: {any} to {name}'s armies: {}",
+                    said.join("; ")
+                ));
+            }
+        }
+    }
+    let (mut ok, mut why) = army_order(state, tools, lease, tool, args.clone(), false)?;
+    // an order addressed to an army group where the tool takes armies (the server's
+    // `army_group_not_army` names the group's armies): each army of the group takes it
+    if !ok && state.last_answer["code"] == json!("army_group_not_army") {
+        if !state.army_only.iter().any(|t| t == tool) {
+            state.army_only.push(tool.to_string());
+        }
+        let data = state.last_answer["data"].clone();
+        let armies: Vec<String> = strings(&data, "armies");
+        // F47 (bridge 61c3354c): an army whose only front is its group's gets its own first
+        // (bridge 13597159: each army's front_states name the state to draw its front on)
+        for r in list(&data, "army_fronts") {
+            let fs = list(r, "front_states");
+            if !fs.is_empty() {
+                state
+                    .oblige
+                    .front_states
+                    .insert(text(&r["army"]).to_string(), fs.to_vec());
+            }
+        }
+        let frontless: Vec<String> = list(&data, "army_fronts")
+            .iter()
+            .filter(|r| r["fronts"].as_array().is_some_and(Vec::is_empty))
+            .map(|r| text(&r["army"]).to_string())
+            .collect();
+        let mut said: Vec<String> = Vec::new();
+        let mut any = false;
+        for a in armies {
+            let mut one = args.clone();
+            one["army"] = json!(a);
+            let first = frontless.contains(&a);
+            let (k, w) = army_order(state, tools, lease, tool, one, first)?;
+            any |= k;
+            said.push(format!("{a}: {k} {w}"));
+        }
+        if !said.is_empty() {
+            ok = any;
+            why = format!("{why}; to the group's armies: {}", said.join("; "));
+        }
+    }
     if !ok && why.contains("events_open") {
         // an open event holds every order of the operation: the next tick's event pass answers
         // it at once (o1g: germany_mefo_bills.1 in the declaration tick held the attack 7 days)
@@ -3474,7 +3955,11 @@ pub(super) fn step(
         // op_lowlands marched Heeresgruppe Ost west while Memel and Königsberg were held): while
         // an obliged own-soil duty holds, no prepare order goes out; it resumes when the hold
         // ends. An executing operation goes on with the armies the duty did not release.
-        if state.oblige.soil(now) && !state.done.contains_key(&key(id, "exec")) {
+        // (an aborted operation does not prepare: it finishes, own soil or not)
+        if state.oblige.soil(now)
+            && !state.done.contains_key(&key(id, "exec"))
+            && !state.done.contains_key(&key(id, "aborted"))
+        {
             state.op_notes.insert(
                 format!("{id}:yield"),
                 format!("operation {id}: prepare suspended while own soil is held (obliged)"),
@@ -3971,14 +4456,19 @@ pub(super) fn idle_holds(
                 json!({"army": name, "state_id": click}),
             ),
             None => {
-                let states = if posts.is_empty() {
+                // a main state of 0 is the roster's unread state (no division placed), never an
+                // area to hold: the server refuses it (1940.03.22.05 bed: six armies sent states [0])
+                let states: Vec<i64> = if posts.is_empty() {
                     row["main_state"]
                         .as_i64()
                         .map(|s| vec![s])
                         .unwrap_or_default()
                 } else {
                     posts
-                };
+                }
+                .into_iter()
+                .filter(|s| *s > 0)
+                .collect();
                 if states.is_empty() {
                     continue;
                 }
@@ -4002,6 +4492,35 @@ pub(super) fn idle_holds(
         return Ok(Some(line));
     }
     Ok(None)
+}
+
+/// AN ARMY WITHOUT AN ORDER AT WAR HAS AN OWNER (c9 round 4; live1206b: `army_without_order`
+/// rows of the lane `war` in a war-first plan, Army 1 and Army 3 open 1939.11.30-1940.03.22,
+/// answered by no lane: the war lane is no lane of a war-first pass and `idle_holds` ran only
+/// inside a running operation's turn). Out of turn, as the idle answer: while operations carry
+/// the land war (land orders off) every army no operation owns gets its standing order
+/// ([`idle_holds`]: the front of an operation's hold facing its enemy, else an area defence of
+/// its posts or its state), with or without a started operation. With land orders on the war
+/// step draws every army's lines and this answers nothing.
+pub(super) fn idle_armies_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if super::land_orders(plan) {
+        return Ok(None);
+    }
+    let active: Vec<(String, Value)> = list(plan, "operations")
+        .iter()
+        .enumerate()
+        .map(|(i, op)| (op_id(op, i), op.clone()))
+        .filter(|(id, _)| started(state, id))
+        .collect();
+    let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
+    let wars = tools.call("hoi4_wars", &json!({}))?;
+    idle_holds(state, tools, plan, &active, &roster, &wars, lease, now)
 }
 
 /// The most states one area defence takes (the tool's own bound, `hoi4_army_area_defense`).
@@ -4032,7 +4551,8 @@ pub(super) fn station_states(plan: &Value, hint: &str, row: &Value) -> Vec<i64> 
         from_role
     };
     let mut out: Vec<i64> = Vec::new();
-    for s in all {
+    // (a division whose state did not read stands in "0": no state, never an order's)
+    for s in all.into_iter().filter(|s| *s > 0) {
         if !out.contains(&s) && out.len() < STATION_STATES {
             out.push(s);
         }
@@ -5423,7 +5943,11 @@ fn one(
     // strike, reserve, stacking or front step of the finished war moves an army any more (s1pol,
     // 5 Dec 2026: after Poland's capitulation on 10.08 the armies of op_poland were still moved
     // while the next operation's assembly and the layout took them west)
-    if executed && enemies.is_empty() {
+    // WAR-LANE REVIEW H1 (coordinator 9, 10 Dec): an operation aborted (by rule or by its plan
+    // key) before it executed finishes too (orders cleared, echelons back, its end set): it
+    // owned nothing from the abort on, yet stayed started for ever and went on preparing
+    let aborted = state.done.contains_key(&key(id, "aborted"));
+    if (executed && enemies.is_empty()) || (aborted && !executed) {
         return advance(
             state, tools, plan, id, op, &units, roster, wars, &enemies, &at_war, &gone, lease, now,
         );
@@ -11586,7 +12110,13 @@ fn advance(
         if aborted {
             state.done.insert(key(id, "end"), now);
             state.op_owned_at = None;
-            let line = format!("operation {id}: aborted, its armies released");
+            let rule = state
+                .op_notes
+                .get(id)
+                .filter(|n| n.contains("aborted by rule"))
+                .map(|n| format!(" ({n})"))
+                .unwrap_or_default();
+            let line = format!("operation {id}: aborted, its armies released{rule}");
             state.op_notes.insert(id.to_string(), line.clone());
             return Ok(Some(line));
         }

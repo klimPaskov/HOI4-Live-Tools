@@ -25,6 +25,17 @@ GAME_DIR = os.environ.get("HOI4_DIR", lint_plan.DEFAULT_GAME_DIR)
 HAVE_GAME = os.path.isfile(os.path.join(GAME_DIR, "map", "provinces.bmp"))
 
 
+_GAME = []
+
+
+def shared_game():
+    """One parsed game for the whole module (no test changes it): its derived tables are built once, not once per
+    class."""
+    if not _GAME:
+        _GAME.append(lint_plan.load_game(GAME_DIR))
+    return _GAME[0]
+
+
 def load(name):
     with open(os.path.join(PLANS, name), encoding="utf-8") as fh:
         return json.load(fh)
@@ -92,7 +103,10 @@ RULE_LINE = re.compile(r"^  ([a-z]+\.[a-z0-9_]+)\s", re.M)  # a rule line of the
 EXECUTOR_RULES = {"planning_wait", "supply_floor", "pocket_threshold", "advance_in_bounds",
                   "factory_rebalance_steps", "domain_turns", "politics_auto", "command_concentration",
                   "move_commitment", "action_receipts", "construction_give_up", "supply_relief",
-                  "focus_availability"}
+                  "focus_availability",
+                  # own soil (plan_run.rs retake, screen_empty_states, strike_air, judge_position; L30-L33)
+                  "own_soil_default_first", "own_soil_one_operation", "own_soil_containment",
+                  "own_soil_air", "own_soil_position"}
 
 
 class Lessons(unittest.TestCase):
@@ -207,7 +221,7 @@ class HomeDivisions(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def found(self, change):
         plan = load(ITA)
@@ -265,7 +279,7 @@ class HandPlans(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def findings(self, plan, severity):
         out = lint_plan.lint(plan, self.game)
@@ -472,7 +486,7 @@ class HandPlans(unittest.TestCase):
 class SeededBadPlans(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
         cls.base = load(ITA)
         cls.base_errors = {(f["rule"], f["where"]) for f in lint_plan.lint(cls.base, cls.game)["findings"]
                            if f["severity"] == "error"}
@@ -622,7 +636,7 @@ class CoverageBuildRules(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
         cls.ita = strategist(load(ITA))
         cls.eth = strategist(load(ETH))
 
@@ -1151,7 +1165,7 @@ class TacticsRules(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
         cls.ita = strategist(load(ITA))
         cls.eth = strategist(load(ETH))
 
@@ -1241,6 +1255,34 @@ class TacticsRules(unittest.TestCase):
         wrong = copy.deepcopy(fixed)
         wrong["vp_targets"][0]["running_vp"] += 1
         self.assertTrue(any("running_vp" in f["message"] for f in self.selection(wrong)))
+
+    def test_a_target_that_closes_a_pocket_is_kept_as_info(self):
+        # a mid-war plan took two Channel ports that close a pocket and was told to take cheaper points instead:
+        # the price counts route and supply, not the armies a closed pocket destroys
+        sk = self.capitulation_plan(self.SK_TARGETS)
+        self.assertTrue(any("5097" in f["where"] for f in self.selection(sk)))
+        row = next(e for e in sk["vp_targets"] if e["province"] == 5097)
+        row["closes_pocket"] = "the enemy armies north of the road"
+        out = lint_plan.lint(sk, self.game)["findings"]
+        self.assertFalse(any("5097" in f["where"] for f in out if f["rule"] == "conquest.vp_selection"
+                             and f["severity"] == "error"))
+        self.assertTrue(any("5097" in f["where"] and "pocket it closes" in f["message"] for f in out
+                            if f["rule"] == "conquest.vp_selection" and f["severity"] == "info"))
+
+    def test_stock_beyond_the_shortfall_covers_losses(self):
+        # a save with 77,000 rifles in store was read as 107 short: the stock beyond the divisions' shortfall was
+        # discarded before the losses were counted
+        from hoi4facts import start_snapshot
+
+        def balance(stock):
+            snap = {"format": start_snapshot.FORMAT, "version": 1, "tag": "ITA", "date": "1936.1.1",
+                    "stockpile": {"infantry_equipment_1": stock}}
+            out = lint_plan.lint(copy.deepcopy(self.ita), self.game, snapshot=snap)
+            return out["facts"]["equipment_balance"]["families"]["infantry_equipment"]
+
+        low, high = balance(0), balance(200000)
+        self.assertEqual(high["end_balance"] - low["end_balance"], 200000)
+        self.assertGreater(high["start_stock_beyond_need"], 0)
 
     def test_capitulation_levers(self):
         ref = lint_plan.lint(self.capitulation_plan(self.SK_TARGETS), self.game)["facts"]["vp_selection"]["reference"]
@@ -1915,7 +1957,7 @@ class DeriveReaders(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def test_terrain_widths_match_the_audit(self):
         w = derive.terrain_widths(self.game)
@@ -1986,7 +2028,7 @@ class IntelligenceOperations(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def findings(self, tag, intel):
         plan = copy.deepcopy(load(ITA))

@@ -2,6 +2,9 @@
 conversion): the owned process exited with 0xC0000409 and the game left a child hoi4.exe started with
 -error_title "Failed to load the map". Fake process table, fake clock, no game."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import os
 import tempfile
 import unittest

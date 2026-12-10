@@ -16,7 +16,7 @@ sys.path.insert(0, ROOT)
 from hoi4_live.analytics import import_run, open_store  # noqa: E402
 from hoi4_live.analytics.live import STORE_ENV, record_snapshot  # noqa: E402
 
-FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "live1206b_mini")
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "synthetic_mini")
 
 
 def snapshots():
@@ -37,7 +37,7 @@ def snapshot_points(conn):
 class RecordSnapshot(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        self.run = os.path.join(self.dir, "live1206b_mini")
+        self.run = os.path.join(self.dir, "synthetic_mini")
         shutil.copytree(FIXTURE, self.run)
         self.conn = open_store(os.path.join(self.dir, "live.sqlite"), role="monitor")
 

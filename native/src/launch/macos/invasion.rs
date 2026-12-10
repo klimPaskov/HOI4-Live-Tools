@@ -72,6 +72,10 @@ pub(super) struct Plan {
     /// at first, then the state's other coastal provinces nearest it.
     #[serde(default)]
     pub target_province: Option<i32>,
+    /// F93: the invasion orders the in-process route made for named divisions, (orders group, order id), one per
+    /// army the divisions belong to; empty until posted.
+    #[serde(default)]
+    pub orders: Vec<(u64, i32)>,
 }
 /// Everything the refusals are computed from (all reads, no input).
 pub(super) struct Facts {
@@ -207,24 +211,9 @@ pub(super) fn plan(req: &Request, facts: &Facts) -> Result<Plan> {
                     format!("The divisions stand in several states ({states:?}); invade with the ones in one port state"),
                 ));
             }
+            // F93: the divisions go by id in the game's own command (no box selection), so other divisions
+            // standing in the same state no longer matter
             let state = *states.iter().next().unwrap();
-            let there: Vec<&String> = facts
-                .division_states
-                .iter()
-                .filter(|(_, s)| **s == Some(state))
-                .map(|(id, _)| id)
-                .collect();
-            if there.len() != req.divisions.len() {
-                return Err(Error::new(
-                    "divisions_not_isolated",
-                    format!(
-                        "{} own divisions stand in state {state} but {} were named; the box selection would take the others too. \
-                         Name them all, or order an army instead",
-                        there.len(),
-                        req.divisions.len()
-                    ),
-                ));
-            }
             (
                 Selector::Divisions {
                     state,
@@ -259,7 +248,20 @@ pub(super) fn plan(req: &Request, facts: &Facts) -> Result<Plan> {
         target_province: req
             .target_province
             .filter(|p| facts.target_provinces.is_empty() || facts.target_provinces.contains(p)),
+        orders: Vec::new(),
     })
+}
+
+/// F93: the settlement of the by-id route: every army's invasion order is still in its plan. `found[k]`: whether
+/// group k of `plan.orders` holds a naval invasion order (kind 3) with that id; None when unreadable.
+pub(super) fn settle_orders(found: &[Option<bool>]) -> Verdict {
+    if found.is_empty() || found.iter().any(Option::is_none) {
+        Verdict::Diverged
+    } else if found.iter().all(|f| *f == Some(true)) {
+        Verdict::Reached
+    } else {
+        Verdict::Diverged
+    }
 }
 
 /// Settlement: the order exists (more plan nodes, or divisions heading for the destination).
@@ -517,6 +519,182 @@ fn nearest_cyan(c: &crate::platform::game_input::Capture) -> Option<(f64, f64)> 
     }
     best.map(|b| (b.1, b.2))
 }
+/// The naval invasion order kind (1.20.1.0 COrderSetInvasionSourceCommand exec: CreateOrder(group, 3)).
+const INVASION_KIND: i32 = 3;
+/// The landing province of the by-id route: the named one, else the target state's lowest coastal province.
+pub(super) fn landing_province(
+    target: Option<i32>,
+    state_provinces: &[i32],
+    coastal: &dyn Fn(i32) -> bool,
+) -> Option<i32> {
+    target.or_else(|| {
+        state_provinces
+            .iter()
+            .copied()
+            .filter(|p| coastal(*p))
+            .min()
+    })
+}
+/// The divisions per orders group, in the order first named.
+pub(super) fn by_group(divisions: &[u64], groups: &[u64]) -> Vec<(u64, Vec<u64>)> {
+    let mut out: Vec<(u64, Vec<u64>)> = Vec::new();
+    for (d, g) in divisions.iter().zip(groups) {
+        match out.iter_mut().find(|(k, _)| k == g) {
+            Some((_, v)) => v.push(*d),
+            None => out.push((*g, vec![*d])),
+        }
+    }
+    out
+}
+fn invasion_ids(process: &dyn Process, group: u64) -> Result<Vec<i32>> {
+    Ok(
+        read(process, |r, i| armies::orders::group_orders(r, i, group))?
+            .into_iter()
+            .filter(|(_, n)| n.kind == INVASION_KIND)
+            .map(|(_, n)| n.id)
+            .collect(),
+    )
+}
+fn posted(reply: &Value, what: &str) -> Result<()> {
+    if super::inproc::game_refused(reply) {
+        return Err(Error::new(
+            "invasion_refused",
+            format!(
+                "the game's own check refused the {what}: {}",
+                reply["reason"].as_str().unwrap_or("?")
+            ),
+        ));
+    }
+    if !super::inproc::all_posted(reply) {
+        return Err(Error::new(
+            "inproc_refused",
+            format!(
+                "the module did not post the {what}: {}",
+                reply["reason"]
+                    .as_str()
+                    .or(reply["error"].as_str())
+                    .unwrap_or("?")
+            ),
+        ));
+    }
+    Ok(())
+}
+/// F93: the named divisions go by the game's own battle-plan commands with their ids (in-process module, family
+/// orders2), never by screen boxes: per army they belong to, `orders2.invasion_source` (order 0: a new naval
+/// invasion order of that army with exactly these divisions, the departure port, the port flag), then
+/// `orders2.invasion_target` (the landing province). Returns the reply and the (group, order id) pairs made.
+pub(super) fn drive_by_ids(
+    process: &dyn Process,
+    plan: &Plan,
+    ids: &[String],
+) -> Result<(Value, Vec<(u64, i32)>)> {
+    let mut ch = super::inproc::route("orders2").ok_or_else(|| {
+        Error::new(
+            "in_process_unavailable",
+            "named divisions invade through the game's own commands (in-process module, family orders2), which is not serving; nothing was ordered",
+        )
+    })?;
+    let exe = &process
+        .identity()
+        .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
+        .exe;
+    let dir = mapdata::game_dir(exe)?;
+    let source = armies::state_port(process, plan.source_state).ok_or_else(|| {
+        Error::new(
+            "source_not_coastal",
+            format!("State {} has no own naval base to start the invasion from; give a source_state_id with a port", plan.source_state),
+        )
+    })?;
+    let coastal = mapdata::coastal_provinces(&dir)?;
+    let landing = landing_province(plan.target_province, &plan.target_provinces, &|p| {
+        coastal.contains(&p)
+    })
+    .ok_or_else(|| {
+        Error::new(
+            "not_coastal",
+            format!(
+                "State {} has no coastal province to land on",
+                plan.target_state
+            ),
+        )
+    })?;
+    let divisions = read(process, |r, i| armies::division_ptrs(r, i, ids))?;
+    let groups = read(process, |r, _| armies::division_groups(r, &divisions))?;
+    if let Some(k) = groups.iter().position(|g| *g == 0) {
+        return Err(Error::new(
+            "no_such_army",
+            format!("Division {} belongs to no army; assign it first", ids[k]),
+        ));
+    }
+    let mut made: Vec<(u64, i32)> = Vec::new();
+    let mut replies = Vec::new();
+    for (group, divs) in by_group(&divisions, &groups) {
+        let before = invasion_ids(process, group)?;
+        let req = super::inproc_orders::request2(
+            "orders2.invasion_source",
+            group,
+            &[0, i64::from(source), i64::from(plan.harbor)],
+            &[],
+            &divs,
+            None,
+        )?;
+        let first = ch
+            .orders_post(req)
+            .and_then(|r| posted(&r, "invasion order (source)").map(|_| r));
+        let first = match first {
+            Ok(r) => r,
+            Err(e) if made.is_empty() => return Err(e),
+            Err(e) => {
+                return Err(Error::new(
+                    e.code,
+                    format!("{} (orders already made, kept: {made:?})", e.message),
+                ));
+            }
+        };
+        let order = match first["order_id"].as_i64().filter(|id| *id > 0) {
+            Some(id) => Some(id as i32),
+            None => {
+                let mut found = None;
+                for _ in 0..30 {
+                    found = invasion_ids(process, group)?
+                        .into_iter()
+                        .filter(|id| !before.contains(id))
+                        .max();
+                    if found.is_some() {
+                        break;
+                    }
+                    pause(100);
+                }
+                found
+            }
+        }
+        .ok_or_else(|| {
+            Error::new(
+                "order_not_kept",
+                format!("no new naval invasion order appeared in the army (orders made: {made:?})"),
+            )
+        })?;
+        let req = super::inproc_orders::request2(
+            "orders2.invasion_target",
+            group,
+            &[i64::from(order), i64::from(landing)],
+            &[],
+            &[],
+            None,
+        )?;
+        let second = ch.orders_post(req)?;
+        posted(&second, "landing province (target)")?;
+        made.push((group, order));
+        replies.push(json!({"group":format!("{group:#x}"),"divisions":divs.len(),"order_id":order,"source":first,"target":second}));
+    }
+    Ok((
+        json!({"selector":plan.selector,"route":"in_process","source_state":plan.source_state,"source_province":source,
+            "target_state":plan.target_state,"landing_province":landing,"harbor":plan.harbor,"before_war":plan.before_war,
+            "orders":replies,"validated":false,
+            "note":"one naval invasion order per army the divisions belong to, made by the game's own commands with the division ids; it needs convoys, preparation days and naval dominance on the route (the army card)"}),
+        made,
+    ))
+}
 pub(super) fn drive(process: &dyn Process, keys: &dyn GameInput, plan: &Plan) -> Result<Value> {
     // One order per call: an aim the game does not take leaves nothing (the Escape deletes the
     // drawing), so the next coastal province is tried, at most LANDING_AIMS, before the refusal.
@@ -549,8 +727,12 @@ fn draw(process: &dyn Process, keys: &dyn GameInput, plan: &Plan, k: usize) -> R
         Selector::Army(name) => {
             armies::select_army(process, keys, name)?;
         }
-        Selector::Divisions { state, ids } => {
-            armies::box_select_exact(process, keys, *state, ids.len())?
+        // F93: named divisions never go by screen boxes (drive_by_ids)
+        Selector::Divisions { .. } => {
+            return Err(Error::new(
+                "invalid_arguments",
+                "named divisions invade by the game's own commands (in-process), not by drawing",
+            ))
         }
     }
     let button = if plan.harbor {
@@ -788,6 +970,17 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
     };
     let id = super::string(args, "request_id")?.to_string();
     let token = super::string(args, "lease_token")?.to_string();
+    // round 31 (research-1210 NAVAL-INVASION-GATES): the console toggle that makes invasion orders skip the dominance
+    // check must read 0; set, or unreadable on a build where it is mapped, the order is refused before any input.
+    if crate::builds::current().is_some_and(|b| b.game_version.starts_with("1.20.")) {
+        let set = super::ui::read(env.process, super::invasion_gates::skip_dominance_set)?;
+        if set {
+            return Err(Error::new(
+                "debug_dominance_skip_set",
+                "The console toggle that makes naval invasions ignore the dominance check is on: no invasion is ordered while it is set (a campaign never sets it)",
+            ));
+        }
+    }
     let action = json!({"kind":"naval_invasion","state_id":target_state,"army":req.army,"divisions":req.divisions,
         "source_state_id":source_state,"with_harbor":req.harbor,"before_war":req.before_war,"target_province":req.target_province,"source_offset":req.source_offset,"landing_offset":req.landing_offset});
     kit::run(
@@ -813,6 +1006,19 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
                     json!({"reason":"no stored plan to settle against"}),
                 ));
             };
+            // F93: the by-id route settles by its orders (each army still holds its naval invasion order)
+            let pl = kit::recall::<Plan>(&id)
+                .filter(|r| !r.orders.is_empty())
+                .unwrap_or(pl);
+            if !pl.orders.is_empty() {
+                let found: Vec<Option<bool>> = pl
+                    .orders
+                    .iter()
+                    .map(|(g, o)| invasion_ids(p, *g).ok().map(|ids| ids.contains(o)))
+                    .collect();
+                return Ok(settle_orders(&found).outcome(json!({"orders":pl.orders.iter().map(|(g, o)| json!({"group":format!("{g:#x}"),"order_id":o})).collect::<Vec<_>>(),
+                    "held":found})));
+            }
             let (nodes, heading) = progress(p, &pl)?;
             let landing = landing_provinces(p, &pl);
             let verified = heading.is_some_and(|h| h > 0) || landing_verified(&pl, &landing);
@@ -820,12 +1026,21 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
                 "landing_provinces":landing,"landing_verified":verified,
                 "note":"landing_provinces: the line of the army's invasion order onto the target state, read from the army's battle plan"})))
         },
-        &|p, keys, planned| drive(p, keys, planned),
+        &|p, keys, planned| match &planned.selector {
+            Selector::Divisions { ids, .. } => {
+                let (out, made) = drive_by_ids(p, planned, ids)?;
+                let mut kept = planned.clone();
+                kept.orders = made;
+                kit::remember(&id, &kept);
+                Ok(out)
+            }
+            Selector::Army(_) => drive(p, keys, planned),
+        },
     )
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":TOOL,"description":format!("{}Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. One deliberate order per call: target_province names the landing province (aimed first); an aim the game does not keep leaves no order, so the next coastal provinces nearest it are tried, at most 6 (aims_missed in the receipt). Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, divisions_not_isolated, army_location_unknown, invalid_target; while driving selection_mismatch, button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state, read again after the drawing is left with Escape (an order the game did not keep is order_not_kept, or before_war_not_taken for a pre-war order). The preparation is not read from memory: the army card's plan button shows it. Result has validated:false.", kit::UNVALIDATED),
+    json!({"name":TOOL,"description":format!("{}Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it, the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. Named `divisions` (ids from hoi4_armies, standing in one state) never go by screen boxes: the game's own commands take them by id (in-process module, family orders2): per army they belong to, one new naval invasion order with exactly those divisions from the source state's naval base, landing on target_province (else the target state's lowest coastal province); with_harbor sets the order's port flag; settled when every army holds its order (in_process_unavailable when the module does not serve orders2; invasion_refused when the game's own check refuses). One deliberate order per call: target_province names the landing province (aimed first); an aim the game does not keep leaves no order, so the next coastal provinces nearest it are tried, at most 6 (aims_missed in the receipt). Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, army_location_unknown, invalid_target; while driving button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state, read again after the drawing is left with Escape (an order the game did not keep is order_not_kept, or before_war_not_taken for a pre-war order). The preparation is not read from memory: the army card's plan button shows it. Result has validated:false.", kit::UNVALIDATED),
         "inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},
             "army":{"type":"string","maxLength":128},
             "divisions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":40},
@@ -991,6 +1206,32 @@ mod tests {
         assert_eq!(plan(&r, &f).unwrap().source_state, 64);
     }
     #[test]
+    fn by_id_route_groups_divisions_per_army_in_named_order() {
+        let g = by_group(&[1, 2, 3, 4], &[0xa, 0xb, 0xa, 0xb]);
+        assert_eq!(g, vec![(0xa, vec![1, 3]), (0xb, vec![2, 4])]);
+        assert_eq!(by_group(&[], &[]), vec![]);
+    }
+
+    #[test]
+    fn by_id_route_lands_on_the_named_or_the_lowest_coastal_province() {
+        let coastal = |p: i32| p == 30 || p == 20;
+        assert_eq!(
+            landing_province(Some(30), &[10, 20, 30], &coastal),
+            Some(30)
+        );
+        assert_eq!(landing_province(None, &[10, 30, 20], &coastal), Some(20));
+        assert_eq!(landing_province(None, &[10], &coastal), None);
+    }
+
+    #[test]
+    fn by_id_route_settles_when_every_army_holds_its_order() {
+        assert_eq!(settle_orders(&[Some(true), Some(true)]), Verdict::Reached);
+        assert_eq!(settle_orders(&[Some(true), Some(false)]), Verdict::Diverged);
+        assert_eq!(settle_orders(&[Some(true), None]), Verdict::Diverged);
+        assert_eq!(settle_orders(&[]), Verdict::Diverged);
+    }
+
+    #[test]
     fn division_selection_must_be_exactly_those_standing_in_one_state() {
         let mut r = request();
         r.army = None;
@@ -1003,11 +1244,9 @@ mod tests {
                 ids: r.divisions.clone()
             }
         );
+        // F93: by id, a part of the divisions standing in a state is a valid choice (no box selection)
         r.divisions = vec!["00000001:00000001".into()];
-        assert_eq!(
-            plan(&r, &facts()).unwrap_err().code,
-            "divisions_not_isolated"
-        );
+        assert!(plan(&r, &facts()).is_ok());
         r.divisions = vec!["00000001:00000001".into(), "00000001:00000003".into()];
         assert_eq!(
             plan(&r, &facts()).unwrap_err().code,

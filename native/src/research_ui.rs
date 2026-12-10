@@ -1,8 +1,6 @@
 //! Bounded own research panel diagnostics, independently recovered for the
 //! verified Linux build. Descriptors never authorize input or claim hit routing.
-// Own canonical technology joins derive from research.rs/Clausewitz-MCP
-// calling/game.py semantics. Copyright (c) 2026 smerss, MIT;
-// see ../LICENSE.clausewitz. UI layouts are independently recovered.
+// Own canonical technology joins come from research.rs. UI layouts are independently recovered.
 use crate::{
     error::{Error, Result},
     game,

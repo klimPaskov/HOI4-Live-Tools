@@ -29,15 +29,47 @@ check('wrong token closes the connection', s.recv(10) == b''); s.close()
 s = socket.socket(socket.AF_UNIX); s.connect(sock); s.sendall(b'{"v":1,"op":"read"}\n')
 r = json.loads(s.recv(4096).split(b'\n')[0]); check('requests before hello refused', r['error'] == 'hello first'); s.close()
 ch = Channel(sock)
-check('hello lists the allow-list (speed + families) and per-family state', ch.hello['post']['allow'] == ['set_game_speed', 'production', 'air', 'airwing', 'production2', 'orders', 'orders2', 'units', 'picks', 'events', 'decisions', 'diplomacy', 'holds', 'research', 'politics', 'construction', 'training', 'mio', 'navy', 'doctrine', 'projects', 'navyhq', 'move', 'raids', 'diplomacy2', 'leader', 'faction', 'decrypt', 'cfocus', 'faction2', 'exercise', 'occupation', 'ability', 'promote', 'railway'] and not ch.hello['families']['railway']['on'] and ch.hello['families']['railway']['live_passed'] and not ch.hello['families']['promote']['on'] and ch.hello['families']['promote']['live_passed'] and not ch.hello['families']['ability']['on'] and not ch.hello['families']['ability']['live_passed'] and not ch.hello['families']['occupation']['on'] and not ch.hello['families']['occupation']['live_passed'] and not ch.hello['families']['exercise']['on'] and ch.hello['families']['exercise']['live_passed'] and not ch.hello['families']['faction2']['on'] and not ch.hello['families']['faction2']['live_passed'] and not ch.hello['families']['cfocus']['on'] and ch.hello['families']['cfocus']['live_passed'] and not ch.hello['families']['decrypt']['on'] and ch.hello['families']['decrypt']['live_passed'] and not ch.hello['families']['faction']['on'] and not ch.hello['families']['faction']['live_passed'] and not ch.hello['families']['leader']['on'] and not ch.hello['families']['leader']['live_passed'] and not ch.hello['families']['diplomacy2']['on'] and not ch.hello['families']['diplomacy2']['live_passed'] and not ch.hello['families']['raids']['on'] and not ch.hello['families']['raids']['live_passed'] and not ch.hello['families']['move']['on'] and ch.hello['families']['move']['live_passed'] and not ch.hello['families']['mio']['on'] and ch.hello['families']['mio']['live_passed'] and not ch.hello['families']['training']['on'] and not ch.hello['families']['training']['live_passed'] and not ch.hello['families']['construction']['on'] and ch.hello['families']['construction']['live_passed'] and not ch.hello['families']['politics']['on'] and not ch.hello['families']['research']['on'] and ch.hello['families']['research']['live_passed'] and not ch.hello['families']['holds']['on'] and ch.hello['families']['holds']['live_passed'] and ch.hello['families']['politics']['live_passed'] and not ch.hello['families']['navy']['on'] and ch.hello['families']['navy']['live_passed'] and not ch.hello['families']['doctrine']['on'] and ch.hello['families']['doctrine']['live_passed'] and not ch.hello['families']['projects']['on'] and not ch.hello['families']['projects']['live_passed'] and not ch.hello['families']['diplomacy']['on'] and ch.hello['families']['diplomacy']['live_passed'] and not ch.hello['families']['decisions']['on'] and not ch.hello['families']['events']['on'] and not ch.hello['families']['events']['live_passed'] and not ch.hello['families']['picks']['on'] and ch.hello['families']['picks']['live_passed'] and not ch.hello['families']['units']['on'] and ch.hello['families']['units']['live_passed'] and ch.hello['families']['decisions']['live_passed'] and ch.hello['families']['orders2']['live_passed'] and not ch.hello['families']['orders2']['on'] and ch.hello['families']['orders']['live_passed'] and ch.hello['post']['enabled'] and ch.hello['families']['production']['on'] and not ch.hello['families']['air']['on'] and ch.hello['families']['production']['live_passed'] and ch.hello['families']['air']['live_passed'] and not ch.hello['families']['airwing']['on'] and ch.hello['families']['airwing']['live_passed'] and ch.hello['families']['production2']['live_passed'])
+ALLOW = ['set_game_speed', 'production', 'air', 'airwing', 'production2', 'orders', 'orders2', 'units', 'picks', 'events', 'decisions', 'diplomacy', 'holds', 'research', 'politics', 'construction', 'training', 'mio', 'navy', 'doctrine', 'projects', 'navyhq', 'move', 'raids', 'diplomacy2', 'leader', 'faction', 'decrypt', 'cfocus', 'faction2', 'exercise', 'occupation', 'ability', 'promote', 'railway']
+# Seat families (CONVENTIONS.md, anchors): each seat adds ONLY directly under its own anchor line; all start off and not
+# live-passed until their scenario passes.
+SEAT_FAMILIES = []
+# ---- seat T
+SEAT_FAMILIES += ['typed']
+# ---- seat T3
+SEAT_FAMILIES += ['typed_land']
+# ---- seat T2
+SEAT_FAMILIES += ['typed_navair']
+# ---- end of the seat families
+ALLOW += SEAT_FAMILIES
+check('hello lists the allow-list (speed + families) and per-family state', ch.hello['post']['allow'] == ALLOW and all(not ch.hello['families'][f]['on'] and not ch.hello['families'][f]['live_passed'] for f in SEAT_FAMILIES) and not ch.hello['families']['railway']['on'] and ch.hello['families']['railway']['live_passed'] and not ch.hello['families']['promote']['on'] and ch.hello['families']['promote']['live_passed'] and not ch.hello['families']['ability']['on'] and not ch.hello['families']['ability']['live_passed'] and not ch.hello['families']['occupation']['on'] and not ch.hello['families']['occupation']['live_passed'] and not ch.hello['families']['exercise']['on'] and ch.hello['families']['exercise']['live_passed'] and not ch.hello['families']['faction2']['on'] and not ch.hello['families']['faction2']['live_passed'] and not ch.hello['families']['cfocus']['on'] and ch.hello['families']['cfocus']['live_passed'] and not ch.hello['families']['decrypt']['on'] and ch.hello['families']['decrypt']['live_passed'] and not ch.hello['families']['faction']['on'] and not ch.hello['families']['faction']['live_passed'] and not ch.hello['families']['leader']['on'] and not ch.hello['families']['leader']['live_passed'] and not ch.hello['families']['diplomacy2']['on'] and not ch.hello['families']['diplomacy2']['live_passed'] and not ch.hello['families']['raids']['on'] and not ch.hello['families']['raids']['live_passed'] and not ch.hello['families']['move']['on'] and ch.hello['families']['move']['live_passed'] and not ch.hello['families']['mio']['on'] and ch.hello['families']['mio']['live_passed'] and not ch.hello['families']['training']['on'] and not ch.hello['families']['training']['live_passed'] and not ch.hello['families']['construction']['on'] and ch.hello['families']['construction']['live_passed'] and not ch.hello['families']['politics']['on'] and not ch.hello['families']['research']['on'] and ch.hello['families']['research']['live_passed'] and not ch.hello['families']['holds']['on'] and ch.hello['families']['holds']['live_passed'] and ch.hello['families']['politics']['live_passed'] and not ch.hello['families']['navy']['on'] and ch.hello['families']['navy']['live_passed'] and not ch.hello['families']['doctrine']['on'] and ch.hello['families']['doctrine']['live_passed'] and not ch.hello['families']['projects']['on'] and not ch.hello['families']['projects']['live_passed'] and not ch.hello['families']['diplomacy']['on'] and ch.hello['families']['diplomacy']['live_passed'] and not ch.hello['families']['decisions']['on'] and not ch.hello['families']['events']['on'] and not ch.hello['families']['events']['live_passed'] and not ch.hello['families']['picks']['on'] and ch.hello['families']['picks']['live_passed'] and not ch.hello['families']['units']['on'] and ch.hello['families']['units']['live_passed'] and ch.hello['families']['decisions']['live_passed'] and ch.hello['families']['orders2']['live_passed'] and not ch.hello['families']['orders2']['on'] and ch.hello['families']['orders']['live_passed'] and ch.hello['post']['enabled'] and ch.hello['families']['production']['on'] and not ch.hello['families']['air']['on'] and ch.hello['families']['production']['live_passed'] and ch.hello['families']['air']['live_passed'] and not ch.hello['families']['airwing']['on'] and ch.hello['families']['airwing']['live_passed'] and ch.hello['families']['production2']['live_passed'])
 r = ch.call('post', cmd='air.transfer', objs='0x1', obj2='0x2'); check('stage 2: a family that is off is refused', 'family air off' in r.get('error', ''))
 r = ch.call('post', cmd='console.move', objs='0x1'); check('stage 2: a family not on the allow-list is refused', r.get('error') == 'command not on the allow-list')
 r = ch.call('post', cmd='production.add_factories', objs=''); check('stage 2: empty object list refused', 'objs' in r.get('error', ''))
 r = ch.call('post', cmd='production.add_factories', objs=','.join(['0x1'] * 33), vals='1'); check('stage 2: more than 32 objects refused', 'objs' in r.get('error', ''))
 r = ch.call('post', cmd='production.add_factories', objs='0x1,0x2,0x3', vals='1,2,3'); check('stage 2: a batch of three posted', r['ok'] and r['posted'] == 3)
 r = ch.call('post', cmd='production.add_factories', objs='0x4', vals='1'); check('stage 2: a second request inside 50 ms rate-limited', 'rate limit' in r.get('error', ''))
+r = ch.call('post', cmd='production.add_factories', objs='0x4', vals='1', flag=2); check('stage 2: a check (flag 2, nothing posted) has its own budget: the posts\' spacing does not refuse it (live F82)', 'rate limit' not in r.get('error', ''))
+r = ch.call('post', cmd='production.add_factories', objs='0x4', vals='1', flag=2); check('stage 2: a second check inside 50 ms rate-limited by the checks\' own spacing', 'rate limit' in r.get('error', '') and 'check' in r.get('error', ''))
 time.sleep(0.06)
 r = ch.call('post', cmd='production.add_factories', objs='0x1,0xbad', vals='1,1'); check('stage 2: a foreign object refused, reported per object', r['ok'] is False and r['refused'] == 1)
+time.sleep(0.06)
+# bridge c9: request identity and stages
+time.sleep(0.06)
+r1 = ch.call('post', cmd='production.add_factories', objs='0x5', vals='2', rid='req-A.1'); check('rid: a first post carries its stage and its rid', r1['ok'] and r1['stage'] == 'queued' and r1['rid'] == 'req-A.1' and 'replayed' not in r1)
+r = ch.call('post', cmd='production.add_factories', objs='0x5', vals='2', rid='req-A.1'); check('rid: the same id and request return the first receipt and post nothing (no rate limit met)', r['ok'] and r.get('replayed') is True and r['game_posts'] == r1['game_posts'] and r['rid'] == 'req-A.1')
+r = ch.call('post', cmd='production.add_factories', objs='0x6', vals='2', rid='req-A.1'); check('rid: the same id for a different request is refused rid_conflict, stage none', r['ok'] is False and r['error'].startswith('rid_conflict') and r['stage'] == 'none')
+r = ch.call('post', cmd='production.add_factories', objs='0x5', vals='2', rid='bad id!'); check('rid: characters outside the set refused', r.get('error', '').startswith('rid:'))
+r = ch.call('post', cmd='production.add_factories', objs='0x5', vals='2', rid='x' * 65); check('rid: longer than 64 refused', r.get('error', '').startswith('rid:'))
+time.sleep(0.06)
+r = ch.call('post', cmd='production.add_factories', objs='0x777', vals='1', rid='req-B.1'); check('rid: a request that reached nothing (not_run) says stage none', r['ok'] is False and r['stage'] == 'none')
+time.sleep(0.06)
+r = ch.call('post', cmd='production.add_factories', objs='0x777', vals='1', rid='req-B.1'); check('rid: a stage-none receipt is not kept: the retry reaches the game path again', 'replayed' not in r and r['stage'] == 'none')
+r = ch.call('post', cmd='air.transfer', objs='0x1', obj2='0x2', rid='req-C.1'); check('rid: a policy refusal says stage none and echoes the rid', r['ok'] is False and r['stage'] == 'none' and r['rid'] == 'req-C.1')
+time.sleep(0.06)
+r2 = ch.call('post', cmd='production.add_factories', objs='0x7', vals='1', rid='req-D.1'); check('rid: a new id posts once more', r2['ok'] and r2['game_posts'] == r1['game_posts'] + 1)
+ch2 = None
+ch.s.close(); ch = Channel(sock)
+r = ch.call('post', cmd='production.add_factories', objs='0x5', vals='2', rid='req-A.1'); check('rid: receipts outlive the connection (a re-hello replays, posts nothing)', r.get('replayed') is True and r['game_posts'] == r1['game_posts'])
 time.sleep(0.06)
 r = ch.call('post', cmd='production.add_factories', objs='0x666', vals='1'); check('stage 2: unexplained refusal reported', r['ok'] is False)
 time.sleep(0.06)
@@ -90,5 +122,36 @@ res = json.load(open(os.path.join(d, 'stage1-result.json')))
 check('stage-1 procedure passes end to end against the mock (40 repetitions, read-backs, undo)', rc == 0 and res['pass_'] and len(res['repetitions']) == 40)
 open(sock + '.off', 'w').close(); p.wait(timeout=5)
 check('kill switch closes the channel and removes the socket', p.returncode == 0 and not os.path.exists(sock))
+# bridge c9: one connection per session; an idle connection makes way for another client (no client waits on an idle one)
+if os.path.exists(sock + '.off'): os.unlink(sock + '.off')
+p = subprocess.Popen([os.path.join(build, 'ipc_selftest'), sock], stdout=subprocess.DEVNULL, stderr=open(os.path.join(d, 'log4'), 'w'))
+for _ in range(50):
+    if os.path.exists(sock) and os.path.exists(sock + '.token'): break
+    time.sleep(0.05)
+time.sleep(0.1)
+first = Channel(sock)
+r = first.call('read'); check('session: the first client is served', r['ok'])
+t0 = time.time(); second = Channel(sock, timeout=3.0); r = second.call('read')
+check('session: a second client is served while the first sits idle (%.0f ms)' % ((time.time() - t0) * 1000), r['ok'] and time.time() - t0 < 2.0)
+try: gone = first.s.recv(10) == b''
+except OSError: gone = True
+check('session: the idle first connection was ended (it reconnects with a clean hello)', gone)
+first.s.close(); second.s.close()
+open(sock + '.off', 'w').close(); p.wait(timeout=5)
+# bridge c9: the module's own build gate: a build without verified bindings refuses every post, whatever the opt-in
+if os.path.exists(sock + '.off'): os.unlink(sock + '.off')
+p = subprocess.Popen([os.path.join(build, 'ipc_selftest'), sock], stdout=subprocess.DEVNULL, stderr=open(os.path.join(d, 'log3'), 'w'),
+                     env=dict(os.environ, IPC_SELFTEST_UNVERIFIED_BUILD='1'))
+for _ in range(50):
+    if os.path.exists(sock) and os.path.exists(sock + '.token'): break
+    time.sleep(0.05)
+time.sleep(0.1)
+ch = Channel(sock)
+check('hello names the build as not verified', ch.hello['build'] == {'verified': False, 'version': 'unverified'})
+r = ch.call('post', cmd='production.add_factories', objs='0x1', vals='1'); check('unverified build: a stage-2 post refused unsupported_build', r['ok'] is False and r.get('error', '').startswith('unsupported_build'))
+r = ch.call('post', cmd='set_game_speed', speed=2); check('unverified build: a stage-1 post refused unsupported_build', r['ok'] is False and r.get('error', '').startswith('unsupported_build'))
+r = ch.call('read'); check('unverified build: reads still answer', r['ok'])
+ch.s.close()
+open(sock + '.off', 'w').close(); p.wait(timeout=5)
 print('IPC ALL PASS' if not fails else 'IPC FAILED: %s' % fails)
 sys.exit(1 if fails else 0)

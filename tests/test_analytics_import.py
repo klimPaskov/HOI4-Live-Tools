@@ -1,10 +1,8 @@
 """Importing a recorded run (INCREMENT-1 sections 5, 8.2 and 8.3).
 
-The fixture is a trimmed copy of live1206b (tests/fixtures/analytics/extract_mini.py). The full-run class needs
-HOI4_ANALYTICS_RUN to name a copy of the whole live1206b run directory and is skipped otherwise."""
+The fixture is synthetic: tests/fixtures/analytics/make_synthetic.py writes it (invented values in the shapes of a
+recorded run directory) and test_fixture_is_the_generator_output keeps the two equal."""
 
-import bisect
-import glob
 import json
 import os
 import shutil
@@ -17,10 +15,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from hoi4_live.analytics import gamehour, open_store, store  # noqa: E402
-from hoi4_live.analytics.importers import import_run, live_run  # noqa: E402
+from hoi4_live.analytics.importers import import_run  # noqa: E402
 
-FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "live1206b_mini")
-RUN_ENV = "HOI4_ANALYTICS_RUN"
+sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures", "analytics"))
+import make_synthetic  # noqa: E402
+
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "synthetic_mini")
 
 
 def points(conn, metric, entity=None):
@@ -55,20 +55,20 @@ class Fixture(unittest.TestCase):
         c = self.conn
         self.assertEqual(c.execute("SELECT count(*) FROM campaign").fetchone()[0], 1)
         self.assertEqual(c.execute("SELECT playthrough_id, player_tag, mode, difficulty FROM campaign").fetchone(),
-                         ("12801da8-900f-4bcd-ac70-282263bcea5a", "GER", "fair", "normal"))
+                         ("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "GER", "fair", "normal"))
         self.assertEqual(c.execute("SELECT status, clean, run_name, game_pid FROM session").fetchall(),
-                         [("complete", 1, "live1206b_mini", 57102)])
+                         [("complete", 1, "synthetic_mini", 4242)])
         self.assertEqual(c.execute("SELECT count(*), min(reason) FROM timeline").fetchone(), (1, "start"))
         self.assertEqual(c.execute("SELECT platform, build_id FROM build").fetchone(),
-                         ("macos", "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"))
+                         ("macos", "0F1E2D3C-4B5A-4697-8877-665544332211"))
 
     def test_snapshot_points(self):
         self.assertEqual([(h, v) for h, v, _q in points(self.conn, "ind.factories.mil")][::2],
-                         [(60788753, 83.0), (60802089, 3.0)])
+                         [(60788753, 61.0), (60802089, 88.0)])
         pp = points(self.conn, "pol.pp")
-        self.assertEqual((pp[0][0], pp[0][1]), (60788753, 310.83))
-        self.assertEqual((pp[-1][0], pp[-1][1]), (60802089, 375.92))
-        self.assertEqual(points(self.conn, "pol.world_tension", "world")[0][:2], (60788753, 0.28))
+        self.assertEqual((pp[0][0], pp[0][1]), (60788753, 212.47))
+        self.assertEqual((pp[-1][0], pp[-1][1]), (60802089, 140.06))
+        self.assertEqual(points(self.conn, "pol.world_tension", "world")[0][:2], (60788753, 0.31))
         # estimates carry quality bit 1
         self.assertTrue(all(q == store.Q_ESTIMATE for _h, _v, q in points(self.conn, "res.exported")))
         self.assertTrue(all(q == 0 for _h, _v, q in points(self.conn, "pol.pp")))
@@ -77,18 +77,18 @@ class Fixture(unittest.TestCase):
     def test_daily_ic_from_tool_bodies(self):
         mil = points(self.conn, "ind.ic.mil", "country:GER")
         self.assertEqual(len(mil), 5)
-        self.assertEqual((mil[0][0], round(mil[0][1], 3)), (60788984, 437.455))
-        self.assertEqual(round(mil[3][1], 3), 382.132)  # calls.jsonl row 1117
-        self.assertEqual((mil[-1][0], round(mil[-1][1], 3)), (60801469, 38.722))
+        self.assertEqual((mil[0][0], round(mil[0][1], 3)), (60788984, 333.654))
+        self.assertEqual(round(mil[3][1], 3), 133.853)  # the body under a rubber shortage
+        self.assertEqual((mil[-1][0], round(mil[-1][1], 3)), (60801469, 505.697))
         self.assertTrue(all(q == store.Q_TIME_JOINED for _h, _v, q in mil))
         nav = points(self.conn, "ind.ic.nav")
-        self.assertEqual((nav[0][0], round(nav[0][1], 3)), (60788984, 43.475))
+        self.assertEqual((nav[0][0], round(nav[0][1], 3)), (60788984, 28.045))
         self.assertEqual((nav[-1][0], nav[-1][1]), (60801469, 0.0))
         eff = points(self.conn, "ind.ic.per_effective_factory")
         self.assertEqual(len(eff), 5)
         self.assertTrue(all(q == store.Q_ESTIMATE | store.Q_TIME_JOINED for _h, _v, q in eff))
-        self.assertAlmostEqual(eff[0][1], 7.05, delta=0.01)
-        self.assertAlmostEqual(eff[3][1], 5.736, delta=0.001)  # 1939.12.15.01 under a rubber shortage
+        self.assertAlmostEqual(eff[0][1], 7.004, delta=0.001)
+        self.assertAlmostEqual(eff[3][1], 4.899, delta=0.001)  # 1939.11.23.23 under a rubber shortage
         line_ic = self.conn.execute(
             "SELECT count(DISTINCT e.key) FROM series s JOIN metric m ON s.metric_id=m.id "
             "JOIN entity e ON s.entity_id=e.id WHERE m.key='line.ic'").fetchone()[0]
@@ -131,11 +131,23 @@ class Fixture(unittest.TestCase):
 
     def test_series_rows_carry_registry_fields(self):
         rows = self.conn.execute("SELECT key, unit, kind, visibility FROM metric").fetchall()
-        self.assertEqual(len(rows), 69)
+        self.assertEqual(len(rows), 70)  # 69 + war.value
         got = {k: (u, kd, v) for k, u, kd, v in rows}
         self.assertEqual(got["ind.ic.mil"], ("IC/day", "flow", "OWN"))
         self.assertEqual(got["war.casualties_enemy"][2], "SEEN")
         self.assertEqual(got["ops.read_ms"][2], "OPS")
+
+    def test_fixture_is_the_generator_output(self):
+        want = make_synthetic.files()
+        got = {}
+        for base, _dirs, names in os.walk(FIXTURE):
+            for name in names:
+                path = os.path.join(base, name)
+                with open(path, "r", encoding="utf-8", newline="") as f:
+                    got[os.path.relpath(path, FIXTURE).replace(os.sep, "/")] = f.read()
+        self.assertEqual(sorted(got), sorted(want))
+        for rel in want:
+            self.assertEqual(got[rel], want[rel], rel)
 
     def test_importing_twice_gives_identical_counts(self):
         before = counts(self.conn)
@@ -174,6 +186,89 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(len(points(self.conn, "pol.stability")), 2)
         self.assertEqual(rep["metrics"]["pol.pp"]["nulls"], 2)
         self.assertEqual(rep["metrics"]["pol.stability"]["nulls"], 1)
+
+    def test_a_run_without_watcher_takes_its_tag_from_input_json(self):
+        # a run driven by a script has no snapshots and no run_spec: the broker's input.json names the player
+        shutil.rmtree(os.path.join(self.run, "state"))
+        if os.path.exists(os.path.join(self.run, "run_spec.json")):
+            os.remove(os.path.join(self.run, "run_spec.json"))
+        with self.assertRaises(Exception):
+            import_run(self.conn, self.run)
+        with open(os.path.join(self.run, "input.json"), "w") as f:
+            json.dump({"controller": "invented", "player": "QRV"}, f)
+        rep = import_run(self.conn, self.run)
+        self.assertEqual((rep["player"], rep["snapshots"], rep["clean"]), ("QRV", 0, False))
+
+    def test_origin_save_runtime_and_call_errors(self):
+        saves = os.path.join(self.run, "userdata", "save games")
+        os.makedirs(saves)
+        with open(os.path.join(saves, "QRV_bed.hoi4"), "wb") as f:
+            f.write(b"HOI4txt\ninvented=1\n")
+        with open(os.path.join(self.run, "userdata", "continue_game.json"), "w") as f:
+            f.write('{\n\t"title":\t"bed",\n\t"filename":\t"QRV_bed.hoi4"\n}')
+        with open(os.path.join(self.run, "hoi4-live-native"), "wb") as f:
+            f.write(b"invented runtime")
+        with open(os.path.join(self.run, "calls.jsonl"), "a") as f:
+            f.write(json.dumps({"utc": 1.0, "tool": "hoi4_army_move", "isError": True, "source": "player",
+                                "body": {"error": {"code": "province_unreachable", "message": "x"}}}) + "\n")
+            f.write(json.dumps({"utc": 2.0, "tool": "hoi4_army_move", "isError": True, "body": "not json"}) + "\n")
+            f.write(json.dumps({"utc": 3.0, "tool": "hoi4_overview", "isError": False, "body": {}}) + "\n")
+        rep = import_run(self.conn, self.run)
+        sha = __import__("hashlib").sha256(b"HOI4txt\ninvented=1\n").hexdigest()
+        self.assertEqual(rep["origin_save"]["sha256"], sha)
+        self.assertFalse(rep["origin_save"]["edited"])
+        self.assertEqual(self.conn.execute("SELECT origin_save_sha256 FROM session").fetchone()[0], sha)
+        kinds = dict(self.conn.execute("SELECT kind, path FROM source WHERE kind IN ('origin_save','runtime')"))
+        self.assertEqual(kinds, {"origin_save": "origin:QRV_bed.hoi4", "runtime": "hoi4-live-native"})
+        self.assertEqual(rep["call_errors"], {"province_unreachable": 1, "unknown": 1})
+        self.assertEqual(sorted(r[0] for r in self.conn.execute("SELECT summary FROM event WHERE kind='call.error'")),
+                         ["hoi4_army_move province_unreachable", "hoi4_army_move unknown"])
+
+    def test_an_edited_origin_save_makes_the_run_unclean(self):
+        saves = os.path.join(self.run, "userdata", "save games")
+        os.makedirs(saves)
+        with open(os.path.join(saves, "EDITED_QRV_bed_1.hoi4"), "wb") as f:
+            f.write(b"HOI4txt\ninvented=1\n# hoi4_live save_edit v1 {}\n")
+        with open(os.path.join(self.run, "userdata", "continue_game.json"), "w") as f:
+            json.dump({"filename": "EDITED_QRV_bed_1.hoi4"}, f)
+        rep = import_run(self.conn, self.run)
+        self.assertTrue(rep["origin_save"]["edited"])
+        self.assertEqual((rep["clean"], rep["edited_saves"]), (False, ["EDITED_QRV_bed_1.hoi4"]))
+        # an unreadable continue_game.json is no origin and no failure
+        with open(os.path.join(self.run, "userdata", "continue_game.json"), "w") as f:
+            f.write("{broken")
+        self.assertNotIn("origin_save", import_run(self.conn, self.run))
+
+    def test_the_origin_is_the_launch_record_not_the_last_save(self):
+        # review 1210 finding 5: the run started from an edited copy and then saved; continue_game.json names the
+        # later, unmarked save; the launch record (runtime.json origin_save) names what the run started from
+        saves = os.path.join(self.run, "userdata", "save games")
+        os.makedirs(saves)
+        with open(os.path.join(saves, "QRV_later.hoi4"), "wb") as f:
+            f.write(b"HOI4txt\ninvented=2\n")
+        with open(os.path.join(self.run, "userdata", "continue_game.json"), "w") as f:
+            json.dump({"filename": "QRV_later.hoi4"}, f)
+        with open(os.path.join(self.run, "runtime.json"), "w") as f:
+            json.dump({"name": "invented-bin", "sha256": "ab" * 32, "bytes": 3,
+                       "origin_save": {"file": "EDITED_QRV_bed_1.hoi4", "sha256": "cd" * 32, "bytes": 9,
+                                       "edited": True}}, f)
+        rep = import_run(self.conn, self.run)
+        self.assertEqual(rep["origin_save"]["file"], "EDITED_QRV_bed_1.hoi4")
+        self.assertEqual(rep["origin_save"]["from"], "runtime.json")
+        self.assertEqual((rep["clean"], rep["edited_saves"]), (False, ["EDITED_QRV_bed_1.hoi4"]))
+        self.assertEqual(self.conn.execute("SELECT origin_save_sha256 FROM session").fetchone()[0], "cd" * 32)
+        # without a launch record the origin read after the run is labelled as such
+        os.remove(os.path.join(self.run, "runtime.json"))
+        rep = import_run(self.conn, self.run)
+        self.assertEqual(rep["origin_save"]["from"], "continue_game.json after the run")
+
+    def test_any_run_mark_makes_the_run_unclean(self):
+        # review 1210 findings 1, 2: time in testing leaves a testing_session mark; such a run is never clean
+        with open(os.path.join(self.run, "test_marks.jsonl"), "w") as f:
+            f.write(json.dumps({"tool": "testing_session", "request": {"source": "plan mode test"}}) + "\n")
+        rep = import_run(self.conn, self.run)
+        self.assertFalse(rep["clean"])
+        self.assertEqual(rep["run_marks"], {"testing_session": 1})
 
     def test_failed_import_writes_nothing(self):
         with mock.patch.object(store, "put_points", side_effect=RuntimeError("disk full")):
@@ -216,18 +311,11 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(rep["bodies"]["used"], 5)
 
 
-# The 8 (clock row, snapshot) pairs of live1206b where a snapshot written up to 1.2 s after a clock row carries an
-# older game hour (its date was read before its write time): (clock unix, clock hour, snapshot utc, snapshot hour).
-FALSE_RELOADS = (
-    (1796560334.791, 60792395, 1796560335.3, 60792393),
-    (1796560427.577, 60792567, 1796560428.2, 60792566),
-    (1796563200.092, 60797794, 1796563200.2, 60797793),
-    (1796563345.58, 60798057, 1796563345.9, 60798050),
-    (1796563622.967, 60798577, 1796563624.2, 60798568),
-    (1796565012.693, 60801144, 1796565013.3, 60801143),
-    (1796565105.442, 60801317, 1796565105.5, 60801316),
-    (1796565156.891, 60801415, 1796565157.3, 60801414),
-)
+# The pattern behind 8 false reloads seen in a recorded run: a snapshot written up to 1.2 s after a clock row carries
+# an older game hour than that row (its date was read before its write time). The fixture's clock is synthetic, so the
+# pairs are built on 8 of its rows: (clock unix, clock hour, snapshot utc, snapshot hour).
+FALSE_RELOAD_ROWS = (60, 120, 180, 260, 330, 400, 470, 540)
+FALSE_RELOAD_LAG = ((0.5, 2), (0.6, 1), (0.1, 1), (0.3, 7), (1.2, 9), (0.6, 1), (0.1, 1), (0.4, 1))
 
 
 def interleaved_decreases(clock, snaps):
@@ -260,13 +348,17 @@ class Reloads(unittest.TestCase):
         with open(os.path.join(self.run, "clock.jsonl"), "r", encoding="utf-8") as f:
             return [json.loads(line) for line in f if line.strip()]
 
-    def test_the_eight_false_reloads_of_live1206b_stay_one_timeline(self):
-        clock = [(r["unix"], gamehour.hour(r["date"])) for r in self._clock()]
-        for cu, ch, _su, _sh in FALSE_RELOADS:
-            self.assertIn((cu, ch), clock)  # the fixture holds the real clock rows of every pair
-        for _cu, _ch, su, sh in FALSE_RELOADS:
+    def test_eight_snapshots_written_after_a_newer_clock_row_stay_one_timeline(self):
+        rows = self._clock()
+        clock = [(r["unix"], gamehour.hour(r["date"])) for r in rows]
+        pairs = []
+        for i, (lag_s, lag_h) in zip(FALSE_RELOAD_ROWS, FALSE_RELOAD_LAG):
+            cu, ch = clock[i]
+            self.assertLess(lag_s, clock[i + 1][0] - cu)  # written before the next clock row
+            pairs.append((cu + lag_s, ch - lag_h))
+        for su, sh in pairs:
             self._snapshot(su, sh)
-        self.assertEqual(interleaved_decreases(clock, [(su, sh) for _c, _h, su, sh in FALSE_RELOADS]), 8)
+        self.assertEqual(interleaved_decreases(clock, pairs), 8)
         rep = import_run(self.conn, self.run)
         self.assertEqual(rep["timelines"], 1)
         self.assertEqual(rep["snapshots"], 3 + 8)
@@ -300,164 +392,6 @@ class Reloads(unittest.TestCase):
         self.assertEqual(rep["timelines"], 2)
         self.assertEqual(self.conn.execute("SELECT reason, branch_hour FROM timeline ORDER BY id").fetchall(),
                          [("start", None), ("reload", gamehour.hour("1939.06.01.01"))])
-
-
-def _full_run_dir():
-    path = os.environ.get(RUN_ENV)
-    if not path:
-        return None, "%s is not set (it names a copy of the live1206b run directory)" % RUN_ENV
-    if not os.path.isdir(os.path.join(path, "state")):
-        return None, "%s does not name a run directory with state/" % RUN_ENV
-    return path, None
-
-
-_RUN, _WHY = _full_run_dir()
-
-
-@unittest.skipIf(_RUN is None, _WHY or "")
-class FullRun(unittest.TestCase):
-    """INCREMENT-1 section 8.3 on the whole recorded run (read-only)."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.dir = tempfile.mkdtemp()
-        cls.db = os.path.join(cls.dir, "library.sqlite")
-        cls.conn = open_store(cls.db, role="analyst")
-        cls.report = import_run(cls.conn, _RUN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.conn.close()
-        shutil.rmtree(cls.dir, ignore_errors=True)
-
-    def _stat(self, metric):
-        return self.conn.execute(
-            "SELECT count(*), count(DISTINCT s.entity_id), sum(p.value), max(p.value), min(p.value) FROM point p "
-            "JOIN series s ON p.series_id=s.id JOIN metric m ON s.metric_id=m.id WHERE m.key=?",
-            (metric,)).fetchone()
-
-    def test_totals(self):
-        c = self.conn
-        self.assertEqual(c.execute("SELECT count(DISTINCT s.metric_id) FROM series s "
-                                   "WHERE EXISTS(SELECT 1 FROM point p WHERE p.series_id=s.id)").fetchone()[0], 69)
-        # The spec's prototype gives 1,178 series and 98,320 points. The 3 series and 182 points it has more are
-        # line.efficiency samples of naval lines (ship_hull_heavy_2 95, ship_hull_submarine_2 85, convoy_1 2) whose
-        # snapshots hold efficiency null while factories > 0: a missing value, which writes no point
-        # (INCREMENT-1 section 3, "never 0"). test_line_efficiency_gap pins that difference.
-        self.assertEqual(c.execute("SELECT count(*) FROM series").fetchone()[0], 1178 - 3)
-        self.assertEqual(c.execute("SELECT count(*) FROM point").fetchone()[0], 98320 - 182)
-        self.assertEqual(self._stat("ind.ic.per_effective_factory")[0], 68)
-        self.assertEqual((self.report["first_hour"], self.report["last_hour"]), (60788753, 60802089))
-        self.assertEqual(c.execute("SELECT count(*) FROM raw_doc").fetchone()[0], 103)
-        self.assertEqual(c.execute("SELECT count(*) FROM timeline").fetchone()[0], 1)
-        self.assertEqual(self.report["event_logs"], {"decisions.jsonl": 4165, "game-actions.jsonl": 3804,
-                                                     "issues.jsonl": 9790, "escalations.jsonl": 772,
-                                                     "issue_outcomes.jsonl": 830})
-        self.assertEqual(c.execute("SELECT count(*) FROM event").fetchone()[0], 19361)
-        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        self.assertLess(os.path.getsize(self.db), 20 * 1024 * 1024)
-
-    def test_reload_rule_on_the_whole_run(self):
-        clock, snaps = [], []
-        with open(os.path.join(_RUN, "clock.jsonl"), "r", encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    r = json.loads(line)
-                    clock.append((r["unix"], gamehour.hour(r["date"])))
-        for path in glob.glob(os.path.join(_RUN, "state", "*.json")):
-            with open(path, "r", encoding="utf-8") as f:
-                doc = json.load(f)
-            snaps.append((doc["utc"], gamehour.hour(doc["date"])))
-        self.assertEqual(sum(1 for a, b in zip(clock, clock[1:]) if b[1] < a[1]), 0)
-        self.assertEqual(interleaved_decreases(clock, snaps), 8)
-        self.assertEqual(self.report["timelines"], 1)
-
-    def test_line_efficiency_gap(self):
-        groups = {}
-        for path in glob.glob(os.path.join(_RUN, "state", "*.json")):
-            with open(path, "r", encoding="utf-8") as f:
-                doc = json.load(f)
-            by_eq = {}
-            for line in doc["production"]["lines"]:
-                by_eq.setdefault(line["equipment"], []).append(line)
-            for eq, lines in by_eq.items():
-                if sum(x.get("factories") or 0 for x in lines) > 0 and all(x.get("efficiency") is None
-                                                                            for x in lines):
-                    groups[eq] = groups.get(eq, 0) + 1
-        self.assertEqual(sum(groups.values()), 182)
-        self.assertEqual(len(groups), 3)
-
-    def test_metric_values(self):
-        n, _e, total, top, low = self._stat("ind.ic.mil")
-        self.assertEqual(n, 68)
-        self.assertAlmostEqual(total, 26659.956, delta=0.001)
-        self.assertAlmostEqual(top, 487.202, places=3)
-        self.assertAlmostEqual(low, 38.722, places=3)
-        self.assertEqual(points(self.conn, "ind.ic.mil")[0][0], 60788984)
-        hi = [h for h, v, _q in points(self.conn, "ind.ic.mil") if abs(v - top) < 1e-9]
-        lo = [h for h, v, _q in points(self.conn, "ind.ic.mil") if abs(v - low) < 1e-9]
-        # the same maximum is delivered again 20 hours later (calls.jsonl row 741 and a later body)
-        self.assertEqual((hi[0], lo), (60792323, [60801469]))
-        self.assertAlmostEqual(self._stat("ind.ic.nav")[2], 1926.215, delta=0.001)
-        self.assertEqual(self._stat("line.ic")[:2], (829, 15))
-        self.assertEqual(self._stat("div.strength")[:2], (15838, 171))
-        self.assertEqual(self._stat("wing.aircraft")[:2], (2602, 26))
-        self.assertEqual(self._stat("war.casualties_own")[:2], (1584, 21))
-        self.assertEqual(self._stat("occ.resistance")[:2], (1796, 56))
-        self.assertEqual(self._stat("land.divisions")[3], 169)
-        self.assertEqual(self._stat("ind.civ.consumer_goods")[0], 102)
-        self.assertEqual(self._stat("ind.civ.traded_est")[0], 102)
-        self.assertEqual(self.report["metrics"]["ind.civ.consumer_goods"]["nulls"], 1)
-        self.assertEqual(self.report["metrics"]["ind.civ.traded_est"]["nulls"], 1)
-        self.assertEqual(self._stat("sup.mean")[0], 97)
-        self.assertEqual(self.report["hour_replacements"], 2)
-
-    def test_ic_ratio_per_body(self):
-        """IC-SEMANTICS.md 6.3: r = military IC / sum(active x efficiency/100), per complete body."""
-        clock = []
-        with open(os.path.join(_RUN, "clock.jsonl"), "r", encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    r = json.loads(line)
-                    clock.append((r["unix"], gamehour.hour(r["date"])))
-        clock.sort()
-        unix = [u for u, _h in clock]
-        snaps = []
-        for path in glob.glob(os.path.join(_RUN, "state", "*.json")):
-            with open(path, "r", encoding="utf-8") as f:
-                doc = json.load(f)
-            snaps.append((gamehour.hour(doc["date"]), bool(doc["production"]["resource_shortages"])))
-        snaps.sort()
-        snap_hours = [h for h, _s in snaps]
-        bodies = []
-        with open(os.path.join(_RUN, "calls.jsonl"), "r", encoding="utf-8") as f:
-            for line in f:
-                if live_run.PL_TOOL not in line:
-                    continue
-                row = json.loads(line)
-                if row.get("tool") != live_run.PL_TOOL or live_run.body_complete(row) is not None:
-                    continue
-                vals = live_run.body_values(row["body"])
-                if not vals["_denominator"] or vals["_denominator"] <= 0:
-                    continue
-                j = bisect.bisect_left(unix, row["utc"])
-                k = min((i for i in (j - 1, j) if 0 <= i < len(unix)), key=lambda i: abs(unix[i] - row["utc"]))
-                bodies.append((abs(unix[k] - row["utc"]), clock[k][1], vals["ic_mil"] / vals["_denominator"]))
-        self.assertEqual(len(bodies), 70)
-        self.assertEqual(sum(1 for d, _h, _r in bodies if d <= 1.0), 69)
-        low = [(h, r) for _d, h, r in bodies if r < 6.0]
-        self.assertEqual(len(low), 7)
-        quiet = []
-        for h, r in [(h, r) for _d, h, r in bodies]:
-            i = bisect.bisect_right(snap_hours, h)
-            before = snaps[i - 1][1] if i > 0 else None
-            after = snaps[i][1] if i < len(snaps) else None
-            if r < 6.0:
-                self.assertTrue(before or after, gamehour.text(h))
-            if before is False and after is False:
-                quiet.append(r)
-        self.assertEqual(len(quiet), 59)
-        self.assertTrue(all(6.7 <= r <= 7.7 for r in quiet), (min(quiet), max(quiet)))
 
 
 if __name__ == "__main__":

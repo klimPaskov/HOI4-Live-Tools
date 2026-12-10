@@ -1,4 +1,7 @@
 """Pre-game review does not accidentally start a campaign or issue console input."""
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import json
 from pathlib import Path
 from types import SimpleNamespace

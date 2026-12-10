@@ -210,7 +210,7 @@ pub(super) fn act(ch: &mut Channel, op: &str, tag_index: i32) -> Routed {
     }
     match request(op, &[0], &[], &[i64::from(tag_index)], None).and_then(|r| ch.post_raw(r)) {
         Ok(reply) => routed(reply, "this diplomatic action now"),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
@@ -269,7 +269,7 @@ pub(super) fn justify(
 ) -> Routed {
     match justify_request(tag_index, war_goal_key, states).and_then(|r| ch.post_raw(r)) {
         Ok(reply) => routed(reply, "this war goal justification now"),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
@@ -411,7 +411,7 @@ pub(super) fn tag_list_request(op: &str, tag_index: i32, enemy_index: i32) -> Re
 pub(super) fn post_prepared(ch: &mut Channel, req: Value, what: &str) -> Routed {
     match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

@@ -1,0 +1,1078 @@
+{
+ "calls": [
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "plan-pls-rearm-1"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "limit": 2000.0,
+    "log": "error",
+    "since": "session"
+   }
+  ],
+  [
+   "hoi4_check_trigger",
+   {
+    "trigger": "is_debug = yes"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "claim-C1"
+   }
+  ],
+  [
+   "hoi4_fire_event",
+   {
+    "event": "pls.1",
+    "tag": "GER"
+   }
+  ],
+  [
+   "hoi4_event_choose",
+   {
+    "event": "pls.1",
+    "option": "a"
+   }
+  ],
+  [
+   "hoi4_events",
+   {}
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "claim-C2"
+   }
+  ],
+  [
+   "hoi4_eval_effect",
+   {
+    "effect": "clr_country_flag = pls_rearm_chosen",
+    "scope": "GER"
+   }
+  ],
+  [
+   "hoi4_economy",
+   {}
+  ],
+  [
+   "hoi4_fire_event",
+   {
+    "event": "pls.1",
+    "tag": "GER"
+   }
+  ],
+  [
+   "hoi4_event_choose",
+   {
+    "event": "pls.1",
+    "option": "a"
+   }
+  ],
+  [
+   "hoi4_check_trigger",
+   {
+    "scope": "GER",
+    "trigger": "has_country_flag = pls_rearm_chosen"
+   }
+  ],
+  [
+   "hoi4_economy",
+   {}
+  ],
+  [
+   "hoi4_eval_effect",
+   {
+    "effect": "clr_country_flag = pls_rearm_chosen",
+    "scope": "GER"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "claim-C3"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "limit": 500.0,
+    "log": "error",
+    "since": "plan-pls-rearm-1"
+   }
+  ],
+  [
+   "hoi4_events",
+   {}
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "claim-C4"
+   }
+  ],
+  [
+   "hoi4_fire_event",
+   {
+    "event": "pls.1",
+    "tag": "GER"
+   }
+  ],
+  [
+   "hoi4_screenshot",
+   {
+    "name": "pls-rearm-1_C4"
+   }
+  ],
+  [
+   "hoi4_event_choose",
+   {
+    "event": "pls.1",
+    "option": "b"
+   }
+  ],
+  [
+   "hoi4_events",
+   {}
+  ],
+  [
+   "hoi4_event_choose",
+   {
+    "event": "pls.2",
+    "option": 0.0
+   }
+  ],
+  [
+   "hoi4_events",
+   {}
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "x-X6"
+   }
+  ],
+  [
+   "hoi4_fire_event",
+   {
+    "event": "pls.1",
+    "tag": "GER"
+   }
+  ],
+  [
+   "hoi4_event_choose",
+   {
+    "event": "pls.1",
+    "option": "pls.1.a"
+   }
+  ],
+  [
+   "hoi4_events",
+   {}
+  ],
+  [
+   "hoi4_logs",
+   {
+    "limit": 300.0,
+    "log": "error",
+    "since": "x-X6"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "x-X7"
+   }
+  ],
+  [
+   "hoi4_fire_event",
+   {
+    "event": "pls.1",
+    "tag": "GER"
+   }
+  ],
+  [
+   "hoi4_event_choose",
+   {
+    "event": "pls.1",
+    "option": "pls.1.b"
+   }
+  ],
+  [
+   "hoi4_events",
+   {}
+  ],
+  [
+   "hoi4_event_choose",
+   {
+    "event": "pls.2",
+    "option": 0.0
+   }
+  ],
+  [
+   "hoi4_events",
+   {}
+  ],
+  [
+   "hoi4_logs",
+   {
+    "limit": 300.0,
+    "log": "error",
+    "since": "x-X7"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "x-X11"
+   }
+  ],
+  [
+   "hoi4_check_trigger",
+   {
+    "scope": "GER",
+    "trigger": "has_country_flag = pls_rearm_chosen"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "x-X16"
+   }
+  ],
+  [
+   "hoi4_fire_event",
+   {
+    "event": "pls.2",
+    "tag": "GER"
+   }
+  ],
+  [
+   "hoi4_event_choose",
+   {
+    "event": "pls.2",
+    "option": "pls.2.a"
+   }
+  ],
+  [
+   "hoi4_events",
+   {}
+  ],
+  [
+   "hoi4_logs",
+   {
+    "limit": 300.0,
+    "log": "error",
+    "since": "x-X16"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "x-X23"
+   }
+  ],
+  [
+   "hoi4_check_trigger",
+   {
+    "scope": "GER",
+    "trigger": "has_country_flag = pls_peace_vote"
+   }
+  ],
+  [
+   "hoi4_time",
+   {
+    "paused": false
+   }
+  ],
+  [
+   "hoi4_overview",
+   {}
+  ],
+  [
+   "hoi4_overview",
+   {}
+  ],
+  [
+   "hoi4_time",
+   {
+    "paused": true
+   }
+  ],
+  [
+   "hoi4_events",
+   {}
+  ],
+  [
+   "hoi4_map_mode",
+   {
+    "mode": "political"
+   }
+  ],
+  [
+   "hoi4_overview",
+   {}
+  ],
+  [
+   "hoi4_screenshot",
+   {
+    "name": "mapmode_political"
+   }
+  ],
+  [
+   "hoi4_map_mode",
+   {
+    "mode": "air"
+   }
+  ],
+  [
+   "hoi4_overview",
+   {}
+  ],
+  [
+   "hoi4_screenshot",
+   {
+    "name": "mapmode_air"
+   }
+  ],
+  [
+   "hoi4_map_mode",
+   {
+    "mode": "supply"
+   }
+  ],
+  [
+   "hoi4_overview",
+   {}
+  ],
+  [
+   "hoi4_screenshot",
+   {
+    "name": "mapmode_supply"
+   }
+  ],
+  [
+   "hoi4_map_mode",
+   {
+    "mode": "political"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "limit": 2000.0,
+    "log": "error",
+    "since": "plan-pls-rearm-1"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "grep": "illegal position",
+    "limit": 2000.0,
+    "log": "system_debug",
+    "since": "session"
+   }
+  ],
+  [
+   "hoi4_logs",
+   {
+    "set_mark": "plan-pls-rearm-1-end"
+   }
+  ]
+ ],
+ "report": {
+  "baseline": {
+   "error_lines": 0.0,
+   "mod_lines": []
+  },
+  "claims": [
+   {
+    "checks": [
+     {
+      "check": "event_open pls.1",
+      "observed": [
+       {
+        "event": "pls.1",
+        "options": 2.0,
+        "title": "The Rearmament Debate"
+       }
+      ],
+      "ok": true
+     }
+    ],
+    "first_step": 4.0,
+    "id": "C1",
+    "last_step": 6.0,
+    "says": "pls.1 fires for GER with its title and two options",
+    "verdict": "PASS"
+   },
+   {
+    "checks": [
+     {
+      "check": "trigger has_country_flag = pls_rearm_chosen",
+      "evidence": {
+       "step": 13.0,
+       "unmet": []
+      },
+      "expected": true,
+      "observed": true,
+      "ok": true
+     },
+     {
+      "check": "read {\"path\": \"political_power\", \"tool\": \"hoi4_economy\"}",
+      "evidence": {
+       "after": 20000000.0,
+       "before": 15000000.0,
+       "scale": 100000.0
+      },
+      "expected": 50.0,
+      "observed": 50.0,
+      "ok": true
+     }
+    ],
+    "first_step": 8.0,
+    "id": "C2",
+    "last_step": 15.0,
+    "says": "Option a sets pls_rearm_chosen and gives 50 political power",
+    "verdict": "PASS"
+   },
+   {
+    "checks": [
+     {
+      "check": "log error",
+      "evidence": {
+       "lines": []
+      },
+      "observed": 0.0,
+      "ok": true
+     }
+    ],
+    "first_step": 16.0,
+    "id": "C3",
+    "last_step": 17.0,
+    "says": "No new error.log line from the mod's files while C1-C2 ran",
+    "verdict": "PASS"
+   },
+   {
+    "checks": [
+     {
+      "check": "screenshot {\"window\": true}",
+      "evidence": {
+       "screenshot": "screens/001_C4_screenshot.png"
+      },
+      "look_for": "pls.1's window with a picture at its top",
+      "ok": null,
+      "question": "Look at screens/001_C4_screenshot.png: pls.1's window with a picture at its top? Answer with hoi4_test op=verdict claim=C4 check=0 ok=true or false and a note saying what you saw."
+     }
+    ],
+    "first_step": 19.0,
+    "id": "C4",
+    "last_step": 22.0,
+    "says": "The event window shows the event picture, not a blank frame",
+    "verdict": "PENDING_LOOK"
+   }
+  ],
+  "counts": {
+   "FAIL": 0.0,
+   "NOT_CHECKABLE": 0.0,
+   "NOT_RUN": 0.0,
+   "PASS": 3.0,
+   "PENDING_LOOK": 1.0,
+   "blocker": 0.0,
+   "findings": 10.0,
+   "major": 7.0,
+   "minor": 2.0,
+   "needs_review": 1.0
+  },
+  "exploration": {
+   "covered": 32.0,
+   "derived": 34.0,
+   "items": [
+    {
+     "about": "pls.1.t",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X1",
+     "kind": "loc",
+     "rule": "loc key of event pls.1"
+    },
+    {
+     "about": "pls.1.d",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X2",
+     "kind": "loc",
+     "rule": "loc key of event pls.1"
+    },
+    {
+     "about": "pls.1.a",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X3",
+     "kind": "loc",
+     "rule": "loc key of event pls.1"
+    },
+    {
+     "about": "pls.1.b",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X4",
+     "kind": "loc",
+     "rule": "loc key of event pls.1"
+    },
+    {
+     "about": "GFX_report_event_generic",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X5",
+     "kind": "sprite",
+     "rule": "picture of event pls.1"
+    },
+    {
+     "about": "pls.1 option 1",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X6",
+     "kind": "event_option",
+     "rule": "every option of event pls.1 (changed)"
+    },
+    {
+     "about": "pls.1 option 2",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X7",
+     "kind": "event_option",
+     "rule": "every option of event pls.1 (changed)"
+    },
+    {
+     "about": "PLS_rearm",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X8",
+     "kind": "loc",
+     "rule": "loc key of focus PLS_rearm"
+    },
+    {
+     "about": "PLS_rearm_desc",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X9",
+     "kind": "loc",
+     "rule": "loc key of focus PLS_rearm"
+    },
+    {
+     "about": "GFX_pls_rearm_icon",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X10",
+     "kind": "sprite",
+     "rule": "icon of focus PLS_rearm"
+    },
+    {
+     "about": "focus PLS_rearm available",
+     "depth": 0.0,
+     "done": true,
+     "fact": {
+      "result": true,
+      "unmet": []
+     },
+     "id": "X11",
+     "kind": "trigger_fact",
+     "rule": "a focus's available block"
+    },
+    {
+     "about": "pls.2.t",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X12",
+     "kind": "loc",
+     "rule": "loc key of event pls.2"
+    },
+    {
+     "about": "pls.2.d",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X13",
+     "kind": "loc",
+     "rule": "loc key of event pls.2"
+    },
+    {
+     "about": "pls.2.a",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X14",
+     "kind": "loc",
+     "rule": "loc key of event pls.2"
+    },
+    {
+     "about": "GFX_pls_missing_picture",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X15",
+     "kind": "sprite",
+     "rule": "picture of event pls.2"
+    },
+    {
+     "about": "pls.2 option 1",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X16",
+     "kind": "event_option",
+     "rule": "every option of event pls.2 (neighbour)"
+    },
+    {
+     "about": "pls.9",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X17",
+     "kind": "unknown_event_call",
+     "rule": "event pls.2 fires it"
+    },
+    {
+     "about": "PLS_rearm_more",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X18",
+     "kind": "loc",
+     "rule": "loc key of focus PLS_rearm_more"
+    },
+    {
+     "about": "PLS_rearm_more_desc",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X19",
+     "kind": "loc",
+     "rule": "loc key of focus PLS_rearm_more"
+    },
+    {
+     "about": "GFX_goal_generic",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X20",
+     "kind": "sprite",
+     "rule": "icon of focus PLS_rearm_more"
+    },
+    {
+     "about": "PLS_peace",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X21",
+     "kind": "loc",
+     "rule": "loc key of focus PLS_peace"
+    },
+    {
+     "about": "PLS_peace_desc",
+     "depth": 1.0,
+     "done": true,
+     "fact": null,
+     "id": "X22",
+     "kind": "loc",
+     "rule": "loc key of focus PLS_peace"
+    },
+    {
+     "about": "focus PLS_peace available",
+     "depth": 1.0,
+     "done": true,
+     "fact": {
+      "result": false,
+      "unmet": [
+       {
+        "condition": "has_country_flag = pls_peace_vote"
+       }
+      ]
+     },
+     "id": "X23",
+     "kind": "trigger_fact",
+     "rule": "a focus's available block"
+    },
+    {
+     "about": "pls_rearm_chosen",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X24",
+     "kind": "flag",
+     "rule": "a flag a changed item sets or reads"
+    },
+    {
+     "about": "pls_peace_vote",
+     "depth": 0.0,
+     "done": true,
+     "fact": null,
+     "id": "X25",
+     "kind": "flag",
+     "rule": "a changed flag"
+    },
+    {
+     "about": "error_log",
+     "depth": 9.0,
+     "done": true,
+     "fact": null,
+     "id": "X26",
+     "kind": "sweep",
+     "rule": "sweep"
+    },
+    {
+     "about": "loc",
+     "depth": 9.0,
+     "done": true,
+     "fact": null,
+     "id": "X27",
+     "kind": "sweep",
+     "rule": "sweep"
+    },
+    {
+     "about": "sprites",
+     "depth": 9.0,
+     "done": true,
+     "fact": null,
+     "id": "X28",
+     "kind": "sweep",
+     "rule": "sweep"
+    },
+    {
+     "about": "illegal_position",
+     "depth": 9.0,
+     "done": true,
+     "fact": null,
+     "id": "X29",
+     "kind": "sweep",
+     "rule": "sweep"
+    },
+    {
+     "about": "event_text",
+     "depth": 9.0,
+     "done": true,
+     "fact": null,
+     "id": "X30",
+     "kind": "sweep",
+     "rule": "sweep"
+    },
+    {
+     "about": "run_time",
+     "depth": 9.0,
+     "done": true,
+     "fact": null,
+     "id": "X31",
+     "kind": "sweep",
+     "rule": "sweep"
+    },
+    {
+     "about": "map_modes",
+     "depth": 9.0,
+     "done": true,
+     "fact": null,
+     "id": "X32",
+     "kind": "sweep",
+     "rule": "sweep"
+    },
+    {
+     "about": "topbar_windows",
+     "depth": 9.0,
+     "done": false,
+     "fact": null,
+     "id": "X33",
+     "kind": "sweep",
+     "rule": "sweep"
+    },
+    {
+     "about": "old_save",
+     "depth": 9.0,
+     "done": false,
+     "fact": null,
+     "id": "X34",
+     "kind": "sweep",
+     "rule": "sweep"
+    }
+   ]
+  },
+  "findings": [
+   {
+    "confidence": "certain",
+    "count": 3.0,
+    "evidence": {
+     "loc_found": false,
+     "shown": "pls.2.t"
+    },
+    "id": "F1",
+    "kind": "raw_loc_key",
+    "more_evidence": [
+     {
+      "loc_found": false,
+      "shown": "pls.2.t"
+     }
+    ],
+    "repro": [],
+    "severity": "major",
+    "source": "live",
+    "what": "event pls.2 shows the key 'pls.2.t' as its title",
+    "where": {
+     "element": "event pls.2 title",
+     "file": "events/pls_events.txt",
+     "key": "pls.2.t",
+     "line": 22.0
+    }
+   },
+   {
+    "confidence": "certain",
+    "count": 1.0,
+    "evidence": {
+     "during": "pls.1 option 2",
+     "log": [
+      "[12:00:00][1936.01.02.12]: events/pls_events.txt:34: Unknown event pls.9"
+     ]
+    },
+    "id": "F2",
+    "kind": "error_log_line",
+    "repro": [
+     {
+      "args": {
+       "event": "pls.1",
+       "tag": "GER"
+      },
+      "tool": "hoi4_fire_event"
+     },
+     {
+      "args": {
+       "event": "pls.1",
+       "option": "pls.1.b"
+      },
+      "tool": "hoi4_event_choose"
+     }
+    ],
+    "severity": "major",
+    "source": "live",
+    "what": "events/pls_events.txt:34: Unknown event pls.9",
+    "where": {
+     "file": "events/pls_events.txt"
+    }
+   },
+   {
+    "confidence": "certain",
+    "count": 1.0,
+    "evidence": {
+     "languages": [
+      "english"
+     ],
+     "searched": "localisation/ of the mod and the game"
+    },
+    "id": "F3",
+    "kind": "missing_loc",
+    "repro": [],
+    "severity": "major",
+    "source": "static",
+    "what": "pls.2.t (event pls.2) has no localisation in english",
+    "where": {
+     "file": "events/pls_events.txt",
+     "key": "pls.2.t"
+    }
+   },
+   {
+    "confidence": "certain",
+    "count": 1.0,
+    "evidence": {
+     "languages": [
+      "english"
+     ],
+     "searched": "localisation/ of the mod and the game"
+    },
+    "id": "F4",
+    "kind": "missing_loc",
+    "repro": [],
+    "severity": "major",
+    "source": "static",
+    "what": "PLS_peace_desc (focus PLS_peace) has no localisation in english",
+    "where": {
+     "file": "common/national_focus/pls_focus.txt",
+     "key": "PLS_peace_desc"
+    }
+   },
+   {
+    "confidence": "certain",
+    "count": 1.0,
+    "evidence": {
+     "searched": "interface/**/*.gfx of the mod and the game"
+    },
+    "id": "F5",
+    "kind": "missing_sprite",
+    "repro": [],
+    "severity": "major",
+    "source": "static",
+    "what": "GFX_pls_missing_picture (event pls.2) is defined in no interface/*.gfx",
+    "where": {
+     "element": "event pls.2",
+     "file": "events/pls_events.txt",
+     "key": "GFX_pls_missing_picture",
+     "line": 22.0
+    }
+   },
+   {
+    "confidence": "likely",
+    "count": 1.0,
+    "evidence": {
+     "note": "DLC archives are not searched",
+     "texture": "gfx/interface/goals/pls_rearm.dds"
+    },
+    "id": "F6",
+    "kind": "missing_texture",
+    "repro": [],
+    "severity": "major",
+    "source": "static",
+    "what": "GFX_pls_rearm_icon's texture gfx/interface/goals/pls_rearm.dds is in neither the mod nor the game folder",
+    "where": {
+     "file": "interface/pls.gfx",
+     "key": "GFX_pls_rearm_icon",
+     "line": 2.0
+    }
+   },
+   {
+    "confidence": "certain",
+    "count": 1.0,
+    "evidence": {},
+    "id": "F7",
+    "kind": "unknown_id",
+    "repro": [],
+    "severity": "major",
+    "source": "static",
+    "what": "event pls.2 fires pls.9, which no events file defines",
+    "where": {
+     "file": "events/pls_events.txt",
+     "key": "pls.9",
+     "line": 31.0
+    }
+   },
+   {
+    "confidence": "certain",
+    "count": 1.0,
+    "evidence": {
+     "log": [
+      "[x][y]: interface/pls.gui(line 9): Object \"pls_icon\" has illegal position with x: 500"
+     ]
+    },
+    "id": "F8",
+    "kind": "illegal_position",
+    "repro": [],
+    "severity": "minor",
+    "source": "live",
+    "what": "interface/pls.gui(line 9): Object \"pls_icon\" has illegal position with x: 500",
+    "where": {
+     "element": "pls_icon",
+     "file": "interface/pls.gui",
+     "line": 9.0
+    }
+   },
+   {
+    "confidence": "certain",
+    "count": 1.0,
+    "evidence": {
+     "value": "The cabinet is split. \u00a7YRearm now"
+    },
+    "id": "F9",
+    "kind": "loc_format",
+    "repro": [],
+    "severity": "minor",
+    "source": "static",
+    "what": "pls.1.d in english: 1 colour code(s) opened, 0 closed",
+    "where": {
+     "file": "localisation/english/pls_l_english.yml",
+     "key": "pls.1.d",
+     "line": 3.0
+    }
+   },
+   {
+    "confidence": "likely",
+    "count": 1.0,
+    "evidence": {
+     "read_by": [
+      {
+       "file": "common/national_focus/pls_focus.txt",
+       "id": "PLS_peace",
+       "in_mod": true,
+       "kind": "focus",
+       "line": 21.0
+      }
+     ]
+    },
+    "id": "F10",
+    "kind": "flag_never_set",
+    "repro": [],
+    "severity": "needs_review",
+    "source": "static",
+    "what": "flag pls_peace_vote is read (1 place(s)) but set nowhere in the mod or the game",
+    "where": {
+     "file": "common/national_focus/pls_focus.txt",
+     "key": "pls_peace_vote",
+     "line": 21.0
+    }
+   }
+  ],
+  "format": "hoi4-test-report/1",
+  "game": {
+   "mode": "normal"
+  },
+  "map_mode_screens": [
+   "screens/002_map_mode_political.png",
+   "screens/003_map_mode_air.png",
+   "screens/004_map_mode_supply.png"
+  ],
+  "not_covered": [
+   {
+    "item": "launch mode normal",
+    "reason": "the run uses the mode the game is in; the session cannot relaunch the game in another mode (macOS: launch control, PLAN item 4)"
+   },
+   {
+    "item": "sweep old_save",
+    "reason": "the plan names no old save (explore.old_save: a save made on the previous mod or game version)"
+   },
+   {
+    "item": "map modes beyond the F-keys",
+    "reason": "only the modes the server's hoi4_map_mode lists were opened"
+   },
+   {
+    "item": "sweep topbar_windows",
+    "reason": "opening a mod's own window needs the UI walk (PLAN item 9, MODE-2)"
+   }
+  ],
+  "plan": "pls-rearm-1",
+  "server": "native",
+  "steps": 64.0,
+  "stopped": null,
+  "tool_problems": [],
+  "validation": {
+   "changed_missing": [],
+   "errors": [],
+   "notes": [],
+   "ok": true,
+   "refused": []
+  },
+  "vanilla_error_lines": [],
+  "verdict": "PENDING_LOOK"
+ }
+}

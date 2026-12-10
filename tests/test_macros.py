@@ -1,5 +1,8 @@
 """Macro tools: construction plan (state choice from the telemetry's state scan)."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from unittest import mock
 

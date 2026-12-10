@@ -1,6 +1,201 @@
 # Changelog
 
-## 1.5.0-beta.1 (pre-release) - 2026-11-29
+## Unreleased
+
+- Lessons are admitted by measurement:
+  - The monitor measures the classes the executor does not gauge: an order on the issue's subject passed and the
+    issue was resolved within three game days counts as improved; still there after three days, or lost, counts
+    as not improved.
+  - The executor's measure of a missed checkpoint reads its conditions not yet holding, and that of an army
+    outside its group's front reads its divisions. A step whose issue the monitor closed is judged by the
+    monitor's closing word. Before, both classes could never show an improvement.
+  - `issues_open.json` carries each issue's numbers (the executor's gauges read nothing without them) and the
+    latest closes.
+  - Every lesson names the issue class it is about, the seeded rules included.
+  - A refusal repeated unchanged in one run is kept in that run's folder (`run-learned/`), not in the learned
+    store.
+
+- Learning reaches the next plan:
+  - Lookback ledger. `RUN/lookback.md` is one page per country built from the earlier runs. It holds:
+    - what worked and what failed, by measured effect, and what the game did;
+    - the post-mortem findings and the measured tool gaps;
+    - the lessons admitted only when their effect was measured;
+    - the owner's corrections as general principles.
+
+    The strategist reads it before planning. The stage writer gets it, with the war values, in every re-planning
+    request.
+  - One "are we winning" value per war, from what the player sees. The monitor writes it to `RUN/war_value.jsonl`
+    every game day. The analytics store keeps it as `war.value`, the post-mortem reports it, and every war-lane
+    escalation carries it. A war below 0 raises `war_losing`; it is told at the onset and again only when the
+    value enters a new 0.1 band.
+- The monitor's escalation stream tells an own state held by the enemy the game day it is seen, first among the
+  escalations of that read; the others follow by severity. Before, the packet waited for the issue's 7-day deadline
+  and queued behind older issues. It is sent again only when its facts change (who holds the state, how many own
+  states are lost, its severity), never by the calendar. Each lost state gets its own escalation; before, a second
+  state lost within two weeks of the first got none.
+- A plan that starts from a save is checked against the save. Before, several checks assumed the 1936/1939
+  bookmark or a peace-time start:
+  - validate_plan reads `_validator.start_snapshot` as the lint does. The save's templates, divisions, fleets
+    and researched techs are the start, not the history file's order of battle.
+  - force.exercise and force.regular ask for the 80-day exercise lead only when the plan has those days. A save
+    with fewer days gives a warning when the plan does not exercise from its first day; the divisions'
+    experience level is not read.
+  - production.balance counts stock beyond the divisions' shortfall against losses. Before, it was discarded.
+  - war.operation_timing accepts preparation from the plan's first day when the save leaves fewer than 30 days.
+  - conquest.vp_selection keeps a target that names the pocket it closes (`vp_targets[].closes_pocket`).
+  - army.width_terrain names the missing read: the army experience pool, a new start snapshot field.
+  - The schema has `war.why`.
+- `hoi4_launch` refuses to start (or restart) the game, on every OS, when the user folder the game would use (a
+  `-userdir=` launch argument, else `gameDataPath` in `launcher-settings.json`) is not the one the server reads.
+  `allow_user_dir_mismatch` launches anyway.
+- Map mode buttons are found where the playset's `interface/mapmodes_interface.gui` puts them, the vanilla places
+  as before when it cannot be read (#619). Written and unit-tested on invented files; not yet checked in the game.
+- **The plan linter can start from a save** instead of the scenario start: `lint_plan.py --start-snapshot FILE` (or
+  `_validator.start_snapshot` in the plan, relative to the plan file) builds the linter's world from one JSON of the
+  player's own country on the save's day (factories, lines, stockpile, templates and divisions, armies, air, navy,
+  focuses, techs, laws, wars, capitulated countries, owned and controlled states, political power and the rest;
+  `scripts/hoi4facts/start_snapshot.py` defines the format and names the read tool of every field).
+  `scripts/collect_start_snapshot.py` writes it from pure read tools on a loaded save (or from a run's
+  `calls.jsonl`). Without a snapshot the lint is unchanged.
+- In a plan from a save the linter counts another country's strength only as the player sees it: the divisions
+  `hoi4_wars` shows next to own land (the snapshot's `enemies`). Their width and armour come from the country's
+  history order of battle, scaled to that count. The scenario's numbers are used only at a scenario start.
+  `facts.enemy_strength` names the source for each country, and `force.enemy_unread` lists the countries whose
+  divisions, planes or ships no read gives. `collect_start_snapshot.py --socket <run>/play.sock` collects through a
+  running broker (read-lane tools only), and `--server` runs the native binary over stdio. `--enemies` passes the
+  plan's enemies to `hoi4_wars`. Army-group marshals now come from `hoi4_commanders`, and fleets read by ship role
+  count by their hulls.
+
+- Windows input (`SendInput` backend, not bound to any tool yet; probed live in development builds for bind, activate, click, key and scroll): each action runs the ownership census once and the
+  cheap handle check at its inner fences, a window moved after planning refuses with `input_geometry_changed`, a
+  DPI-unaware window is checked against its monitor's scaling, a failed key or button up stays held for the cleanup,
+  a black `PrintWindow` frame falls back to `BitBlt`, and a zero scroll sends nothing. Development builds add a
+  file-driven input probe to the owned Windows server for live checks.
+
+### Changed (breaking, native runtime): play mode is the default; test mode is switched on explicitly
+
+- **A session with no campaign plan is now a play session, not a testing session.** Ordinary player actions work as
+  before. The test tools (`hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger`) refuse with
+  `test_mode_required` and type nothing, and observation returns only what the player's own screens show (another
+  country's hidden state is refused or removed with the reason `hidden_by_fog`). Campaigns (FAIR or META) keep their
+  rules and get the same observation limits.
+- **To test a mod or a scenario, switch test mode on**, by any one of: `HOI4_TEST_MODE=1` in the MCP server's
+  environment; `{"test_mode": true}` in `<run folder>/test_mode.json` (never write over `session.json`: it is the owned-session file; a `test_mode` key added to it is also read); or a standing plan whose mode is `"test"`
+  (`_validator.mode`, `_meta.mode`, `run_spec.mode` or `_run_spec.mode`; a top-level `"mode"` only when none of those
+  is set). Test mode is exactly the old default: every tool and every observation open.
+- `hoi4_overview` reports `default_mode: "play"` and the current `session_mode`; `hoi4_session` names the session
+  kind and where test mode came from.
+- **The Python (Windows) server now starts in play mode too** (the code's default and the shipped `config.json`): no
+  FAIR/META rule, but the test tools (`hoi4_console` and the other test-only tools) refuse with `test_mode_required`
+  and `hoi4_save_query` answers only `info` (other queries refuse with `hidden_by_fog`). For mod testing switch test
+  mode on before the server starts, by any one of: `HOI4_TEST_MODE=1` in the server's environment;
+  `HOI4_LIVE_MODE=test`; or `"mode": "test"` in `config.json`. A tool call cannot switch it on: `hoi4_lock`
+  `set_mode` may move a session to campaign, never to test (`mode_change_refused`)
+  ([mod testing](docs/MOD_TESTING.md)).
+
+### Fixed
+
+- Popups of a mod that draws its own event window are found (#616). The paper colours and the option-button edges
+  of the event windows now come from the playset's own interface files: the event windows' `.gui`, their sprite
+  definitions and the sprite images, the game first and the enabled mods after it in load order. Only what a mod
+  changes is added to the vanilla checks, so the vanilla game is detected exactly as before. Written and
+  unit-tested on invented windows and files; not yet checked in the game on a mod.
+
+### Changed (code provenance)
+
+- The vendored copy of an outside live-testing project and its licence files are removed. The few native and Python
+  read helpers that had followed its code (typed scalar reads, the libstdc++ string decoder, the calendar arithmetic)
+  were rewritten as independent project code with the same behaviour and tests.
+
+## 1.5.0-beta.2 (pre-release) - 2026-12-04
+
+The second pre-release of 1.5.0 and the first one published (1.5.0-beta.1 was prepared on 29 November and never
+published; everything in its changelog entry is part of this release too). **Under active development**: this is not
+a final release. Some of what is new is proven in the game, some is only written and unit-tested; each part below says which.
+
+### In plain words
+
+- **Testing mode is the default.** Every session starts in testing mode, the main mode of HOI4 Live Tools: your agent
+  loads a mod, sets up a state, plays, looks and reports. Every tool is open, the console and the other test tools
+  included, and no FAIR or META rule is checked. A client passes nothing to get it.
+- **Campaign rules only in a campaign.** The FAIR or META rules switch on only when a campaign is started from a plan
+  (`hoi4_plan`, `hoi4-live play`). A test tool used in a campaign is no longer refused: it marks the run
+  (`test_marks.jsonl` in the run folder), and a marked run is never counted as a clean run. The executor never calls a
+  test tool by itself. On the Windows Python server, `HOI4_LIVE_MODE=campaign` starts a campaign session; with 1.4.2
+  you had to set `HOI4_LIVE_MODE=test` for mod testing, which is no longer needed (the settings file the release ships
+  now says testing too; it said campaign until this release).
+- **Test tools in the native runtime (macOS):** `hoi4_session` (testing or campaign, the rules, whether the run is
+  clean), `hoi4_console` (checks whether the console is open, types the command, returns an image of the console's
+  reply), `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger` (true or false, and which top-level condition
+  fails), `hoi4_screenshot` (the game window or a rectangle, returned to the agent as an image) and `hoi4_logs`
+  (`error.log`, `game.log` and `system_debug.log` since a mark). [Testing a mod](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md) has the recipes.
+- **203 native tools** (196 in 1.5.0-beta.1). The Python server keeps its 52 tools.
+- **The operational judge.** While a campaign's operation runs, it is compared with the plan's own schedule (its
+  start, milestones, deadline and expected exchange of casualties). An operation behind it raises
+  `operation_failing`, and formations that stand without an executable order raise `operation_stalled_orders`. It
+  only reports; it changes no order.
+- **Fixes of 4 December** (the campaign executor):
+  - No wake and no order repeated for a situation that has not changed; windows are not reopened for a read already
+    judged.
+  - War: a capitulated enemy's new border becomes the front against the next enemy; a thinned start line is not
+    refilled before the war; no wait for organisation that does not rise.
+  - A refused order teaches for the run: trade blocks are read from the game, and refused sellers, generals and
+    special projects are held until their situation changes.
+  - France: one supply budget per province on the start line; the armour keeps its aim.
+  - Game speed follows the work that took effect, and weighs each order by what it changes.
+  - Refused orders of every kind wait for what they depend on; politics is scanned only after a change.
+  - Two event windows stacked on the same spot no longer block each other; a design that already exists is named
+    instead of being retried as a wait for experience.
+
+### Proven live, and where
+
+- **macOS, HOI4 1.20.1.0, 4 December**, in one testing session with a development build of this code (before the
+  release build): a session with no plan is a testing session; `hoi4_logs` (with `system_debug.log`),
+  `hoi4_screenshot` (window and rectangle; a request for the console panel while it is closed is refused),
+  `hoi4_console` with its reply image, `hoi4_eval_effect` (an effect read back from the game), `hoi4_fire_event` (an
+  event opened and answered), `hoi4_check_trigger` (true, false, and the failing condition named), and the campaign
+  run mark (a console call in a FAIR campaign is written to `test_marks.jsonl`, and the run's report says it is not
+  clean). The faults that session found are fixed in this release; the fixes have not been run in the game yet.
+- **macOS, campaign legs on 4 December** (Germany, 1938 to 1939, from a save): the executor sent 148 orders, 134 were
+  verified by the game, and no order class was repeated three times or more. Germany's war in the West is still not
+  won in any recorded run.
+
+### Written and unit-tested, not proven in the game yet
+
+- The release build itself: the archives below are built by the release workflow from the sources and have not been
+  played with yet.
+- The operational judge (checked only by replaying the snapshots of earlier recorded runs).
+- The redraw of the front after a capitulation, the refusal lessons and the speed changes of 4 December, beyond
+  what the legs above exercised. In those legs the game never ran at speed 5.
+- The testing-mode default and the run mark on the Windows Python server.
+
+### Not in this pre-release
+
+- Test plans (a written test plan for a mod, run and reported) and the structured test report.
+- One command that starts a testing session through the registered `hoi4-live-play` server. On macOS a testing
+  session without a campaign is started by hand: `hoi4-live-native --attach <PID> <RUN_FOLDER>`, then
+  `hoi4-live-native --session <RUN_FOLDER>/session.json --mac-input <RUN_FOLDER>` ([how](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md)).
+- On macOS: `hoi4_check_focus`, the namespace smoke test, scenarios and the localisation sweep (the Windows Python
+  server has them).
+- The work on the West (France) and the campaign reviewer.
+- The next executor changes, in progress: a faster speed held for its dwell, refusals of unknown cause held until the
+  game moves, and a trade cut sent once at a block the seller offers.
+
+### Known limits
+
+- **macOS:** Apple silicon. The native runtime reads exactly HOI4 **1.20.1.0** from Steam. Memory reads need Developer
+  mode and your user in the `_developer` group; input needs Accessibility and screenshots need Screen Recording for the
+  app that starts the tools (`hoi4-live doctor` prints the steps). The in-game command module is experimental, single
+  player only, off unless you start the game with it, and not affiliated with or endorsed by the game's publisher.
+- **Windows:** the Python server only (screen-based, mod testing); there is no native runtime for Windows in this
+  release. Last live run on 1.19.4.2; not tested on 1.20.1.
+- **Linux:** for developers. The native runtime has a table for 1.20.1.0, but its reads were last checked live on
+  1.20.0.0, the test tools have never run on Linux, and no MCP client is registered.
+- **Game updates:** a new game build is refused (`unsupported_build`) until it is migrated. A 1.20.2 patch is
+  expected; it will need a new release.
+- No full 1936 campaign has been finished.
+
+## 1.5.0-beta.1 (pre-release, not published) - 2026-11-29
 
 The first public pre-release since 1.4.2. **Under active development**: not a final release, and no campaign has been
 accepted as finished. The release is published on GitHub only.
@@ -635,7 +830,7 @@ Launch environment for every launcher (Python `hoi4_launch` and the native Linux
   - The `hoi4_diplomacy` view of a country whose state name differs from the
     country name did not open Find.
   - The console did not open over an open sea-region panel or over a total
-    conversion's custom interface (ZIN). Pressing the console key by hand worked.
+    conversion mod's custom interface. Pressing the console key by hand worked.
   - Custom country-select screens stop `hoi4_new_game` at Select Country.
   - With `-debug`, a MAP_ERROR opens error.log in Notepad and an OK dialog over
     the main menu, and `hoi4_launch` waits for the menu until its timeout.
@@ -1693,7 +1888,7 @@ Launch environment for every launcher (Python `hoi4_launch` and the native Linux
   the final pause timeout and quarantine. No clean campaign acceptance is claimed.
 - Measure Rust and guarded Python over the same persistent SSH path: 7.5 ms
   versus 294.9 ms median for 20 live overview samples each.
-- Retain Clausewitz-MCP MIT provenance; add Rust tests and a three-OS CI matrix.
+- Add Rust tests and a three-OS CI matrix.
 - Add durable action receipts with restart/replay quarantine and a Linux X11
   keyboard fallback building block. Recovery and isolated Xvfb transport fixtures
   pass; live command tools and governor integration remain disabled.

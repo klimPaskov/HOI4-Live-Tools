@@ -1,0 +1,1367 @@
+{
+ "schema": "hoi4-bindings-members/1",
+ "family": "command_op",
+ "members": [
+  {
+   "op": "ability.trigger",
+   "class": "CTriggerAbilityCommand",
+   "resolver": {
+    "nth": 1,
+    "typed": true,
+    "target": "11CUnitLeader"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "air.enable_mission",
+   "class": "CStratAirEnableMissionCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 4,
+    "count": 8
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "air.set_mission",
+   "class": "CStratAirSetMissionCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 0,
+    "count": 7
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "air.transfer",
+   "class": "CStratAirTransferCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "airwing.attach",
+   "class": "CAttachAirWingToArmyCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 0,
+    "count": 3
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "airwing.detach",
+   "class": "CDetachAirWingFromArmyCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 0,
+    "count": 3
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "airwing.disband",
+   "class": "CDeleteAirWingCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 0,
+    "count": 4
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "airwing.merge",
+   "class": "CStratAirConsolidateCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 0,
+    "count": 2
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "airwing.region",
+   "class": "CStratAirEnableMissionCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 4,
+    "count": 8
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "airwing.split",
+   "class": "CStratAirSplitCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "construction.add",
+   "class": "CAddConstructionCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 11
+   }
+  },
+  {
+   "op": "construction.move",
+   "class": "CSetProductionLinePlacementCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "22CGeneralProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "construction.remove",
+   "class": "CRemoveConstructionCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "22CGeneralProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "diplomacy.declare_war",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "17CDeclareWarAction",
+    "index": 1,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy.guarantee",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "16CGuaranteeAction",
+    "index": 1,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy.improve_relations",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "22CImproveRelationAction",
+    "index": 1,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy.lend_lease",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "16CLendLeaseAction",
+    "index": 2,
+    "count": 5
+   }
+  },
+  {
+   "op": "diplomacy.military_access",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "21CMilitaryAccessAction",
+    "index": 1,
+    "count": 5
+   }
+  },
+  {
+   "op": "diplomacy.non_aggression",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "24CNonAggressionPactAction",
+    "index": 1,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy.offer_military_access",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "26COfferMilitaryAccessAction",
+    "index": 1,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy.recall_volunteers",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "22CRecallVolunteerAction",
+    "index": 1,
+    "count": 3
+   }
+  },
+  {
+   "op": "diplomacy.send_attache",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "18CSendAttacheAction",
+    "index": 1,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy.send_volunteers",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "20CSendVolunteerAction",
+    "index": 2,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy2.air_base_access",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "20CAirBaseAccessAction",
+    "index": 2,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy2.call_ally",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "15CCallAllyAction",
+    "index": 1,
+    "count": 5
+   }
+  },
+  {
+   "op": "diplomacy2.cancel_licensed_production",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "31CCancelLicensedProductionAction",
+    "index": 1,
+    "count": 3
+   }
+  },
+  {
+   "op": "diplomacy2.docking_rights",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "20CDockingRightsAction",
+    "index": 2,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy2.embargo",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "14CEmbargoAction",
+    "index": 1,
+    "count": 3
+   }
+  },
+  {
+   "op": "diplomacy2.generate_war_goal",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "22CGenerateWarGoalAction",
+    "index": 1,
+    "count": 7
+   }
+  },
+  {
+   "op": "diplomacy2.increase_autonomy",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "23CIncreaseAutonomyAction",
+    "index": 1,
+    "count": 3
+   }
+  },
+  {
+   "op": "diplomacy2.join_ally",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "15CJoinAllyAction",
+    "index": 2,
+    "count": 5
+   }
+  },
+  {
+   "op": "diplomacy2.naval_blockade",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "20CNavalBlockadeAction",
+    "index": 2,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy2.offer_air_base_access",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "25COfferAirBaseAccessAction",
+    "index": 2,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy2.offer_docking_rights",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "25COfferDockingRightsAction",
+    "index": 2,
+    "count": 4
+   }
+  },
+  {
+   "op": "diplomacy2.peace_proposal",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "20CPeaceProposalAction",
+    "index": 1,
+    "count": 5
+   }
+  },
+  {
+   "op": "diplomacy2.reduce_autonomy",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "21CReduceAutonomyAction",
+    "index": 1,
+    "count": 3
+   }
+  },
+  {
+   "op": "diplomacy2.request_access_to_license_production",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "39CRequestAccessToLicenseProductionAction",
+    "index": 1,
+    "count": 3
+   }
+  },
+  {
+   "op": "diplomacy2.request_licensed_production",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "32CRequestLicensedProductionAction",
+    "index": 2,
+    "count": 5
+   }
+  },
+  {
+   "op": "diplomacy2.return_all_expeditionary_forces",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "35CReturnAllExpeditionaryForcesAction",
+    "index": 1,
+    "count": 3
+   }
+  },
+  {
+   "op": "diplomacy2.send_expeditionary_force",
+   "class": "CDiplomaticActionCommand",
+   "ctor": {
+    "mode": "action",
+    "action_rtti": "29CSendExpeditionaryForceAction",
+    "index": 1,
+    "count": 4
+   }
+  },
+  {
+   "op": "events.answer",
+   "class": "CSelectEventOptionCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 0,
+    "count": 4
+   }
+  },
+  {
+   "op": "exercise.set",
+   "class": "COrderSetTrainingCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "faction2.attach_scientist",
+   "class": "N9NFactions30CFactionAttachScientistCommandE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CCharacter"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "faction2.program",
+   "class": "N9NFactions25CAddFactionProgramCommandE",
+   "resolver": {
+    "nth": 1,
+    "typed": true,
+    "target": "N8NProject8CProgramE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "holds.area_defense",
+   "class": "CEditAreaDefenseStateCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 5
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "leader.learn_trait",
+   "class": "CLearnTraitCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CUnitLeader"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "mio.line",
+   "class": "CSetIndustrialManufacturerCommand",
+   "resolver": {
+    "nth": 1,
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "move.division",
+   "class": "CMoveCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 3,
+    "count": 10
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": false
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "navy.add_region",
+   "class": "CNavalMissionAddRegionCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 128
+   }
+  },
+  {
+   "op": "navy.assign",
+   "class": "CSetFleetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 128
+   }
+  },
+  {
+   "op": "navy.leader",
+   "class": "CSetFleetLeaderCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 128
+   }
+  },
+  {
+   "op": "navy.merge",
+   "class": "CMergeNaviesCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "navy.mission",
+   "class": "CNavalMissionSetTypeCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "navy.remove_region",
+   "class": "CNavalMissionRemoveRegionCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 128
+   }
+  },
+  {
+   "op": "navyhq.admiral",
+   "class": "CAssignAdmiralToNavyHeadquarter",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CUnitLeader"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders.delete",
+   "class": "COrderDeleteCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders.execute",
+   "class": "COrderExecuteCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders.new_front",
+   "class": "COrderNewFrontCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 5
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders.set_path",
+   "class": "COrderSetPathCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 5
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.assign",
+   "class": "COrderAssignCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.edit_root",
+   "class": "COrderEditRootCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.fallback",
+   "class": "COrderNewFallbackCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.invasion_target",
+   "class": "CAddNavalInvasionTargetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.new_root",
+   "class": "COrderNewRootCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.invasion_source",
+   "class": "COrderSetInvasionSourceCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.paradrop_source",
+   "class": "COrderSetParadropSourceCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.paradrop_target",
+   "class": "COrderSetParadropTargetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.spearhead",
+   "class": "COrderNewFrontCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 5
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.unassign",
+   "class": "COrderUnassignCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "politics.add",
+   "class": "CAddIdeaCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 5
+   }
+  },
+  {
+   "op": "politics.replace",
+   "class": "CReplaceIdeaCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 1,
+    "count": 3
+   }
+  },
+  {
+   "op": "production.add_factories",
+   "class": "CAddProductionLineFactoriesCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "production.remove_line",
+   "class": "CRemoveProductionLineCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "production2.add_line",
+   "class": "CAddProductionLineCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 4
+   }
+  },
+  {
+   "op": "production2.priority",
+   "class": "CChangeProductionLinePriorityCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "15CProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "projects.attach",
+   "class": "CAttachScientistCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N8NProject8CProgramE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "projects.start",
+   "class": "CStartProjectCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N8NProject8CProgramE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "projects.stop",
+   "class": "CStopProjectCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N8NProject8CProjectE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "projects.unattach",
+   "class": "CUnattachScientistCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CCharacter"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "promote.leader",
+   "class": "CPromoteUnitLeaderCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CUnitLeader"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.auto_complete",
+   "class": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.auto_launch",
+   "class": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.cancel",
+   "class": "N6NRaids4NNet18CCancelRaidCommandE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.execute",
+   "class": "N6NRaids4NNet19CExecuteRaidCommandE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.risk",
+   "class": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "research.start",
+   "class": "CSetResearchCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 5
+   }
+  },
+  {
+   "op": "training.add_lines",
+   "class": "CAddConveyorLineCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "training.create",
+   "class": "CCreateConveyorCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "27CReferencedDivisionTemplate"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "training.deploy",
+   "class": "CDeployConveyorCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "training.location",
+   "class": "CSetConveyorLocationCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "training.remove",
+   "class": "CRemoveConveyorCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "training.series",
+   "class": "CSetConveyorSeriesCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.cohesion",
+   "class": "CSetOrderGroupCohesionTypeCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.fleet_home",
+   "class": "CSetFleetHomeBaseCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.line_convert",
+   "class": "CSetProductionLineConvertCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_land.leader_tactic",
+   "class": "CSetArmyLeaderPreferredTacticCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CArmyLeader"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "units.army_group_new",
+   "class": "CArmyGroupCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 5
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CTheatre"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "units.delete_group",
+   "class": "CDeleteOrderGroupCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "units.from_army_group",
+   "class": "CRemoveFromArmyGroupCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 4
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "units.leader",
+   "class": "CSetArmyLeaderCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 4
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "units.new_army",
+   "class": "COrderGroupCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 5,
+    "count": 11
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CTheatre"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "units.rename",
+   "class": "CSetOrderGroupNameCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 4
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "units.to_army_group",
+   "class": "CAssignToArmyGroupCommand",
+   "ctor": {
+    "mode": "own",
+    "index": 2,
+    "count": 4
+   },
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "units.transfer",
+   "class": "COrderAssignCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.engagement",
+   "class": "CSetNavyEngagementCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.underway",
+   "class": "CNavySetUnderwayReplenishmentCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.auto_reinforce",
+   "class": "CSetTaskForceAutoReinforcementCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.day_night",
+   "class": "CStratAirDayNightCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.aggressiveness",
+   "class": "CStratAirChangeAggressivnessCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.auto_home",
+   "class": "CAutomateHomebaseForFleetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.wing_priority",
+   "class": "CSetWingReinforcementPriorityCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.reserve",
+   "class": "CSetAsReserveFleetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  }
+ ]
+}

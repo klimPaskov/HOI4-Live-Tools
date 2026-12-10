@@ -51,7 +51,7 @@ The quickest route is the release archive:
 3. Restart the coding client and check the server is listed (Claude Code: `/mcp`). Check the game side without
    touching the game: `%LOCALAPPDATA%\hoi4-live-tools\app\hoi4-live-tools.cmd selftest`.
 
-The [HOI4 Mod Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) app installs the same release for you when you
+The [HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) app installs the same release for you when you
 select **HOI4 Live Tools** under the optional workflows, together with the playtest skill of the
 [Agentic HOI4 Modding](https://github.com/klimPaskov/Agentic-HOI4-Modding) package.
 
@@ -406,7 +406,7 @@ cd tests
 python -m unittest discover -s . -p "test_*.py"
 ```
 
-Releases are built and checked as described in [docs/dev/RELEASING.md](dev/RELEASING.md); how the HOI4 Mod Setup app and
+Releases are built and checked as described in [docs/dev/RELEASING.md](dev/RELEASING.md); how the HOI4 Agentic Setup app and
 the Agentic HOI4 Modding package install and use the server is in [docs/integration.md](integration.md).
 
 Tests cover the protocol (framing, lifecycle, errors, batches, cancellation), schema validation (every tool schema

@@ -1,7 +1,8 @@
 # Documentation
 
-HOI4 Live Tools is under active development. These pages describe 1.5.0-beta.1, in preparation and not published
-yet; the latest published release is 1.4.2 ([Install](INSTALL.md) covers both). Start with the [project README](../README.md).
+HOI4 Live Tools is under active development. These pages describe the pre-release 1.5.0-beta.2; the latest stable
+release is 1.4.2 ([Install](INSTALL.md) covers both). Start with the [project README](../README.md); to test a mod,
+start with [Testing a mod or scenario](MOD_TESTING.md).
 
 ## Using it
 
@@ -25,7 +26,7 @@ yet; the latest published release is 1.4.2 ([Install](INSTALL.md) covers both). 
 | Page | For |
 | --- | --- |
 | [How `hoi4-live play` works](PLAY_FLOW.md) | the command, the supervisor and the `hoi4-live-play` proxy |
-| [Integration](integration.md) | the installer contract used by HOI4 Mod Setup and Agentic HOI4 Modding |
+| [Integration](integration.md) | the installer contract used by HOI4 Agentic Setup and Agentic HOI4 Modding |
 | [The owned Linux launcher](OWNED_LINUX_LAUNCHER.md) | the Linux native runtime (for developers) |
 | [Campaign playbook](../skills/hoi4-campaign-playbook/SKILL.md) and [strategist](../skills/hoi4-strategist/SKILL.md) | the strategy and the plan-writing skill the agent uses |
 

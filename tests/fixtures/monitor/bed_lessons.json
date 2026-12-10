@@ -1,0 +1,178 @@
+{
+ "source": "a live test bed: game-actions.jsonl Verified air_rebase to state 75 and the railway orders, calls.jsonl hand calls (no player.json), plan.json checkpoint; extracted read-only",
+ "actions": [
+  {
+   "id": "plan-ws-1796831423-39",
+   "status": "Verified",
+   "unix_ms": 1796831550095,
+   "action": {
+    "from_nearest_node": true,
+    "from_province": null,
+    "from_state": null,
+    "kind": "railway_build",
+    "leg": false,
+    "to_nearest_node": true,
+    "to_province": 11517,
+    "to_state": 66
+   }
+  },
+  {
+   "id": "plan-ab-1796831423-46",
+   "status": "Verified",
+   "unix_ms": 1796831567945,
+   "action": {
+    "kind": "air_rebase",
+    "state_id": 75,
+    "wings": [
+     "Kampfgeschwader 153",
+     "Kampfgeschwader 152",
+     "Kampfgeschwader 155",
+     "KG 2 'Holzhammer'",
+     "Kampfgeschwader 154",
+     "KG 1 'Hindenburg'",
+     "Kampfgeschwader 253"
+    ]
+   }
+  },
+  {
+   "id": "plan-ab-1796831423-47",
+   "status": "Verified",
+   "unix_ms": 1796831568143,
+   "action": {
+    "kind": "air_rebase",
+    "state_id": 75,
+    "wings": [
+     "JG 2 'Richthofen'",
+     "JG 1 'Oesau'",
+     "JG 5 'Eismeer'"
+    ]
+   }
+  }
+ ],
+ "calls": [
+  {
+   "utc": 1796831281.367187,
+   "tool": "hoi4_war_stats",
+   "args": {
+    "all": true
+   },
+   "ms": 0.2,
+   "isError": true,
+   "bytes": 281,
+   "q_ms": 0.2,
+   "cli_ms": 0.2,
+   "source": "player",
+   "body": {
+    "error": {
+     "code": "hidden_by_fog",
+     "message": "hoi4_war_stats: the wars the player is not in (all:true) is not shown by the player's interface in this session (campaign or play); nothing was returned. Test mode (HOI4_TEST_MODE=1 or \"test_mode\": true in session.json) shows it"
+    }
+   }
+  },
+  {
+   "utc": 1796831321.077251,
+   "tool": "hoi4_states",
+   "args": {
+    "state": 11
+   },
+   "ms": 1.8,
+   "isError": true,
+   "bytes": 210,
+   "q_ms": 0.2,
+   "cli_ms": 0.2,
+   "source": "player",
+   "body": {
+    "error": {
+     "code": "invalid_arguments",
+     "message": "Unexpected input argument \"state\"; this tool takes: query, ids, owned_only, min_free_slots, building, min_level, max_level, resource, sort, limit, offset"
+    }
+   }
+  },
+  {
+   "utc": 1796831323.469046,
+   "tool": "hoi4_states",
+   "args": {
+    "ids": [
+     11,
+     16,
+     9
+    ]
+   },
+   "ms": 2.0,
+   "isError": true,
+   "bytes": 77,
+   "q_ms": 0.3,
+   "cli_ms": 0.2,
+   "source": "player",
+   "body": {
+    "error": {
+     "code": "invalid_arguments",
+     "message": "query must be a string"
+    }
+   }
+  },
+  {
+   "utc": 1796831325.962763,
+   "tool": "hoi4_states",
+   "args": {
+    "query": "Paris",
+    "limit": 2
+   },
+   "ms": 2.4,
+   "isError": true,
+   "bytes": 106,
+   "q_ms": 0.6,
+   "cli_ms": 0.2,
+   "source": "player",
+   "body": {
+    "error": {
+     "code": "invalid_arguments",
+     "message": "Filters and sorting need a country tag as the query"
+    }
+   }
+  },
+  {
+   "utc": 1796831365.456535,
+   "tool": "hoi4_states",
+   "args": {},
+   "ms": 2.9,
+   "isError": true,
+   "bytes": 77,
+   "q_ms": 0.2,
+   "cli_ms": 0.2,
+   "source": "player",
+   "body": {
+    "error": {
+     "code": "invalid_arguments",
+     "message": "query must be a string"
+    }
+   }
+  },
+  {
+   "utc": 1796831365.609482,
+   "tool": "hoi4_states",
+   "args": {},
+   "ms": 1.8,
+   "isError": true,
+   "bytes": 77,
+   "q_ms": 0.2,
+   "cli_ms": 0.2,
+   "source": "player",
+   "body": {
+    "error": {
+     "code": "invalid_arguments",
+     "message": "query must be a string"
+    }
+   }
+  }
+ ],
+ "checkpoint": {
+  "by": "1937.7.1",
+  "else": "revise",
+  "id": "cp_e111_factories_1937_07",
+  "must": [
+   "factories:GER >= 103"
+  ],
+  "why": "e143: lowered to the plan's own forecast 103 (49 civ + 44 mil on 1937.07.01 + 10 dockyards); the mark 112 was above it | e143: the plan's own economy forecast (59 civilian + 43 military on 1937.07.01 + 10 dockyards = 112) [R e111-facts lint economy.forecast]; the game's AI read 91 on 1937.03.01 for reference only (the AI is never the bar)"
+ }
+}

@@ -148,7 +148,7 @@ pub(super) fn adopt(ch: &mut Channel, post: Post) -> Routed {
             reply,
             "this doctrine now (the experience, its cost, the folder's grand doctrine, the track)",
         ),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

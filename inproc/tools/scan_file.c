@@ -12,6 +12,51 @@
 #include <time.h>
 #include <unistd.h>
 
+/* The 1.20.3 open beta is linked without dyld info or chained fixups: pointers to weak or exported symbols (typeinfo
+ * names, many typeinfos) hold only their addend in the file, and dyld adds the symbol through the classic external
+ * relocations. Apply those whose symbol this image defines, in the private copy, as dyld does (x86_64: r_address
+ * from the first writable segment), so the file scan sees what the module sees in memory. Returns the count. */
+static unsigned apply_external_relocations(uint8_t *m, size_t size) {
+    if (size < 32 || *(const uint32_t *)m != 0xfeedfacfu) return 0;
+    uint32_t ncmds = *(const uint32_t *)(m + 16), off = 32;
+    uint64_t wbase = 0; int have_w = 0;
+    struct { uint64_t vmaddr, vmsize, fileoff, filesize; } seg[16]; int ns = 0;
+    const uint32_t *sym = NULL, *dys = NULL;
+    for (uint32_t i = 0; i < ncmds && off + 8 <= size; i++) {
+        uint32_t cmd = *(const uint32_t *)(m + off), cs = *(const uint32_t *)(m + off + 4);
+        if (cs < 8 || off + cs > size) return 0;
+        if (cmd == 0x19 && ns < 16) {
+            const uint64_t *q = (const uint64_t *)(m + off + 24);
+            seg[ns].vmaddr = q[0]; seg[ns].vmsize = q[1]; seg[ns].fileoff = q[2]; seg[ns].filesize = q[3];
+            int32_t initprot = *(const int32_t *)(m + off + 60);
+            if (!have_w && (initprot & 2)) { wbase = q[0]; have_w = 1; }
+            ns++;
+        } else if (cmd == 0x2) sym = (const uint32_t *)(m + off + 8);
+        else if (cmd == 0xb) dys = (const uint32_t *)(m + off + 8);
+        off += cs;
+    }
+    if (!sym || !dys || !have_w || !dys[15]) return 0;
+    uint32_t symoff = sym[0], nsyms = sym[1], extreloff = dys[14], nextrel = dys[15];
+    if ((uint64_t)extreloff + 8ull * nextrel > size || (uint64_t)symoff + 16ull * nsyms > size) return 0;
+    unsigned n = 0;
+    for (uint32_t i = 0; i < nextrel; i++) {
+        int32_t ra; uint32_t info; memcpy(&ra, m + extreloff + 8 * i, 4); memcpy(&info, m + extreloff + 8 * i + 4, 4);
+        uint32_t sn = info & 0xffffff;
+        if (!((info >> 27) & 1) || ((info >> 24) & 1) || ((info >> 25) & 3) != 3 || (info >> 28) || sn >= nsyms) continue;
+        const uint8_t *e = m + symoff + 16ull * sn;
+        uint64_t value; memcpy(&value, e + 8, 8);
+        if ((e[4] & 0x0e) != 0x0e || !e[5]) continue; /* only symbols defined in a section of this image */
+        uint64_t va = wbase + (uint64_t)(int64_t)ra;
+        for (int s = 0; s < ns; s++)
+            if (va >= seg[s].vmaddr && va + 8 <= seg[s].vmaddr + seg[s].filesize && seg[s].fileoff + (va - seg[s].vmaddr) + 8 <= size) {
+                uint64_t v; uint8_t *at = m + seg[s].fileoff + (va - seg[s].vmaddr);
+                memcpy(&v, at, 8); v += value; memcpy(at, &v, 8); n++;
+                break;
+            }
+    }
+    return n;
+}
+
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
 int main(int argc, char **argv) {
@@ -19,8 +64,10 @@ int main(int argc, char **argv) {
     int fd = open(argv[1], O_RDONLY);
     struct stat st;
     if (fd < 0 || fstat(fd, &st)) { perror(argv[1]); return 2; }
-    const uint8_t *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    uint8_t *map = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0); /* a private copy: the file is never written */
     if (map == MAP_FAILED) { perror("mmap"); return 2; }
+    unsigned nrel = apply_external_relocations(map, (size_t)st.st_size);
+    if (nrel) fprintf(stderr, "applied %u external relocations to the private copy\n", nrel);
     scan_image im; caps_table t;
     double t0 = now();
     if (!scan_image_open_file(&im, map, (size_t)st.st_size)) { fprintf(stderr, "not an x86_64 Mach-O image\n"); return 2; }
@@ -64,6 +111,14 @@ int main(int argc, char **argv) {
         *eq = 0;
         uint64_t want = strtoull(eq + 1, NULL, 0), got = 0; int found = 1;
         if (!strcmp(argv[a], "queue_slot")) got = t.cap[CAP_QUEUE_ROOT].extra;
+        else if (!strcmp(argv[a], "intel_army")) got = t.intel[0].ok ? t.intel[0].value : 0;
+        else if (!strcmp(argv[a], "intel_level")) got = t.intel[1].ok ? t.intel[1].value : 0;
+        else if (!strcmp(argv[a], "intel_tag_index")) got = t.intel[2].ok ? t.intel[2].value : 0;
+        else if (!strcmp(argv[a], "sur_progress")) got = t.surrender[0].ok ? t.surrender[0].value : 0;
+        else if (!strcmp(argv[a], "sur_limit")) got = t.surrender[1].ok ? t.surrender[1].value : 0;
+        else if (!strcmp(argv[a], "dom_own")) got = t.dominance[0].ok ? t.dominance[0].value : 0;
+        else if (!strcmp(argv[a], "dom_enemy")) got = t.dominance[1].ok ? t.dominance[1].value : 0;
+        else if (!strcmp(argv[a], "dom_lookup")) got = t.dominance[2].ok ? t.dominance[2].value : 0;
         else if (!strcmp(argv[a], "auth_slot")) got = t.post.ok ? t.post.auth_slot : 0;
         else if (!strcmp(argv[a], "speed_type_id")) got = t.speed.ok ? t.speed.type_id : 0;
         else if (!strcmp(argv[a], "speed_payload")) got = t.speed.ok ? t.speed.payload_off : 0;
@@ -201,6 +256,41 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "ev_opts_off")) got = t.st2.events.ev_opts_off;
         else if (!strcmp(argv[a], "opt_index_off")) got = t.st2.events.opt_index_off;
         else if (!strcmp(argv[a], "pend_arr_off")) got = t.st2.events.pend_arr_off;
+        else if (!strcmp(argv[a], "pend_from_off")) got = t.st2.events.pend_from_off; /* bridge c9 */
+        else if (!strcmp(argv[a], "win_recipient_off")) got = t.st2.events.win_recipient_off; /* bridge c9 */
+        /* bridge c9 slice 2: the focus's "can start" taken apart (focus_facts) */
+        /* ---- seat T */
+        else if (!strcmp(argv[a], "raids_ok")) { got = (uint64_t)t.st2.raids.ok; fprintf(stderr, "raids: %s\n", t.st2.raids.evidence); }
+        else if (!strcmp(argv[a], "raids_inst")) got = ((uint64_t)t.st2.raids.phase_off << 48) | ((uint64_t)t.st2.raids.risk_off << 32) | ((uint64_t)t.st2.raids.al_off << 16) | t.st2.raids.ac_off;
+        else if (!strcmp(argv[a], "crews")) { const crews_facts *g = &t.st2.typed.crews; got = g->ok ? ((uint64_t)g->states_cnt_off << 16) | g->states_off : 0; }
+        else if (!strcmp(argv[a], "crews_fn")) got = t.st2.typed.crews.ok ? t.st2.typed.crews.has_crews : 0;
+        else if (!strcmp(argv[a], "raids_prio")) got = t.st2.raids.prio_off;
+        else if (!strncmp(argv[a], "typed_rb:", 9)) { const typed_rb *r = typed_find(&t.st2.typed, argv[a] + 9); got = r && r->ok ? ((uint64_t)r->width << 16) | r->disp : 0; }
+        /* ---- seat T3 */
+        /* seat T3, 10 Dec: the typed_land read-backs (land_facts) */
+        else if (!strcmp(argv[a], "land_ok")) { got = ((uint64_t)t.st2.land.scorched_ok << 12) | ((uint64_t)t.st2.land.tactic_ok << 8) |
+                                                       ((uint64_t)t.st2.land.leader_ok << 4) | (uint64_t)t.st2.land.db_ok;
+                                                 fprintf(stderr, "land: %s\n", t.st2.land.evidence); }
+        else if (!strcmp(argv[a], "land_offs")) got = ((uint64_t)t.st2.land.sc_data_off << 48) | ((uint64_t)t.st2.land.tactic_off << 32) |
+                                                     ((uint64_t)t.st2.land.leader_tactic_off << 16) | t.st2.land.name_off;
+        else if (!strcmp(argv[a], "land_db")) got = t.st2.land.db_glob;
+        /* ---- seat T2 */
+        else if (!strncmp(argv[a], "navair_rb:", 10)) { const typed_rb *r = navair_find(&t.st2.navair, argv[a] + 10); got = r && r->ok ? ((uint64_t)r->width << 16) | r->disp : 0; } /* seat T2 */
+        /* ---- end of the seat keys */
+        else if (!strcmp(argv[a], "army_ok")) { got = (uint64_t)t.st2.army.ok; fprintf(stderr, "army: %s\n", t.st2.army.evidence); }
+        else if (!strcmp(argv[a], "army_scan")) /* strength, organisation, stats, army pointer (one byte apart each: 16 bits) */
+            got = ((uint64_t)t.st2.army.str_off << 48) | ((uint64_t)t.st2.army.org_off << 32) | ((uint64_t)t.st2.army.stats_off << 16) | t.st2.army.group_off;
+        else if (!strcmp(argv[a], "army_max")) got = ((uint64_t)t.st2.army.str_max_off << 16) | t.st2.army.org_max_off;
+        else if (!strcmp(argv[a], "army_vt")) got = t.st2.army.vt_army;
+        else if (!strcmp(argv[a], "focus_ok")) { got = (uint64_t)t.st2.focus.ok; fprintf(stderr, "focus: %s\n", t.st2.focus.evidence); }
+        else if (!strcmp(argv[a], "focus_can_start")) got = t.st2.focus.can_start;
+        else if (!strcmp(argv[a], "focus_offs")) got = ((uint64_t)t.st2.focus.tree_off << 48) | ((uint64_t)t.st2.focus.country_tree_off << 32) |
+                                                     ((uint64_t)t.st2.focus.progress_off << 16) | t.st2.focus.trigger_off;
+        else if (!strcmp(argv[a], "focus_groups")) got = ((uint64_t)t.st2.focus.prereq_arr_off << 48) | ((uint64_t)t.st2.focus.prereq_cnt_off << 32) |
+                                                       ((uint64_t)t.st2.focus.mutex_arr_off << 16) | t.st2.focus.mutex_cnt_off;
+        else if (!strcmp(argv[a], "focus_done")) got = ((uint64_t)t.st2.focus.done_data_off << 32) | ((uint64_t)t.st2.focus.done_mask_off << 16) |
+                                                     ((uint64_t)t.st2.focus.done_probe_off << 8) | t.st2.focus.cur_off;
+        else if (!strcmp(argv[a], "focus_cap")) got = ((uint64_t)t.st2.focus.cap_ok_off << 32) | ((uint64_t)t.st2.focus.cap_obj_off << 16) | t.st2.focus.cap_flag_off;
         else if (!strncmp(argv[a], "ctor:", 5) || !strncmp(argv[a], "on:", 3) || !strncmp(argv[a], "type:", 5) ||
                  !strncmp(argv[a], "conf:", 5)) {
             /* per stage-2 op (engineer 71): ctor:OP = the UI constructor found, on:OP = 1 when every check resolved,

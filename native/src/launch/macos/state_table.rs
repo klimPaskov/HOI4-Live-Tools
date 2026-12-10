@@ -278,6 +278,16 @@ pub(super) struct Query {
     pub limit: Option<usize>,
     pub offset: usize,
 }
+/// F94: province buildings a state query can name (read from the railway network's province records).
+pub(super) const PROVINCE_BUILDINGS: [&str; 2] = ["supply_node", "naval_base"];
+/// A province's level of a province building: a hub counts 1, a naval base its level.
+pub(super) fn province_level(building: &str, rail: &super::supplymem::ProvinceRail) -> u32 {
+    match building {
+        "supply_node" => u32::from(rail.supply_hub),
+        "naval_base" => rail.naval_base_level,
+        _ => 0,
+    }
+}
 pub(super) const SORTS: [&str; 8] = [
     "free_slots",
     "factories",
@@ -620,6 +630,62 @@ pub(super) fn table(
             "factories": {"civilian": c, "military": m, "naval": n},
             "free_slots": if slotted > 0 { json!(free) } else { Value::Null }})
     };
+    // F94: supply hubs and naval bases are PROVINCE buildings, absent from the state's own building levels: a query
+    // that names one reads each state's provinces from the game's railway network (the record the supply view uses),
+    // so a hub can be checked against its building. Only on such a query: the read is per province.
+    if let Some(b) = query
+        .and_then(|q| q.building.as_deref())
+        .filter(|b| PROVINCE_BUILDINGS.contains(b))
+    {
+        let wanted: Vec<(usize, Vec<i32>)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(k, row)| {
+                let id = row["state_id"].as_i64()? as i32;
+                Some((k, provinces_of.as_ref()?.get(&id)?.clone()))
+            })
+            .collect();
+        let levels = read(process, |r, i| {
+            let gs = super::supplymem::game_state(r, i)?;
+            let sys = super::supplymem::systems(r, i, gs)?;
+            let mut out = Vec::new();
+            for (k, provinces) in &wanted {
+                let mut by_province = BTreeMap::new();
+                for p in provinces {
+                    if let Some(rail) = super::supplymem::province_rail(r, i, &sys, *p)
+                        .ok()
+                        .flatten()
+                    {
+                        let level = province_level(b, &rail);
+                        if level > 0 {
+                            by_province.insert(*p, level);
+                        }
+                    }
+                }
+                out.push((*k, by_province));
+            }
+            Ok(out)
+        });
+        match levels {
+            Ok(levels) => {
+                for (k, by_province) in levels {
+                    let total: u32 = by_province.values().sum();
+                    if total > 0 {
+                        rows[k]["buildings"][b] = json!(total);
+                    }
+                    rows[k]["province_buildings"][b] = json!(by_province
+                        .iter()
+                        .map(|(p, l)| (p.to_string(), *l))
+                        .collect::<BTreeMap<_, _>>());
+                }
+            }
+            Err(e) => {
+                for row in rows.iter_mut() {
+                    row["province_buildings_error"] = json!({"code": e.code, "message": e.message});
+                }
+            }
+        }
+    }
     let all = rows.len();
     let (matched, rows) = match query {
         Some(q) => select(rows, q),
@@ -702,6 +768,19 @@ pub(super) fn slots_of(process: &dyn Process, dir: &Path, ids: &[i32]) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn province_buildings_count_hubs_and_port_levels() {
+        let rail = super::super::supplymem::ProvinceRail {
+            supply_hub: true,
+            naval_base_level: 3,
+            ..Default::default()
+        };
+        assert_eq!(super::province_level("supply_node", &rail), 1);
+        assert_eq!(super::province_level("naval_base", &rail), 3);
+        assert_eq!(super::province_level("bunker", &rail), 0);
+        let none = super::super::supplymem::ProvinceRail::default();
+        assert_eq!(super::province_level("supply_node", &none), 0);
+    }
     use super::*;
 
     fn cat() -> Catalog {

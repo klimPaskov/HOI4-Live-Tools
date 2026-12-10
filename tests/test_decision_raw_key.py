@@ -1,6 +1,9 @@
 """A decision without localisation shows its raw key, which OCR misreads (live 1.19.4.2: livetest_missing_loc was read
 as tivetest_missing_toc). find_row matches such a name with a lower threshold and keeps the normal one for names."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from unittest import mock
 

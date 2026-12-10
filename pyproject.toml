@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hoi4-live-tools"
-version = "1.5.0-beta.1"
+version = "1.5.0-beta.2"
 description = "Cross-platform stdio MCP tools for Hearts of Iron IV observation and player actions."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -35,4 +35,4 @@ hoi4-live-tools = "hoi4_live.__main__:main"
 include = ["hoi4_live*"]
 
 [tool.setuptools.package-data]
-hoi4_live = ["ocr/ocr_host.ps1", "game/play_policy.json", "engine/clausewitz/LICENSE", "testplan/test_plan.schema.json", "analytics/registry.json"]
+hoi4_live = ["ocr/ocr_host.ps1", "game/play_policy.json", "testplan/test_plan.schema.json", "analytics/registry.json"]
