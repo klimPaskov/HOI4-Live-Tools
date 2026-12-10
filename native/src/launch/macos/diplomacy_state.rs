@@ -1172,7 +1172,7 @@ pub(super) fn war_joiners(process: &dyn Process, target: &str) -> Result<Vec<Str
 }
 
 pub(super) fn countries_tool() -> Value {
-    json!({"name":"hoi4_diplomacy_countries","description":"Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":64},"relation":{"type":"string","maxLength":48},"faction":{"type":"string","maxLength":64},"only_with_states":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}})
+    json!({"name":"hoi4_diplomacy_countries","description":"Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies), capitulated (the game's own flag, public through the capitulation news; null with capitulated_reason where unreadable) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":64},"relation":{"type":"string","maxLength":48},"faction":{"type":"string","maxLength":64},"only_with_states":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}})
 }
 
 pub(super) fn countries(
@@ -1298,11 +1298,17 @@ pub(super) fn countries(
             }
             // engineer 145: the ruling party's ideology group, as the diplomacy view shows it for any country
             let ideology = super::intel_live::ruling_ideology(r, *country).ok();
-            rows.push(
-                json!({"tag":code,"name":name,"states":states,"is_player":*tag == me,
+            let mut row = json!({"tag":code,"name":name,"states":states,"is_player":*tag == me,
                 "faction":faction,"overlord":overlord,"ideology":ideology,"at_war_with":at_war_with,
-                "relations_with_player":with_me}),
-            );
+                "relations_with_player":with_me});
+            // live F72 (-zq): the game's own capitulated flag (public: the capitulation news), as hoi4_wars reads it
+            if let (Some(o), Value::Object(c)) = (
+                row.as_object_mut(),
+                super::surrender::capitulated_value(r, Some(*country), "capitulated"),
+            ) {
+                o.extend(c);
+            }
+            rows.push(row);
         }
         let total = rows.len();
         Ok((

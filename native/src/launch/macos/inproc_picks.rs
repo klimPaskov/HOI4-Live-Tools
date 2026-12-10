@@ -59,11 +59,13 @@ pub(super) fn refusal_text(reply: &Value) -> String {
 
 /// The game's own answer for one focus without posting it (flag 2): {"can_start": bool, "key", "part", ...} as the
 /// module read it, or None when the module did not answer (the script reading stays the only answer then).
-pub(super) fn focus_check(ch: &mut Channel, focus: u64) -> Option<Value> {
-    let mut req = request("picks.focus", &[focus], &[], &[], None).ok()?;
+/// live F70 (-zq): as focus_check, with the module's refusal (e.g. its stage-2 rate limit of 128 requests a minute)
+/// as Err, so the rows the game did not answer say why instead of silently falling back to the script.
+pub(super) fn focus_check_why(ch: &mut Channel, focus: u64) -> Result<Option<Value>, String> {
+    let mut req = request("picks.focus", &[focus], &[], &[], None).map_err(|e| e.message)?;
     req["flag"] = json!(2);
-    let reply = ch.post_raw(req).ok()?;
-    check_answer(&reply)
+    let reply = ch.post_raw(req).map_err(|e| e.message)?;
+    Ok(check_answer(&reply))
 }
 
 /// The answer of a check reply: the module's own result decides can_start; the why object carries the reason.
@@ -98,6 +100,10 @@ pub(super) fn merge_answers(report: &mut Value, answers: Option<Vec<Option<Value
     let answers = answers.unwrap_or_default();
     for (i, row) in rows.iter_mut().enumerate() {
         match answers.get(i).and_then(Option::as_ref) {
+            Some(game) if game.get("unanswered").is_some() => {
+                row["state_source"] = json!("script");
+                row["game_unanswered"] = game["unanswered"].clone();
+            }
             Some(game) => {
                 row["script_state"] = row["state"].clone();
                 row["state"] = json!(if game["can_start"] == true {
@@ -107,6 +113,12 @@ pub(super) fn merge_answers(report: &mut Value, answers: Option<Vec<Option<Value
                 });
                 row["state_source"] = json!("game");
                 row["game"] = game.clone();
+                // live F70 (-zq): with a focus running the game answers FOCUS_OTHER_IN_PROGRESS first and masks every
+                // other reason; the script's verdict says what stands once the running focus is done
+                if game["key"] == "FOCUS_OTHER_IN_PROGRESS" {
+                    row["after_current"] = json!({"state": row["script_state"].clone(),
+                        "why": row.get("why").cloned().unwrap_or(Value::Null), "source": "script"});
+                }
             }
             None => row["state_source"] = json!("script"),
         }
@@ -116,6 +128,28 @@ pub(super) fn merge_answers(report: &mut Value, answers: Option<Vec<Option<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_the_game_did_not_answer_say_why_and_a_running_focus_keeps_the_script_reason() {
+        let mut report = json!({"focuses": [
+            {"key": "a", "state": "unavailable", "why": "branch not allowed"},
+            {"key": "b", "state": "available"}]});
+        let answers = vec![
+            Some(json!({"can_start": false, "key": "FOCUS_OTHER_IN_PROGRESS"})),
+            Some(json!({"unanswered": "rate limit: 128 requests in the last minute"})),
+        ];
+        merge_answers(&mut report, Some(answers));
+        let r = &report["focuses"];
+        assert_eq!(r[0]["state_source"], "game");
+        assert_eq!(r[0]["after_current"]["state"], "unavailable");
+        assert_eq!(r[0]["after_current"]["why"], "branch not allowed");
+        assert_eq!(r[1]["state_source"], "script");
+        assert_eq!(r[1]["state"], "available");
+        assert!(r[1]["game_unanswered"]
+            .as_str()
+            .unwrap()
+            .contains("rate limit"));
+    }
 
     #[test]
     fn a_focus_request_carries_one_object_and_nothing_else() {

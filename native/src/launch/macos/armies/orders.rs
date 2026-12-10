@@ -138,6 +138,22 @@ pub(crate) fn order_json(
     if !offensives.is_empty() {
         row["offensives"] = json!(offensives);
     }
+    // live F65/F68 (-zq): a group root split by army (+0x340 set) gets one sub-front per army as its own line
+    // children (+0x1c8, kind 2; 1.20.1 0x1008fa850 -> 0x100909040), which the row never showed (only arrows)
+    if node.kind == 2 && list == List::Top {
+        let subs: Vec<Value> = node
+            .children
+            .iter()
+            .filter(|c| c.kind == 2)
+            .map(|c| {
+                json!({"id": c.id, "executing": c.executing, "divisions": c.divisions,
+                            "line": line(&c.provinces)})
+            })
+            .collect();
+        if !subs.is_empty() {
+            row["sub_fronts"] = json!(subs);
+        }
+    }
     row
 }
 
@@ -597,6 +613,30 @@ pub(crate) fn summary(nodes: &[(List, OrderNode)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_split_group_root_shows_its_sub_fronts() {
+        let sub = |id| OrderNode {
+            kind: 2,
+            id,
+            provinces: vec![1, 2],
+            divisions: 24,
+            ..Default::default()
+        };
+        let root = OrderNode {
+            kind: 2,
+            id: 67,
+            provinces: vec![1, 2, 3],
+            divisions: 48,
+            children: vec![sub(68), sub(69)],
+            ..Default::default()
+        };
+        let row = order_json(&root, List::Top, &|_| Some(5), &BTreeMap::new());
+        assert_eq!(row["sub_fronts"].as_array().unwrap().len(), 2);
+        assert_eq!(row["sub_fronts"][1]["id"], 69);
+        assert_eq!(row["sub_fronts"][0]["line"]["provinces"], 2);
+        assert!(row.get("offensives").is_none());
+    }
+
     #[test]
     fn an_order_list_entry_is_the_divisions_subobject_and_names_the_division() {
         // F55 (w25h): order 40's list held CArmy + 0xb8 per division; read as a CArmy it gave no id
