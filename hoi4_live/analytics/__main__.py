@@ -15,6 +15,8 @@
     python -m hoi4_live.analytics modlog --log GAME_LOG --map MAP.json --out DIR [--saves FOLDER] [--run-name N] [--harness RECORD.json]
                                          (mod metric lines -> store, save evidence, report.html and CSVs in DIR)
     python -m hoi4_live.analytics saves --store DB --session N --folder FOLDER [--omni]
+    python -m hoi4_live.analytics icg-import --file OUTPUT.txt --store DB [--run-name N]
+    python -m hoi4_live.analytics icg-export --store DB --session N --out FILE [--format output|csv] [--omni]
 
 The role comes from HOI4_ANALYTICS_ROLE (default analyst)."""
 
@@ -24,7 +26,7 @@ import sys
 
 from . import anomalies, compare as compare_mod, experiment, gamehour, registry, report
 from .export import export_csv
-from .importers import game_log, import_run, saves as saves_mod
+from .importers import game_log, icgraphs, import_run, saves as saves_mod
 from .query import AGGS, STEPS, get_series, list_metrics, query_events
 from .store import open_omni, open_store
 
@@ -113,6 +115,21 @@ def build_parser():
     g.add_argument("--label")
     g.add_argument("--harness", help="the run harness's JSON record of the run's exit (cause of a non-terminal log)")
 
+    ig = sub.add_parser("icg-import", help="import an IC Graphs collector output file (every country's daily IC; "
+                                           "omni partition beside --store)")
+    ig.add_argument("--file", required=True)
+    ig.add_argument("--store", required=True)
+    ig.add_argument("--run-name")
+    ig.add_argument("--label")
+
+    ie = sub.add_parser("icg-export", help="export a session in the IC Graphs formats (output text file or CSV)")
+    ie.add_argument("--store", required=True)
+    ie.add_argument("--session", type=int, required=True)
+    ie.add_argument("--out", required=True)
+    ie.add_argument("--format", choices=("output", "csv"), default="output")
+    ie.add_argument("--omni", action="store_true", help="the session is in the omni partition beside --store")
+    ie.add_argument("--all-tags", action="store_true", help="also write tags IC Graphs rejects (with digits)")
+
     v = sub.add_parser("saves", help="record a folder of save copies for a session")
     v.add_argument("--store", required=True)
     v.add_argument("--session", type=int, required=True)
@@ -157,6 +174,21 @@ def run(argv=None):
         return experiment.validate_file(args.file)
     if args.cmd == "modlog":
         return modlog(args)
+    if args.cmd == "icg-import":
+        conn = open_omni(args.store)
+        try:
+            rep = icgraphs.import_output(conn, args.file, run_name=args.run_name, label=args.label)
+            return dict(rep, store=conn.path)
+        finally:
+            conn.close()
+    if args.cmd == "icg-export":
+        conn = open_omni(args.store) if args.omni else open_store(args.store)
+        try:
+            if args.format == "csv":
+                return icgraphs.export_csv(conn, args.out, args.session)
+            return icgraphs.export_output(conn, args.out, args.session, strict=not args.all_tags)
+        finally:
+            conn.close()
     conn = open_omni(args.store) if getattr(args, "omni", False) else open_store(args.store)
     try:
         if args.cmd == "import":
