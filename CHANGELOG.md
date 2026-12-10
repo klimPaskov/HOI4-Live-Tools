@@ -21,7 +21,12 @@
   is set). Test mode is exactly the old default: every tool and every observation open.
 - `hoi4_overview` reports `default_mode: "play"` and the current `session_mode`; `hoi4_session` names the session
   kind and where test mode came from.
-- The Python (Windows) server is unchanged in this release: it still starts in test mode
+- **The Python (Windows) server now starts in play mode too** (the code's default and the shipped `config.json`): no
+  FAIR/META rule, but the test tools (`hoi4_console` and the other test-only tools) refuse with `test_mode_required`
+  and `hoi4_save_query` answers only `info` (other queries refuse with `hidden_by_fog`). For mod testing switch test
+  mode on before the server starts, by any one of: `HOI4_TEST_MODE=1` in the server's environment;
+  `HOI4_LIVE_MODE=test`; or `"mode": "test"` in `config.json`. A tool call cannot switch it on: `hoi4_lock`
+  `set_mode` may move a session to campaign, never to test (`mode_change_refused`)
   ([mod testing](docs/MOD_TESTING.md)).
 
 ### Fixed

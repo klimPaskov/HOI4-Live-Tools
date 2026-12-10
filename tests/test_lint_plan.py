@@ -25,6 +25,17 @@ GAME_DIR = os.environ.get("HOI4_DIR", lint_plan.DEFAULT_GAME_DIR)
 HAVE_GAME = os.path.isfile(os.path.join(GAME_DIR, "map", "provinces.bmp"))
 
 
+_GAME = []
+
+
+def shared_game():
+    """One parsed game for the whole module (no test changes it): its derived tables are built once, not once per
+    class."""
+    if not _GAME:
+        _GAME.append(lint_plan.load_game(GAME_DIR))
+    return _GAME[0]
+
+
 def load(name):
     with open(os.path.join(PLANS, name), encoding="utf-8") as fh:
         return json.load(fh)
@@ -210,7 +221,7 @@ class HomeDivisions(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def found(self, change):
         plan = load(ITA)
@@ -268,7 +279,7 @@ class HandPlans(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def findings(self, plan, severity):
         out = lint_plan.lint(plan, self.game)
@@ -475,7 +486,7 @@ class HandPlans(unittest.TestCase):
 class SeededBadPlans(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
         cls.base = load(ITA)
         cls.base_errors = {(f["rule"], f["where"]) for f in lint_plan.lint(cls.base, cls.game)["findings"]
                            if f["severity"] == "error"}
@@ -625,7 +636,7 @@ class CoverageBuildRules(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
         cls.ita = strategist(load(ITA))
         cls.eth = strategist(load(ETH))
 
@@ -1154,7 +1165,7 @@ class TacticsRules(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
         cls.ita = strategist(load(ITA))
         cls.eth = strategist(load(ETH))
 
@@ -1918,7 +1929,7 @@ class DeriveReaders(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def test_terrain_widths_match_the_audit(self):
         w = derive.terrain_widths(self.game)
@@ -1989,7 +2000,7 @@ class IntelligenceOperations(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def findings(self, tag, intel):
         plan = copy.deepcopy(load(ITA))

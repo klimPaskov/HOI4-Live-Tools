@@ -4974,17 +4974,27 @@ class Lint:
         c = self.world.idea_cost(idea) if isinstance(idea, str) else None
         if c is not None:
             return float(c)
-        for ch in self.world.characters(self.tag, "advisor") if isinstance(idea, str) else []:
+        for ch in self.advisor_characters() if isinstance(idea, str) else []:
             for r in ch["roles"]:
                 if r["role"] == "advisor" and idea in (ch["id"], r.get("idea_token")) and r.get("cost") is not None:
                     return float(r["cost"])
         return None
 
+    def advisor_characters(self):
+        """world.characters(tag, "advisor"), read once per lint (the world and tag do not change during one lint;
+        idea_gate and the cost lookup asked for it once per idea, 118 times a lint)."""
+        key = (id(self.world), self.tag)
+        memo = getattr(self, "_advisor_memo", None)
+        if memo is None or memo[0] != key:
+            memo = (key, self.world.characters(self.tag, "advisor"))
+            self._advisor_memo = memo
+        return memo[1]
+
     def idea_gate(self, idea):
         """The `available` trigger block of an advisor (by character id or idea token) or a law idea, or None."""
         if not isinstance(idea, str):
             return None
-        for ch in self.world.characters(self.tag, "advisor"):
+        for ch in self.advisor_characters():
             for r in ch["roles"]:
                 if r["role"] == "advisor" and idea in (ch["id"], r.get("idea_token")):
                     return r.get("available_block")
