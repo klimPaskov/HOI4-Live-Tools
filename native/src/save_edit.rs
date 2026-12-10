@@ -39,6 +39,8 @@ const TEXT_HEADER: &[u8] = b"HOI4txt";
 const TAIL_BYTES: u64 = 8192;
 /// Never more copies of one original than this in one folder.
 const MAX_COPIES: u32 = 999;
+/// At most this many values in one copy.
+const MAX_EDITS: usize = 16;
 
 fn err(code: &'static str, msg: impl Into<String>) -> Error {
     Error::new(code, msg.into())
@@ -420,6 +422,17 @@ fn tail_mark(path: &Path) -> Option<Value> {
 
 /// What one call does: the copy made, the original's hashes, the edit.
 pub fn edit_copy(folder: &Path, save: &str, path: &str, value: &Value, why: &str) -> Result<Value> {
+    edit_copy_many(folder, save, &[(path.to_string(), value.clone())], why)
+}
+
+/// Several values of one save on ONE copy: every path is located on the original first; two edits of
+/// the same value are refused (`invalid_arguments`); nothing is written unless every edit is valid.
+pub fn edit_copy_many(
+    folder: &Path,
+    save: &str,
+    edits: &[(String, Value)],
+    why: &str,
+) -> Result<Value> {
     if save.contains('/')
         || save.contains('\\')
         || !save.ends_with(".hoi4")
@@ -436,42 +449,65 @@ pub fn edit_copy(folder: &Path, save: &str, path: &str, value: &Value, why: &str
             "save: already an edited copy; edit the original again instead",
         ));
     }
+    if edits.is_empty() || edits.len() > MAX_EDITS {
+        return Err(err(
+            "invalid_arguments",
+            format!("1 to {MAX_EDITS} edits in one call"),
+        ));
+    }
     let original = folder.join(save);
     let meta_before = std::fs::metadata(&original)
         .map_err(|e| err("save_not_found", format!("{}: {e}", original.display())))?;
     let data = std::fs::read(&original).map_err(|e| err("save_unreadable", e.to_string()))?;
     let sha_before = hex(&Sha256::digest(&data));
-    let item = locate(&data, path)?;
-    if item.block {
-        return Err(err(
-            "invalid_arguments",
-            format!("{path}: a block, not a value"),
-        ));
+    // (start, end, new bytes, report)
+    let mut planned: Vec<(usize, usize, Vec<u8>, Value)> = Vec::new();
+    for (path, value) in edits {
+        let item = locate(&data, path)?;
+        if item.block {
+            return Err(err(
+                "invalid_arguments",
+                format!("{path}: a block, not a value"),
+            ));
+        }
+        if planned.iter().any(|p| p.0 == item.start) {
+            return Err(err(
+                "invalid_arguments",
+                format!("{path}: the same value twice in one call"),
+            ));
+        }
+        let old = &data[item.start..item.end];
+        let new = render(old, value)?;
+        let report = json!({
+            "path": path,
+            "old": String::from_utf8_lossy(old),
+            "new": String::from_utf8_lossy(&new),
+            "offset": item.start,
+        });
+        planned.push((item.start, item.end, new, report));
     }
-    let old = &data[item.start..item.end];
-    let new = render(old, value)?;
+    planned.sort_by_key(|p| p.0);
     let stem = &save[..save.len() - ".hoi4".len()];
     let unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let edit = json!({
-        "path": path,
-        "old": String::from_utf8_lossy(old),
-        "new": String::from_utf8_lossy(&new),
-        "offset": item.start,
-    });
+    let reports: Vec<Value> = planned.iter().map(|p| p.3.clone()).collect();
     let tail = json!({
         "original": save,
         "original_sha256": sha_before,
-        "edits": [{"path": path, "new": String::from_utf8_lossy(&new)}],
+        "edits": reports.iter().map(|r| json!({"path": r["path"], "new": r["new"]})).collect::<Vec<_>>(),
         "unix_ms": unix_ms,
         "evidence": "never clean campaign evidence",
     });
-    let mut out = Vec::with_capacity(data.len() + new.len() + 512);
-    out.extend_from_slice(&data[..item.start]);
-    out.extend_from_slice(&new);
-    out.extend_from_slice(&data[item.end..]);
+    let mut out = Vec::with_capacity(data.len() + 1024);
+    let mut at = 0;
+    for (start, end, new, _) in &planned {
+        out.extend_from_slice(&data[at..*start]);
+        out.extend_from_slice(new);
+        at = *end;
+    }
+    out.extend_from_slice(&data[at..]);
     if out.last() != Some(&b'\n') {
         out.push(b'\n');
     }
@@ -520,7 +556,7 @@ pub fn edit_copy(folder: &Path, save: &str, path: &str, value: &Value, why: &str
         "why": why,
         "original": {"file": save, "bytes": meta_before.len(), "sha256_before": sha_before, "sha256_after": sha_after, "unchanged": true},
         "copy": {"file": copy_name, "bytes": out.len(), "sha256": copy_sha},
-        "edits": [edit],
+        "edits": reports,
         "rule": "test setup only: never clean campaign evidence; a campaign session refuses this save",
     });
     let sidecar = sidecar_of(&copy_path);
@@ -545,6 +581,7 @@ pub fn edit_copy(folder: &Path, save: &str, path: &str, value: &Value, why: &str
         "original": record["original"],
         "copy_sha256": copy_sha,
         "edit": record["edits"][0],
+        "edits": record["edits"],
         "next": "load the copy in a testing session (continue_game.json filename, or the Load dialog); a campaign refuses it",
     }))
 }
@@ -598,7 +635,7 @@ pub fn refuse_in_campaign(run_dir: &Path) -> Result<()> {
 }
 
 pub fn tool() -> Value {
-    json!({"name":"hoi4_save_edit","description":"TEST SETUPS ONLY (testing session; refused in PLAY, in a campaign and to automation). Edits one value of a plain-text save on a COPY: the original (a file name in the run's save folder) is opened read-only and hashed before and after (original.unchanged); the copy is EDITED_<name>_<n>.hoi4 beside it (never an overwrite) and is marked by its name, a comment line at its end, a sidecar <copy>.edit.json and a line in save_edits.jsonl. An edited save is never clean campaign evidence: a campaign whose loaded save is marked refuses every action (edited_save_in_campaign) and the run is marked (test_marks.jsonl). path: key/key/... from the top of the save, each key once in its block (else ambiguous_path or path_not_found); value: a number for a number (three decimals when the old one had a point), a string for text. list: instead a block's path (\"\" for the top) returns its keys and scalar values, writing nothing. Binary or compressed saves are refused (binary_save_unsupported): save with save_as_binary=no.","inputSchema":{"type":"object","properties":{"save":{"type":"string"},"path":{"type":"string"},"value":{},"list":{"type":"string"},"why":{"type":"string"}},"required":["save"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}})
+    json!({"name":"hoi4_save_edit","description":"TEST SETUPS ONLY (testing session; refused in PLAY, in a campaign and to automation). Edits one value of a plain-text save on a COPY: the original (a file name in the run's save folder) is opened read-only and hashed before and after (original.unchanged); the copy is EDITED_<name>_<n>.hoi4 beside it (never an overwrite) and is marked by its name, a comment line at its end, a sidecar <copy>.edit.json and a line in save_edits.jsonl. An edited save is never clean campaign evidence: a campaign whose loaded save is marked refuses every action (edited_save_in_campaign) and the run is marked (test_marks.jsonl). path: key/key/... from the top of the save, each key once in its block (else ambiguous_path or path_not_found); edits: [{path, value}] instead puts up to 16 values on one copy. value: a number for a number (three decimals when the old one had a point), a string for text. list: instead a block's path (\"\" for the top) returns its keys and scalar values, writing nothing. Binary or compressed saves are refused (binary_save_unsupported): save with save_as_binary=no.","inputSchema":{"type":"object","properties":{"save":{"type":"string"},"path":{"type":"string"},"value":{},"edits":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"value":{}},"required":["path","value"],"additionalProperties":false},"minItems":1,"maxItems":16},"list":{"type":"string"},"why":{"type":"string"}},"required":["save"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}})
 }
 
 /// One call. `folder` is the run's save folder.
@@ -611,8 +648,8 @@ pub fn call(folder: &Path, args: &serde_json::Map<String, Value>) -> Result<Valu
         let block = block
             .as_str()
             .ok_or_else(|| err("invalid_arguments", "list: a block path (\"\" for the top)"))?;
-        if args.contains_key("path") || args.contains_key("value") {
-            return Err(err("invalid_arguments", "list or path+value, not both"));
+        if args.contains_key("path") || args.contains_key("value") || args.contains_key("edits") {
+            return Err(err("invalid_arguments", "list or an edit, not both"));
         }
         if save.contains('/') || save.contains('\\') {
             return Err(err("invalid_arguments", "save: a file name, no folder"));
@@ -621,14 +658,30 @@ pub fn call(folder: &Path, args: &serde_json::Map<String, Value>) -> Result<Valu
             .map_err(|e| err("save_not_found", format!("{save}: {e}")))?;
         return list(&data, block);
     }
+    let why = args.get("why").and_then(Value::as_str).unwrap_or("");
+    if let Some(list) = args.get("edits") {
+        if args.contains_key("path") || args.contains_key("value") {
+            return Err(err("invalid_arguments", "edits or path+value, not both"));
+        }
+        let list = list
+            .as_array()
+            .ok_or_else(|| err("invalid_arguments", "edits: [{path, value}]"))?;
+        let mut edits = Vec::new();
+        for e in list {
+            let (Some(p), Some(v)) = (e["path"].as_str(), e.get("value")) else {
+                return Err(err("invalid_arguments", "edits: [{path, value}]"));
+            };
+            edits.push((p.to_string(), v.clone()));
+        }
+        return edit_copy_many(folder, save, &edits, why);
+    }
     let path = args
         .get("path")
         .and_then(Value::as_str)
-        .ok_or_else(|| err("invalid_arguments", "path is required (or list)"))?;
+        .ok_or_else(|| err("invalid_arguments", "path is required (or edits, or list)"))?;
     let value = args
         .get("value")
         .ok_or_else(|| err("invalid_arguments", "value is required"))?;
-    let why = args.get("why").and_then(Value::as_str).unwrap_or("");
     edit_copy(folder, save, path, value, why)
 }
 

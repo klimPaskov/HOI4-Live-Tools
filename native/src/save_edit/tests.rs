@@ -212,3 +212,131 @@ fn the_tool_is_refused_in_play_and_in_a_campaign_and_to_automation() {
     );
     let _ = std::fs::remove_dir_all(&run);
 }
+
+#[test]
+fn a_country_value_and_a_state_value_go_on_one_copy_in_one_call() {
+    let d = folder("many");
+    let mut args = serde_json::Map::new();
+    args.insert("save".into(), json!("QRV_1936.hoi4"));
+    args.insert(
+        "edits".into(),
+        json!([
+            {"path": "states/7/controller", "value": "XYZ"},
+            {"path": "countries/QRV/power", "value": 50},
+            {"path": "countries/QRV/politics/elections_allowed", "value": "yes"}
+        ]),
+    );
+    let v = call(&d, &args).unwrap();
+    assert_eq!(v["copy"], "EDITED_QRV_1936_1.hoi4");
+    // reported in file order
+    let paths: Vec<&str> = v["edits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "countries/QRV/politics/elections_allowed",
+            "countries/QRV/power",
+            "states/7/controller"
+        ]
+    );
+    let text = std::fs::read_to_string(d.join("EDITED_QRV_1936_1.hoi4")).unwrap();
+    let body = MINI
+        .replace("elections_allowed=no", "elections_allowed=yes")
+        .replace("power=12.500", "power=50.000")
+        .replace("controller=QRV", "controller=XYZ");
+    assert!(text.starts_with(&body));
+    assert_eq!(
+        tail_mark(&d.join("EDITED_QRV_1936_1.hoi4")).unwrap()["edits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    // one bad edit: nothing written at all
+    args.insert(
+        "edits".into(),
+        json!([{"path": "countries/QRV/power", "value": 1}, {"path": "countries/QRV/twice", "value": 1}]),
+    );
+    assert_eq!(call(&d, &args).unwrap_err().code, "ambiguous_path");
+    args.insert(
+        "edits".into(),
+        json!([{"path": "countries/QRV/power", "value": 1}, {"path": "countries/QRV/power", "value": 2}]),
+    );
+    assert_eq!(call(&d, &args).unwrap_err().code, "invalid_arguments");
+    args.insert("edits".into(), json!([]));
+    assert_eq!(call(&d, &args).unwrap_err().code, "invalid_arguments");
+    args.insert("path".into(), json!("countries/QRV/power"));
+    assert_eq!(call(&d, &args).unwrap_err().code, "invalid_arguments");
+    assert!(!d.join("EDITED_QRV_1936_2.hoi4").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_renamed_copy_without_its_sidecar_is_still_marked_by_its_tail() {
+    // the launcher copies only the .hoi4 into the run, and a user may rename it
+    let run = folder("renamed");
+    let saves = run.join("userdata").join("save games");
+    std::fs::create_dir_all(&saves).unwrap();
+    std::fs::copy(run.join("QRV_1936.hoi4"), saves.join("QRV_1936.hoi4")).unwrap();
+    edit_copy(
+        &saves,
+        "QRV_1936.hoi4",
+        "countries/QRV/power",
+        &json!(1),
+        "",
+    )
+    .unwrap();
+    std::fs::rename(
+        saves.join("EDITED_QRV_1936_1.hoi4"),
+        saves.join("innocent.hoi4"),
+    )
+    .unwrap();
+    let m = mark_of(&saves.join("innocent.hoi4")).unwrap();
+    assert_eq!(m["found_by"], json!(["tail"]));
+    std::fs::write(
+        run.join("userdata").join("continue_game.json"),
+        json!({"filename": "innocent.hoi4"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        refuse_in_campaign(&run).unwrap_err().code,
+        "edited_save_in_campaign"
+    );
+    // an unedited save named in continue_game.json, a missing file or a path in the name: no mark
+    let clean = folder("clean");
+    std::fs::create_dir_all(clean.join("userdata").join("save games")).unwrap();
+    for name in ["QRV_1936.hoi4", "missing.hoi4", "../QRV_1936.hoi4"] {
+        std::fs::write(
+            clean.join("userdata").join("continue_game.json"),
+            json!({"filename": name}).to_string(),
+        )
+        .unwrap();
+        assert!(refuse_in_campaign(&clean).is_ok(), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&run);
+    let _ = std::fs::remove_dir_all(&clean);
+}
+
+#[test]
+fn an_ironman_or_binary_save_is_refused_before_anything_is_written() {
+    // ironman saves are binary (HOI4bin header, as the 1.20 Mac bed saves); the list call refuses too
+    let d = folder("ironman");
+    std::fs::write(
+        d.join("IRON.hoi4"),
+        b"HOI4bin\x35\x2a\x01\x00\x0f\x00\x03\x00GER",
+    )
+    .unwrap();
+    let mut args = serde_json::Map::new();
+    args.insert("save".into(), json!("IRON.hoi4"));
+    args.insert("list".into(), json!(""));
+    assert_eq!(call(&d, &args).unwrap_err().code, "binary_save_unsupported");
+    args.remove("list");
+    args.insert("edits".into(), json!([{"path": "player", "value": "QRV"}]));
+    assert_eq!(call(&d, &args).unwrap_err().code, "binary_save_unsupported");
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+    let _ = std::fs::remove_dir_all(&d);
+}
