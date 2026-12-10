@@ -344,6 +344,252 @@ pub(super) fn gather(process: &dyn crate::platform::Process, army: &str, from_st
     })
 }
 
+// ---- the typed_land family (module core/landspec.c): scorched earth and preferred tactics --------------------------
+
+pub(super) const ACT: &str = "hoi4_land_special";
+const ACTIONS: [&str; 3] = ["scorched_earth", "tactic", "general_tactic"];
+
+fn hex(v: u64) -> String {
+    format!("0x{v:x}")
+}
+fn parse_hex(s: &str) -> Option<u64> {
+    u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok().filter(|v| *v != 0)
+}
+
+/// The module channel when it proves the typed_land read-backs on this build.
+fn land_channel() -> Option<super::inproc::Channel> {
+    if super::inproc::os_unavailable().is_some() {
+        return None;
+    }
+    let ch = super::inproc::Channel::connect()?;
+    ch.hello.get("land_reads").is_some_and(Value::is_object).then_some(ch)
+}
+
+fn land_read(ch: &mut super::inproc::Channel, cmd: &str, objs: &[u64]) -> Result<Vec<Value>> {
+    let o: Vec<String> = objs.iter().map(|a| hex(*a)).collect();
+    let r = ch.call_raw(json!({"op":"land_read","cmd":cmd,"objs":o.join(",")}))?;
+    if let Some(why) = r["reason"].as_str() {
+        return Err(Error::new("in_process_unavailable", format!("{cmd}: {why}")));
+    }
+    Ok(r["values"].as_array().cloned().unwrap_or_default())
+}
+
+/// A state's object by its id (the game state's state array; the class checked), for the module's exact-class check.
+fn state_address(r: &crate::memory::Reader<'_>, image: u64, id: i32) -> Result<u64> {
+    let g = crate::game::layout(r);
+    let l = crate::construction::layout(r);
+    let gs = r.u64(image + g.gs_global)?;
+    let raw = r.array_entry(gs + l.gs_states, id as usize, 8)?;
+    let state = u64::from_le_bytes(raw.try_into().map_err(|_| Error::new("short_read", "state entry"))?);
+    if state == 0 || r.u64(state)? != image + l.state_vtable || r.i32(state + l.state_id)? != id {
+        return Err(Error::new("target_unknown", format!("state {id} is not in the game's state list")));
+    }
+    Ok(state)
+}
+
+/// The tactics the running game defines (module: the game's own tactic database), as (name, address).
+fn tactics(ch: &mut super::inproc::Channel) -> Result<Vec<(String, u64)>> {
+    Ok(land_read(ch, "typed_land.tactics", &[])?
+        .iter()
+        .filter_map(|v| Some((v["name"].as_str()?.to_string(), parse_hex(v["addr"].as_str()?)?)))
+        .collect())
+}
+
+/// What one act call asks, checked before anything is posted (pure).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Ask {
+    pub action: &'static str,
+    pub op: &'static str,
+    pub obj: u64,
+    pub obj2: Option<u64>,
+    pub vals: Vec<i64>,
+    /// the read-back that proves it: scorched 1/0, or the tactic's name
+    pub want: Value,
+}
+
+/// Everything `ask` judges by (pure input): the state's object, the tactic catalog, the general's object, now's value.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ActCtx {
+    pub state: Option<u64>,
+    pub tactics: Vec<(String, u64)>,
+    pub general: Option<u64>,
+}
+
+pub(super) fn ask(args: &Map<String, Value>, c: &ActCtx, now: &dyn Fn(&Ask) -> Option<Value>) -> Result<Ask> {
+    let action = args.get("action").and_then(Value::as_str).unwrap_or_default();
+    let tactic = |c: &ActCtx| -> Result<(String, u64)> {
+        let name = args.get("tactic").and_then(Value::as_str).filter(|t| !t.is_empty())
+            .ok_or_else(|| Error::new("invalid_arguments", "tactic: a combat tactic's key (hoi4_land_specials section tactics lists them)"))?;
+        if c.tactics.is_empty() {
+            return Err(Error::new("definition_unavailable", "the game's tactic list was not read; nothing was sent"));
+        }
+        c.tactics.iter().find(|(n, _)| n == name).cloned().ok_or_else(|| {
+            Error::new("target_unknown", format!("{name:?} is no tactic of the running game ({}); nothing was sent",
+                c.tactics.iter().take(24).map(|t| t.0.as_str()).collect::<Vec<_>>().join(", ")))
+        })
+    };
+    let a = match action {
+        "scorched_earth" => {
+            let on = args.get("on").and_then(Value::as_bool).ok_or_else(|| Error::new("invalid_arguments", "on: true scorches the state, false lifts it"))?;
+            let obj = c.state.ok_or_else(|| Error::new("invalid_arguments", "state: an own (controlled) state id"))?;
+            Ask { action: "scorched_earth", op: "typed_land.scorched", obj, obj2: None, vals: vec![i64::from(on)], want: json!(i64::from(on)) }
+        }
+        "tactic" => {
+            let (name, t) = tactic(c)?;
+            Ask { action: "tactic", op: "typed_land.tactic", obj: t, obj2: None, vals: vec![], want: json!(name) }
+        }
+        "general_tactic" => {
+            let (name, t) = tactic(c)?;
+            let g = c.general.ok_or_else(|| Error::new("invalid_arguments", "general: an own general's name"))?;
+            Ask { action: "general_tactic", op: "typed_land.leader_tactic", obj: g, obj2: Some(t), vals: vec![], want: json!(name) }
+        }
+        _ => return Err(Error::new("invalid_arguments", format!("action: one of {}", ACTIONS.join(", ")))),
+    };
+    if now(&a).as_ref() == Some(&a.want) {
+        return Err(Error::new("nothing_to_change", format!("{} already reads {}; nothing was sent", a.action, a.want)));
+    }
+    Ok(a)
+}
+
+/// The read-back after the post (pure).
+pub(super) fn settled(a: &Ask, now: Option<Value>) -> super::journal::Outcome {
+    use super::journal::Outcome;
+    let row = json!({"action": a.action, "read": now, "want": a.want});
+    match now {
+        Some(v) if v == a.want => Outcome::Reached(row),
+        Some(_) => Outcome::Unknown,
+        None => Outcome::TargetAbsent(row),
+    }
+}
+
+/// The game's own value for the asked target now (None: not read).
+fn read_now(ch: &mut super::inproc::Channel, a: &Ask) -> Result<Option<Value>> {
+    let vals = match a.op {
+        "typed_land.tactic" => land_read(ch, a.op, &[])?,
+        "typed_land.leader_tactic" => land_read(ch, a.op, &[a.obj])?,
+        _ => land_read(ch, a.op, &[a.obj])?,
+    };
+    Ok(vals.first().and_then(|v| if a.op == "typed_land.scorched" { v.as_i64().map(|x| json!(x)) } else { v["name"].as_str().map(|n| json!(n)) }))
+}
+
+fn general_address(process: &dyn crate::platform::Process, name: &str) -> Result<u64> {
+    super::units::snapshot(process, |r, i| super::units::leader_address(r, i, name))
+}
+
+pub(super) fn act(
+    args: &Map<String, Value>,
+    process: &(dyn crate::platform::Process + Send + Sync),
+    guard: &mut super::Guard,
+    authority: &super::InputAuthority,
+    actions: &mut super::journal::GameJournal,
+) -> Result<Value> {
+    super::allowed(args, &["action", "state", "on", "tactic", "general", "request_id", "lease_token"])?;
+    let mut rd = land_channel().ok_or_else(|| Error::new("not_yet_built", "hoi4_land_special needs the in-process module with its typed_land read-backs (there is no mouse path); nothing was sent"))?;
+    let mut c = ActCtx::default();
+    if let Some(id) = args.get("state").and_then(Value::as_i64) {
+        let id = i32::try_from(id).ok().filter(|v| (1..4096).contains(v)).ok_or_else(|| Error::new("invalid_arguments", "state: a state id 1..4095"))?;
+        c.state = Some(super::ui::read(process, |r, i| state_address(r, i, id))?);
+    }
+    if args.contains_key("tactic") {
+        c.tactics = tactics(&mut rd).unwrap_or_default();
+    }
+    if let Some(g) = args.get("general").and_then(Value::as_str) {
+        c.general = Some(general_address(process, g)?);
+    }
+    let cell = std::cell::RefCell::new(&mut rd);
+    let a = ask(args, &c, &|a| read_now(&mut cell.borrow_mut(), a).ok().flatten())?;
+    let Some(mut ch) = super::inproc::route("typed_land") else {
+        return Err(Error::new("not_yet_built", "hoi4_land_special posts only through the in-process module's typed_land family (HOI4_BACKEND=inprocess with typed_land opted in, until S-TYPED passes); nothing was sent"));
+    };
+    let req = super::inproc_units::request(a.op, &[a.obj], &[], &a.vals, a.obj2)?;
+    let id = super::string(args, "request_id")?;
+    let token = super::string(args, "lease_token")?;
+    let epoch = guard.observe(process)?.epoch;
+    authority.authorize(token, &epoch)?;
+    let what = json!({"kind":"land_special","action":a.action,"state":args.get("state"),"on":args.get("on"),
+        "tactic":args.get("tactic"),"general":args.get("general")});
+    let mut reply = Value::Null;
+    let refused = std::cell::Cell::new(false);
+    let ask2 = a.clone();
+    let mut settle = || -> Result<super::journal::Outcome> {
+        if refused.get() {
+            return Ok(super::journal::Outcome::Unchanged(json!({"refused_by_game_check": true})));
+        }
+        let mut c = land_channel().ok_or_else(|| Error::new("in_process_unavailable", "the typed_land read is gone"))?;
+        Ok(settled(&ask2, read_now(&mut c, &ask2)?))
+    };
+    let mut dispatch = || {
+        authority.authorize(token, &epoch)?;
+        let body = ch.post_raw(req.clone())?;
+        match super::inproc_units::routed(body, "this now (the game's own check)") {
+            super::inproc::Routed::Done(body) => {
+                reply = body;
+                Ok(())
+            }
+            super::inproc::Routed::Refused(what) => {
+                refused.set(true);
+                Err(super::inproc::refused_error(&what))
+            }
+            super::inproc::Routed::Gui => Err(Error::new("in_process_unavailable", "the module did not post it (see its log); there is no mouse path, so nothing was sent")),
+        }
+    };
+    let receipt = actions.execute(id, &epoch, what, &mut settle, &mut dispatch)?;
+    Ok(json!({"receipt": receipt, "in_process": reply}))
+}
+
+/// The scorched-earth section: each asked state, whether the player has scorched it (module read), and the cost define.
+fn scorched_section(process: &dyn crate::platform::Process, states: &[i32]) -> Result<Value> {
+    let dir = super::mgmt::game_dir(process)?;
+    let cost = define(&super::volunteers::define_texts(&dir), "SCORCHED_EARTH_STATE_COST");
+    let mut out = json!({"cost_political_power": cost, "source": "NPolitics.SCORCHED_EARTH_STATE_COST"});
+    let Some(mut ch) = land_channel() else {
+        out["unavailable"] = json!("the in-process module is not loaded or has no typed_land read-backs on this build");
+        return Ok(out);
+    };
+    let addrs: Vec<(i32, Result<u64>)> = states.iter().map(|s| (*s, super::ui::read(process, |r, i| state_address(r, i, *s)))).collect();
+    let ok: Vec<u64> = addrs.iter().filter_map(|(_, a)| a.as_ref().ok().copied()).collect();
+    let vals = if ok.is_empty() { Ok(Vec::new()) } else { land_read(&mut ch, "typed_land.scorched", &ok) };
+    match vals {
+        Ok(v) => {
+            let mut k = 0;
+            out["states"] = json!(addrs.iter().map(|(s, a)| match a {
+                Ok(_) => { let r = json!({"state": s, "scorched": v.get(k).and_then(Value::as_i64).map(|x| x == 1)}); k += 1; r }
+                Err(e) => json!({"state": s, "scorched": null, "why": e.message}),
+            }).collect::<Vec<_>>());
+        }
+        Err(e) => out["unavailable"] = json!(e.message),
+    }
+    Ok(out)
+}
+
+/// The tactics section: the running game's tactics, the country's preferred one and each named general's.
+fn tactics_section(process: &dyn crate::platform::Process, generals: &[String]) -> Result<Value> {
+    let Some(mut ch) = land_channel() else {
+        return Ok(json!({"unavailable": "the in-process module is not loaded or has no typed_land read-backs on this build"}));
+    };
+    let mut out = json!({});
+    out["tactics"] = match tactics(&mut ch) {
+        Ok(t) => json!(t.iter().map(|x| x.0.clone()).collect::<Vec<_>>()),
+        Err(e) => json!({"unavailable": e.message}),
+    };
+    out["country_tactic"] = match land_read(&mut ch, "typed_land.tactic", &[]) {
+        Ok(v) => v.first().map(|x| x["name"].clone()).unwrap_or(Value::Null),
+        Err(e) => json!({"unavailable": e.message}),
+    };
+    let mut rows = Vec::new();
+    for g in generals {
+        let row = match general_address(process, g).and_then(|a| land_read(&mut ch, "typed_land.leader_tactic", &[a])) {
+            Ok(v) => json!({"general": g, "tactic": v.first().map(|x| x["name"].clone()).unwrap_or(Value::Null)}),
+            Err(e) => json!({"general": g, "tactic": null, "why": e.message}),
+        };
+        rows.push(row);
+    }
+    if !generals.is_empty() {
+        out["generals"] = json!(rows);
+    }
+    Ok(out)
+}
+
 fn int(args: &Map<String, Value>, key: &str, lo: i64, hi: i64) -> Result<i32> {
     args.get(key)
         .and_then(Value::as_i64)
@@ -353,7 +599,7 @@ fn int(args: &Map<String, Value>, key: &str, lo: i64, hi: i64) -> Result<i32> {
 }
 
 pub(super) fn call(process: &dyn crate::platform::Process, args: &Map<String, Value>) -> Result<Value> {
-    super::allowed(args, &["section", "army", "from_state", "target_province"])?;
+    super::allowed(args, &["section", "army", "from_state", "target_province", "states", "generals"])?;
     match args.get("section").and_then(Value::as_str).unwrap_or("paradrop") {
         "paradrop" => {
             let army = args.get("army").and_then(Value::as_str).filter(|a| !a.is_empty() && a.len() <= 128)
@@ -370,15 +616,38 @@ pub(super) fn call(process: &dyn crate::platform::Process, args: &Map<String, Va
             };
             Ok(json!({"paradrop": out}))
         }
-        s => Err(Error::new("invalid_arguments", format!("section {s:?}: one of paradrop"))),
+        "scorched_earth" => {
+            let states: Vec<i32> = args.get("states").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64)
+                .filter(|v| (1..4096).contains(v)).map(|v| v as i32).collect()).unwrap_or_default();
+            if states.is_empty() || states.len() > 32 {
+                return Err(Error::new("invalid_arguments", "states: 1..32 state ids"));
+            }
+            Ok(json!({"scorched_earth": scorched_section(process, &states)?}))
+        }
+        "tactics" => {
+            let generals: Vec<String> = args.get("generals").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str)
+                .filter(|g| !g.is_empty() && g.len() <= 128).map(String::from).collect()).unwrap_or_default();
+            if generals.len() > 16 {
+                return Err(Error::new("invalid_arguments", "generals: at most 16 names"));
+            }
+            Ok(json!({"tactics": tactics_section(process, &generals)?}))
+        }
+        s => Err(Error::new("invalid_arguments", format!("section {s:?}: one of paradrop, scorched_earth, tactics"))),
     }
 }
 
 pub(super) fn tools() -> Vec<Value> {
-    vec![json!({"name": TOOL, "description": "Read-only: land specials and strategic weapons as the player sees them. section paradrop (army, from_state = the departure air base's state, target_province): the paradrop pre-flight, every check the game's own paradrop asks, before any order is drawn: transports (idle wings at the base whose equipment allows the paradrop mission, from common/units/equipment; planes against NAir.MIN_PLANE_COUNT_PARADROP; busy transports listed with their missions), range (flat-map distance of the drop against the longest idle transport range), air_superiority (the player's own region bar in each strategic region crossed, estimated along the straight line, against NCountry.PARADROP_AIR_SUPERIORITY_RATIO; a region without air activity is not judged), divisions_at_base (only divisions standing at the base province count; the order marches the rest there), drop_province_enemy_held, preparation (the game's, after the order). status is the drop's read-back: the army's paradrop orders (id, executing, divisions), divisions at_base, landed (standing in the drop province) and in_transit_or_air. Each check carries ok/have/need and a remedy; blocking lists what stops the drop now, order_blocking what hoi4_paradrop refuses before posting; ready_to_drop when nothing blocks. Pure read; no lease.",
-        "inputSchema": {"type":"object","properties":{"section":{"type":"string","enum":["paradrop"]},"army":{"type":"string","maxLength":128},
-            "from_state":{"type":"integer","minimum":1,"maximum":4095},"target_province":{"type":"integer","minimum":1,"maximum":100000}},
-            "additionalProperties":false}})]
+    vec![json!({"name": TOOL, "description": "Read-only: land specials and strategic weapons as the player sees them. section paradrop (army, from_state = the departure air base's state, target_province): the paradrop pre-flight, every check the game's own paradrop asks, before any order is drawn: transports (idle wings at the base whose equipment allows the paradrop mission, from common/units/equipment; planes against NAir.MIN_PLANE_COUNT_PARADROP; busy transports listed with their missions), range (flat-map distance of the drop against the longest idle transport range), air_superiority (the player's own region bar in each strategic region crossed, estimated along the straight line, against NCountry.PARADROP_AIR_SUPERIORITY_RATIO; a region without air activity is not judged), divisions_at_base (only divisions standing at the base province count; the order marches the rest there), drop_province_enemy_held, preparation (the game's, after the order). status is the drop's read-back: the army's paradrop orders (id, executing, divisions), divisions at_base, landed (standing in the drop province) and in_transit_or_air. Each check carries ok/have/need and a remedy; blocking lists what stops the drop now, order_blocking what hoi4_paradrop refuses before posting; ready_to_drop when nothing blocks. section scorched_earth (states: 1..32 state ids): whether we have scorched each (the game's own list, in-process module), and the political power each costs (NPolitics.SCORCHED_EARTH_STATE_COST). section tactics (generals: optional names): the combat tactics the running game defines (its own tactic database, mods alike), the country's preferred tactic and each named general's. Pure read; no lease.",
+        "inputSchema": {"type":"object","properties":{"section":{"type":"string","enum":["paradrop","scorched_earth","tactics"]},"army":{"type":"string","maxLength":128},
+            "from_state":{"type":"integer","minimum":1,"maximum":4095},"target_province":{"type":"integer","minimum":1,"maximum":100000},
+            "states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":32},
+            "generals":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":16}},
+            "additionalProperties":false}}),
+        json!({"name": ACT, "description": "Act on a land special with the game's own command (the button's), through the in-process module's typed_land family (HOI4_BACKEND=inprocess with typed_land opted in until S-TYPED passes; there is no mouse path, otherwise not_yet_built and nothing is sent). action scorched_earth (state, on): the state view's scorched-earth toggle on an own controlled state (costs political power when set). action tactic (tactic): the country's preferred combat tactic. action general_tactic (general, tactic): one own general's preferred tactic. Tactic keys come from the running game's own tactic list (hoi4_land_specials section tactics). Typed refusals before any post: target_unknown (lists the tactics), definition_unavailable, nothing_to_change (the game already reads it), invalid_arguments; the game's own check decides the rest (refused_by_game_check: e.g. not enough political power, a state we do not control). Journalled; verified from the game's own value after the command (the scorched list, the stored tactic).",
+            "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":ACTIONS},"state":{"type":"integer","minimum":1,"maximum":4095},
+                "on":{"type":"boolean"},"tactic":{"type":"string","maxLength":96},"general":{"type":"string","maxLength":128},
+                "request_id":{"type":"string"},"lease_token":{"type":"string"}},
+                "required":["action","request_id","lease_token"],"additionalProperties":false}})]
 }
 
 #[cfg(test)]
@@ -475,6 +744,41 @@ mod tests {
         let v = status(&[(2, 5, true, 3), (4, 162, true, 2)], &d, Some(2), Some(9));
         assert_eq!(v["paradrop_orders"], json!([{"id":162,"executing":true,"divisions":2}]));
         assert_eq!((v["at_base"].clone(), v["landed"].clone(), v["in_transit_or_air"].clone()), (json!(1), json!(1), json!(1)));
+    }
+
+    fn actx() -> ActCtx {
+        ActCtx { state: Some(0x5000), tactics: vec![("blitz".into(), 0x9000), ("ambush".into(), 0x9100)], general: Some(0x7000) }
+    }
+    fn a(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn every_land_special_is_validated_before_anything_is_sent() {
+        let none = |_: &Ask| None;
+        let s = ask(&a(json!({"action":"scorched_earth","state":64,"on":true})), &actx(), &none).unwrap();
+        assert_eq!((s.op, s.obj, s.vals.clone(), s.want.clone()), ("typed_land.scorched", 0x5000, vec![1], json!(1)));
+        let t = ask(&a(json!({"action":"tactic","tactic":"ambush"})), &actx(), &none).unwrap();
+        assert_eq!((t.op, t.obj, t.want.clone()), ("typed_land.tactic", 0x9100, json!("ambush")));
+        let g = ask(&a(json!({"action":"general_tactic","general":"Rommel","tactic":"blitz"})), &actx(), &none).unwrap();
+        assert_eq!((g.op, g.obj, g.obj2), ("typed_land.leader_tactic", 0x7000, Some(0x9000)));
+        assert_eq!(ask(&a(json!({"action":"tactic","tactic":"charge"})), &actx(), &none).unwrap_err().code, "target_unknown");
+        let empty = ActCtx { tactics: vec![], ..actx() };
+        assert_eq!(ask(&a(json!({"action":"tactic","tactic":"blitz"})), &empty, &none).unwrap_err().code, "definition_unavailable");
+        assert_eq!(ask(&a(json!({"action":"scorched_earth","state":64})), &actx(), &none).unwrap_err().code, "invalid_arguments");
+        assert_eq!(ask(&a(json!({"action":"nuke"})), &actx(), &none).unwrap_err().code, "invalid_arguments");
+        let same = |_: &Ask| Some(json!("blitz"));
+        assert_eq!(ask(&a(json!({"action":"tactic","tactic":"blitz"})), &actx(), &same).unwrap_err().code, "nothing_to_change");
+    }
+
+    #[test]
+    fn the_read_back_proves_the_land_special() {
+        use super::super::journal::Outcome;
+        let s = ask(&a(json!({"action":"scorched_earth","state":64,"on":false})), &actx(), &|_| None).unwrap();
+        assert!(matches!(settled(&s, Some(json!(0))), Outcome::Reached(_)));
+        assert!(matches!(settled(&s, Some(json!(1))), Outcome::Unknown));
+        assert!(matches!(settled(&s, None), Outcome::TargetAbsent(_)));
+        assert_eq!(tools()[1]["inputSchema"]["properties"]["action"]["enum"], json!(ACTIONS));
     }
 
     #[test]

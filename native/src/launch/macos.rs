@@ -1364,6 +1364,7 @@ impl Commands for MacClock {
             || name == pockets::TOOL
             || name == abilities::TOOL
             || name == landspec::TOOL // seat T3
+            || name == landspec::ACT
             || matches!(
                 name,
                 "hoi4_daily_governor"
@@ -2921,6 +2922,10 @@ impl MacClock {
         }
         if name == learn_tools::ACT {
             return learn_tools::act(args, process, &self.keys, guard, authority, actions);
+        }
+        if name == landspec::ACT {
+            // seat T3: land specials (act)
+            return landspec::act(args, process, guard, authority, actions);
         }
         if name == abilities::TOOL {
             // engineer 144: `trigger` uses the ability (module family `ability`); the read returned above
@@ -9041,7 +9046,7 @@ impl MacClock {
             let source = paradrop::source_province(&bases, from)?;
             // seat T3: the pre-flight refuses, before any post, an order the game could never drop (too few idle
             // transports at the base, the drop out of their range); the rest (air, divisions, war) rides in the reply
-            let preflight = landspec::gather(process, &army, from, target)
+            let preflight = landspec::gather(process, army, from, target)
                 .map(|p| landspec::preflight(&p))
                 .unwrap_or_else(|e| json!({"unavailable": e.message}));
             if let Some(code) = preflight["order_blocking"].get(0).and_then(Value::as_str) {
