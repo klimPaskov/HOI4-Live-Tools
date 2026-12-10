@@ -229,10 +229,10 @@ class CountryScreenTests(unittest.TestCase):
     def test_a_renamed_country_heading_from_the_profile_is_a_country_screen(self):
         from hoi4_live.perception import uiprofile
         p = uiprofile.Profile()
-        p.add_label("setup", "select_country", "Select Realm", "test")
+        p.add_label("setup", "select_country", "Pick Realm", "test")
         uiprofile.activate(p)
         self.addCleanup(uiprofile.reset)
-        self.assertEqual(menu.pregame_stage(["Select Realm", "Back to menu"]), "custom_country")
+        self.assertEqual(menu.pregame_stage(["Pick Realm", "Back to menu"]), "custom_country")
         self.assertIsNone(menu.pregame_stage(["Realm records", "Back to menu"]))
 
     def test_new_game_from_the_menu_skips_the_scenario_step_when_the_game_does(self):
@@ -243,6 +243,24 @@ class CountryScreenTests(unittest.TestCase):
             out = menu.new_game(session, country="Germany", start=False)
         self.assertNotIn(menu._rx("setup", "select_scenario", r"select\s*scenario"), clicked[1:])
         self.assertIn("Germany", clicked)
+        self.assertTrue(out["prepared"])
+
+    def test_a_renamed_scenario_screen_from_the_profile_is_found_and_driven(self):
+        from hoi4_live.perception import uiprofile
+        p = uiprofile.Profile()
+        p.add_label("setup", "select_scenario", "Choose Era", "test")
+        p.add_label("setup", "select_country", "Pick Realm", "test")
+        uiprofile.activate(p)
+        self.addCleanup(uiprofile.reset)
+        self.assertEqual(menu.pregame_stage(["Choose Era", "Back to menu"]), "select_scenario")
+        self.assertIsNone(menu.pregame_stage(["Choose a new Era", "Back to menu"]))
+        # vanilla heading without the mod label's cue still needs its own cue
+        session = mock.Mock()
+        clicked = []
+        with mock.patch.object(menu.ui, "classify", return_value=({"screen": "single_player_menu"}, None)),                 mock.patch.object(menu.ui, "ocr_screen", return_value=(None, lines("New Game", "Load"))),                 mock.patch.object(menu, "_wait_first_pregame_stage", return_value="select_scenario"),                 mock.patch.object(menu, "_wait_country_stage", return_value="custom_country"),                 mock.patch.object(menu, "_custom_country", return_value=[{"text": "Play"}]),                 mock.patch.object(menu, "_wait_text"),                 mock.patch.object(menu.ui, "click_text",
+                                  side_effect=lambda s, pat, **kw: clicked.append(pat) or {"text": pat}):
+            out = menu.new_game(session, start=False)
+        self.assertIn(menu._rx("setup", "select_scenario", r"select\s*scenario"), clicked)
         self.assertTrue(out["prepared"])
 
     def test_a_custom_screen_without_the_country_says_what_to_do(self):

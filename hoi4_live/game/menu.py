@@ -282,7 +282,9 @@ def pregame_stage(texts):
     back = _rx("setup", "back_to_menu", r"back\s*to\s*menu")
     if has(r"select\s*country") and has(r"other\s*countries|not\s*played"):
         return "select_country"
-    if has(r"select\s*scenario") and has(r"brief\s*history"):
+    scenario = _rx("setup", "select_scenario", r"select\s*scenario")
+    # a mod's own heading for this screen (from its interface profile) is enough; the vanilla one needs its cue
+    if has(scenario) and (scenario != r"select\s*scenario" or has(r"brief\s*history")):
         return "select_scenario"
     if has(_rx("setup", "start", r"^\W*start\W*$", anchored=True)) and has(back):
         return "ready"
