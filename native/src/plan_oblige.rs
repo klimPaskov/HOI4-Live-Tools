@@ -636,6 +636,11 @@ pub(super) fn takes_back(
     args: &Value,
 ) -> Option<String> {
     let army = args["army"].as_str()?;
+    // F58 (b) (coordinator 9, 07:00; bridge f14c459d): a front for named divisions takes only
+    // those off their order, the rest of the army keeps its own: not army-wide
+    if name == "hoi4_army_front" && args["divisions"].as_array().is_some_and(|d| !d.is_empty()) {
+        return None;
+    }
     // F40 (b) (w20b: at day 7.2, with the strike on 763 running, a front on 763, an offensive
     // on 188 and an execute went to Armee Nord and took its strike divisions): an army whose
     // divisions strike takes no army-wide order of any kind, its own state's included

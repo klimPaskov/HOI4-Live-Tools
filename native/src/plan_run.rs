@@ -2753,15 +2753,17 @@ impl State {
         // op_poland's): an own-soil strike, its sequel and its screens outrank a plan
         // operation's ownership (D11: own soil first); the operation has them back when the
         // chain ends (their lost state is ours again)
-        let own_soil_chain = name == "hoi4_army_move" && {
-            let ids = strings(&args, "divisions");
-            !ids.is_empty()
-                && ids.iter().all(|d| {
-                    self.oblige.strikers.contains_key(d.as_str())
-                        || self.oblige.screens.contains_key(d.as_str())
-                        || self.oblige.garrison.contains_key(d.as_str())
-                })
-        };
+        let own_soil_chain = (name == "hoi4_army_move"
+            || (name == "hoi4_army_front" && args["divisions"].is_array()))
+            && {
+                let ids = strings(&args, "divisions");
+                !ids.is_empty()
+                    && ids.iter().all(|d| {
+                        self.oblige.strikers.contains_key(d.as_str())
+                            || self.oblige.screens.contains_key(d.as_str())
+                            || self.oblige.garrison.contains_key(d.as_str())
+                    })
+            };
         if !self.op_acting && !landing_own && !own_soil_chain {
             if let Some(why) = plan_operation::guard(&self.op_owned, name, &mut args) {
                 self.last_ok = Some(false);
@@ -3066,6 +3068,24 @@ impl State {
             if moves_divisions(name) {
                 self.took.retain(|_, at| *at == clock);
                 self.took.insert(signature.clone(), clock);
+            }
+            // F58 (b): what a front for named divisions took off which order, per division (they
+            // go back on it when their own-soil chain ends, `reassign_held`); a hold's earlier
+            // record stands
+            if name == "hoi4_army_front" && args["divisions"].is_array() {
+                let army = text(&args["army"]).to_string();
+                let taken = &self.last_answer["receipt"]["detail"]["taken"];
+                for o in list(taken, "taken_from") {
+                    let Some(order) = o["order"].as_i64() else {
+                        continue;
+                    };
+                    for d in strings(o, "divisions") {
+                        self.oblige
+                            .unassigned
+                            .entry(d)
+                            .or_insert((army.clone(), order));
+                    }
+                }
             }
             // D15b: what the move's hold took off which standing order, per division
             if let Some((army, _, _, _)) = &named_move {
@@ -7192,6 +7212,8 @@ fn screen_empty_states(
         .filter_map(|d| Some((d["id"].as_str()?, d["state_id"].as_i64()?)))
         .collect();
     let mut said = Vec::new();
+    // F58 (b): each army's screens over every state, for one front on the lost state
+    let mut fronted: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (value, _, st, short, provinces) in want {
         let at = r.pos.get(&st).copied();
         let dist = |s: i64| match (at, r.pos.get(&s)) {
@@ -7232,6 +7254,7 @@ fn screen_empty_states(
                 }
                 state.oblige.screened_into.insert(st, target);
                 placed += ids.len();
+                fronted.entry(a.clone()).or_default().extend(ids.clone());
             }
             said.push(format!(
                 "screen {a} -> {p} of own state {st} beside the lost ground (victory points {value:.0}; {} division(s)): {ok} {w}",
@@ -7252,7 +7275,51 @@ fn screen_empty_states(
             said.push(format!("finding: {why}"));
         }
     }
+    // F58 (b): the screens held by a front on the lost state (hold route "front"), one per army
+    if hold_route(plan, "containment") {
+        for (a, ids) in fronted {
+            said.push(hold_by_front(state, tools, lease, &a, target, &ids, now)?);
+        }
+    }
     Ok(said)
+}
+
+/// F58 (b) HOLD ROUTE (coordinator 9, 07:00): how own-soil divisions are kept where they were
+/// sent: "move" (the named move's `hold` alone) or "front" (besides, a front on the lost state
+/// for exactly those divisions, `hoi4_army_front {army, state_id, divisions}`).
+/// `obliged.hold_route` is one word for both uses or `{containment, strike}`; by default
+/// "front" for containment, "move" for the strike's attack moves.
+fn hold_route(plan: &Value, use_: &str) -> bool {
+    let k = &plan["obliged"]["hold_route"];
+    let word = k
+        .as_str()
+        .or_else(|| k[use_].as_str())
+        .unwrap_or(if use_ == "containment" {
+            "front"
+        } else {
+            "move"
+        });
+    word == "front"
+}
+
+/// F58 (b): a front on the lost state `target` for exactly `ids` of `army` (what it took off
+/// which order is recorded by `State::act`). The said line.
+fn hold_by_front(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    army: &str,
+    target: i64,
+    ids: &[String],
+    now: GameHour,
+) -> Result<String> {
+    release_from_operation(state, army, now);
+    let args = json!({"army": army, "state_id": target, "divisions": ids});
+    let (ok, w) = state.act(tools, lease, "hoi4_army_front", args, "om")?;
+    Ok(format!(
+        "front on {target} for {} named division(s) of {army}: {ok} {w}",
+        ids.len()
+    ))
 }
 
 /// F40 (a): the farthest province steps (the `hoi4_reach` row's army distance, else its path's)
@@ -9956,6 +10023,11 @@ fn retake(
                                 state.oblige.garrison.insert(id.clone(), sg.clone());
                                 state.oblige.strikers.insert(id.clone(), target);
                             }
+                            if hold_route(plan, "strike") {
+                                said.push(hold_by_front(
+                                    state, tools, lease, &a, target, &moved, now,
+                                )?);
+                            }
                             let order = json!({"army": a, "state_id": target, "divisions": moved,
                                 "province_id": vp});
                             note_detachment(
@@ -10036,6 +10108,9 @@ fn retake(
                         );
                         sent += ids.len();
                         armies.push(a.clone());
+                        if hold_route(plan, "strike") {
+                            said.push(hold_by_front(state, tools, lease, &a, target, &ids, now)?);
+                        }
                     }
                 }
             }

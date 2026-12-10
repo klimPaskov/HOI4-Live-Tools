@@ -4387,6 +4387,99 @@ mod gate {
         );
     }
 
+    /// F58 (b) (coordinator 9, 06:53 and 07:00; bridge f14c459d: hoi4_army_front {army,
+    /// state_id, divisions}): on L3 with the default hold route ("front" for containment) each
+    /// army's screens get, in the first tick, a front on lost 61 for exactly those divisions,
+    /// which the guard lets through while it still refuses an army-wide front of a striking
+    /// army; what the answer's `taken` took off which order is recorded, so they go back on it
+    /// when the chain ends. With `obliged.hold_route` "move" no front is sent.
+    #[test]
+    fn f58_containment_screens_get_a_front_for_exactly_their_divisions() {
+        let run = |route: Option<&'static str>, taken: Option<Value>| {
+            ticks_filled(
+                W18B,
+                &move |m: &mut Moment| {
+                    w23l3_bed(m);
+                    if let Some(r) = route {
+                        m.plan["obliged"]["hold_route"] = json!(r);
+                    }
+                    if let Some(t) = &taken {
+                        m.tools.answers.borrow_mut().insert(
+                            "hoi4_army_front".into(),
+                            vec![json!({"receipt": {"status": "Verified",
+                                "detail": {"taken": t}}})],
+                        );
+                    }
+                },
+                0,
+                LIVE_L0D_EVERY,
+            )
+            .0
+        };
+        let m = run(None, None);
+        let fronts = m.tools.sent("hoi4_army_front");
+        let moves = m.tools.sent("hoi4_army_move");
+        let screened: HashMap<String, Vec<String>> = moves
+            .iter()
+            .filter(|a| a["state_id"] != json!(61))
+            .fold(HashMap::new(), |mut acc, a| {
+                let ids = strings(a, "divisions");
+                if ids
+                    .iter()
+                    .all(|d| m.state.oblige.screens.contains_key(d.as_str()))
+                {
+                    acc.entry(text(&a["army"]).to_string())
+                        .or_default()
+                        .extend(ids);
+                }
+                acc
+            });
+        let exact = !screened.is_empty()
+            && screened.iter().all(|(a, ids)| {
+                fronts.iter().any(|f| {
+                    f["army"] == json!(a)
+                        && f["state_id"] == json!(61)
+                        && strings(f, "divisions") == *ids
+                })
+            })
+            && fronts.iter().all(|f| f["divisions"].is_array());
+        let first: Vec<String> = screened.values().next().cloned().unwrap_or_default();
+        let army = screened.keys().next().cloned().unwrap_or_default();
+        let mut m2 = run(
+            None,
+            Some(
+                json!({"taken_from": [{"order": 66, "divisions": &first}], "new_order": 91,
+                "holds": &first, "missing": [], "extra": [], "old_orders_standing": [66],
+                "old_orders_gone": []}),
+            ),
+        );
+        let recorded = first.iter().all(|d| {
+            m2.state
+                .oblige
+                .unassigned
+                .get(d)
+                .is_some_and(|x| x.1 == 66 || x.1 > 0)
+        });
+        let lease = "lease".to_string();
+        let (wide, why) = m2
+            .state
+            .act(
+                &m2.tools,
+                &lease,
+                "hoi4_army_front",
+                json!({"army": "Armee West Nord", "state_id": 61}),
+                "om",
+            )
+            .unwrap();
+        let moved = run(Some("move"), None);
+        let none = moved.tools.sent("hoi4_army_front").is_empty();
+        assert!(
+            exact && recorded && !wide && why.starts_with("detachment_in_force") && none,
+            "exact {exact} ({screened:?} vs {fronts:?}); recorded {recorded} ({army}); wide \
+             {wide} {why}; move route without fronts {none}"
+        );
+    }
+
     /// F58 / busy (coordinator 9, 06:58: with real plan_order values a standing order must not
     /// read as busy): on L3 Armee West Nord's divisions on its standing area defence 40, or on
     /// an offensive drawn but not executing, still strike; on an executing offensive they do not.
