@@ -17,7 +17,7 @@ pub struct Build {
     pub sha256: &'static str,
 }
 
-pub const SUPPORTED: [Build; 4] = [
+pub const SUPPORTED: [Build; 5] = [
     Build {
         system: "macos",
         label: "macOS (the x86_64 game, under Rosetta on Apple silicon)",
