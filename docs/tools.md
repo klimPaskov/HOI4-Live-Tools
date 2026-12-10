@@ -1031,3 +1031,56 @@ _lock: none_
 | `predicates` | array of object | yes |  |  |
 | `timeout_s` | number |  | 60 |  |
 
+
+## Campaign analytics (read-only queries)
+
+### `hoi4_events_query`
+
+Campaign analytics: recorded events (decisions, executor actions, issues, escalations, outcomes) in game-time order, at most 100 per page with a cursor; kind is a prefix (decision., action.Verified, issue.open). Returns id, hour, date, kind and a summary of at most 200 characters, never the raw record. Read-only.
+
+_lock: none_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `kind` | string |  |  |  |
+| `from` | string |  |  | game date YYYY.MM.DD.HH (or YYYY.M.D) |
+| `to` | string |  |  | game date YYYY.MM.DD.HH (or YYYY.M.D) |
+| `text` | string |  |  |  |
+| `session` | integer |  |  |  |
+| `limit` | integer |  |  |  |
+| `cursor` | string |  |  |  |
+
+
+### `hoi4_metrics`
+
+Campaign analytics: the metric registry with what the store holds for each metric (points, series, first/last game hour), at most 50 per page. Filter by domain, text, visibility or status; page with offset. Read-only; never touches the game.
+
+_lock: none_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `domain` | string |  |  |  |
+| `text` | string |  |  |  |
+| `visibility` | OWN \| SEEN \| OMNI \| OPS |  |  |  |
+| `status` | active \| estimated \| needs_binding \| no_source \| unregistered |  |  |  |
+| `limit` | integer |  |  |  |
+| `offset` | integer |  |  |  |
+
+
+### `hoi4_series`
+
+Campaign analytics: time series of 1 to 8 metrics from the store, at most 16 series per metric and 2,000 points in all (coarsened raw > day > week > month with downsampled:true before anything is cut). Missing samples stay missing; values to 4 significant digits; every result names its unit, visibility and provenance. Entity is a key (country:GER) or a prefix ending in ':' (equipment:). Read-only.
+
+_lock: none_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `metrics` | array of string | yes |  |  |
+| `entity` | string |  |  |  |
+| `session` | integer |  |  |  |
+| `from` | string |  |  | game date YYYY.MM.DD.HH (or YYYY.M.D) |
+| `to` | string |  |  | game date YYYY.MM.DD.HH (or YYYY.M.D) |
+| `step` | raw \| day \| week \| month |  |  |  |
+| `agg` | last \| mean \| min \| max \| sum |  |  |  |
+| `max_points` | integer |  |  |  |
+

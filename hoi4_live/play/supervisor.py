@@ -59,6 +59,7 @@ import threading
 import time
 
 from . import clockfile, game, reconcile, report, runs
+from ..analytics import mcp as analytics_mcp
 from .native import Native
 
 IDLE_PAUSE_MINUTES = runs.IDLE_PAUSE_MINUTES
@@ -130,6 +131,17 @@ EXTRA_TOOLS = [
          "update": {"type": "integer", "minimum": 1}, "patch": {"type": "object"}},
          "required": ["op"], "additionalProperties": False}},
 ]
+
+# The bounded campaign-analytics reads (hoi4_live.analytics.mcp): answered here from the store, never by the game.
+EXTRA_TOOLS += copy.deepcopy(analytics_mcp.TOOLS)
+
+
+def analytics_call(prefix, run, name, args):
+    """An analytics read for the play server: the role comes from the run (a campaign run is always player) or
+    the launch environment, never from the arguments; the store is HOI4_ANALYTICS_STORE or the install's."""
+    role = analytics_mcp.resolve_role(run_dir=run, default="player")
+    store = analytics_mcp.default_store(base=os.path.join(prefix, "artifacts") if prefix else None)
+    return analytics_mcp.call(name, args, role, store)
 
 
 def error(code, message):
@@ -448,6 +460,8 @@ class Supervisor:
             out = self.batch(args)
         elif name == "hoi4_run":
             out = self.run_tool(args)
+        elif name in analytics_mcp.NAMES:
+            out = analytics_call(self.prefix, self.run, name, args)
         elif name in HIDDEN or name not in {t["name"] for t in self.tools}:
             out = error("tool_not_available", "%s is not a tool of this run" % name)
         else:
@@ -515,6 +529,11 @@ class Supervisor:
                                 "message": "each item is [tool, {arguments}]"}}})
                 continue
             name = item[0]
+            if name in analytics_mcp.NAMES:
+                out = analytics_call(self.prefix, self.run, name, dict(item[1]) if len(item) > 1 else {})
+                body = out["body"] if args.get("full") else shrink(out["body"], 1500)
+                results.append({"n": n, "tool": name, "isError": out["isError"], "body": body})
+                continue
             if name in ("hoi4_batch", "hoi4_run") or name in HIDDEN or name not in {t["name"] for t in self.tools}:
                 results.append({"n": n, "tool": name, "isError": True,
                                 "body": {"error": {"code": "tool_not_available",

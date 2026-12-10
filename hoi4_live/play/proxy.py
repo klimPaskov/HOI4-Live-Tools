@@ -15,6 +15,7 @@ import sys
 import threading
 
 from . import runs, supervisor
+from ..analytics import mcp as analytics_mcp
 
 NAME = "hoi4-live-play"
 PROTOCOL = "2024-11-05"
@@ -92,6 +93,10 @@ class Proxy:
         reply = self.ask({"op": "call", "name": name, "args": arguments or {}})
         if reply is not None:
             return result(reply.get("isError"), reply.get("body"))
+        if name in analytics_mcp.NAMES:
+            # no run: the analytics store is still readable (role from the environment, player by default)
+            out = supervisor.analytics_call(self.prefix, None, name, arguments or {})
+            return result(out["isError"], out["body"])
         if name == "hoi4_run":
             last = runs.read_json(os.path.join(runs.runs_dir(self.prefix), "last.json")) or {}
             return result(False, {"state": "no active run", "next": NO_RUN, "last_run": last.get("run")})

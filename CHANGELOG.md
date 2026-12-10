@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The campaign-analytics reads `hoi4_metrics`, `hoi4_series` and `hoi4_events_query` are served by the play server
+  (`hoi4-live-play`, also batchable and answered without a run), by the Python stdio server (read-only analytics
+  family) and by the native server when it is given the interpreter (`HOI4_ANALYTICS_PYTHON`, with
+  `HOI4_ANALYTICS_PYTHONPATH`). They read the store, never the game. The role comes from the session, never from an
+  argument: a campaign or play session is always player. Unit-tested; not yet used in a live run.
 - `hoi4_launch` refuses to start (or restart) the game, on every OS, when the user folder the game would use (a
   `-userdir=` launch argument, else `gameDataPath` in `launcher-settings.json`) is not the one the server reads.
   `allow_user_dir_mismatch` launches anyway.
