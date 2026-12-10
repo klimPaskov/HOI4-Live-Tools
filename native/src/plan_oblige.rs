@@ -287,6 +287,12 @@ pub(super) struct Expect {
     pub at: GameHour,
     /// the cause of the re-issue, once re-issued
     pub reissued: Option<String>,
+    /// F35: a detachment into a lost state: the province it was sent to (its victory point
+    /// first) and the provinces it was sent to before; its effect is the state's control
+    pub province: Option<i64>,
+    pub sent: Vec<i64>,
+    /// F35: the detachment retakes a lost state (else it stands in a threatened own one)
+    pub retake: bool,
 }
 
 impl Oblige {
@@ -1943,6 +1949,115 @@ pub(super) fn contact_states(
                 .is_some_and(|n| n.iter().any(|x| own.contains(x)))
         })
         .collect()
+}
+
+/// F35: the provinces a retake of a state is sent to, from its `hoi4_states` row (an exact-ID
+/// query): those another country controls, its victory points first (the highest value first),
+/// then its other provinces in turn. Read from `victory_points` [{province, value, controller}]
+/// when the row carries them (the bridge's state read), else from `provinces` [{province,
+/// controller, victory_points}]. None when the row names no province's controller (unknown:
+/// never a guess, a wake with the cause). Pure.
+pub(super) fn retake_provinces(row: &Value, me: &str) -> Option<Vec<i64>> {
+    let theirs = |c: &Value| c.as_str().is_some_and(|c| c != me);
+    let mut vps: Vec<(f64, i64)> = Vec::new();
+    let mut rest: Vec<i64> = Vec::new();
+    let mut known = false;
+    for v in row["victory_points"].as_array().into_iter().flatten() {
+        if let (Some(p), Some(c)) = (v["province"].as_i64(), v.get("controller")) {
+            known |= c.is_string();
+            if theirs(c) {
+                vps.push((v["value"].as_f64().unwrap_or(0.0), p));
+            }
+        }
+    }
+    for v in row["provinces"].as_array().into_iter().flatten() {
+        let (Some(p), Some(c)) = (v["province"].as_i64(), v.get("controller")) else {
+            continue;
+        };
+        known |= c.is_string();
+        if !theirs(c) || vps.iter().any(|x| x.1 == p) {
+            continue;
+        }
+        match v["victory_points"].as_f64() {
+            Some(n) if n > 0.0 => vps.push((n, p)),
+            _ => rest.push(p),
+        }
+    }
+    if !known {
+        return None;
+    }
+    vps.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    rest.sort_unstable();
+    Some(vps.into_iter().map(|x| x.1).chain(rest).collect())
+}
+
+/// F36: the provinces from which a division is in contact with `group`: the group's own
+/// provinces and every province bordering them by land (a crossing the graph marks impassable
+/// is none), from `hoi4_province_graph`. Empty when the graph lists none of the group's
+/// provinces. Pure.
+pub(super) fn contact_provinces(graph: &Value, group: &[i64]) -> std::collections::HashSet<i64> {
+    let mut out = std::collections::HashSet::new();
+    for r in graph["provinces"].as_array().into_iter().flatten() {
+        if !r["state_id"].as_i64().is_some_and(|s| group.contains(&s)) {
+            continue;
+        }
+        if let Some(p) = r["province"].as_i64() {
+            out.insert(p);
+        }
+        for b in r["borders"].as_array().into_iter().flatten() {
+            let impassable = b["special"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|x| x["kind"] == json!("impassable"));
+            if let Some(q) = b["province"].as_i64().filter(|_| !impassable) {
+                out.insert(q);
+            }
+        }
+    }
+    out
+}
+
+/// F36 FORCE COUNTS ONLY IF IT CAN REACH: per army, the divisions that can reach `group`. From
+/// the bridge's reach read (`armies` [{army, division_ids}]: ground we or passage-givers
+/// control) when it answered; else the divisions that stand in contact now (`hoi4_supply` rows
+/// whose `province_id` is in `contact`, or, for rows without a province, whose `state_id` is
+/// a group state or a state bordering it, `near`). An army absent from both counts 0: unknown
+/// reach is never committed force. Pure.
+pub(super) fn reachable(
+    reach: &Value,
+    supply: &Value,
+    contact: &std::collections::HashSet<i64>,
+    near: &[i64],
+) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    if let Some(rows) = reach["armies"].as_array() {
+        for r in rows {
+            let ids: Vec<String> = r["division_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect();
+            if let Some(a) = r["army"].as_str() {
+                out.insert(a.to_string(), ids);
+            }
+        }
+        return out;
+    }
+    for d in supply["divisions"].as_array().into_iter().flatten() {
+        let (Some(a), Some(id)) = (d["army"].as_str(), d["id"].as_str()) else {
+            continue;
+        };
+        let there = match d["province_id"].as_i64() {
+            Some(p) if !contact.is_empty() => contact.contains(&p),
+            _ => d["state_id"].as_i64().is_some_and(|s| near.contains(&s)),
+        };
+        if there {
+            out.entry(a.to_string()).or_default().push(id.to_string());
+        }
+    }
+    out
 }
 
 /// The deepest state of a group: the most steps inside it from its contact (the offensive's
