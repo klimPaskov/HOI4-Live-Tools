@@ -359,6 +359,7 @@ class _Timelines(object):
 
 
 RUNTIME_BINARY = "hoi4-live-native"
+CLOCK_JOIN_S = 120.0
 RUNTIME_RECORD = "runtime.json"
 
 
@@ -685,6 +686,54 @@ def import_run(conn, run_dir, label=None, registry=None):
                              "VALUES(?,?,?,?,?,?,?)", rows)
             report["events_total"] += len(rows)
             report.setdefault("event_logs", {})[fname] = len(rows)
+
+        # the clock from the calls themselves (runs without clock.jsonl): every answer that carries the game date
+        # (date.raw) is a clock.sample (hour, utc, paused, speed); every hoi4_time call with "paused" is a
+        # clock.pause_set (utc, value). Then each action event without an hour takes the hour of the last sample
+        # at or before it (within CLOCK_JOIN_S), marked hour_from "clock.sample".
+        samples = []
+        if os.path.exists(calls_path):
+            src = None
+            rows = []
+            for ln, rec in _jsonl(calls_path):
+                if not isinstance(rec, dict) or rec.get("isError") is True:
+                    continue
+                utc = _num(rec.get("utc"))
+                if utc is None:
+                    continue
+                args = rec.get("args") if isinstance(rec.get("args"), dict) else {}
+                body = rec.get("body") if isinstance(rec.get("body"), dict) else {}
+                dt = body.get("date")
+                raw = dt.get("raw") if isinstance(dt, dict) else None
+                if isinstance(raw, int) and not isinstance(raw, bool):
+                    samples.append((utc, raw))
+                    detail = {"tool": rec.get("tool"), "paused": body.get("paused"), "speed": body.get("speed"),
+                              "line": ln}
+                    rows.append((raw, utc, "clock.sample", "%s %s" % (rec.get("tool"), raw), detail))
+                if rec.get("tool") == "hoi4_time" and isinstance(args.get("paused"), bool):
+                    rows.append((None, utc, "clock.pause_set", "paused" if args["paused"] else "running",
+                                 {"paused": args["paused"], "source": rec.get("source"), "line": ln}))
+            if rows:
+                src = add_source("tool_log_clock", "calls.jsonl#clock", *_sha_file(calls_path))
+                conn.executemany(
+                    "INSERT INTO event(timeline_id, source_id, hour, utc, kind, summary, detail) VALUES(?,?,?,?,?,?,?)",
+                    [(None, src, h, u, k, sm, json.dumps(d, separators=(",", ":"))) for h, u, k, sm, d in rows])
+                report["events_total"] += len(rows)
+                report["clock_samples"] = len(samples)
+        if samples:
+            samples.sort()
+            su = [u for u, _h in samples]
+            todo = conn.execute(
+                "SELECT e.id, e.utc FROM event e JOIN source s ON s.id=e.source_id WHERE s.session_id=? AND "
+                "e.hour IS NULL AND e.utc IS NOT NULL AND e.kind LIKE 'action.%'", (sess_row,)).fetchall()
+            joined = 0
+            for eid, utc in todo:
+                j = bisect.bisect_right(su, utc) - 1
+                if j >= 0 and utc - su[j] <= CLOCK_JOIN_S:
+                    conn.execute("UPDATE event SET hour=?, detail=json_set(detail, '$.hour_from', 'clock.sample') "
+                                 "WHERE id=?", (samples[j][1], eid))
+                    joined += 1
+            report["action_hours_from_clock"] = joined
 
         # refused or failed tool calls (calls.jsonl isError rows): kind call.error, summary "tool code"
         if os.path.exists(calls_path):

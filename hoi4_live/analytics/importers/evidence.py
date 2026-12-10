@@ -8,6 +8,9 @@
 - the launcher record: ``<folder>/rlaunch.out`` lines ``reader bins/<name> (<sha16>)`` and ``save <file>``
   (a declared source: the name of the runtime binary before the launcher re-signed its copy);
 - a post-mortem folder (``FINDINGS.json``, ``FAULTS.json``, ``LESSONS.json``): verdict, findings, fault classes;
+- battles: ``<folder>/day/*battles*.json`` (``{"date", "body": hoi4_battles}``): one ``battle.reading`` per battle
+  and reading (province, state, our side, winning, our engaged division ids);
+- the checks' own evidence: ``<folder>/checks.json`` (``{name: {result, why, source}}``) as ``check.evidence``;
 - a check table (markdown: one row per check, one column per run, cells yes / no / n-a / empty / NEVER):
   the column named ``column`` (its header's first word) becomes one ``check.result`` event per filled cell.
 
@@ -146,7 +149,8 @@ def read_check_table(path, column):
 def import_evidence(conn, session_id, folder=None, postmortem=None, checks=None, column=None):
     if conn.execute("SELECT 1 FROM session WHERE id=?", (session_id,)).fetchone() is None:
         raise KeyError("session %s not found" % session_id)
-    report = {"readings": 0, "states": {}, "binary": None, "bed": None, "postmortem": None, "checks": 0}
+    report = {"readings": 0, "states": {}, "binary": None, "bed": None, "postmortem": None, "checks": 0,
+              "battles": 0, "check_evidence": 0}
     conn.execute("BEGIN IMMEDIATE")
     try:
         old = [r[0] for r in conn.execute("SELECT id FROM source WHERE session_id=? AND kind LIKE 'evidence:%'",
@@ -191,6 +195,54 @@ def import_evidence(conn, session_id, folder=None, postmortem=None, checks=None,
                         "held_at_start": ch["held_at_start"],
                         "lost": [gamehour.text(h) for h, _a in ch["lost"]],
                         "retaken": [gamehour.text(h) for h, _a in ch["retaken"]]}
+            # battles read once per game day (day/d*_battles.json: {"date", "body": hoi4_battles answer})
+            bfiles = sorted(glob.glob(os.path.join(folder, "day", "*battles*.json")))
+            nb = 0
+            for path in bfiles:
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        doc = json.load(f)
+                except (ValueError, OSError):
+                    continue
+                body = doc.get("body") if isinstance(doc, dict) else None
+                h = _hour(doc.get("date")) if isinstance(doc, dict) else None
+                if not isinstance(body, dict) or h is None:
+                    continue
+                src = source("battles", "day/" + os.path.basename(path), path)
+                for b in body.get("list") or []:
+                    if not isinstance(b, dict):
+                        continue
+                    side = b.get("our_side")
+                    ours = b.get(side) if side in ("attacker", "defender") else None
+                    theirs = b.get("defender" if side == "attacker" else "attacker") if ours else None
+                    det = {"battle": b.get("id"), "province": b.get("province"), "state": b.get("state"),
+                           "our_side": side, "winning": b.get("winning"), "hours": b.get("hours"),
+                           "our_ids": (ours or {}).get("engaged_ids") or [],
+                           "our_divisions": (ours or {}).get("divisions"),
+                           "their_divisions": (theirs or {}).get("divisions"),
+                           "file": "day/" + os.path.basename(path)}
+                    won = None if side is None or b.get("winning") is None else (b.get("winning") == side)
+                    event(src, h, "battle.reading", "%s %s %s" % (b.get("province"), side,
+                                                                 {True: "winning", False: "losing"}.get(won, "?")),
+                          det)
+                    nb += 1
+            report["battles"] = nb
+            # the checks' own evidence (checks.json: {name: {result, why, source}})
+            cj = os.path.join(folder, "checks.json")
+            if os.path.isfile(cj):
+                try:
+                    with open(cj, "r", encoding="utf-8") as f:
+                        doc = json.load(f)
+                except ValueError:
+                    doc = None
+                if isinstance(doc, dict):
+                    src = source("check_evidence", "checks.json", cj)
+                    for name, v in sorted(doc.items()):
+                        if isinstance(v, dict):
+                            event(src, None, "check.evidence", "%s %s" % (v.get("result"), name),
+                                  {"check": name, "result": v.get("result"), "why": v.get("why"),
+                                   "source": v.get("source")})
+                    report["check_evidence"] = len(doc)
             rl = os.path.join(folder, "rlaunch.out")
             if os.path.isfile(rl):
                 with open(rl, "r", encoding="utf-8", errors="replace") as f:

@@ -118,6 +118,70 @@ class Evidence(unittest.TestCase):
         self.assertEqual((rep["readings"], rep["states"], rep["binary"]), (0, {}, None))
 
 
+class BattlesAndCheckEvidence(Evidence):
+    def test_battles_and_the_checks_own_evidence(self):
+        os.makedirs(os.path.join(self.ev, "day"))
+        side = {"engaged_ids": ["a:1", "a:2"], "divisions": 2}
+        with open(os.path.join(self.ev, "day", "d2_battles.json"), "w") as f:
+            json.dump({"date": date("1801.1.2.1"), "body": {"list": [
+                {"id": 5, "province": 40, "state": 9, "our_side": "attacker", "winning": "defender", "hours": 3,
+                 "attacker": side, "defender": {"engaged_ids": ["b:1"], "divisions": 1}},
+                {"id": 6, "province": 41, "state": 9, "our_side": "defender", "winning": "defender", "hours": 1,
+                 "attacker": {"divisions": 1}, "defender": {"engaged_ids": ["a:3"], "divisions": 1}},
+                "junk"]}}, f)
+        with open(os.path.join(self.ev, "day", "d3_battles.json"), "w") as f:
+            f.write("{broken")
+        with open(os.path.join(self.ev, "checks.json"), "w") as f:
+            json.dump({"K1 orders verified": {"result": "yes", "why": "3 of 3", "source": "game-actions.jsonl"},
+                       "bad": "not a dict"}, f)
+        rep = evidence.import_evidence(self.conn, self.sid, self.ev)
+        self.assertEqual(rep["battles"], 2)
+        b = self.events("battle.reading")
+        self.assertEqual([(h, d["province"], d["our_ids"], d["their_divisions"]) for h, d in b],
+                         [(gamehour.hour("1801.1.2.1"), 40, ["a:1", "a:2"], 1),
+                          (gamehour.hour("1801.1.2.1"), 41, ["a:3"], 1)])
+        self.assertEqual(self.conn.execute("SELECT summary FROM event WHERE kind='battle.reading' ORDER BY id"
+                                           ).fetchall(), [("40 attacker losing",), ("41 defender winning",)])
+        ce = self.events("check.evidence")
+        self.assertEqual([(d["check"], d["result"], d["why"], d["source"]) for _h, d in ce],
+                         [("K1 orders verified", "yes", "3 of 3", "game-actions.jsonl")])
+
+
+class ClockFromCalls(unittest.TestCase):
+    def test_samples_pauses_and_action_hours(self):
+        d = tempfile.mkdtemp()
+        try:
+            run = os.path.join(d, "run")
+            shutil.copytree(FIXTURE, run)
+            calls = os.path.join(run, "calls.jsonl")
+            with open(calls, "w") as f:
+                for utc, text, paused in [(100.0, "1801.1.1.1", True), (110.0, "1801.1.1.5", False),
+                                          (400.0, "1801.1.2.1", False)]:
+                    f.write(json.dumps({"utc": utc, "tool": "hoi4_overview", "args": {}, "isError": False,
+                                        "body": {"date": date(text), "paused": paused, "speed": 2}}) + "\n")
+                f.write(json.dumps({"utc": 105.0, "tool": "hoi4_time", "args": {"paused": False},
+                                    "isError": False, "source": "player", "body": {}}) + "\n")
+                f.write(json.dumps({"utc": 106.0, "tool": "hoi4_time", "args": {"paused": True},
+                                    "isError": True, "body": {}}) + "\n")
+            with open(os.path.join(run, "game-actions.jsonl"), "w") as f:
+                for ms, st in [(111000, "Dispatching"), (112000, "Verified"), (90000, "Dispatching"),
+                               (900000, "Verified")]:
+                    f.write(json.dumps({"version": 1, "id": "x", "action": {"kind": "army_move"}, "status": st,
+                                        "unix_ms": ms}) + "\n")
+            conn = open_store(os.path.join(d, "s.sqlite"), role="analyst")
+            rep = import_run(conn, run)
+            self.assertEqual(rep["clock_samples"], 3)
+            self.assertEqual(rep["action_hours_from_clock"], 2)
+            got = conn.execute("SELECT utc, hour FROM event WHERE kind LIKE 'action.%' ORDER BY utc").fetchall()
+            h5 = gamehour.hour("1801.1.1.5")
+            self.assertEqual(got, [(90.0, None), (111.0, h5), (112.0, h5), (900.0, None)])
+            ps = conn.execute("SELECT summary, utc FROM event WHERE kind='clock.pause_set'").fetchall()
+            self.assertEqual(ps, [("running", 105.0)])
+            conn.close()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class RuntimeRecord(unittest.TestCase):
     def test_the_launchers_unsigned_hash_names_the_binary(self):
         d = tempfile.mkdtemp()
