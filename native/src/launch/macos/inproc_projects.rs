@@ -90,7 +90,7 @@ pub(super) fn post_all(ch: &mut Channel, posts: &[Post]) -> Result<Option<Vec<Va
     for (k, (req, what)) in posts.iter().enumerate() {
         let reply = match ch.post_raw(req.clone()) {
             Ok(r) => routed(r, what),
-            Err(_) => Routed::Gui,
+            Err(e) => super::inproc::after_error(&e),
         };
         match reply {
             Routed::Done(v) => replies.push(v),

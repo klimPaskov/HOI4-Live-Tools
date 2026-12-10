@@ -332,6 +332,15 @@ pub(super) fn uncertain_post(e: &crate::error::Error) -> Routed {
         "transport_error":e.message,"note":"the request may have been posted: the read-back judges, nothing is re-sent by the mouse"}))
 }
 
+/// review 1210 S1-5 (the same class in every family): a post's channel error: Gui only when nothing was sent.
+pub(super) fn after_error(e: &crate::error::Error) -> Routed {
+    if maybe_sent(e) {
+        uncertain_post(e)
+    } else {
+        Routed::Gui
+    }
+}
+
 /// review 1210 S1-5: some objects posted, not all: Done with the reply (the settle judges the whole); the mouse is
 /// free only when nothing was posted.
 pub(super) fn partly_posted(reply: &Value) -> bool {

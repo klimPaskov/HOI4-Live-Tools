@@ -18,7 +18,7 @@ pub(super) fn focus(ch: &mut Channel, focus: u64) -> Routed {
     match request("picks.focus", &[focus], &[], &[], None).and_then(|r| ch.post_raw(r)) {
         Ok(reply) if game_refused(&reply) => Routed::Refused(refusal_text(&reply)),
         Ok(reply) => routed(reply, "this focus now"),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
@@ -86,7 +86,7 @@ pub(super) fn check_answer(reply: &Value) -> Option<Value> {
 pub(super) fn decision(ch: &mut Channel, decision: u64) -> Routed {
     match request("decisions.take", &[decision], &[], &[], None).and_then(|r| ch.post_raw(r)) {
         Ok(reply) => routed(reply, "this decision now"),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

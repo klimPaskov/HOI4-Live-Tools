@@ -95,7 +95,7 @@ fn post(ch: &mut Channel, req: Result<Value>, what: &str) -> Routed {
     match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
         Err(e) if super::inproc::maybe_sent(&e) => super::inproc::uncertain_post(&e),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

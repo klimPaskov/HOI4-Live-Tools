@@ -19,7 +19,7 @@ pub(super) fn start(ch: &mut Channel, template: u64, slot: usize) -> Routed {
             Routed::Refused(_) => Routed::Gui,
             other => other,
         },
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
