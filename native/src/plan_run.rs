@@ -12923,6 +12923,12 @@ fn issue_lanes_from(
     // D3: the steps that ran are judged (their issue closed, or their next step is due now); a
     // subject that improved holds its chain a period, one that did not lets the next step run
     if !state.oblige.pending.is_empty() {
+        state.oblige.closes = state
+            .issues
+            .closed
+            .iter()
+            .filter_map(|c| Some((c["id"].as_str()?.to_string(), c["outcome"].as_str()?.to_string())))
+            .collect();
         let roster = roster_for_measures(state, tools, &duties);
         let (records, held) = state
             .oblige
@@ -23756,6 +23762,9 @@ struct Strategy {
     interrupted: Option<String>,
     /// settled checkpoints: id -> (game hour, met)
     checkpoints: HashMap<String, (GameHour, bool)>,
+    /// a missed checkpoint's rows not holding at its last judgement: id -> (not holding, rows);
+    /// the monitor's gauge for checkpoint_missed (issues.py numbers.unmet), gone once it is met
+    unmet: BTreeMap<String, (usize, usize)>,
     /// active contingencies: id -> (game hour, triggered by a missed checkpoint)
     contingencies: HashMap<String, (GameHour, bool)>,
     /// the goal status last judged ("open", "reached", "at_risk")
@@ -23776,7 +23785,7 @@ impl Strategy {
             "phase_since": self.phase.as_ref().map(|(_, h)| h),
             "interrupted": self.interrupted,
             "checkpoints": self.checkpoints, "contingencies": self.contingencies,
-            "goal": self.goal})
+            "checkpoint_unmet": self.unmet, "goal": self.goal})
     }
     /// Take back a saved strategy memory; anything dated after `now` is dropped.
     fn restore(&mut self, saved: &Value, now: GameHour, rewound: bool) {
@@ -23800,6 +23809,16 @@ impl Strategy {
         for (id, at, flag) in pairs("checkpoints") {
             if at <= now {
                 self.checkpoints.entry(id).or_insert((at, flag));
+            }
+        }
+        if let Some(m) = saved["checkpoint_unmet"].as_object() {
+            for (id, v) in m {
+                if let (Some(a), Some(b)) = (v[0].as_u64(), v[1].as_u64()) {
+                    let missed = self.checkpoints.get(id).is_some_and(|(_, met)| !met);
+                    if missed {
+                        self.unmet.entry(id.clone()).or_insert((a as usize, b as usize));
+                    }
+                }
             }
         }
         for (id, at, flag) in pairs("contingencies") {
@@ -24192,6 +24211,7 @@ fn judge_strategy(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameH
                     .map(|m| judge(state, tools, m, now))
                     .collect();
                 if !rows.is_empty() && rows.iter().all(|t| *t == Truth::True) {
+                    state.strategy.unmet.remove(&id);
                     state.strategy.checkpoints.insert(id.clone(), (now, true));
                     let detail = json!({"checkpoint": id, "by": c["by"], "game_hour": now});
                     state
@@ -24199,6 +24219,8 @@ fn judge_strategy(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameH
                         .news
                         .push(json!({"kind": "checkpoint_recovered", "detail": detail}));
                 } else {
+                    let open = rows.iter().filter(|t| **t != Truth::True).count();
+                    state.strategy.unmet.insert(id.clone(), (open, rows.len()));
                     revise_missed(state, c, &rows);
                 }
             }
@@ -24235,6 +24257,8 @@ fn judge_strategy(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameH
             .iter()
             .map(|m| judge(state, tools, m, now))
             .collect();
+        let open = rows.iter().filter(|t| **t != Truth::True).count();
+        state.strategy.unmet.insert(id.clone(), (open, rows.len()));
         revise_missed(state, c, &rows);
         let otherwise = text(&c["else"]).trim().to_string();
         let detail = json!({"checkpoint": id, "by": c["by"], "failed": failed,
@@ -39900,6 +39924,12 @@ mod tests {
         let missed = news_of(&state, "checkpoint_missed");
         assert_eq!(missed.len(), 1);
         assert_eq!(missed[0]["detail"]["failed"], json!(["controls_state:550"]));
+        // the monitor's gauge for checkpoint_missed: the rows not holding, kept in plan_state
+        assert_eq!(state.strategy.unmet.get("addis"), Some(&(1, 1)));
+        assert_eq!(state.strategy.memory()["checkpoint_unmet"]["addis"], json!([1, 1]));
+        let mut back = Strategy::default();
+        back.restore(&state.strategy.memory(), hour("1936.06.02"), false);
+        assert_eq!(back.unmet.get("addis"), Some(&(1, 1)));
         let alarms = crate::alarms::strategy(&plan, &state.strategy.summary, &state.strategy.news);
         let codes = alarm_codes(&alarms);
         assert!(
