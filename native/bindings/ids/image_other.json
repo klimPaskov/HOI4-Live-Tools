@@ -3,9 +3,10 @@
  "group": "image_other",
  "what": "Image functions and globals the runtime reads by layout key that are not vtables.",
  "bindings": [
-  {"id": "trigger.casualties.eval", "kind": "function", "what": "casualty count helper both casualty triggers call (war statistics)",
-   "anchors": [{"kind": "common_callee", "vtables": ["vt.trigger.casualties", "vt.trigger.casualties_k"], "own_slots": true, "filter": {"max_callers": 2, "max_callees": 2}}],
-   "pins": [{"kind": "function_start"}],
+  {"id": "trigger.casualties.eval", "kind": "function", "what": "casualty count helper both casualty triggers call (war statistics). On Windows the unwind range also covers two small tail thunks after it, so its callee count is not a filter there; the two getters are still its first two calls",
+   "anchors": [{"kind": "common_callee", "vtables": ["vt.trigger.casualties", "vt.trigger.casualties_k"], "own_slots": true, "filter": {"max_callers": 2, "max_callees": 2}, "formats": ["macho", "elf"]},
+               {"kind": "common_callee", "vtables": ["vt.trigger.casualties", "vt.trigger.casualties_k"], "own_slots": true, "filter": {"max_callers": 2, "max_size": 512}, "formats": ["pe"]}],
+   "pins": [{"kind": "function_start"}, {"kind": "max_size", "bytes": 512}],
    "tools": ["launch/macos/war_stats.rs"], "legacy": {"layout_key": "0xf6f510", "rows": ["img.0xf6f510.fn"]}},
   {"id": "vt.trigger.casualties", "kind": "vtable", "what": "CCasualtiesTrigger vtable",
    "anchors": [{"kind": "rtti", "name": "18CCasualtiesTrigger"}],

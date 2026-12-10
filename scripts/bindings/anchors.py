@@ -19,9 +19,32 @@ def h(v):
     return "0x%x" % v if isinstance(v, int) and v >= 0 else str(v)
 
 
+_TPL = re.compile(r"(\d+)([A-Za-z_]\w*)I((?:\d+[A-Za-z_]\w*)+)E$")
+
+
+def _plain_names(enc):
+    out, i = [], 0
+    while i < len(enc):
+        j = i
+        while j < len(enc) and enc[j].isdigit():
+            j += 1
+        if j == i:
+            return None
+        n = int(enc[i:j])
+        out.append(enc[j:j + n])
+        i = j + n
+    return out if i == len(enc) else None
+
+
 def itanium_to_msvc(name):
-    """Itanium RTTI name of a plain or namespaced class -> the MSVC type descriptor names (class, struct);
-    templates and other forms -> [] (they need a hand-written MSVC name)."""
+    """Itanium RTTI name of a plain or namespaced class, or of a one-level template over plain classes ->
+    the MSVC type descriptor names (class, struct); other forms -> []."""
+    m = _TPL.match(name)
+    if m and int(m.group(1)) == len(m.group(2)):
+        args = _plain_names(m.group(3))
+        if args:
+            body = "?$%s@%s@@" % (m.group(2), "".join("V%s@@" % x for x in args))
+            return [".?AV" + body, ".?AU" + body]
     parts, i = [], 0
     nested = name.startswith("N") and name.endswith("E")
     body = name[1:-1] if nested else name
@@ -41,7 +64,12 @@ def itanium_to_msvc(name):
 
 
 def msvc_to_itanium(dec):
-    """MSVC type descriptor name -> the Itanium spelling ids use (plain and namespaced classes); else unchanged."""
+    """MSVC type descriptor name -> the Itanium spelling ids use (plain and namespaced classes, one-level templates
+    over plain classes); else unchanged."""
+    m = re.match(r"\.\?A[VU]\?\$([A-Za-z_]\w*)@((?:[VU][A-Za-z_]\w*@@)+)@@$", dec or "")
+    if m:
+        args = re.findall(r"[VU]([A-Za-z_]\w*)@@", m.group(2))
+        return "%d%sI%sE" % (len(m.group(1)), m.group(1), "".join("%d%s" % (len(x), x) for x in args))
     if not dec or not (dec.startswith(".?AV") or dec.startswith(".?AU")) or not dec.endswith("@@") or "?$" in dec:
         return dec
     parts = list(reversed(dec[4:-2].split("@")))

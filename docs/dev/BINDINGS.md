@@ -130,6 +130,14 @@ it (`ev.close_test` is not applicable), and the "thread is forbidden to access g
 `gs:[0x58][cap.forbid_tls_index] + cap.forbid_tls_block_offset` instead of through a thread-local accessor (macOS)
 or an fs offset (Linux).
 
+MSVC type descriptor names are derived from the Itanium spelling for plain and namespaced classes and for one-level
+templates over plain classes (`8CListboxI18CSmoothListboxItem11CDeleteListE` is `.?AV?$CListbox@VCSmoothListboxItem@@VCDeleteList@@@@`).
+
+Still refused on Windows 1.20.0.0, with the reason: 41 constructors (candidate counts differ from macOS; see the
+proposals file of the Linux and Windows lanes), the four databases agency upgrades, ideas, industrial organisations and
+strategic resources (the functions using their strings do not reach the instance on this build), four command type
+ids returned from globals rather than as constants, and `ev.option_test` (its checks are inlined).
+
 `gen_ids.py` writes the member lists from `native/layouts` (keys, RTTI names, which source files use each key),
 `inproc/core/cmd2.c` (operation to class) and an accepted table of the reference build (private input). What it
 learns there is structural: a base path, a call position, a position among constructors with the population size, an
@@ -160,7 +168,7 @@ reference build matched on the new build) and lives outside the repository. On t
 | 1.20.1.0 (B8BF4554) | 875 | 875 | 665 (all addresses of the accepted table) + 83 type ids | 0 | about 5 s |
 | 1.20.0.0 (ED135FE5) | 875 | 875 | 664 + 83 | 0 | about 5 s |
 | 1.19.4.1 (DFA875A5) | 875 | 875 | 558 known (470 distinct addresses) + 83 | 0 | about 5 s |
-| Windows 1.20.0.0 (PE 3A4878DC) | 949 | 822 (73 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 8 s |
+| Windows 1.20.0.0 (PE 3A4878DC) | 949 | 826 (73 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 8 s |
 | Linux 1.20.0.0 (ELF 71806afa) | 949 | 823 (76 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
 
 `diff.py` from 1.19.4.1 to 1.20.1.0 names one dangerous change: `slot.command.auth` 0x98 -> 0xa0. Type ids are the

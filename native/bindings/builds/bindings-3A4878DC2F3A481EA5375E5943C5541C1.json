@@ -13,17 +13,17 @@
   "label": "windows-1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 9.9,
+  "stage1": 9.3,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 822,
-  "missing": 13,
+  "pinned": 826,
+  "missing": 9,
   "ambiguous": 41,
   "not_applicable": 73,
   "total": 949,
-  "tools_supported": 111,
+  "tools_supported": 113,
   "tools_total": 162
  },
  "waits_for_stage2": [],
@@ -4913,8 +4913,10 @@
    "kind": "slot"
   },
   "trigger.casualties.eval": {
-   "verdict": "missing",
-   "evidence": "common_callee(vtables=['vt.trigger.casualties', 'vt.trigger.casualties_k']): none",
+   "value": "0x140d9ff70",
+   "verdict": "pinned",
+   "evidence": "common_callee(vtables=['vt.trigger.casualties', 'vt.trigger.casualties_k']): 0x140d9ff70; pins function_start, max_size:512",
+   "offset": "0xd9ff70",
    "kind": "function",
    "layout_key": "0xf6f510"
   },
@@ -6063,8 +6065,10 @@
    "layout_key": "0x3519a20"
   },
   "vt.CSmoothListbox@CGuiObject": {
-   "verdict": "missing",
-   "evidence": "rtti 14CSmoothListbox base 8CListboxI18CSmoothListboxItem11CDeleteListE/10CGuiObject: none",
+   "value": "0x142bc65d0",
+   "verdict": "pinned",
+   "evidence": "rtti 14CSmoothListbox base 8CListboxI18CSmoothListboxItem11CDeleteListE/10CGuiObject: 0x142bc65d0; pins rtti_at:14CSmoothListbox",
+   "offset": "0x2bc65d0",
    "kind": "vtable",
    "layout_key": "0x36cbb20"
   },
@@ -6728,19 +6732,26 @@
    "kind": "vtable"
   },
   "war.relation.combat": {
-   "verdict": "missing",
-   "evidence": "dependency not resolved: trigger.casualties.eval",
+   "value": "0x140d87040",
+   "verdict": "pinned",
+   "evidence": "callee(function=trigger.casualties.eval,nth=0): 0x140d87040; pins function_start, max_size:512",
+   "offset": "0xd87040",
    "kind": "function",
    "layout_key": "0xfd8350"
   },
   "war.relation.extra": {
-   "verdict": "missing",
-   "evidence": "dependency not resolved: trigger.casualties.eval",
+   "value": "0x140d893f0",
+   "verdict": "pinned",
+   "evidence": "callee(function=trigger.casualties.eval,nth=1): 0x140d893f0; pins function_start, max_size:512",
+   "offset": "0xd893f0",
    "kind": "function",
    "layout_key": "0xfd8410"
   }
  },
  "layout_image": {
+  "0xf6f510": "0xd9ff70",
+  "0xfd8350": "0xd87040",
+  "0xfd8410": "0xd893f0",
   "0x384b480": "0x3504e98",
   "0x3705fe0": "0x33e3930",
   "0x371dae8": "0x33e7314",
@@ -6946,6 +6957,7 @@
   "0x36bc6a0": "0x2bc4c08",
   "0x36be530": "0x2bc7428",
   "0x36c04b8": "0x2bc4590",
+  "0x36cbb20": "0x2bc65d0",
   "0x36cc528": "0x2bc5b60",
   "0x36cca80": "0x2bc0a78",
   "0x36cee08": "0x2bc2550"
@@ -7014,6 +7026,21 @@
   "ev.update": {
    "start": "0x12cd3e0",
    "end": "0x12cdab8",
+   "how": "fde"
+  },
+  "trigger.casualties.eval": {
+   "start": "0xd9ff70",
+   "end": "0xd9ff95",
+   "how": "fde"
+  },
+  "war.relation.combat": {
+   "start": "0xd87040",
+   "end": "0xd87109",
+   "how": "fde"
+  },
+  "war.relation.extra": {
+   "start": "0xd893f0",
+   "end": "0xd894b9",
    "how": "fde"
   },
   "cap.command_post": {
@@ -9804,11 +9831,9 @@
    "not_pinned": []
   },
   "launch/macos/mio_act.rs": {
-   "supported": false,
+   "supported": true,
    "ids": 2,
-   "not_pinned": [
-    "vt.CSmoothListbox@CGuiObject"
-   ]
+   "not_pinned": []
   },
   "launch/macos/mios.rs": {
    "supported": false,
@@ -9890,13 +9915,9 @@
    "not_pinned": []
   },
   "launch/macos/war_stats.rs": {
-   "supported": false,
+   "supported": true,
    "ids": 5,
-   "not_pinned": [
-    "trigger.casualties.eval",
-    "war.relation.combat",
-    "war.relation.extra"
-   ]
+   "not_pinned": []
   },
   "production_lines/output.rs": {
    "supported": true,

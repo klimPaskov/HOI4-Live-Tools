@@ -104,6 +104,9 @@ class PeStage1(unittest.TestCase):
     def test_msvc_rtti(self):
         self.assertEqual(anchors.itanium_to_msvc("N2Ns4CFooE")[0], ".?AVCFoo@Ns@@")
         self.assertEqual(anchors.msvc_to_itanium(".?AVCFoo@Ns@@"), "N2Ns4CFooE")
+        tpl = "8CListboxI5CItem5CListE"  # a one-level template over plain classes
+        self.assertEqual(anchors.itanium_to_msvc(tpl)[0], ".?AV?$CListbox@VCItem@@VCList@@@@")
+        self.assertEqual(anchors.msvc_to_itanium(".?AV?$CListbox@VCItem@@VCList@@@@"), tpl)
         vt = BASE + VT
         self.assertEqual(self.R.vtables_of("4CFoo"), [vt])
         self.assertTrue(self.R.pin({"kind": "rtti_at", "name": "4CFoo"}, vt))

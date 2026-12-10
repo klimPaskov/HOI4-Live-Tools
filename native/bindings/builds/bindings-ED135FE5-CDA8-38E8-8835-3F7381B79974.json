@@ -12,7 +12,7 @@
   "label": "1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 8.4,
+  "stage1": 6.3,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
@@ -4825,7 +4825,7 @@
   "trigger.casualties.eval": {
    "value": "0x100f727e0",
    "verdict": "pinned",
-   "evidence": "common_callee(vtables=['vt.trigger.casualties', 'vt.trigger.casualties_k']): 0x100f727e0; pins function_start",
+   "evidence": "common_callee(vtables=['vt.trigger.casualties', 'vt.trigger.casualties_k']): 0x100f727e0; pins function_start, max_size:512",
    "offset": "0xf727e0",
    "kind": "function",
    "layout_key": "0xf6f510"
