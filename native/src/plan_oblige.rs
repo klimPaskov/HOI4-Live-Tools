@@ -1959,9 +1959,15 @@ pub(super) fn contact_states(
 /// then its other provinces in turn. Read from `victory_points` [{province, value, controller}]
 /// when the row carries them (the bridge's state read), else from `provinces` [{province,
 /// controller, victory_points}]. None when the row names no province's controller (unknown:
-/// never a guess, a wake with the cause). Pure.
-pub(super) fn retake_provinces(row: &Value, me: &str) -> Option<Vec<i64>> {
-    let theirs = |c: &Value| c.as_str().is_some_and(|c| c != me);
+/// never a guess, a wake with the cause). With the countries at war with us (`hostile`,
+/// hoi4_wars hostile_tags) a province an ally or a passage country controls is not the enemy's
+/// (its troops may stand in our lost state); without the list every controller but us counts.
+/// Pure.
+pub(super) fn retake_provinces_of(row: &Value, me: &str, hostile: &[String]) -> Option<Vec<i64>> {
+    let theirs = |c: &Value| {
+        c.as_str()
+            .is_some_and(|c| c != me && (hostile.is_empty() || hostile.iter().any(|h| h == c)))
+    };
     let mut vps: Vec<(f64, i64)> = Vec::new();
     let mut rest: Vec<i64> = Vec::new();
     let mut known = false;

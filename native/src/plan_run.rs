@@ -6164,6 +6164,65 @@ fn detachment_ids(
     mine.into_iter().take(give).map(|x| x.1).collect()
 }
 
+/// The answer to a named move as data (`hoi4_army_move` receipt detail, the server's F38
+/// fields): `already_ordered` (nothing sent: they march or stand there), and `not_moved`
+/// [{id, province, moving_to, why}]. Pure.
+pub(super) fn move_reply(answer: &Value) -> (bool, Vec<Value>) {
+    let d = &answer["receipt"]["detail"];
+    (
+        d["already_ordered"] == json!(true),
+        list(d, "not_moved").to_vec(),
+    )
+}
+
+/// After a named move: what the server says of the divisions that did not take it. in_combat:
+/// the attack runs (held in a battle); heading_elsewhere: another order holds them (the order is
+/// named from the division rows' `plan_order`); unplaced or not_ordered: those divisions are sent
+/// again once, by name. The said text; empty when every division took the move.
+fn move_followup(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    args: &Value,
+    supply: &Value,
+) -> Result<String> {
+    let (already, rows) = move_reply(&state.last_answer);
+    let mut said: Vec<String> = Vec::new();
+    if already {
+        said.push("already ordered there: nothing sent".into());
+    }
+    let order_of = |id: &str| {
+        list(supply, "divisions")
+            .iter()
+            .find(|d| text(&d["id"]) == id)
+            .and_then(|d| d["plan_order"].as_i64())
+    };
+    let mut again: Vec<String> = Vec::new();
+    for r in &rows {
+        let id = text(&r["id"]).to_string();
+        match text(&r["why"]) {
+            "in_combat" => said.push(format!("{id} fights (the attack runs)")),
+            "heading_elsewhere" => said.push(format!(
+                "{id} is taken by another order (marching on {}, plan order {})",
+                r["moving_to"],
+                order_of(&id).map_or("unread".to_string(), |o| o.to_string())
+            )),
+            _ => again.push(id),
+        }
+    }
+    if !again.is_empty() {
+        let mut a = args.clone();
+        a["divisions"] = json!(again);
+        let (ok, w) = state.act(tools, lease, "hoi4_army_move", a, "om")?;
+        said.push(format!(
+            "{} not moved ({}): sent again once: {ok} {w}",
+            again.len(),
+            again.join(", ")
+        ));
+    }
+    Ok(said.join("; "))
+}
+
 /// F36: the named divisions of `army` a strike takes: from those that can reach (`reach`), in
 /// the reach read's order when `ordered` (nearest first), else in contact first (`province_id`
 /// in `contact`), then by their state's distance (`dist`); none that `taken` names, at most
@@ -6411,7 +6470,11 @@ fn check_effects(
                             .cloned()
                     })
                     .unwrap_or(Value::Null);
-                let theirs = plan_oblige::retake_provinces(&row, &me);
+                let theirs = plan_oblige::retake_provinces_of(
+                    &row,
+                    &me,
+                    &plan_oblige::hostile_tag_list(&wars),
+                );
                 // marching onto an enemy province of it, or fighting (`in_combat`): the attack
                 // runs
                 let rows: Vec<&Value> = e
@@ -7123,7 +7186,14 @@ fn retake(
                         .cloned()
                 })
                 .unwrap_or(Value::Null);
-            (*s, plan_oblige::retake_provinces(&row, r.me))
+            (
+                *s,
+                plan_oblige::retake_provinces_of(
+                    &row,
+                    r.me,
+                    &plan_oblige::hostile_tag_list(r.wars),
+                ),
+            )
         })
         .collect();
     let aim = |s: i64| -> Option<i64> {
@@ -7272,10 +7342,14 @@ fn retake(
     if !moves_in && (group.len() == 1 || strike_in_group) {
         let sg = vec![target];
         let counted = plan_oblige::enemy_counted(r.wars, target).unwrap_or(0.0);
+        // the smallest strike on a state of a growing group (the plan's `obliged.detachment`)
         let floor = if group.len() == 1 {
             0.0
         } else {
-            DETACHMENT as f64
+            plan["obliged"]["detachment"]
+                .as_f64()
+                .filter(|d| d.is_finite() && *d >= 1.0)
+                .unwrap_or(DETACHMENT as f64)
         };
         let need = plan_oblige::force_needed(plan, counted, level).max(floor);
         let base = plan_oblige::force_needed(plan, counted, 0).max(floor);
@@ -7392,9 +7466,15 @@ fn retake(
                     let args =
                         json!({"army": a, "state_id": target, "divisions": ids, "province_id": vp});
                     let (ok, w) = state.act(tools, lease, "hoi4_army_move", args.clone(), "om")?;
+                    let after = move_followup(state, tools, lease, &args, &supply)?;
                     said.push(format!(
-                        "strike {a} -> {vp} ({} divisions): {ok} {w}",
-                        ids.len()
+                        "strike {a} -> {vp} ({} divisions): {ok} {w}{}",
+                        ids.len(),
+                        if after.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({after})")
+                        }
                     ));
                     if w.starts_with("deferred") {
                         break;
@@ -7883,6 +7963,16 @@ fn retake(
                 }
                 // E: a front the game drew wider than asked is placed
                 let placed = ok || w.starts_with("Diverged");
+                // the server's refusal data: no division of the army walks there; its fronts
+                // that can stand are named (never a detachment that cannot reach either)
+                if !placed && answer["code"] == json!("army_cannot_reach") {
+                    said.push(format!(
+                        "{a} cannot reach {front_on}: fronts it can stand on {}",
+                        answer["data"]["nearest_reachable_border_states"]
+                    ));
+                    unreachable += 1;
+                    continue;
+                }
                 if !placed {
                     if answer["code"] == json!("front_not_offered")
                         || answer["code"] == json!("input_readback_failed")
@@ -7934,7 +8024,21 @@ fn retake(
                 }
                 if ok {
                     let execute = json!({"army": a, "execute": true});
-                    send(state, "hoi4_army_plan", execute.clone(), &mut said)?;
+                    let (_, _, ran) = send(state, "hoi4_army_plan", execute.clone(), &mut said)?;
+                    // an order holding no divisions starts with no button: deleted (the front
+                    // carries the divisions), never left standing
+                    let empty = &ran["receipt"]["detail"]["plan_order_without_divisions"]["orders"];
+                    for o in empty.as_array().into_iter().flatten() {
+                        let o = o.as_i64().or_else(|| o["order"].as_i64());
+                        if let Some(o) = o {
+                            send(
+                                state,
+                                "hoi4_army_plan",
+                                json!({"army": a, "delete_order": o}),
+                                &mut said,
+                            )?;
+                        }
+                    }
                     answered = true;
                     ours += can(a);
                     armies.push(a.clone());
