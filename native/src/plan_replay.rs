@@ -3984,32 +3984,65 @@ mod gate {
             "first tick: {}",
             m.acts_said()
         );
-        // escalation 1, 4 counted: the reserve gives what it has; 3:1 attacks
-        let (m, _, _) = ticks_filled(
+        // GATES AUDIT C3 (coordinator 9, 10 Dec): 4 counted; the first attack's window ends
+        // without ground (nothing changes in the replay) and the executor escalates by itself;
+        // at level 1 the attack runs on with at least 3 x 4 divisions committed by the orders
+        // that reached the tools (the divisions of the armies given an offensive on 763, the
+        // named moves onto it), and it is not held (no force wake at level 1)
+        let (mut m, _, _) = ticks_filled(
             "live-w16c/1939.05.20.22",
             &|m: &mut Moment| {
                 w16_setup(m);
                 set_count(m, 763, 4.0);
-                m.state.oblige.escalation.insert(763, 1);
+                m.plan["obliged"]["attack_window_days"] = json!(1);
             },
             0,
             LIVE_L0D_EVERY,
         );
-        let kinds: Vec<String> = m
-            .state
-            .oblige
-            .attacks
-            .values()
-            .map(|a| format!("{} {:.0}/{:.0}", a.kind, a.ours, a.enemy))
+        let mut from = None;
+        for _ in 0..12 {
+            if from.is_none() && m.state.oblige.escalation.get(&763) == Some(&1) {
+                from = Some(m.tools.acts.borrow().len());
+            }
+            m.now += LIVE_L0D_EVERY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let roster = m
+            .tools
+            .reads
+            .iter()
+            .rev()
+            .find(|(t, _, _)| t == "hoi4_armies")
+            .map(|(_, _, b)| b.clone())
+            .unwrap_or(Value::Null);
+        let size = |a: &str| {
+            list(&roster, "armies")
+                .iter()
+                .find(|r| text(&r["army"]) == a)
+                .and_then(|r| r["division_count"].as_u64())
+                .unwrap_or(0) as usize
+        };
+        let after = acts_from(&m, 0);
+        let offended: HashSet<String> = after
+            .iter()
+            .filter(|(t, a)| t == "hoi4_army_offensive" && a["state_id"] == json!(763))
+            .map(|(_, a)| text(&a["army"]).to_string())
             .collect();
+        let committed: usize = offended.iter().map(|a| size(a)).sum::<usize>()
+            + after
+                .iter()
+                .filter(|(t, a)| t == "hoi4_army_move" && a["state_id"] == json!(763))
+                .map(|(_, a)| strings(a, "divisions").len())
+                .sum::<usize>();
+        let held_at_1 = m
+            .state
+            .gave_up
+            .iter()
+            .any(|w| w["reason"] == json!("obliged:force:763:level1"));
         assert!(
-            m.state
-                .oblige
-                .attacks
-                .values()
-                .any(|a| a.kind == "offensive")
-                && !sent(&m, "hoi4_army_offensive").is_empty(),
-            "escalated: {kinds:?}\n{}",
+            from.is_some() && committed >= 12 && !held_at_1,
+            "escalated at {from:?}; committed {committed} by {offended:?}; held at level 1 \
+             {held_at_1}\n{}",
             m.acts_said()
         );
     }
