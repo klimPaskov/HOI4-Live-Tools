@@ -9884,6 +9884,8 @@ impl MacClock {
                     "province_id":p,"divisions":ids});
                 if hold {
                     action["hold"] = json!(true);
+                    // live case 7 (-zp): the intent row names the unassign that dispatch will post
+                    action["unassign_first"] = json!(still_held);
                 }
                 // engineer 105: each division's move by command (family move), the mouse path the fallback
                 let mut move_route = inproc::route("move");
@@ -9919,6 +9921,10 @@ impl MacClock {
                         let at = ui::read(process, armies::division_provinces).unwrap_or_default();
                         let orders = ui::read(process, armies::division_orders).ok();
                         detail["not_moved"] = not_moved(ids, p, &headings, &at, orders.as_ref());
+                    }
+                    // live case 7 (-zp): the receipt and the outcome row carry the unassign dispatch posted
+                    if let Some(u) = unassigned.borrow().as_ref() {
+                        detail["unassigned"] = u.clone();
                     }
                     // Most of them on the way counts: a division that takes no order is reported
                     // in the counts and does not hold the others back. review 1210 S2-3: only the
