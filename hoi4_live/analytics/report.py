@@ -9,7 +9,7 @@ import html
 import json
 import os
 
-from . import anomalies, gamehour, registry as registry_mod, report_mod
+from . import anomalies, gamehour, registry as registry_mod, report_icg, report_mod
 from .export import export_csv, number
 
 W, H = 640, 190
@@ -195,6 +195,8 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
         mod_parts, mod_files, _mod_metrics = report_mod.section(conn, session, gl, out_dir, svg_chart,
                                                                  _values_table, PALETTE)
         parts += mod_parts
+    if getattr(conn, "partition", "library") == "omni":
+        parts += report_icg.section(conn, session, svg_chart, PALETTE, first, last)
     charted = []
     current = None
     for m in scalar:

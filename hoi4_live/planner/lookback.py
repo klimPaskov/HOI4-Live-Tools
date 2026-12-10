@@ -271,9 +271,9 @@ def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
     wins, the older is superseded (mark_superseded writes that to the store)."""
     by_cls = by_class(eff, mon)
     subj = {}
-    for source in ("monitor", "executor"):
+    for source in ("monitor", "executor", "analytics"):
         for k, v in ((subjects or {}).get(source) or {}).items():
-            if source == "executor" or k[0] not in {c for (c, _s) in (subjects or {}).get("executor") or {}}:
+            if source != "monitor" or k[0] not in {c for (c, _s) in (subjects or {}).get("executor") or {}}:
                 subj[k] = v
     runs = set(run_names)
     adm, quarantined = [], 0
@@ -291,7 +291,7 @@ def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
         imp, n, source = by_cls.get(cls, (0, 0, None))
         if subject:
             imp, n, _newest = _subject_measure(subj, cls, subject)
-            source = by_cls.get(cls, (0, 0, None))[2]
+            source = by_cls.get(cls, (0, 0, None))[2] or ("analytics" if cls == BEHIND_CLASS else None)
         claim = str(le.get("outcome") or "")
         ok = (n > 0 and le.get("status") not in ("retired", "quarantined", "superseded")
               and le.get("source") != "detector-repeat"
@@ -313,7 +313,9 @@ def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
         keep = rows[-1]
         superseded += [le["id"] for le in rows if le["outcome"] != keep["outcome"]]
     adm = [le for le in adm if le["id"] not in superseded]
-    adm.sort(key=lambda le: (-le["measured"][1], -float(le.get("confidence") or 0), le.get("id") or ""))
+    # planning lessons (measured on the runs' own series) first: they answer the strategist's own choices
+    adm.sort(key=lambda le: (le["measured_by"] != "analytics", -le["measured"][1], -float(le.get("confidence") or 0),
+                             le.get("id") or ""))
     return adm, quarantined, sorted(superseded)
 
 
@@ -394,6 +396,10 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
     if pms:
         secs["game"].append("- run ends: " + ", ".join(f"{k} {n}" for k, n in sorted(ends.items())))
 
+    behinds = behind_records(runs, pms, store)
+    secs["behind"], series_read = behind_lines([(n, {"behind": b}, {}) for n, b in behinds])
+    subjects["analytics"] = analytics_measured(behinds, last_hour)
+
     fault = Counter()
     for _n, _f, faults in pms:
         for k, v in (faults.get("counts") or {}).items():
@@ -418,13 +424,76 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
     meta = {"tag": tag, "runs": [n for n, _p in order], "postmortems": len(pms), "measured_rows":
             sum(e["n"] for e in eff.values()), "monitor_rows": sum(e["n"] for e in mon.values()),
             "lessons_admitted": len(adm), "lessons_superseded": superseded, "lessons_quarantined": quarantined,
-            "principles": len(admitted), "at_war": at_war, "enemies": list(enemies)}
+            "principles": len(admitted), "at_war": at_war, "enemies": list(enemies),
+            "analytics_series_read": series_read}
     text = render(meta, secs, limit, war_first=bool(at_war))
     return {"meta": meta, "sections": secs, "text": text,
             "digest": hashlib.sha256(text.encode("utf-8")).hexdigest()}
 
 
+BEHIND_DIR = "analytics-behind"
+BEHIND_CLASS = "economy_behind"
+
+
+def behind_records(runs, pms, store=None):
+    """[(run name, behind)] of the runs measured against their checkpoints and the AI baseline: the post-mortem's
+    "behind" (FINDINGS.json), else <store>/analytics-behind/<run>.json (the same report made later from a held
+    run's snapshots by hoi4_live.analytics.checkpoints, for runs whose post-mortem predates it)."""
+    have = {n: (f.get("behind") or {}) for n, f, _x in pms if "lines" in (f.get("behind") or {})}
+    out = []
+    for name, _run in runs:
+        b = have.get(name) or (_json(os.path.join(store, BEHIND_DIR, name + ".json")) if store else None)
+        if isinstance(b, dict) and "lines" in b:
+            out.append((name, b))
+    return out
+
+
+def analytics_measured(behinds, last_hour=None):
+    """{(economy_behind, "<metric>|plan" or "<metric>|ai_baseline"): [met runs, measured runs, newest]}: per run and
+    measure, "improved" when every target of it that fell due in the run was met, else "not_improved". The
+    measure a lesson about a planning choice (the construction switch date, the factory checkpoints) is
+    admitted on (lessons(), measured_by analytics)."""
+    out = {}
+    for name, b in behinds:
+        behind = {"%s|%s" % (r["metric"], "plan" if r["source"] == "plan" else "ai_baseline")
+                  for r in b.get("behind") or []}
+        for key in sorted(set(b.get("due") or {}) | behind):
+            _subject_row(out, BEHIND_CLASS, key, "not_improved" if key in behind else "improved",
+                         ((last_hour or {}).get(name, 0), name))
+    return out
+
+
+def behind_lines(pms):
+    """Where earlier runs were behind their plan's checkpoints and the AI baseline (the post-mortem's "behind",
+    from each run's analytics store): one line per measure, the runs behind, the worst gap and from when.
+    Returns (lines, series read by those post-mortems)."""
+    groups = defaultdict(list)
+    measured_runs = 0
+    series = 0
+    for name, f, _faults in pms:
+        beh = f.get("behind") or {}
+        if "lines" not in beh:
+            continue
+        measured_runs += 1
+        series += int(beh.get("series_read") or 0)
+        for r in beh.get("behind") or []:
+            want = r.get("want") or 1
+            frm = (beh.get("from") or {}).get(f"{r['metric']}|{r['source']}")
+            groups[(r["metric"], "plan" if r["source"] == "plan" else "AI baseline")].append(
+                (r["gap"] / want, name, r["date"], frm))
+    out = []
+    for (metric, src), rows in sorted(groups.items(), key=lambda x: (min(g for g, *_r in x[1]), x[0])):
+        runs = sorted({n for _g, n, _d, _f in rows})
+        g, n, d, _f = min(rows)
+        froms = sorted({(fr, nm) for _g, nm, _d, fr in rows if fr})
+        out.append(f"- {metric} below the {src} in {len(runs)} of {measured_runs} measured runs "
+                   f"(worst {round(100 * g)}% in {n} by {d}"
+                   + (f"; below the line from {froms[0][0]} in {froms[0][1]}" if froms else "") + ")")
+    return out, series
+
+
 TITLES = {
+    "behind": "Where earlier runs were behind (own series against the plan's checkpoints and the AI baseline)",
     "principles": "Owner's principles (admitted: his corrections, generalised)",
     "worked": "What worked (measured effect: the responder's measure improved after it acted)",
     "failed": "What failed (measured: no effect in every response)",
@@ -434,9 +503,9 @@ TITLES = {
     "gaps": "Tool gaps measured in these runs (see also RUN/blocked-levers.md)",
 }
 # rank of the sections; each gets a share of the page, the rest goes to the earlier ones
-ORDER = ("principles", "worked", "failed", "lessons", "game", "gaps", "faults")
-WAR_ORDER = ("game", "worked", "failed", "lessons", "principles", "gaps", "faults")
-CAP = {"principles": 8, "worked": 6, "failed": 6, "game": 8, "gaps": 4, "lessons": 4, "faults": 1}
+ORDER = ("principles", "worked", "failed", "behind", "lessons", "game", "gaps", "faults")
+WAR_ORDER = ("game", "worked", "failed", "lessons", "behind", "principles", "gaps", "faults")
+CAP = {"principles": 8, "worked": 6, "failed": 6, "behind": 5, "game": 8, "gaps": 4, "lessons": 4, "faults": 1}
 
 
 def render(meta, secs, limit=LIMIT, war_first=False):
@@ -495,11 +564,12 @@ def store_for(run_dir):
     return os.path.join(parent, "learned")
 
 
-def write_for_run(run_dir, tag, at_war=None, enemies=(), limit=LIMIT):
+def write_for_run(run_dir, tag, at_war=None, enemies=(), limit=LIMIT, roots=None, store=None):
     """Build the ledger for the run being planned and write RUN/lookback.md and RUN/lookback.json. Returns the
-    ledger (text, meta, digest); the run itself is never one of its earlier runs."""
-    store = store_for(run_dir)
-    led = build(tag, roots_for(run_dir), store, at_war, enemies, run=run_dir, limit=limit)
+    ledger (text, meta, digest); the run itself is never one of its earlier runs. `roots` and `store` override
+    roots_for / store_for (a planning run that does not sit beside the runs passes the configured ones)."""
+    store = store or store_for(run_dir)
+    led = build(tag, roots or roots_for(run_dir), store, at_war, enemies, run=run_dir, limit=limit)
     if store:
         mark_superseded(store, led["meta"]["lessons_superseded"])
     with open(os.path.join(run_dir, "lookback.md"), "w", encoding="utf-8") as fh:
