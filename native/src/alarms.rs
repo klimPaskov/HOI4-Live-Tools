@@ -72,7 +72,7 @@ pub fn stop_on_date(plan: &Value) -> crate::error::Result<Option<(i64, String)>>
     let bad = || {
         crate::error::Error::new(
             "invalid_plan",
-            "stop_on_date must be \"YYYY.MM.DD\" or {year,month,day} inside 1936..2000",
+            "stop_on_date must be \"YYYY.MM.DD\" or {year,month,day} inside the game's calendar (1936..2000 in a campaign)",
         )
     };
     let (year, month, day) = match plan.get("stop_on_date") {

@@ -12,6 +12,10 @@
   DPI-unaware window is checked against its monitor's scaling, a failed key or button up stays held for the cleanup,
   a black `PrintWindow` frame falls back to `BitBlt`, and a zero scroll sends nothing. Development builds add a
   file-driven input probe to the owned Windows server for live checks.
+- A testing session of a mod that starts long before 1936 reads its dates (native server). The date window is
+  the loaded game's own (its `START_DATE` define and bookmarks, the game first and the enabled mods after it), so
+  reads no longer fail with 'Outside verified campaign calendar'; diplomacy dates and the focus journal follow it.
+  A campaign keeps the verified campaign window. Found on a mod in the game; the fix is unit-tested.
 - The run monitor closes an issue only with a cause (a lost own state closes failed and teaches nothing), keeps
   lessons without a cause or outcome in quarantine, and closes an own state's issue when the game reads the state
   as ours again. `python -m hoi4_live.observe.postmortem RUN OUT` writes a post-mortem of a finished run (how it
