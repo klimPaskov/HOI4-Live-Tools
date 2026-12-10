@@ -21,8 +21,8 @@
   "pinned": 838,
   "missing": 1,
   "ambiguous": 41,
-  "not_applicable": 73,
-  "total": 953,
+  "not_applicable": 74,
+  "total": 954,
   "tools_supported": 120,
   "tools_total": 162
  },
@@ -4882,6 +4882,11 @@
    "offset": "0x33e3770",
    "kind": "global",
    "layout_key": "0x3703a90"
+  },
+  "debug.console_flags": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on macho images",
+   "kind": "global"
   },
   "define.production.max_efficiency": {
    "value": "0x1433e7394",
