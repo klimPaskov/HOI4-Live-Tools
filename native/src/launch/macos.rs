@@ -2533,7 +2533,20 @@ impl MacClock {
                     "give epoch and since together, or neither",
                 ));
             }
-            return inproc_armies::state(epoch, since);
+            // live F37: one call always answers: the module's read (tried up to three times), else the memory reader
+            return match inproc_armies::state(epoch, since) {
+                Ok(v) => Ok(v),
+                Err(cause) => match armies::armies_with(process, None) {
+                    Ok(view) => Ok(inproc_armies::fallback_answer(view, &cause)),
+                    Err(e) => Err(Error::new(
+                        cause.code,
+                        format!(
+                            "{}; the memory reader also failed: {}: {}",
+                            cause.message, e.code, e.message
+                        ),
+                    )),
+                },
+            };
         }
         if name == "hoi4_armies" {
             allowed(args, &["threat", "abroad"])?;

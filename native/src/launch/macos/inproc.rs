@@ -133,6 +133,26 @@ impl Channel {
         }
     }
 
+    /// live F37 (10 Dec): `connect` with the reason kept (the channel busy, no socket, a hello that failed), so a
+    /// read that cannot get the module says why instead of a bare "unavailable".
+    pub(super) fn connect_checked() -> Result<Channel> {
+        let path = std::env::var("HOI4_INPROC_SOCK").map_err(|_| {
+            crate::error::Error::new(
+                "capability_unavailable",
+                "no in-process module in this session (HOI4_INPROC_SOCK unset)",
+            )
+        })?;
+        let lease = super::inproc_session::SESSION.lease(&path)?;
+        let hello = lease.hello().clone();
+        if hello["ok"].as_bool() != Some(true) {
+            return Err(crate::error::Error::new(
+                "inproc_hello_failed",
+                format!("the module's hello was not ok: {}", hello["error"]),
+            ));
+        }
+        Ok(Channel { lease, hello })
+    }
+
     fn call(&mut self, req: Value) -> Result<Value> {
         let v = self.lease.call(req)?;
         let hello = self.lease.hello();
