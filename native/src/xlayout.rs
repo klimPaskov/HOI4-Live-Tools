@@ -715,6 +715,10 @@ mod tests {
         let (w, notes) =
             with_field_notes(|| macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2a0));
         assert_eq!(w.unwrap(), 0x2a0);
+        // JV1h value job: a ship design's max strength stays at +0x2d8 on 1.20.2 (103 of 103 ships)
+        let (m, notes2) =
+            with_field_notes(|| macos_field(AA, &Class::new("CEquipmentVariant", 0), 0x2d8));
+        assert_eq!((m.unwrap(), notes2.len()), (0x2d8, 0));
         assert_eq!(
             notes,
             vec!["CSubUnitDefinition+0x2a0 (unverified)".to_string()]

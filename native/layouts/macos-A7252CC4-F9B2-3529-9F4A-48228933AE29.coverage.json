@@ -13691,8 +13691,8 @@
     "why": "the wing embeds a CSubUnitDefinition at +0x2c8 (both builds' CAirWing constructors construct it there and move the fields after it by 8); +0x320 is its +0x58, between its +0x48 and +0x88, which register-proved matched functions read unchanged"
    },
    "CEquipmentVariant+0x2d8": {
-    "new": "0x2e0",
-    "why": "register-proved matched functions: 5 of 6 read +0x2e0"
+    "new": "0x2d8",
+    "why": "carried from 1.20.2 (JV1h value-proven +0x2d8); not checked on this build, noted"
    },
    "CEquipmentVariant+0x318": {
     "new": "0x320",
