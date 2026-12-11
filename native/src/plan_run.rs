@@ -5710,6 +5710,16 @@ fn lanes_tick_inner(
     // A prepared operation waits for its war: the declaration goes first in every tick it is
     // due, ahead of any lane (rs1-rs6, 19 Nov 2026: the prepare read back by 30 August and the
     // declaration came on 7-9 September behind air batches and economy ticks).
+    // the landing's turn comes ahead of the war step that ends the tick (plan_military
+    // invasion_first, R-q17)
+    if war_leads && state.sched.tick_turned.insert("invasion_first") {
+        let before = input_calls();
+        if let Some(line) = plan_military::invasion_first(state, tools, plan, lease, now)? {
+            state.round.war_acted(now, input_calls() != before);
+            trace_lanes(now, "invasion_first");
+            return Ok(Tick::Acted(line));
+        }
+    }
     if war_first
         && state.sched.tick_turned.insert("declare")
         && (plan_operation::awaiting_war(state)

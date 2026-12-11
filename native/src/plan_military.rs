@@ -1513,6 +1513,33 @@ pub(super) fn invasion_fast_step(
     }
 }
 
+/// THE LANDING AHEAD OF THE WAR STEP (R-q17, J2m 11 Dec 2026): while the war leads every tick
+/// and its step ends each one at the tick's budget ('tick ended at its budget: war carried to the
+/// next tick' every day from 04.20 to 05.07), the invasion lane's turn never came: from NOR's
+/// declaration (04.12) inv_weser_oslo had no note and no order until 05.10. The war-first tick
+/// offers it first: an invasion that runs every tick, its start (a `when` check) a quarter day
+/// apart.
+pub(super) fn invasion_first(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if list(plan, "invasions").is_empty() {
+        return Ok(None);
+    }
+    let running = active_invasion(state, plan).is_some();
+    if !running && state.skipped(now, "invfirst", "x") {
+        return Ok(None);
+    }
+    let out = invasion_step(state, tools, plan, lease, now)?;
+    if out.is_none() && active_invasion(state, plan).is_none() {
+        state.skip(now, "invfirst", "x", DAY / 4);
+    }
+    Ok(out)
+}
+
 /// The invasion lane: its orders on its own landing armies pass the landing guard (and only
 /// its own: `landing_owned` is worked out again before and after it acts).
 fn invasion_step(
@@ -1652,10 +1679,28 @@ fn invasion_lane(
         .call("hoi4_overview", &json!({}))
         .map(|o| text(&o["player"]).to_string())
         .unwrap_or_default();
-    let Ok(roster) = tools.call("hoi4_armies", &json!({"threat": false})) else {
-        state.skip(now, "inv", &id, DAY);
-        note(state, &label, "hoi4_armies unreadable");
-        return Ok(None);
+    let roster = match tools.call("hoi4_armies", &json!({"threat": false})) {
+        Ok(r) => r,
+        // a read the tick's budget cut is no evidence: the next tick reads again (R-q17, J2m:
+        // inv_weser_oslo 'hoi4_armies unreadable' from 05.10, each a day's skip, while no
+        // hoi4_armies call that reached the game failed)
+        Err(e) if e.code == "tick_budget" => {
+            note(
+                state,
+                &label,
+                "hoi4_armies: read cut by the tick's budget (read again next tick)",
+            );
+            return Ok(None);
+        }
+        Err(e) => {
+            state.skip(now, "inv", &id, DAY);
+            note(
+                state,
+                &label,
+                format!("hoi4_armies unreadable: {}", e.message),
+            );
+            return Ok(None);
+        }
     };
     if entry["gates"].is_object() || !list(&entry, "route_regions").is_empty() {
         let divisions: i64 = armies
@@ -7321,6 +7366,58 @@ mod tests {
     fn invader(state_id: i64, executing: bool) -> Value {
         json!({"armies": [{"army": "Seelöwe", "main_state": state_id, "plan_executing": executing,
             "battle_plan_orders": 0, "division_count": 4}]})
+    }
+
+    /// R-q17 (J2m, 11 Dec 2026): inv_weser_oslo's only note from 05.10 was 'hoi4_armies
+    /// unreadable' (with a day's skip each time) while every hoi4_armies call that reached the
+    /// game read; the tick's budget had cut it. A cut read is read again in the next tick, and
+    /// the war-first tick offers the landing ahead of the war step.
+    #[test]
+    fn r_q17_a_landing_read_cut_by_the_tick_budget_is_no_unreadable_roster() {
+        struct Cut(Fake, std::cell::Cell<bool>);
+        impl Tools for Cut {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                if name == "hoi4_armies" && self.1.get() {
+                    return Err(Error::new("tick_budget", "the tick's budget is spent"));
+                }
+                self.0.call(name, args)
+            }
+        }
+        let tools = Cut(
+            fake(vec![
+                ("hoi4_overview", json!({"player": "GER"})),
+                ("hoi4_armies", invader(58, false)),
+                ("hoi4_states", landing("NOR")),
+            ]),
+            std::cell::Cell::new(true),
+        );
+        let plan = json!({"invasions": [{"id": "inv_weser_oslo", "from_state": 58,
+            "target_state": 120, "armies": ["Seelöwe"]}]});
+        let mut state = State::default();
+        let out = invasion_first(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
+        assert_eq!(out, None);
+        assert_eq!(
+            note_of(&state, "invasion:inv_weser_oslo"),
+            Some("hoi4_armies: read cut by the tick's budget (read again next tick)")
+        );
+        assert!(
+            !state.skipped(START + 1, "inv", "inv_weser_oslo"),
+            "no day's skip for a cut read"
+        );
+        // the next tick reads it and the landing goes on
+        tools.1.set(false);
+        let _ = invasion_first(
+            clocked(&mut state, START + 1),
+            &tools,
+            &plan,
+            "l",
+            START + 1,
+        )
+        .unwrap();
+        assert_ne!(
+            note_of(&state, "invasion:inv_weser_oslo"),
+            Some("hoi4_armies: read cut by the tick's budget (read again next tick)")
+        );
     }
 
     #[test]
