@@ -3497,13 +3497,47 @@ fn army_order_inner(
         a["divisions"] = json!(free);
         None
     };
+    // J3b (11 Dec 2026: Armee Pommern's 'no border with a hostile state' learned before the
+    // declaration on Holland was kept after it, 'not asked again', and Army Group 2 never got an
+    // offensive): a refusal is kept only while the world it read holds: the war, the states the
+    // army stands in and the hostile border. A war declared, an army moved or a neighbour turned
+    // hostile asks again.
+    let world = |state: &State, army: &str| -> String {
+        let roster = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null);
+        let mut stands: Vec<i64> = army_row(&roster, army)
+            .and_then(|r| r["states"].as_object().cloned())
+            .map(|o| o.keys().filter_map(|k| k.parse::<i64>().ok()).collect())
+            .unwrap_or_default();
+        stands.sort_unstable();
+        let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+        let mut hostile: Vec<i64> = list(&wars, "borders")
+            .iter()
+            .filter(|b| b["hostile"] == json!(true))
+            .flat_map(|b| {
+                b["neighbour_states"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        hostile.sort_unstable();
+        hostile.dedup();
+        format!("{}|{stands:?}|{hostile:?}", state.war_active)
+    };
     let front = |state: &mut State| -> Result<(bool, String)> {
         let army = text(&args["army"]).to_string();
-        if let Some(why) = state.oblige.front_refused.get(&army) {
-            return Ok((
-                false,
-                format!("own_front_refused_before: {why}; not asked again"),
-            ));
+        if let Some((why, was)) = state.oblige.front_refused.get(&army).cloned() {
+            if world(state, &army) == was {
+                return Ok((
+                    false,
+                    format!("own_front_refused_before: {why}; not asked again while the war, its states and the hostile border read as then"),
+                ));
+            }
+            state.oblige.front_refused.remove(&army);
         }
         let target = args["state_id"].as_i64();
         // the server's own front_states first (the operation's target when it is one of them)
@@ -3522,7 +3556,8 @@ fn army_order_inner(
                 }
                 let (ok, w) = state.act(tools, lease, "hoi4_army_front", a, "of")?;
                 if !ok && !w.starts_with("deferred") {
-                    state.oblige.front_refused.insert(army, w.clone());
+                    let was = world(state, &army);
+                    state.oblige.front_refused.insert(army, (w.clone(), was));
                 }
                 return Ok((ok, w));
             }
@@ -3574,7 +3609,8 @@ fn army_order_inner(
             let why = format!(
                 "{army} stands on no border with a hostile state (its states {stands:?}): no front of its own"
             );
-            state.oblige.front_refused.insert(army, why.clone());
+            let was = world(state, &army);
+            state.oblige.front_refused.insert(army, (why.clone(), was));
             return Ok((false, format!("army_without_border: {why}")));
         };
         let mut from = across[&across_state].clone();
@@ -3586,7 +3622,8 @@ fn army_order_inner(
         }
         let (ok, w) = state.act(tools, lease, "hoi4_army_front", f, "of")?;
         if !ok && !w.starts_with("deferred") {
-            state.oblige.front_refused.insert(army, w.clone());
+            let was = world(state, &army);
+            state.oblige.front_refused.insert(army, (w.clone(), was));
         }
         Ok((ok, w))
     };
@@ -3595,7 +3632,8 @@ fn army_order_inner(
     // F57 (w26a: Armee Mitte, Armee Sued and Panzergruppe Ost refused army_has_no_front 13 times
     // in about 60 s; their own fronts never went): after a typed refusal the next call for that
     // army and tool differs or waits: it is not sent again while the army's orders read as they
-    // did (a game day at most); an order of ours that took for the army clears it
+    // did (a game day at most), the war, its states and the hostile border included; an order
+    // of ours that took for the army clears it
     let orders_now = |state: &State| -> String {
         let roster = tools
             .call("hoi4_armies", &json!({"threat": false}))
@@ -3615,7 +3653,9 @@ fn army_order_inner(
             .values()
             .filter(|d| d.0 == army)
             .count();
-        format!("{ids:?}/{out}")
+        // (J3b: the world too: a refusal for want of a front or border waited out the day after
+        // the declaration that made the border)
+        format!("{ids:?}/{out}/{}", world(state, &army))
     };
     let key = (army.clone(), tool.to_string());
     if let Some((code, was, at)) = state.oblige.op_refused.get(&key).cloned() {
@@ -3760,6 +3800,85 @@ pub(super) fn stalled(state: &State, id: &str) -> Option<String> {
     })
 }
 
+/// Scratch key prefix: the armies of a group an offensive fanned out to that did not take it
+/// (`op:<id>:owed:<group>:<army>`, the order's objective in `op_notes` under the same key).
+fn owed_prefix(id: &str, group: &str) -> String {
+    key(id, &format!("owed:{group}:"))
+}
+
+/// The armies of `group` still owed the operation's offensive (see [`to_armies`]).
+fn owed_armies(state: &State, id: &str, group: &str) -> Vec<String> {
+    let prefix = owed_prefix(id, group);
+    state
+        .done
+        .keys()
+        .filter_map(|k| k.strip_prefix(&prefix))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A group's order sent to its armies one by one (the tool takes armies). J3b (11 Dec 2026:
+/// Army Group 1's offensive took for one army and read 'true'; Army 1's stroke was refused
+/// input_readback_failed and its line was not asked again for 27 days, the group's arrow
+/// covering the line): an army that did not take the order stays OWED it, the group's line is
+/// not covered while one is (`reconcile`), and the next fan-out of the same order goes to the
+/// owed armies only (the others hold it), through `army_order`'s own waits and rests. A new
+/// order (another objective) starts afresh.
+#[allow(clippy::too_many_arguments)]
+fn to_armies(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    id: &str,
+    tool: &str,
+    args: &Value,
+    armies: &[String],
+    frontless: &[String],
+) -> Result<(bool, Vec<String>)> {
+    let group = text(&args["army"]).to_string();
+    // (the order's objective: the group's states list and its one-objective form share it)
+    let sig = format!("state {}", args["state_id"]);
+    let prefix = owed_prefix(id, &group);
+    let owed: Vec<String> = owed_armies(state, id, &group)
+        .into_iter()
+        .filter(|a| state.op_notes.get(&format!("{prefix}{a}")) == Some(&sig))
+        .collect();
+    if owed.is_empty() {
+        let stale: Vec<String> = state
+            .done
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for k in stale {
+            state.done.remove(&k);
+            state.op_notes.remove(&k);
+        }
+    }
+    let offensive = tool == "hoi4_army_offensive";
+    let mut said = Vec::new();
+    let mut any = false;
+    for a in armies {
+        if !owed.is_empty() && !owed.contains(a) {
+            continue;
+        }
+        let mut one = args.clone();
+        one["army"] = json!(a);
+        let (k, w) = army_order(state, tools, lease, tool, one, frontless.contains(a))?;
+        any |= k;
+        let ok_key = format!("{prefix}{a}");
+        if k || !offensive {
+            state.done.remove(&ok_key);
+            state.op_notes.remove(&ok_key);
+        } else if !w.starts_with("deferred") {
+            state.done.entry(ok_key.clone()).or_insert(state.last_hour);
+            state.op_notes.insert(ok_key, sig.clone());
+        }
+        said.push(format!("{a}: {k} {w}"));
+    }
+    Ok((any, said))
+}
+
 fn order_inner(
     state: &mut State,
     tools: &dyn Tools,
@@ -3787,15 +3906,7 @@ fn order_inner(
                 .map(|r| text(&r["army"]).to_string())
                 .collect();
             if !armies.is_empty() {
-                let mut said = Vec::new();
-                let mut any = false;
-                for a in armies {
-                    let mut one = args.clone();
-                    one["army"] = json!(a);
-                    let (k, w) = army_order(state, tools, lease, tool, one, false)?;
-                    any |= k;
-                    said.push(format!("{a}: {k} {w}"));
-                }
+                let (any, said) = to_armies(state, tools, lease, id, tool, &args, &armies, &[])?;
                 return Ok(format!(
                     "{what}: {any} to {name}'s armies: {}",
                     said.join("; ")
@@ -3874,16 +3985,7 @@ fn order_inner(
             .filter(|r| r["fronts"].as_array().is_some_and(Vec::is_empty))
             .map(|r| text(&r["army"]).to_string())
             .collect();
-        let mut said: Vec<String> = Vec::new();
-        let mut any = false;
-        for a in armies {
-            let mut one = args.clone();
-            one["army"] = json!(a);
-            let first = frontless.contains(&a);
-            let (k, w) = army_order(state, tools, lease, tool, one, first)?;
-            any |= k;
-            said.push(format!("{a}: {k} {w}"));
-        }
+        let (any, said) = to_armies(state, tools, lease, id, tool, &args, &armies, &frontless)?;
         if !said.is_empty() {
             ok = any;
             why = format!("{why}; to the group's armies: {}", said.join("; "));
@@ -11419,7 +11521,7 @@ fn reconcile(
     if u.role == Role::Hold || line.is_empty() {
         return Ok(None);
     }
-    if covers(roster, u, line) {
+    if covers(roster, u, line) && owed_armies(state, id, &u.name).is_empty() {
         return Ok(None);
     }
     let tag = line

@@ -622,3 +622,46 @@ fn an_input_call_outside_act_meets_the_dated_fence() {
     super::TICK_GATE.with(|c| c.set(None));
     assert!(super::fence_gate("hoi4_mio_trait").is_none());
 }
+
+/// J3b fault B, the executor's half (11 Dec 2026): dip_declare_den, due since 04.09 and never sent
+/// (Denmark out of the war), headed every tick from 05.01 to 07.11; the strategy was never
+/// judged, cp_1940_lowlands (by 05.31) never read missed and its `else` contingency
+/// C_france_stall never applied, with no model call needed. A due declaration heads the tick
+/// for DATED_HEAD_SPAN only: the missed checkpoint's contingency is applied by the executor.
+#[test]
+fn j3b_a_declaration_that_never_goes_out_does_not_starve_the_checkpoints() {
+    struct NoReads;
+    impl Tools for NoReads {
+        fn call(&self, _: &str, _: &Value) -> crate::error::Result<Value> {
+            Ok(json!({}))
+        }
+    }
+    let plan = json!({
+        "war": {"enemies": ["DEN"]},
+        "diplomacy": [{"action": "declare", "id": "dip_declare_den", "target": "DEN",
+                       "when": {"all": ["date >= 1940.4.9"]}}],
+        "checkpoints": [{"id": "cp_1940_lowlands", "by": "1940.5.31",
+                         "must": ["date >= 1941.1.1"], "else": "contingency:C_france_stall"}],
+        "contingencies": [{"id": "C_france_stall", "revise": "quick",
+                           "when": {"all": ["date >= 1940.6.9"]}}]});
+    let mut state = State::default();
+    let now = crate::plan_predicate::date_hour("1940.6.1").unwrap();
+    state.sched.dated_head = dated_head(&state, &plan, now);
+    strategy_step(&mut state, &NoReads, &plan, now);
+    assert!(
+        !state.sched.dated_head
+            && state
+                .strategy
+                .checkpoints
+                .get("cp_1940_lowlands")
+                .is_some_and(|c| !c.1)
+            && state.strategy.contingencies.contains_key("C_france_stall"),
+        "head {} checkpoints {:?} contingencies {:?}",
+        state.sched.dated_head,
+        state.strategy.checkpoints,
+        state.strategy.contingencies
+    );
+    // on its day the declaration still heads the tick
+    let day = crate::plan_predicate::date_hour("1940.4.9").unwrap();
+    assert!(dated_head(&state, &plan, day));
+}

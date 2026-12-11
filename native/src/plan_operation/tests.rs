@@ -12553,3 +12553,162 @@ fn j2n_an_operation_order_deferred_for_the_input_is_owed_it_within_a_day() {
         "taken within the day: no longer owed"
     );
 }
+
+/// J3b fault A (11 Dec 2026, 05.11.06 and 05.12.12: 'Armee Pommern stands on no border with a
+/// hostile state (its states [51, 56]): no front of its own; not asked again' after the
+/// declaration on Holland made that border): an own-front refusal read in peace is kept only
+/// while its world holds; the declaration that makes the border asks for the front again in the
+/// next order, not a day later and not never.
+#[test]
+fn a_front_refusal_read_before_the_declaration_is_dropped_by_it() {
+    struct Server(RefCell<Vec<(String, Value)>>, RefCell<bool>, RefCell<bool>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            let war = *self.1.borrow();
+            if name == "hoi4_army_front" && war {
+                *self.2.borrow_mut() = true;
+            }
+            match name {
+                "hoi4_armies" => {
+                    return Ok(json!({"armies": [
+                        {"army": "Armee Pommern", "army_group": "Army Group 2", "states": {"51": 4, "56": 2}, "division_count": 6}],
+                        "army_groups": [{"army_group": "Army Group 2", "armies": ["Armee Pommern"]}]}))
+                }
+                "hoi4_wars" => {
+                    let n: Vec<i64> = if war { vec![36] } else { vec![] };
+                    return Ok(
+                        json!({"borders": [{"hostile": war, "neighbour_states": [36]},
+                        {"hostile": true, "neighbour_states": n}]}),
+                    );
+                }
+                "hoi4_province_graph" => {
+                    return Ok(json!({"provinces": [
+                        {"province": 510, "state_id": 51, "borders": [{"province": 360}]},
+                        {"province": 560, "state_id": 56, "borders": []},
+                        {"province": 360, "state_id": 36, "borders": []}]}))
+                }
+                _ => {}
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Army Group 2") {
+                let mut data = json!({});
+                data["armies"] = json!(["Armee Pommern"]);
+                data["army_fronts"] = json!([{"army": "Armee Pommern", "fronts": []}]);
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_offensive" && !*self.2.borrow() {
+                return Err(crate::error::Error::new("army_has_no_front", "no front"));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(
+        RefCell::new(Vec::new()),
+        RefCell::new(false),
+        RefCell::new(false),
+    );
+    let mut state = State {
+        last_hour: super::super::date_hour("1940.5.10").unwrap(),
+        ..Default::default()
+    };
+    let go = |state: &mut State| {
+        order(
+            state,
+            &tools,
+            "lease",
+            "op_lowlands",
+            "offensive of Army Group 2 through 36",
+            "hoi4_army_offensive",
+            json!({"army": "Army Group 2", "state_id": 36, "states": [36]}),
+        )
+        .unwrap()
+    };
+    let peace = go(&mut state);
+    assert!(peace.contains("stands on no border"), "{peace}");
+    // the declaration on Holland: the border is hostile an hour later
+    *tools.1.borrow_mut() = true;
+    state.war_active = true;
+    state.last_hour += 1;
+    tools.0.borrow_mut().clear();
+    let war = go(&mut state);
+    let fronts: Vec<Value> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_front" && a["army"] == json!("Armee Pommern"))
+        .map(|(_, a)| a.clone())
+        .collect();
+    assert!(
+        !war.contains("not asked again") && fronts.iter().any(|a| a["state_id"] == json!(36)),
+        "{war} / {fronts:?}"
+    );
+}
+
+/// J3b (05.12.12: Army Group 1's offensive read 'true' because one army took it; Army 1's stroke
+/// was refused input_readback_failed and the line was not asked of it again for 27 days): an
+/// army that did not take its group's fanned-out offensive stays owed, and the next fan-out of
+/// the same order goes to it alone.
+#[test]
+fn an_army_that_missed_its_groups_offensive_is_owed_it() {
+    struct Server(RefCell<Vec<(String, Value)>>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if let Some(r) = border_reads(name) {
+                return Ok(r);
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Heeresgruppe Nord") {
+                let data = json!({"armies": ["Armee Nord", "3. Armee"], "army_fronts": []});
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("3. Armee") {
+                return Err(crate::error::Error::new(
+                    "input_readback_failed",
+                    "expected game change not observed",
+                ));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(RefCell::new(Vec::new()));
+    let mut state = State {
+        last_hour: super::super::date_hour("1940.5.12").unwrap(),
+        ..Default::default()
+    };
+    let args = json!({"army": "Heeresgruppe Nord", "state_id": 78, "states": [78]});
+    let go = |state: &mut State| {
+        order(
+            state,
+            &tools,
+            "lease",
+            "op_france",
+            "offensive of Heeresgruppe Nord through 78",
+            "hoi4_army_offensive",
+            args.clone(),
+        )
+        .unwrap()
+    };
+    go(&mut state);
+    assert_eq!(
+        owed_armies(&state, "op_france", "Heeresgruppe Nord"),
+        ["3. Armee"]
+    );
+    state.last_hour += DAY + 1;
+    tools.0.borrow_mut().clear();
+    let again = go(&mut state);
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_offensive" && a.get("request_id").is_some())
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    assert!(
+        !sent.is_empty() && sent.iter().all(|a| a == "3. Armee"),
+        "{sent:?} / {again}"
+    );
+}

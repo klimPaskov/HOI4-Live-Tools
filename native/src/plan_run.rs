@@ -25222,13 +25222,14 @@ const STRATEGY_SHARE: f64 = 4.0;
 /// The longest wait between two judgements of the strategy keys (game hours).
 const STRATEGY_EVERY_MAX: GameHour = 4 * DAY;
 
-/// Whether a dated declaration of the war-first plan is due now (its day reached, not sent): the
-/// tick then makes no judgement read before the declaration block. Pure but for the plan's rows.
+/// Whether a dated declaration of the war-first plan is due now (its day reached within
+/// DATED_HEAD_SPAN, not sent): the tick then makes no judgement read before the declaration
+/// block. Pure but for the plan's rows.
 fn dated_head(state: &State, plan: &Value, now: GameHour) -> bool {
     plan["war"].is_object()
         && plan["war"]["enabled"] != json!(false)
         && plan["war"]["first"] != json!(false)
-        && plan_affairs::dated_due(state, plan, now)
+        && plan_affairs::dated_heading(state, plan, now)
 }
 
 /// The strategy layer: what is kept in plan_state.json (phase, settled checkpoints, active

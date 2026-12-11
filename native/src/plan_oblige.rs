@@ -433,8 +433,9 @@ pub(super) struct Oblige {
     /// L1 sequel: each strike state that is ours again and its strike's (army, division), for
     /// the sequel in this tick
     pub(super) flipped: Vec<(i64, Vec<(String, String)>)>,
-    /// F54: each army whose own front was refused, and why (not asked again)
-    pub(super) front_refused: HashMap<String, String>,
+    /// F54: each army whose own front was refused, why, and the world the refusal read (the
+    /// war, the army's states, the hostile border): not asked again while that world holds
+    pub(super) front_refused: HashMap<String, (String, String)>,
     /// F57: each (army, tool) an operation order was refused for: (the typed code, the army's
     /// orders then, the game hour); not sent again unchanged within a game day
     pub(super) op_refused: HashMap<(String, String), (String, String, GameHour)>,

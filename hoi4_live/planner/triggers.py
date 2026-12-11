@@ -16,7 +16,32 @@ Stability (docs/dev/ROLLING_PLAN.md D9):
 
 COOLDOWN = {"horizon_low": 20, "horizon_low:production": 15, "checkpoint_due": 0, "schedule": 0,
             "deviation:supply": 15, "deviation:casualties": 15, "war_changed": 0, "goal_at_risk": 30,
-            "player_request": 10, "blocked": 10, "contingency": 10}
+            "player_request": 10, "blocked": 10, "contingency": 10, "operation_failing": 3}
+
+# CONSEQUENCE FIRST (J3b, 11 Dec 2026: the operational judge raised op_lowlands/op_france failing,
+# critical, six times from day 9.7; the planner never saw it, and every model call of the hour went
+# to blocked construction and trait orders): the rank of a trigger kind, lower first. A critical
+# kind (CRITICAL) is never refused the model for the ceiling while cheaper updates took it
+# (budget.Budget.allow), and blocked small orders wait to go together (worker.BLOCKED_BATCH_DAYS).
+RANK = {"operation_failing": 0, "war_changed": 1, "checkpoint_due": 1, "contingency": 2, "goal_at_risk": 2,
+        "player_request": 3, "deviation": 3, "horizon_end": 4, "horizon_low": 4, "schedule": 5, "blocked": 6}
+CRITICAL = ("operation_failing", "war_changed", "checkpoint_due")
+SMALL = ("blocked",)
+
+
+def rank(trigger):
+    """The trigger's rank by consequence (lower first); a kind not listed ranks with the deviations."""
+    return RANK.get(trigger.get("kind"), 3)
+
+
+def critical(triggers):
+    """Whether any trigger is of a critical kind (a failing operation, a checkpoint, a war change)."""
+    return any(t.get("kind") in CRITICAL for t in triggers or [])
+
+
+def ranked(triggers):
+    """The triggers by consequence, the order of evaluation kept within a rank."""
+    return sorted(triggers or [], key=rank)
 SCHEDULE = {"peace": 60, "war": 30}
 RECOVER = 1.5
 CONFIRM_DAYS = 14
@@ -131,6 +156,12 @@ class Triggers:
             elif kind == "construction_item_blocked":
                 fire("blocked:%s" % detail.get("item"), "blocked", "construction item %s given up: %s"
                      % (detail.get("item"), detail.get("why")), "construction", evidence=detail)
+            elif kind == "operation_failing" and detail.get("state", "raised") == "raised":
+                op = detail.get("operation") or "?"
+                ck = detail.get("checkpoint") or {}
+                fire("operation_failing:%s" % op, "operation_failing", "operation %s is failing (%s)%s"
+                     % (op, detail.get("severity") or "?", "; the plan names %s for %s" % (ck.get("else"), ck.get("id"))
+                        if ck.get("else") else ""), "war", cls="strategy", evidence=detail)
             elif kind == "contingency_triggered" and detail.get("revise"):
                 fire("contingency:%s" % detail.get("contingency"), "contingency", "contingency %s asks for a %s "
                      "revision" % (detail.get("contingency"), detail.get("revise")), evidence=detail)
@@ -148,9 +179,9 @@ class Triggers:
             self.m["last_update"] = last = day
         if day - last >= every:
             fire("schedule", "schedule", "%d game days since the last update" % (day - last), check_cool=False)
-        # one trigger per id
+        # one trigger per id, the most consequential first
         seen, unique = set(), []
-        for t in out:
+        for t in ranked(out):
             if t["id"] not in seen:
                 seen.add(t["id"])
                 unique.append(t)

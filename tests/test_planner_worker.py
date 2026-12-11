@@ -81,6 +81,37 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.w.counts["rollbacks"], 1)
         self.assertTrue(self.w.ledger.failed("v2", day + 11))
 
+    def test_j3b_blocked_small_orders_wait_for_one_update_with_the_weightier_trigger(self):
+        # J3b (11 Dec 2026): 42 of 47 updates were single blocked orders; a failing operation found no call left
+        self.w.tick()
+        n = self.w.counts["updates"]
+        self.game.changes = [{"kind": "construction_item_blocked", "date": "1936.03.02.01",
+                              "detail": {"item": "cp01", "why": "no node"}}]
+        self.game.date = "1936.03.02.05"
+        self.now[0] += 60
+        self.w.tick()
+        self.assertEqual(self.w.counts["updates"], n, "a blocked small order alone waits for its batch")
+        self.game.changes.append({"kind": "operation_failing", "date": "1936.03.03.01",
+                                  "detail": {"operation": "op_x", "severity": "high", "state": "raised"}})
+        self.game.date = "1936.03.03.05"
+        self.now[0] += 60
+        self.w.tick()
+        self.assertEqual(self.w.counts["updates"], n + 1)
+        with open(os.path.join(self.run_dir, "planner", "journal.jsonl")) as f:
+            last = [json.loads(line) for line in f][-1]
+        self.assertEqual(last["triggers"], ["operation_failing:op_x", "blocked:cp01"])
+        # alone, the batch goes once its oldest has waited BLOCKED_BATCH_DAYS
+        self.game.changes.append({"kind": "construction_item_blocked", "date": "1936.03.04.01",
+                                  "detail": {"item": "cp02", "why": "no node"}})
+        self.game.date = "1936.03.04.05"
+        self.now[0] += 60
+        self.w.tick()
+        self.assertEqual(self.w.counts["updates"], n + 1)
+        self.game.date = "1936.03.%02d.05" % (4 + pw.BLOCKED_BATCH_DAYS)
+        self.now[0] += 60
+        self.w.tick()
+        self.assertEqual(self.w.counts["updates"], n + 2)
+
     def test_submit_from_the_users_agent(self):
         ok, _ = self.w.submit(7, {"ops": []})
         self.assertFalse(ok)

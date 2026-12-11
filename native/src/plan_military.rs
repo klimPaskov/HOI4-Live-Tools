@@ -1870,6 +1870,41 @@ fn invasion_lane(
                 note(state, &label, format!("{army} executing"));
                 return Ok(None);
             }
+            // ONE ARMY, ONE OWNER (J3b, 11 Dec 2026: Army 5, the Oslo landing army, kept a land
+            // front on [42] with an offensive into state 8 beside its invasion order; its divisions
+            // walked to the port 58 and back to 42, and the execute was clicked 15 times
+            // plan_not_executable): an order of the landing army that is not its invasion's (its
+            // line on none of the beaches) is deleted, one a turn, before anything else
+            let ints = |v: &Value| -> Vec<i64> {
+                v.as_array()
+                    .map(|a| a.iter().filter_map(Value::as_i64).collect())
+                    .unwrap_or_default()
+            };
+            if let Some(foreign) = list(&row, "plan")
+                .iter()
+                .find(|o| {
+                    let st = ints(&o["line"]["states"]);
+                    !st.is_empty() && !st.iter().any(|s| beaches.contains(s))
+                })
+                .and_then(|o| o["id"].as_i64().map(|i| (i, ints(&o["line"]["states"]))))
+            {
+                let (ok, why) = state.act(
+                    tools,
+                    lease,
+                    "hoi4_army_plan",
+                    json!({"army": army, "delete_order": foreign.0}),
+                    "io",
+                )?;
+                if !ok {
+                    state.skip(now, "inv", &id, DAY);
+                }
+                let line = format!(
+                    "{army}'s order {} on {:?} is not its invasion's (the landing army is its invasion's alone): deleted: {ok} {why}",
+                    foreign.0, foreign.1
+                );
+                note(state, &label, line.clone());
+                return Ok(Some(format!("invasion {id}: {line}")));
+            }
             // AN ORDER DRAWN FROM AFAR (J2o): the game walks the divisions to the port while the
             // order prepares; one that still stands in the state it was ordered from MARCH_CHECK
             // after the order is sent to the port state once by name
@@ -1999,6 +2034,24 @@ fn invasion_lane(
             }
             if state.skipped(now, "invexec", army) {
                 return Ok(None);
+            }
+            // NOT AT THE PORT, NO EXECUTE (J3b: 15 equal execute clicks while Army 5 stood in 42):
+            // a prepared army that does not stand in the port state is sent there, said so, and
+            // the execute waits a day for it
+            if let Some(here) = stands.filter(|h| *h != from) {
+                let (ok, why) = state.act(
+                    tools,
+                    lease,
+                    "hoi4_army_move",
+                    json!({"army": army, "state_id": from}),
+                    "im",
+                )?;
+                state.skip(now, "invexec", army, DAY);
+                let line = format!(
+                    "{army} is prepared but stands in state {here}, not in the port state {from}: no execute; to the port state: {ok} {why}"
+                );
+                note(state, &label, line.clone());
+                return Ok(Some(format!("invasion {id}: {line}")));
             }
             let (ok, why) = state.act(
                 tools,
@@ -9406,6 +9459,94 @@ mod tests {
         let off = json!({"navy": {"by_composition": false, "by_composition_why": "ports only"}});
         assert_eq!(navy_step(&mut state, &tools, &off, "l", now).unwrap(), None);
         assert!(state.military.notes["navy_composition"].contains("ports only"));
+    }
+    /// J3b fault C (11 Dec 2026: Army 5, the Oslo landing army, kept a land front on [42] with an
+    /// offensive into state 8 beside its invasion order; it stood in 42 'on its way to the port
+    /// state 58' through the preparation and the execute was clicked 15 times
+    /// plan_not_executable): the landing army's foreign order is deleted, and a prepared army
+    /// away from the port is sent there, said so, instead of an execute click.
+    #[test]
+    fn j3b_a_landing_army_has_one_owner_and_is_not_executed_away_from_its_port() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", invader(50, false)),
+            ("hoi4_states", landing("ENG")),
+            (
+                "hoi4_fleets",
+                json!({"fleets": [{"fleet": "Hochseeflotte", "task_forces": [
+                {"task_force": "TF 2", "mission": {"name": "patrol"}, "strength_percent": 100.0}]}]}),
+            ),
+        ]);
+        let plan = json!({
+            "invasions": [
+                {"id": "sealion", "from_state": 59, "target_state": 120, "target_province": 3320,
+                 "armies": ["Seelöwe"], "fleet": "Hochseeflotte", "when": "",
+                 "prepare_days": 10}],
+            "navy": {"posture": "blue_water",
+                     "fleets": [{"fleet": "Hochseeflotte", "missions": [{"mission": "patrol"}]}]}});
+        let mut state = State::default();
+        let mut out = None;
+        for _ in 0..4 {
+            out = invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
+            if out
+                .as_deref()
+                .is_some_and(|o| o.contains("from 59 to state 120: true"))
+            {
+                break;
+            }
+        }
+        assert!(out.is_some_and(|o| o.contains("from 59 to state 120: true")));
+        // prepared, standing in 42 with a land front of a second owner on [42]
+        let roster = |foreign: bool| {
+            let mut r = invader(42, false);
+            let mut plan = vec![json!({"id": 350, "kind": "kind_3", "line": {"states": [120]}})];
+            if foreign {
+                plan.insert(
+                    0,
+                    json!({"id": 338, "kind": "front", "line": {"states": [42]},
+                    "offensives": [{"id": 341, "target": {"states": [8]}}]}),
+                );
+            }
+            r["armies"][0]["battle_plan_orders"] = json!(plan.len());
+            r["armies"][0]["plan"] = json!(plan);
+            r
+        };
+        tools.reply("hoi4_armies", roster(true));
+        tools.refusing("hoi4_army_plan", "plan_not_executable");
+        let mut said = Vec::new();
+        for d in 10..14 {
+            let now = START + d * DAY;
+            if d == 11 {
+                tools.allow();
+                tools.reply("hoi4_armies", roster(false));
+                tools.refusing("hoi4_army_plan", "plan_not_executable");
+            }
+            if let Some(o) =
+                invasion_step(clocked(&mut state, now), &tools, &plan, "l", now).unwrap()
+            {
+                said.push(o);
+            }
+        }
+        let sent = actions(&tools);
+        let executes = sent
+            .iter()
+            .filter(|(n, a)| n == "hoi4_army_plan" && a["execute"] == json!(true))
+            .count();
+        let deleted = sent
+            .iter()
+            .any(|(n, a)| n == "hoi4_army_plan" && a["delete_order"] == json!(338));
+        let to_port = sent
+            .iter()
+            .any(|(n, a)| n == "hoi4_army_move" && a["state_id"] == json!(59));
+        assert!(
+            executes == 0 && deleted && to_port,
+            "{executes} {deleted} {to_port}: {said:?}"
+        );
+        assert!(
+            said.iter()
+                .any(|s| s.contains("not in the port state 59: no execute")),
+            "{said:?}"
+        );
     }
 }
 
