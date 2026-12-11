@@ -291,7 +291,7 @@ def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
         imp, n, source = by_cls.get(cls, (0, 0, None))
         if subject:
             imp, n, _newest = _subject_measure(subj, cls, subject)
-            source = by_cls.get(cls, (0, 0, None))[2] or ("analytics" if cls == BEHIND_CLASS else None)
+            source = by_cls.get(cls, (0, 0, None))[2] or ("analytics" if cls in (BEHIND_CLASS, OPERATION_CLASS) else None)
         claim = str(le.get("outcome") or "")
         ok = (n > 0 and le.get("status") not in ("retired", "quarantined", "superseded")
               and le.get("source") != "detector-repeat"
@@ -399,6 +399,7 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
     behinds = behind_records(runs, pms, store)
     secs["behind"], series_read = behind_lines([(n, {"behind": b}, {}) for n, b in behinds])
     subjects["analytics"] = analytics_measured(behinds, last_hour)
+    subjects["analytics"].update(operations_measured(pms, last_hour))
 
     fault = Counter()
     for _n, _f, faults in pms:
@@ -460,6 +461,22 @@ def analytics_measured(behinds, last_hour=None):
         for key in sorted(set(b.get("due") or {}) | behind):
             _subject_row(out, BEHIND_CLASS, key, "not_improved" if key in behind else "improved",
                          ((last_hour or {}).get(name, 0), name))
+    return out
+
+
+OPERATION_CLASS = "operation_idle"
+
+
+def operations_measured(pms, last_hour=None):
+    """{("operation_idle", op): [runs it executed, runs measured, newest]} from the post-mortems' "operations" rows
+    (an operation at war judged failing, measured on the daily army reads): the measure an operation_idle lesson
+    is admitted on."""
+    out = {}
+    for name, f, _x in pms:
+        for o in f.get("operations") or [] if isinstance(f.get("operations"), list) else []:
+            if isinstance(o, dict) and o.get("op"):
+                _subject_row(out, OPERATION_CLASS, o["op"], "not_improved" if o.get("idle") else "improved",
+                             ((last_hour or {}).get(name, 0), name))
     return out
 
 

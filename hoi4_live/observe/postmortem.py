@@ -34,6 +34,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 
 from . import issue_rules as R
@@ -427,6 +428,105 @@ def findings(run, events, end=None):
     return out
 
 
+# ------------------------------------------------------------------- operations at war that do not execute
+ATTACK_KINDS = ("front", "offensive", "kind_3", "spearhead")   # an army's attack line (area_defense is a hold)
+IDLE_SHARE = 0.5   # an operation is idle when most of its reads from the first failing day show no attack executing
+
+
+def operations_idle(run):
+    """Per operation the executor judged failing (planner journal trigger operation_failing:<op>): from that day
+    on, the daily hoi4_armies reads (calls.jsonl) counted for armies with an attack line and armies executing it.
+    [{"op", "enemies", "from", "reads", "idle_reads", "attack_armies_max", "executing_max", "armies_idle",
+    "triggers", "idle"}] (idle: no attack executing on most reads)."""
+    from .runlogs import body_date
+    plan = _json(os.path.join(run, "plan.json")) or {}
+    ops = {o.get("id"): o for o in plan.get("operations") or [] if isinstance(o, dict) and o.get("id")}
+    first, count = {}, Counter()
+    for r in _jsonl(os.path.join(run, "planner", "journal.jsonl")):
+        for t in r.get("triggers") or []:
+            if isinstance(t, str) and t.startswith("operation_failing:"):
+                op = t.split(":", 1)[1]
+                count[op] += 1
+                if r.get("date") and (op not in first or str(r["date"]) < first[op]):
+                    first[op] = str(r["date"])
+    reads, date = [], None
+    for c in _jsonl(os.path.join(run, "calls.jsonl")):
+        b = c.get("body")
+        date = body_date(b) or date
+        if c.get("tool") == "hoi4_armies" and isinstance(b, dict) and isinstance(b.get("armies"), list) and date:
+            att, ex = set(), set()
+            for a in b["armies"]:
+                rows = [p for p in a.get("plan") or [] if isinstance(p, dict) and p.get("kind") in ATTACK_KINDS]
+                if rows:
+                    att.add(a.get("army"))
+                    if any(p.get("executing") for p in rows):
+                        ex.add(a.get("army"))
+            reads.append((date, att, ex))
+    out = []
+    for op, frm in sorted(first.items()):
+        rs = [r for r in reads if r[0][:10] >= frm.replace("-", ".")[:10]]
+        if not rs:
+            continue
+        idle = [r for r in rs if r[1] and not r[2]]
+        never = set().union(*(r[1] for r in rs)) - set().union(*(r[2] for r in rs))
+        out.append({"op": op, "enemies": (ops.get(op) or {}).get("enemies") or [], "from": frm, "last": rs[-1][0],
+                    "reads": len(rs), "idle_reads": len(idle),
+                    "attack_armies_max": max(len(r[1]) for r in rs), "executing_max": max(len(r[2]) for r in rs),
+                    "armies_idle": sorted(a for a in never if a), "triggers": count[op],
+                    "idle": len(idle) > IDLE_SHARE * len(rs)})
+    return out
+
+
+def operation_findings(ops):
+    """One high finding per idle operation (the lookback's game section and the stage packet read high findings)."""
+    out = []
+    for o in ops:
+        if not o["idle"]:
+            continue
+        out.append({"severity": "high", "kind": "operation_idle",
+                    "text": f"{o['op']} at war ({', '.join(o['enemies']) or '?'}) and judged failing from {o['from']} "
+                            f"({o['triggers']} times): on {o['idle_reads']} of {o['reads']} daily army reads to "
+                            f"{o['last']} no attack line executed (up to {o['attack_armies_max']} armies held one, at "
+                            f"most {o['executing_max']} executing; never executed: {', '.join(o['armies_idle'][:8])})",
+                    "evidence": "calls.jsonl hoi4_armies plan[].executing; planner/journal.jsonl operation_failing"})
+    return out
+
+
+def write_operation_lessons(run, ops, store, tag=None):
+    """A lesson per idle operation in the learned store (<store>/lessons/operation_idle_<op>_failed.json; a repeat
+    adds its evidence): measured by the lookback on the post-mortems' "operations" rows. Returns the paths."""
+    paths = []
+    name = os.path.basename(os.path.abspath(run))
+    for o in ops:
+        if not o["idle"] or not store:
+            continue
+        lid = re.sub(r"[^a-z0-9_]+", "_", f"operation_idle_{o['op']}_failed".lower())
+        path = os.path.join(store, "lessons", lid + ".json")
+        le = _json(path) or {}
+        ev = f"{name} {o['from']}..{o['last']}: {o['idle_reads']} of {o['reads']} army reads with no attack executing " \
+             f"(up to {o['attack_armies_max']} armies with an attack line, at most {o['executing_max']} executing)"
+        evidence = [e for e in le.get("evidence") or [] if not str(e).startswith(name + " ")] + [ev]
+        le.update({"id": lid,
+                   "statement": f"{o['op']} went to war and its armies' attack lines did not execute: the operation "
+                                "took no ground while the executor judged it failing. Before the war day the plan must "
+                                "show each attacking army's order executing (an executed battle plan or offensive "
+                                "read back as executing), and the executor must re-issue or escalate when the armies "
+                                "read stays not executing",
+                   "situation": {"code": f"operation_idle:{o['op']}", "when": "an operation at war"},
+                   "tried": f"the plan's {o['op']} as cut for the leg", "outcome": "failed", "evidence": evidence,
+                   "scope": f"country:{tag}" if tag else "any", "confidence": le.get("confidence", 0.6),
+                   "status": le.get("status", "active"), "source": "postmortem:operation_idle",
+                   "learned_on": le.get("learned_on") or {"game_version": "", "mod_set": ""},
+                   "updated_unix": int(time.time())})
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(le, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        paths.append(path)
+    return paths
+
+
 def faults(run, events, escalations):
     rows = []
     seen = set()
@@ -549,9 +649,17 @@ def run_postmortem(run, out, base_plan=None, script=None):
     res["findings"] = findings(run, events, res["end"])
     res["war_value"] = war_values(out, run)
     res["behind"] = step_behind(run, out, res["analytics"])
+    try:
+        res["operations"] = operations_idle(run)
+        res["findings"] = operation_findings(res["operations"]) + res["findings"]
+        from ..planner.lookback import store_for
+        tag = ((_json(os.path.join(run, "plan.json")) or {}).get("_meta") or {}).get("tag")
+        res["operation_lessons"] = write_operation_lessons(run, res["operations"], store_for(run), tag)
+    except Exception as ex:  # recorded, never fatal
+        res["operations"] = {"error": f"{type(ex).__name__}: {ex}"}
     with open(os.path.join(out, "FINDINGS.json"), "w", encoding="utf-8") as fh:
         json.dump({"end": res["end"], "findings": res["findings"], "war_value": res["war_value"],
-                   "behind": res["behind"]}, fh,
+                   "behind": res["behind"], "operations": res["operations"]}, fh,
                   ensure_ascii=False, indent=1)
     with open(os.path.join(out, "FAULTS.json"), "w", encoding="utf-8") as fh:
         json.dump(res["faults"], fh, ensure_ascii=False, indent=1)
