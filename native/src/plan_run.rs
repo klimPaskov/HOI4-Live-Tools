@@ -671,6 +671,10 @@ fn budget_exempt(name: &str) -> bool {
             | "hoi4_diplomacy_act"
             | "hoi4_diplomacy_state"
             | "hoi4_diplomacy"
+            // the declaration check's reads (R-q11, J2h/J2i: cut, read as "unknown", NOR skipped)
+            | "hoi4_war_risk"
+            | "hoi4_diplomacy_countries"
+            | "hoi4_diplomacy_incoming"
     )
 }
 const TICK_READ_FRESH: Duration = Duration::from_secs(2);
