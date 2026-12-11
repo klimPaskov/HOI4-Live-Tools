@@ -835,7 +835,7 @@ mod tests {
         // The key build reads its keys and notes nothing.
         let (v, notes) = with_field_notes(|| macos_field(MACOS_KEY_BUILD, &WING, 0x320));
         assert_eq!((v.unwrap(), notes.len()), (0x320, 0));
-        // JV1j: weight (+0x2a0) moved by 8 with the stats after hit points (filled until the value rerun)
+        // JV1j/JV1k: weight (+0x2a0) moved by 8 with the stats after hit points (value-proven)
         let (w, notes) =
             with_field_notes(|| macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2a0));
         assert_eq!(w.unwrap(), 0x2a8);
@@ -871,10 +871,8 @@ mod tests {
         let (m, notes2) =
             with_field_notes(|| macos_field(AA, &Class::new("CEquipmentVariant", 0), 0x2d8));
         assert_eq!((m.unwrap(), notes2.len()), (0x2d8, 0));
-        assert_eq!(
-            notes,
-            vec!["CSubUnitDefinition+0x2a0 (unverified)".to_string()]
-        );
+        // JV1k: proven by value, nothing noted
+        assert!(notes.is_empty());
     }
 
     #[test]
