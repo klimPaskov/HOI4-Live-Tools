@@ -1623,10 +1623,12 @@ impl Commands for MacClock {
         // JV1b: a read (no request id) whose answer holds an empty list and that went through fields not
         // validated on this game build answers unsupported_field, never [] (crate::xlayout::refuse_empty_lists).
         // JV1c: nor when one of its reads failed and the tool swallowed the failure (read_failed, with the hops).
+        // JV1e: beside a list that read real data, an empty list through unvalidated fields is kept and flagged
+        // (`unverified_fields`), not refused (crate::xlayout::flag_or_refuse_empty_lists).
         if arguments.get("request_id").is_none() {
-            if let Some(e) = result.as_ref().ok().and_then(|v| {
-                crate::xlayout::refuse_empty_lists(v, &unverified, build)
-                    .or_else(|| crate::xlayout::refuse_failed_lists(v, &failed, build))
+            if let Some(e) = result.as_mut().ok().and_then(|v| {
+                crate::xlayout::refuse_failed_lists(v, &failed, build)
+                    .or_else(|| crate::xlayout::flag_or_refuse_empty_lists(v, &unverified, build))
             }) {
                 result = Err(e);
             }
