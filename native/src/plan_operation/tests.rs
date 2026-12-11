@@ -12452,3 +12452,27 @@ fn j2n_every_preparing_operation_gets_its_turn_and_the_nearest_declaration_leads
     let later = turn_order(&state, &plan, &active, start + 12 + DAY);
     assert_eq!(later[0], 3);
 }
+
+/// J2n (feed.jsonl seq 204, 05.18.09): op_france's 'front of Army 5 near state 8: false
+/// input_geometry_unverified' (its last peace step, nothing taken since 05.17.xx): after a game
+/// day it holds no declaration on HOL, BEL, LUX and the step is named; a step taken resets it.
+#[test]
+fn j2n_a_hold_whose_steps_all_fail_for_a_day_ends() {
+    let plan = json!({"operations": [
+        {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"], "execute_on": "at_war_with:HOL"}]});
+    let mut state = State::default();
+    state.done.insert("op:op_france:prep".into(), 60796560);
+    let refused = 60797682;
+    state.done.insert("op:op_france:undone".into(), refused);
+    state.op_notes.insert(
+        "op_france:undone".into(),
+        "front of Army 5 near state 8: false input_geometry_unverified".into(),
+    );
+    state.last_hour = refused + 6;
+    assert_eq!(unready(&state, &plan, "HOL").as_deref(), Some("op_france"));
+    state.last_hour = refused + DAY;
+    assert_eq!(unready(&state, &plan, "HOL"), None);
+    assert!(stalled(&state, "op_france")
+        .unwrap()
+        .contains("front of Army 5 near state 8"));
+}

@@ -3383,6 +3383,7 @@ fn army_order(
     };
     if ok {
         state.done.insert(PEACE_STEP.to_string(), state.last_hour);
+        state.done.insert(TOOK.to_string(), state.last_hour);
     } else if let Some(code) = code {
         let class = if war_only_step(tool, &a, &code) {
             WAR_STEP
@@ -3630,6 +3631,7 @@ fn order(
 ) -> Result<String> {
     state.done.remove(WAR_STEP);
     state.done.remove(PEACE_STEP);
+    state.done.remove(TOOK);
     let out = order_inner(state, tools, lease, id, what, tool, args)?;
     let war = state.done.remove(WAR_STEP);
     let peace = state.done.remove(PEACE_STEP);
@@ -3641,7 +3643,38 @@ fn order(
     if war.is_some() || peace.is_some() {
         state.done.remove(&key(id, "awaitwar"));
     }
+    // A HOLD MUST BE WORTH ITS WAIT: a step the game took is progress; a peace step refused or
+    // unverified opens the 'undone' clock (kept while nothing is taken), named in the notes
+    if state.done.remove(TOOK).is_some() {
+        state.done.remove(&key(id, "undone"));
+        state.op_notes.remove(&format!("{id}:undone"));
+    } else if peace.is_some() {
+        state
+            .done
+            .entry(key(id, "undone"))
+            .or_insert(state.last_hour);
+        state
+            .op_notes
+            .insert(format!("{id}:undone"), format!("{what}: {out}"));
+    }
     Ok(out)
+}
+
+/// Scratch key: an army order of the operation's last order was taken by the game.
+const TOOK: &str = "opstep:took";
+
+/// The operation's peace steps have been refused or unverified, nothing taken, for a game day:
+/// waiting on it buys nothing (J2n: 'front of Army 5 near state 8: false
+/// input_geometry_unverified' from 05.17). The step left undone, when stalled.
+pub(super) fn stalled(state: &State, id: &str) -> Option<String> {
+    let since = *state.done.get(&key(id, "undone"))?;
+    (state.last_hour.saturating_sub(since) >= DAY).then(|| {
+        state
+            .op_notes
+            .get(&format!("{id}:undone"))
+            .cloned()
+            .unwrap_or_default()
+    })
 }
 
 fn order_inner(
@@ -5864,6 +5897,7 @@ pub(super) fn unready(state: &State, plan: &Value, target: &str) -> Option<Strin
                 && strings(op, "enemies").iter().any(|e| e == target)
                 && !attack_refused(state, op)
                 && !waits_for_the_war(state, id, op, Some(target))
+                && stalled(state, id).is_none()
         })
         .map(|(id, _)| id)
 }
