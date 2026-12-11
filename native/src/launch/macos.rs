@@ -957,6 +957,11 @@ fn allowed(args: &serde_json::Map<String, Value>, keys: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// The bar's refusal for an army whose card it does not show (armies::execute). Pure.
+fn card_not_shown(e: &Error) -> bool {
+    e.code == "gui_target_unavailable" && e.message == "Army card not shown"
+}
+
 /// bridge c9 slice 2: the game's own answer for each focus key, asked through the in-process module without posting
 /// (picks.focus, flag 2): Some(one answer per key; None where the module did not answer or the key is not in the own
 /// tree) when the module's picks family is usable in this backend mode, None otherwise (no module, GUI mode, `auto`
@@ -10760,7 +10765,22 @@ impl MacClock {
                     *module_reply.borrow_mut() = reply;
                     return Ok(());
                 }
-                armies::execute(process, keys, army, run)
+                match armies::execute(process, keys, army, run) {
+                    // S1936 (11 Dec 2026: 'war execute Legion Condor -> state 790: false
+                    // gui_target_unavailable: Army card not shown' seven times; the abroad read
+                    // said home): a card the bar does not show is executed by command when the
+                    // in-process orders family is usable
+                    Err(e) if card_not_shown(&e) => match inproc::route("orders") {
+                        Some(mut ch) => {
+                            let reply = execute_in_process(process, &mut ch, army, run)?;
+                            ip_posted.set(Some(std::time::Instant::now()));
+                            *module_reply.borrow_mut() = reply;
+                            Ok(())
+                        }
+                        None => Err(e),
+                    },
+                    other => other,
+                }
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
             let mut out = match mode_receipt {
@@ -12005,6 +12025,22 @@ fn offensive_miss(before: &Value, now: &Value, want: &[i32], spearhead: bool) ->
             .collect::<Vec<_>>(),
         "why": "the game drew the line to other states (the wanted ones are not reachable from this front as drawn)"
     }))
+}
+
+#[cfg(test)]
+mod card_not_shown_tests {
+    /// S1936 (11 Dec 2026): 'war execute Legion Condor' was refused "Army card not shown" seven
+    /// times; that refusal (and only it) sends the execute by command instead.
+    #[test]
+    fn the_bar_s_card_refusal_is_the_one_that_goes_by_command() {
+        let card = crate::error::Error::new("gui_target_unavailable", "Army card not shown");
+        assert!(super::card_not_shown(&card));
+        let other =
+            crate::error::Error::new("gui_target_unavailable", "Battle plan button not shown");
+        assert!(!super::card_not_shown(&other));
+        let code = crate::error::Error::new("action_unconfirmed", "Army card not shown");
+        assert!(!super::card_not_shown(&code));
+    }
 }
 
 #[cfg(test)]
