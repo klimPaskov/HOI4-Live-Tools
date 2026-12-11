@@ -10275,10 +10275,24 @@ impl MacClock {
                                 .is_some_and(|p| ports.contains(&p) && !wanted.contains(&p))
                         })
                 };
+                // THE ORDER'S DESTINATION, NOT ITS FIRST LEG (coordinator 9): a long route or a
+                // crossing heads first for a port or the next leg; the movement path's last
+                // province (F67) says where the march ends. None: the path is not mapped on
+                // this build.
+                let ids_now = ui::read(process, |r, i| armies::army_division_ids(r, i, army))
+                    .unwrap_or_default();
+                let by_path = ui::read(process, armies::division_path_ends).ok().map(|ends| {
+                    ids_now
+                        .iter()
+                        .filter(|d| ends.get(*d).is_some_and(|p| wanted.contains(p)))
+                        .count()
+                });
+                let now = now.max(by_path.unwrap_or(0));
                 let elsewhere = now == 0 && started;
                 let mut detail = json!({"army":army,"state_id":state,"divisions_heading":now,"divisions":total,
                     "under_way_by_other_route":elsewhere,
                     "sea_transfer_unverified":in_ports,
+                    "divisions_heading_by_path":by_path,
                     "note":if in_ports {"every division waits in an own port: a sea transfer shows no heading until it lands; check hoi4_armies after the crossing days instead of repeating the order"} else {""}});
                 if elsewhere {
                     // what was seen, for the caller's next order
@@ -14853,6 +14867,16 @@ fn move_settled(heading: usize, in_ports: bool, retry: bool) -> MoveSettled {
 #[cfg(test)]
 mod move_settle_tests {
     use super::*;
+
+    #[test]
+    fn a_correct_multi_leg_move_is_confirmed_by_its_path_end() {
+        // a long route whose first leg heads for a port: no division's order target is in the
+        // target state, but two movement paths end there (divisions_heading_by_path 2, counted
+        // into the heading): confirmed, not ordered again
+        let (by_target, by_path) = (0usize, Some(2usize));
+        let heading = by_path.map_or(by_target, |p| by_target.max(p));
+        assert_eq!(move_settled(heading, false, false), MoveSettled::Reached);
+    }
 
     #[test]
     fn r_q19_a_move_whose_divisions_head_elsewhere_is_not_confirmed() {
