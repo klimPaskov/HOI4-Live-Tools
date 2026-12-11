@@ -265,7 +265,7 @@ pub(super) fn war_reason(
     // the Polish declaration's date while one slow step held the war's start)
     if let Some(tag) = dated_declarations(plan, &at_war, now, declare_lead(state), DECLARE_TAIL)
         .into_iter()
-        .next()
+        .find(|tag| !held_past_its_date(state, plan, tag, now))
     {
         return Some(format!("the declaration on {tag} is due"));
     }
@@ -469,6 +469,28 @@ fn dated_declaration_near(plan: &Value, at_war: &[String], now: GameHour) -> Opt
 
 /// The targets of the planned declarations whose latest date clause lies within `lead` game
 /// hours ahead of `now` or up to `tail` behind it, the targets in `at_war` left out. Pure.
+/// A declaration past its date that the executor has not found possible (its other clauses do
+/// not hold, `dipready:` unset): no war is coming, so it is no war work (S1936, 11 Dec 2026: the
+/// rule went 3 -> 2 on 1939.08.30 "the declaration on POL is due" while the declaration was held
+/// for Czechoslovakia first).
+fn held_past_its_date(state: &State, plan: &Value, tag: &str, now: GameHour) -> bool {
+    list(plan, "diplomacy").iter().any(|row| {
+        if row["action"].as_str() != Some("declare") || row["target"].as_str() != Some(tag) {
+            return false;
+        }
+        let mut at: Vec<GameHour> = Vec::new();
+        date_clauses(&row["when"], &mut at);
+        let Some(day) = at.into_iter().max() else {
+            return false;
+        };
+        let key = match row["id"].as_str() {
+            Some(id) => format!("dipready:dip:id:{id}"),
+            None => format!("dipready:dip:declare_war:{tag}"),
+        };
+        now > day && !state.done.contains_key(&key)
+    })
+}
+
 pub(super) fn dated_declarations(
     plan: &Value,
     at_war: &[String],
@@ -911,6 +933,29 @@ mod tests {
         // never past the cap
         state.round.work_day(start + 24, 1000.0);
         assert_eq!(declare_lead(&state), DECLARE_LEAD_MAX);
+    }
+
+    #[test]
+    fn a_declaration_held_past_its_date_is_no_war_work() {
+        let plan = json!({"diplomacy": [{"id": "dow_pol", "action": "declare", "target": "POL",
+            "when": {"all": ["date >= 1939.9.1", "controls_state:75"]}}]});
+        let at = super::super::date_hour("1939.9.5").unwrap();
+        let mut state = State::default();
+        let w = wars(&[], &[]);
+        assert_eq!(war_reason(&mut state, &plan, &w, None, at), None);
+        // found possible: the war is coming
+        state.done.insert("dipready:dip:id:dow_pol".into(), at - 24);
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, at).as_deref(),
+            Some("the declaration on POL is due")
+        );
+        // before the date the lead still counts
+        let mut state = State::default();
+        let before = super::super::date_hour("1939.8.31").unwrap();
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, before).as_deref(),
+            Some("the declaration on POL is due")
+        );
     }
 
     /// J2f (11 Dec 2026, bins/v1201-c9int-zzf): the ticks before 04.03.10 kept the executor

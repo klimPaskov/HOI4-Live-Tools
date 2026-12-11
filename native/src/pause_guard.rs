@@ -315,6 +315,26 @@ impl Scope<'_> {
     }
 }
 
+/// Whether a view that closes by itself after a pick (an advisor list, a confirmation) reads as
+/// closed within `wait`: `closed` is polled every 20 ms. An Escape pressed while such a view is
+/// still fading lands on the free map, opens the game menu and pauses the game (S1936, 11 Dec
+/// 2026: every successful adviser pick paused the game once and the guard undid it).
+pub(crate) fn closes_on_its_own(
+    wait: Duration,
+    closed: &mut dyn FnMut() -> Result<bool>,
+) -> Result<bool> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if closed()? {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        crate::phase::sleep(Duration::from_millis(20));
+    }
+}
+
 /// What one round of [`escape_close`] sees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Seen<T> {
