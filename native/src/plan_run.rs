@@ -6158,7 +6158,7 @@ fn obliged_step(
             None => false,
         };
         // a campaign whose re-planning cannot work says so ONCE, by name (not a quiet row a duty)
-        let unready = plan_stage::unready_told(state, plan, path.as_deref(), now);
+        let unready = plan_stage::unready_told(state, plan, path.as_deref(), now, false);
         if let Some(cause) = unready {
             (format!("re-planning not ready (told once): {cause}"), None)
         } else {
@@ -27246,7 +27246,7 @@ pub fn run(
         plan_stage::apply_pending(state, plan_path, last_hour);
         let plan = read_plan(plan_path)?;
         // re-planning's readiness at the run's start (and whenever it changes): one loud wake
-        plan_stage::unready_told(state, &plan, Some(plan_path), last_hour);
+        plan_stage::unready_told(state, &plan, Some(plan_path), last_hour, true);
         // the responder table the ticks run, as data in the run folder (responders.json): written
         // at the run's start and again when the plan's `obliged` key changes it
         if let Some(dir) = plan_path.parent() {
