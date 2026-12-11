@@ -818,7 +818,13 @@ impl Tools for TickReads<'_> {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
         if let Some(stop) = self
             .stop_at
-            .filter(|_| !budget_exempt(name) && !TICK_EXEMPT.with(|c| c.get()))
+            // an order is never cut here (it would read as the game's refusal; R-q12, J2k: a MIO
+            // trait 'held: refused (tick_budget ...)' for 26 days): `State::act` defers it
+            .filter(|_| {
+                !budget_exempt(name)
+                    && !TICK_EXEMPT.with(|c| c.get())
+                    && args.get("request_id").is_none()
+            })
         {
             if TICK_CUT.with(|c| c.get()) {
                 return Err(Error::new("tick_budget", "the tick's budget is spent"));

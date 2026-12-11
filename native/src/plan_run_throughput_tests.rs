@@ -1973,3 +1973,36 @@ fn j2h_the_dated_block_is_not_cut_by_the_tick_budget() {
     );
     TICK_CUT.with(|c| c.set(false));
 }
+
+
+/// R-q12 (J2k): 'mio ... trait ...: false skipped: held: refused (tick_budget: the tick reached
+/// its budget (1940.4.21))': an order through a cut tick's reads is deferred by `State::act`,
+/// never answered tick_budget (which the ledger took for the game's refusal).
+#[test]
+fn r_q12_an_order_is_never_answered_tick_budget() {
+    let game = J2gClock {
+        hour: Cell::new(100.0),
+    };
+    let reads = TickReads {
+        inner: &game,
+        seen: Default::default(),
+        stop_at: Some(10),
+        clock_at: Default::default(),
+    };
+    TICK_CUT.with(|c| c.set(false));
+    assert!(reads.call("hoi4_states", &json!({})).is_err());
+    assert!(reads
+        .call("hoi4_mio_trait", &json!({"request_id": "r1"}))
+        .is_ok());
+    let mut state = State::default();
+    let (ok, why) = state
+        .act(&reads, "l", "hoi4_mio_trait", json!({"trait": "x"}), "t")
+        .unwrap();
+    assert!(
+        !ok && why.starts_with("deferred: the tick reached its budget"),
+        "{why}"
+    );
+    assert!(state.failures.is_empty());
+    TICK_CUT.with(|c| c.set(false));
+}
+

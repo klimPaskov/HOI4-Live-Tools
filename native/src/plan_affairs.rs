@@ -297,7 +297,23 @@ fn gate(state: &mut State, tools: &dyn Tools, when: &Value, now: GameHour) -> Op
                 format!("when not met ({} false)", false_atoms.join(", "))
             })
         }
-        Truth::Unknown => Some("when unknown".to_string()),
+        // the wait names the conditions it could not read and why (R-q12, J2k: Norway's landing
+        // 'waits: when unknown' for 47 game days with no word of which condition)
+        Truth::Unknown => {
+            let mut ctx = crate::plan_predicate::Ctx::new(tools, now);
+            ctx.phase = state.strategy.phase_id();
+            crate::plan_predicate::check(when, &mut ctx);
+            let unknown: Vec<String> = ctx
+                .take_unknown()
+                .into_iter()
+                .map(|(atom, why)| format!("{atom}: {why}"))
+                .collect();
+            Some(if unknown.is_empty() {
+                "when unknown".to_string()
+            } else {
+                format!("when unknown ({})", unknown.join("; "))
+            })
+        }
     }
 }
 
@@ -8022,7 +8038,11 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
             None
         );
-        assert_eq!(state.affairs.notes["faction"], "when unknown");
+        // the wait names the condition and the read behind it (R-q12)
+        assert_eq!(
+            state.affairs.notes["faction"],
+            "when unknown (bop:x > 0.5: balances of power unreadable (no list))"
+        );
         assert!(actions(&tools).is_empty());
     }
 
