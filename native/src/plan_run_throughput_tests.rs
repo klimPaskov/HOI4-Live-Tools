@@ -1924,3 +1924,18 @@ fn j2g_replayed_a_tick_ends_at_its_budget_and_the_declarations_day_begins_a_tick
     );
     assert!(begins.len() >= 3);
 }
+
+/// J2g2 (11 Dec 2026, feed): 'the declaration waits for the attack to execute (operation
+/// op_lowlands ...)' at 05.11.21, 05.14.15, 05.15.12 and 05.16.12; each tick a day after the last
+/// pass began a new one, so PRE_HOLD never ran out. The first pass of 05.11.21 is kept: by
+/// 05.14.15 the hold is over and the declaration goes. Denmark's pass of 04.17 does not count.
+#[test]
+fn j2g2_the_first_pass_before_a_declaration_is_kept_so_the_hold_ends() {
+    let first = super::date_hour("1940.5.11").unwrap() + 21;
+    let later = super::date_hour("1940.5.14").unwrap() + 15;
+    assert_eq!(first_pass(Some(first), later), first);
+    assert!(later - first_pass(Some(first), later) > plan_operation::PRE_HOLD);
+    let denmark = super::date_hour("1940.4.17").unwrap() + 10;
+    assert_eq!(first_pass(Some(denmark), first), first);
+    assert_eq!(first_pass(None, first), first);
+}

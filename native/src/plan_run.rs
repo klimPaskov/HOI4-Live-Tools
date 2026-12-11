@@ -16603,6 +16603,20 @@ fn declare_first(
     })
 }
 
+/// The hour of the first pre-declaration pass of the declaration now due: kept while it is younger
+/// than FIRST_PASS_KEPT, so PRE_HOLD bounds the wait for attackers once, not once a day. J2g2
+/// (11 Dec 2026): from 05.11.21 to 05.16.12 every declaration tick began a new pass (the last one
+/// was older than a day) and waited 'for the attack to execute (operation op_lowlands ...)' on
+/// Armee Pommern, refused invalid_target 'This army has no battle plan'; HOL, BEL and LUX were
+/// never declared. Pure.
+fn first_pass(prev: Option<GameHour>, now: GameHour) -> GameHour {
+    prev.filter(|t| now >= *t && now - *t < FIRST_PASS_KEPT)
+        .unwrap_or(now)
+}
+/// Game hours a first pre-declaration pass counts for the same declaration (a later war's
+/// declaration, weeks after, starts its own).
+const FIRST_PASS_KEPT: GameHour = 7 * DAY;
+
 fn declare_first_inner(
     state: &mut State,
     tools: &dyn Tools,
@@ -16640,7 +16654,8 @@ fn declare_first_inner(
         && plan_affairs::declaration_near(state, tools, plan, now, 0)
     {
         if !rerun {
-            state.done.insert("preexec0".to_string(), now);
+            let first = first_pass(state.done.get("preexec0").copied(), now);
+            state.done.insert("preexec0".to_string(), first);
             // the burst is for the declarations due now: only their operations execute in it
             // (builder 283c, s2aw: op_france, execute_on at_war_with:HOL, went 'executing' in
             // the burst of Denmark's and Norway's declaration, 1940.04.09)
