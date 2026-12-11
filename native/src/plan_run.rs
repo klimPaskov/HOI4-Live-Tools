@@ -16944,7 +16944,7 @@ fn operation_roles_missing(state: &State, plan: &Value) -> bool {
     })
 }
 
-/// A role an operation names whose `owner:` clause holds now and that has no army yet: the layout
+/// A role a due operation names (`plan_operation::names_army_due`) whose `when` clause holds now and that has no army yet: the layout
 /// goes first for it as for a role without a clause (s7l, 24 Nov 2026: Panzergruppe Nord,
 /// `when` owner:62=GER, stayed unformed behind the operations' prepare while its three
 /// Panzer-Divisionen stood in other armies). The clause is read from the game once a game day.
@@ -16963,7 +16963,10 @@ fn owner_roles_missing(state: &mut State, tools: &dyn Tools, plan: &Value, now: 
         }
         let k = format!("layoutopen:{h}");
         if !state.skipped(now, "layoutwhen", h) {
-            if layout_when_open(state, tools, e, now) {
+            // only for an operation that is due: started, or its prepare_from / execute_on holds
+            if plan_operation::names_army_due(state, tools, plan, h, now)
+                && layout_when_open(state, tools, e, now)
+            {
                 state.done.insert(k.clone(), now);
             } else {
                 state.done.remove(&k);

@@ -984,6 +984,47 @@ pub(super) fn names_army(plan: &Value, hint: &str) -> bool {
         })
 }
 
+/// Whether an operation that names `hint` is due now: started and not ended, or its
+/// `prepare_from` or `execute_on` holds, or it names neither (then it never starts by trigger and
+/// its roles are counted as before). A role only a far operation names is not an open role
+/// (coordinator 9, 11 Dec 2026, J2o: layoutopen:Panzergruppe Süd stood the whole leg in April
+/// 1940 for op_sov, prepare_from capitulated:FRA and date >= 1941.3.1).
+pub(super) fn names_army_due(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    hint: &str,
+    now: GameHour,
+) -> bool {
+    if hint.is_empty() {
+        return false;
+    }
+    for (i, op) in list(plan, "operations").iter().enumerate() {
+        let names = list(op, "formations")
+            .iter()
+            .any(|f| text(&f["army"]) == hint)
+            || list(op, "holds")
+                .iter()
+                .flat_map(|h| list(h, "armies").iter())
+                .any(|a| text(&a["army"]) == hint);
+        if !names {
+            continue;
+        }
+        let id = op_id(op, i);
+        if state.done.contains_key(&key(&id, "end")) {
+            continue;
+        }
+        if started(state, &id)
+            || (op["prepare_from"].is_null() && op["execute_on"].is_null())
+            || (!op["prepare_from"].is_null() && holds(state, tools, &op["prepare_from"], now))
+            || (!op["execute_on"].is_null() && holds(state, tools, &op["execute_on"], now))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// A layout role name means the army bound to it, anything else is an army name.
 fn resolve(state: &State, hint: &str) -> String {
     state
