@@ -16658,7 +16658,7 @@
     "new": "0x30"
    },
    "0x300": {
-    "confidence": "filled",
+    "confidence": "high",
     "new": "0x308"
    },
    "0x3f8": {
@@ -16750,11 +16750,11 @@
     "new": "0x568"
    },
    "0x568": {
-    "confidence": "filled",
+    "confidence": "high",
     "new": "0x570"
    },
    "0x56c": {
-    "confidence": "filled",
+    "confidence": "high",
     "new": "0x574"
    },
    "0x570": {
@@ -20762,44 +20762,44 @@
   },
   "diplomacy.relation": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x10"
    },
    "0x20": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x20"
    },
    "0x38": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x38"
    },
    "0xc": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0xc"
    }
   },
   "division.pool": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x10"
    }
   },
   "division.pool.size": {
    "0x18": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x18"
    }
   },
   "division.variant": {
    "0x8": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x8"
    }
   },
   "division.variant.size": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x10"
    }
   },
   "division_template": {
@@ -23496,20 +23496,20 @@
   },
   "subunit.need": {
    "0x8": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x8"
    }
   },
   "subunit.need.size": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x10"
    }
   },
   "supply_flow.size": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x10"
    }
   },
   "supply_node": {
@@ -23546,28 +23546,28 @@
   },
   "supply_province": {
    "0x0": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x0"
    },
    "0x30": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x30"
    },
    "0x8": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x8"
    }
   },
   "supply_province.size": {
    "0xd8": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0xd8"
    }
   },
   "supply_state.size": {
    "0x28": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x28"
    }
   },
   "topbar": {
@@ -24000,8 +24000,8 @@
   },
   "unit.leader": {
    "0x38": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "high",
+    "new": "0x38"
    }
   }
  },

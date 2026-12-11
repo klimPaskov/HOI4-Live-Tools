@@ -13897,6 +13897,86 @@
    "CSubUnitDefinition+0x2a8": {
     "new": "0x2b0",
     "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "diplomacy.relation+0xc": {
+    "new": "0xc",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "diplomacy.relation+0x10": {
+    "new": "0x10",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "diplomacy.relation+0x20": {
+    "new": "0x20",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "diplomacy.relation+0x38": {
+    "new": "0x38",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "unit.leader+0x38": {
+    "new": "0x38",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "division.variant+0x8": {
+    "new": "0x8",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "division.variant.size+0x10": {
+    "new": "0x10",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "division.pool+0x10": {
+    "new": "0x10",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "division.pool.size+0x18": {
+    "new": "0x18",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "subunit.need+0x8": {
+    "new": "0x8",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "subunit.need.size+0x10": {
+    "new": "0x10",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "supply_flow.size+0x10": {
+    "new": "0x10",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "supply_province+0x0": {
+    "new": "0x0",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "supply_province+0x8": {
+    "new": "0x8",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "supply_province+0x30": {
+    "new": "0x30",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "supply_province.size+0xd8": {
+    "new": "0xd8",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "supply_state.size+0x28": {
+    "new": "0x28",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x300": {
+    "new": "0x308",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x568": {
+    "new": "0x570",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x56c": {
+    "new": "0x574",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
    }
   }
  }

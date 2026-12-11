@@ -13943,6 +13943,86 @@
    "CSubUnitDefinition+0x2a0": {
     "new": "0x2a8",
     "why": "JV1j value job (11 Dec): the sub-unit stats are the design stats struct 0x68 lower (hit points = max strength at +0x270); on 1.20.2 a field was added after max strength (designs: speed..fuel +8, all proven), and the sub-unit reads match: cavalry/recon maximum_speed 0.6 (common/units/cavalry.txt) now reads at +0x280, weight reads 0 at +0x2a0; the 0x290/0x2a8 identities of JV1d came from contaminated matched-function votes. Filled (noted) until the value rerun"
+   },
+   "diplomacy.relation+0xc": {
+    "new": "0xc",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "diplomacy.relation+0x10": {
+    "new": "0x10",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "diplomacy.relation+0x20": {
+    "new": "0x20",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "diplomacy.relation+0x38": {
+    "new": "0x38",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "unit.leader+0x38": {
+    "new": "0x38",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "division.variant+0x8": {
+    "new": "0x8",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "division.variant.size+0x10": {
+    "new": "0x10",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "division.pool+0x10": {
+    "new": "0x10",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "division.pool.size+0x18": {
+    "new": "0x18",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "subunit.need+0x8": {
+    "new": "0x8",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "subunit.need.size+0x10": {
+    "new": "0x10",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "supply_flow.size+0x10": {
+    "new": "0x10",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "supply_province+0x0": {
+    "new": "0x0",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "supply_province+0x8": {
+    "new": "0x8",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "supply_province+0x30": {
+    "new": "0x30",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "supply_province.size+0xd8": {
+    "new": "0xd8",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "supply_state.size+0x28": {
+    "new": "0x28",
+    "why": "JV1g value job (11 Dec): hoi4_armies and hoi4_supply answers equal 1.20.1 on the same save through this field at the same offset"
+   },
+   "CSubUnitDefinition+0x300": {
+    "new": "0x308",
+    "why": "JV1g/JV1i value jobs (11 Dec): equipment need, training days and the following field equal 1.20.1 in hoi4_supply, hoi4_armies and hoi4_template_get read here"
+   },
+   "CSubUnitDefinition+0x568": {
+    "new": "0x570",
+    "why": "JV1g/JV1i value jobs (11 Dec): equipment need, training days and the following field equal 1.20.1 in hoi4_supply, hoi4_armies and hoi4_template_get read here"
+   },
+   "CSubUnitDefinition+0x56c": {
+    "new": "0x574",
+    "why": "JV1g/JV1i value jobs (11 Dec): equipment need, training days and the following field equal 1.20.1 in hoi4_supply, hoi4_armies and hoi4_template_get read here"
    }
   }
  }

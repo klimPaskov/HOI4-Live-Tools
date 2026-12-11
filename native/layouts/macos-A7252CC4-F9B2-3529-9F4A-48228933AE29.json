@@ -6152,6 +6152,47 @@
     "0xc8": "medium",
     "0xd8": "medium",
     "0xd90": "medium"
+   },
+   "diplomacy.relation": {
+    "0xc": "filled",
+    "0x10": "filled",
+    "0x20": "filled",
+    "0x38": "filled"
+   },
+   "unit.leader": {
+    "0x38": "filled"
+   },
+   "division.variant": {
+    "0x8": "filled"
+   },
+   "division.variant.size": {
+    "0x10": "filled"
+   },
+   "division.pool": {
+    "0x10": "filled"
+   },
+   "division.pool.size": {
+    "0x18": "filled"
+   },
+   "subunit.need": {
+    "0x8": "filled"
+   },
+   "subunit.need.size": {
+    "0x10": "filled"
+   },
+   "supply_flow.size": {
+    "0x10": "filled"
+   },
+   "supply_province": {
+    "0x0": "filled",
+    "0x8": "filled",
+    "0x30": "filled"
+   },
+   "supply_province.size": {
+    "0xd8": "filled"
+   },
+   "supply_state.size": {
+    "0x28": "filled"
    }
   },
   "image": {
@@ -12527,6 +12568,47 @@
    "0xc8": "0xc8",
    "0xd8": "0xd8",
    "0xd90": "0xd90"
+  },
+  "diplomacy.relation": {
+   "0xc": "0xc",
+   "0x10": "0x10",
+   "0x20": "0x20",
+   "0x38": "0x38"
+  },
+  "unit.leader": {
+   "0x38": "0x38"
+  },
+  "division.variant": {
+   "0x8": "0x8"
+  },
+  "division.variant.size": {
+   "0x10": "0x10"
+  },
+  "division.pool": {
+   "0x10": "0x10"
+  },
+  "division.pool.size": {
+   "0x18": "0x18"
+  },
+  "subunit.need": {
+   "0x8": "0x8"
+  },
+  "subunit.need.size": {
+   "0x10": "0x10"
+  },
+  "supply_flow.size": {
+   "0x10": "0x10"
+  },
+  "supply_province": {
+   "0x0": "0x0",
+   "0x8": "0x8",
+   "0x30": "0x30"
+  },
+  "supply_province.size": {
+   "0xd8": "0xd8"
+  },
+  "supply_state.size": {
+   "0x28": "0x28"
   }
  },
  "game_version": "1.20.3.0",
