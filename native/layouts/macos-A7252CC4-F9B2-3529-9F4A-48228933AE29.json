@@ -2460,7 +2460,7 @@
     "0x20": "high",
     "0x28": "high",
     "0x2d8": "filled",
-    "0x318": "medium",
+    "0x318": "filled",
     "0x360": "medium",
     "0x370": "high",
     "0x378": "high",
@@ -2513,7 +2513,34 @@
     "0xe8": "high",
     "0x2e8": "filled",
     "0x2f0": "filled",
-    "0x2f8": "filled"
+    "0x2f8": "filled",
+    "0x2e0": "filled",
+    "0x358": "filled",
+    "0xf8": "filled",
+    "0x100": "filled",
+    "0x108": "filled",
+    "0x110": "filled",
+    "0x118": "filled",
+    "0x188": "filled",
+    "0x190": "filled",
+    "0x198": "filled",
+    "0x1a0": "filled",
+    "0x1b8": "filled",
+    "0x1c0": "filled",
+    "0x1c8": "filled",
+    "0x1d0": "filled",
+    "0x1d8": "filled",
+    "0x1e0": "filled",
+    "0x1e8": "filled",
+    "0x1f8": "filled",
+    "0x200": "filled",
+    "0x260": "filled",
+    "0x268": "filled",
+    "0x270": "filled",
+    "0x278": "filled",
+    "0x280": "filled",
+    "0x290": "filled",
+    "0x298": "filled"
    },
    "CEquipmentVariantPool": {
     "0x10": "medium",
@@ -4310,7 +4337,7 @@
     "0x10": "high",
     "0x20": "medium",
     "0x208": "medium",
-    "0x270": "medium",
+    "0x270": "filled",
     "0x30": "high",
     "0x300": "filled",
     "0x3f8": "high",
@@ -4371,7 +4398,15 @@
     "0xb8": "medium",
     "0xc": "high",
     "0xe0": "medium",
-    "0xe8": "medium"
+    "0xe8": "medium",
+    "0x268": "filled",
+    "0x278": "filled",
+    "0x280": "filled",
+    "0x288": "filled",
+    "0x290": "filled",
+    "0x298": "filled",
+    "0x2a0": "filled",
+    "0x2a8": "filled"
    },
    "CSubjectRelation": {
     "0x10": "high",
@@ -6117,6 +6152,47 @@
     "0xc8": "medium",
     "0xd8": "medium",
     "0xd90": "medium"
+   },
+   "diplomacy.relation": {
+    "0xc": "filled",
+    "0x10": "filled",
+    "0x20": "filled",
+    "0x38": "filled"
+   },
+   "unit.leader": {
+    "0x38": "filled"
+   },
+   "division.variant": {
+    "0x8": "filled"
+   },
+   "division.variant.size": {
+    "0x10": "filled"
+   },
+   "division.pool": {
+    "0x10": "filled"
+   },
+   "division.pool.size": {
+    "0x18": "filled"
+   },
+   "subunit.need": {
+    "0x8": "filled"
+   },
+   "subunit.need.size": {
+    "0x10": "filled"
+   },
+   "supply_flow.size": {
+    "0x10": "filled"
+   },
+   "supply_province": {
+    "0x0": "filled",
+    "0x8": "filled",
+    "0x30": "filled"
+   },
+   "supply_province.size": {
+    "0xd8": "filled"
+   },
+   "supply_state.size": {
+    "0x28": "filled"
    }
   },
   "image": {
@@ -8852,7 +8928,34 @@
    "0xe8": "0xe8",
    "0x2e8": "0x2f0",
    "0x2f0": "0x2f8",
-   "0x2f8": "0x300"
+   "0x2f8": "0x300",
+   "0x2e0": "0x2e8",
+   "0x358": "0x360",
+   "0xf8": "0xf8",
+   "0x100": "0x100",
+   "0x108": "0x108",
+   "0x110": "0x110",
+   "0x118": "0x118",
+   "0x188": "0x188",
+   "0x190": "0x190",
+   "0x198": "0x198",
+   "0x1a0": "0x1a0",
+   "0x1b8": "0x1b8",
+   "0x1c0": "0x1c0",
+   "0x1c8": "0x1c8",
+   "0x1d0": "0x1d0",
+   "0x1d8": "0x1d8",
+   "0x1e0": "0x1e0",
+   "0x1e8": "0x1e8",
+   "0x1f8": "0x1f8",
+   "0x200": "0x200",
+   "0x260": "0x260",
+   "0x268": "0x268",
+   "0x270": "0x270",
+   "0x278": "0x278",
+   "0x280": "0x280",
+   "0x290": "0x290",
+   "0x298": "0x298"
   },
   "CEquipmentVariantPool": {
    "0x10": "0x10",
@@ -10711,7 +10814,15 @@
    "0xb8": "0xb8",
    "0xc": "0xc",
    "0xe0": "0xe0",
-   "0xe8": "0xe8"
+   "0xe8": "0xe8",
+   "0x268": "0x268",
+   "0x278": "0x280",
+   "0x280": "0x288",
+   "0x288": "0x290",
+   "0x290": "0x298",
+   "0x298": "0x2a0",
+   "0x2a0": "0x2a8",
+   "0x2a8": "0x2b0"
   },
   "CSubjectRelation": {
    "0x10": "0x10",
@@ -12457,6 +12568,47 @@
    "0xc8": "0xc8",
    "0xd8": "0xd8",
    "0xd90": "0xd90"
+  },
+  "diplomacy.relation": {
+   "0xc": "0xc",
+   "0x10": "0x10",
+   "0x20": "0x20",
+   "0x38": "0x38"
+  },
+  "unit.leader": {
+   "0x38": "0x38"
+  },
+  "division.variant": {
+   "0x8": "0x8"
+  },
+  "division.variant.size": {
+   "0x10": "0x10"
+  },
+  "division.pool": {
+   "0x10": "0x10"
+  },
+  "division.pool.size": {
+   "0x18": "0x18"
+  },
+  "subunit.need": {
+   "0x8": "0x8"
+  },
+  "subunit.need.size": {
+   "0x10": "0x10"
+  },
+  "supply_flow.size": {
+   "0x10": "0x10"
+  },
+  "supply_province": {
+   "0x0": "0x0",
+   "0x8": "0x8",
+   "0x30": "0x30"
+  },
+  "supply_province.size": {
+   "0xd8": "0xd8"
+  },
+  "supply_state.size": {
+   "0x28": "0x28"
   }
  },
  "game_version": "1.20.3.0",

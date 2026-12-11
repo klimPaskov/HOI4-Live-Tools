@@ -814,49 +814,59 @@ mod tests {
             (
                 macos_field(AA, &WING, 0x938),
                 macos_field(AA, &WING, 0x320),
-                macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2c0),
+                macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2bc),
                 macos_field(AA, &Class::new("supply_node", 0), 0x10),
             )
         });
         assert_eq!(name.unwrap(), 0x940);
         // The wing's unit type: settled from the binaries (coverage disp_evidence), unchanged.
         assert_eq!(unit.unwrap(), 0x320);
-        // +0x2c0 lies between +0x2a8 (did not move) and +0x300 (moved): refused, never guessed.
-        assert_eq!(sub.unwrap_err().code, "unsupported_field");
+        // +0x2bc lies between +0x2a8 (+8, filled) and +0x300 (+8): carried by one delta, named
+        assert_eq!(sub.unwrap(), 0x2c4);
         // A class with no mapped field: carried, and named as unverified.
         assert_eq!(region.unwrap(), 0x10);
         assert_eq!(
             notes,
             vec![
-                "CSubUnitDefinition+0x2c0 (refused)".to_string(),
+                "CSubUnitDefinition+0x2bc (unverified)".to_string(),
                 "supply_node+0x10 (unverified)".to_string()
             ]
         );
         // The key build reads its keys and notes nothing.
         let (v, notes) = with_field_notes(|| macos_field(MACOS_KEY_BUILD, &WING, 0x320));
         assert_eq!((v.unwrap(), notes.len()), (0x320, 0));
-        // JV1d: weight/armor/piercing (+0x2a0/+0x280/+0x288) lie between +0x270, +0x290 and +0x2a8, none moved:
-        // carried, named, no longer refused
+        // JV1j: weight (+0x2a0) moved by 8 with the stats after hit points (filled until the value rerun)
         let (w, notes) =
             with_field_notes(|| macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2a0));
-        assert_eq!(w.unwrap(), 0x2a0);
-        // R-q20: the design stats bracketed by 0xe8 and 0x2d8 (both unmoved) read in place, noted; 0x2e8..0x2f8 +8
-        // (filled); maximum speed (0x2e0) has no place on 1.20.2 and is refused, which a stats reader leaves out
+        assert_eq!(w.unwrap(), 0x2a8);
+        // R-q20 / JV1j value job: the design stats read in place up to +0x2d8, maximum speed, armour, piercing,
+        // reliability and fuel 8 further on (every design's 1.20.1 value found there), nothing noted
         let variant = Class::new("CEquipmentVariant", 0);
         let (got, notes3) = with_field_notes(|| {
-            [0xf8, 0x2a0, 0x2e8, 0x2f8, 0x2e0].map(|k| macos_field(AA, &variant, k).ok())
+            [0xf8, 0x298, 0x2e0, 0x2e8, 0x2f8, 0x318].map(|k| macos_field(AA, &variant, k).ok())
         });
         assert_eq!(
             got,
-            [Some(0xf8), Some(0x2a0), Some(0x2f0), Some(0x300), None]
+            [
+                Some(0xf8),
+                Some(0x298),
+                Some(0x2e8),
+                Some(0x2f0),
+                Some(0x300),
+                Some(0x320)
+            ]
         );
-        assert!(notes3.contains(&"CEquipmentVariant+0x2e0 (refused)".to_string()));
+        assert!(notes3.is_empty());
+        // a value a reader leaves out because its field is refused is named in the answer
+        let refused = vec!["CEquipmentVariant+0x2e0 (refused)".to_string()];
         let mut answer = serde_json::json!({"designs": [{"id": 1}]});
-        assert!(flag_or_refuse_empty_lists(&mut answer, &notes3, AA).is_none());
+        assert!(flag_or_refuse_empty_lists(&mut answer, &refused, AA).is_none());
         assert_eq!(
             answer["unverified_fields"]["fields"],
             serde_json::json!(["CEquipmentVariant+0x2e0 (refused)"])
         );
+        // JV1i: a production line's equipment type goes through the table (+0x3e0 -> +0x3e8), never a fixed +0x3e0
+        assert_eq!(macos_field(AA, &variant, 0x3e0).unwrap(), 0x3e8);
         // JV1h value job: a ship design's max strength stays at +0x2d8 on 1.20.2 (103 of 103 ships)
         let (m, notes2) =
             with_field_notes(|| macos_field(AA, &Class::new("CEquipmentVariant", 0), 0x2d8));

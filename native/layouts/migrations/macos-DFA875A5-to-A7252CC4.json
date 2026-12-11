@@ -9495,6 +9495,22 @@
     "confidence": "medium",
     "new": "0x10"
    },
+   "0x100": {
+    "confidence": "filled",
+    "new": "0x100"
+   },
+   "0x108": {
+    "confidence": "filled",
+    "new": "0x108"
+   },
+   "0x110": {
+    "confidence": "filled",
+    "new": "0x110"
+   },
+   "0x118": {
+    "confidence": "filled",
+    "new": "0x118"
+   },
    "0x14": {
     "confidence": "medium",
     "new": "0x14"
@@ -9503,21 +9519,105 @@
     "confidence": "medium",
     "new": "0x18"
    },
+   "0x188": {
+    "confidence": "filled",
+    "new": "0x188"
+   },
+   "0x190": {
+    "confidence": "filled",
+    "new": "0x190"
+   },
+   "0x198": {
+    "confidence": "filled",
+    "new": "0x198"
+   },
+   "0x1a0": {
+    "confidence": "filled",
+    "new": "0x1a0"
+   },
+   "0x1b8": {
+    "confidence": "filled",
+    "new": "0x1b8"
+   },
    "0x1c": {
     "confidence": "high",
     "new": "0x1c"
+   },
+   "0x1c0": {
+    "confidence": "filled",
+    "new": "0x1c0"
+   },
+   "0x1c8": {
+    "confidence": "filled",
+    "new": "0x1c8"
+   },
+   "0x1d0": {
+    "confidence": "filled",
+    "new": "0x1d0"
+   },
+   "0x1d8": {
+    "confidence": "filled",
+    "new": "0x1d8"
+   },
+   "0x1e0": {
+    "confidence": "filled",
+    "new": "0x1e0"
+   },
+   "0x1e8": {
+    "confidence": "filled",
+    "new": "0x1e8"
+   },
+   "0x1f8": {
+    "confidence": "filled",
+    "new": "0x1f8"
    },
    "0x20": {
     "confidence": "high",
     "new": "0x20"
    },
+   "0x200": {
+    "confidence": "filled",
+    "new": "0x200"
+   },
+   "0x260": {
+    "confidence": "filled",
+    "new": "0x260"
+   },
+   "0x268": {
+    "confidence": "filled",
+    "new": "0x268"
+   },
+   "0x270": {
+    "confidence": "filled",
+    "new": "0x270"
+   },
+   "0x278": {
+    "confidence": "filled",
+    "new": "0x278"
+   },
    "0x28": {
     "confidence": "high",
     "new": "0x28"
    },
+   "0x280": {
+    "confidence": "filled",
+    "new": "0x280"
+   },
+   "0x290": {
+    "confidence": "filled",
+    "new": "0x290"
+   },
+   "0x298": {
+    "confidence": "filled",
+    "new": "0x298"
+   },
    "0x2d8": {
     "confidence": "filled",
     "new": "0x2d8"
+   },
+   "0x2e0": {
+    "confidence": "filled",
+    "new": "0x2e8"
    },
    "0x2e8": {
     "confidence": "filled",
@@ -9530,6 +9630,14 @@
    "0x2f8": {
     "confidence": "filled",
     "new": "0x300"
+   },
+   "0x318": {
+    "confidence": "filled",
+    "new": "0x320"
+   },
+   "0x358": {
+    "confidence": "filled",
+    "new": "0x360"
    },
    "0x360": {
     "confidence": "medium",
@@ -9730,6 +9838,10 @@
    "0xe8": {
     "confidence": "high",
     "new": "0xe8"
+   },
+   "0xf8": {
+    "confidence": "filled",
+    "new": "0xf8"
    }
   },
   "CEquipmentVariantPool": {
@@ -16506,24 +16618,40 @@
     "new": "0x208"
    },
    "0x268": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x268"
    },
    "0x270": {
-    "confidence": "medium",
+    "confidence": "filled",
     "new": "0x270"
    },
+   "0x278": {
+    "confidence": "filled",
+    "new": "0x280"
+   },
    "0x280": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x288"
    },
    "0x288": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x290"
+   },
+   "0x290": {
+    "confidence": "filled",
+    "new": "0x298"
+   },
+   "0x298": {
+    "confidence": "filled",
+    "new": "0x2a0"
    },
    "0x2a0": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x2a8"
+   },
+   "0x2a8": {
+    "confidence": "filled",
+    "new": "0x2b0"
    },
    "0x30": {
     "confidence": "high",
@@ -20634,44 +20762,44 @@
   },
   "diplomacy.relation": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x10"
    },
    "0x20": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x20"
    },
    "0x38": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x38"
    },
    "0xc": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0xc"
    }
   },
   "division.pool": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x10"
    }
   },
   "division.pool.size": {
    "0x18": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x18"
    }
   },
   "division.variant": {
    "0x8": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x8"
    }
   },
   "division.variant.size": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x10"
    }
   },
   "division_template": {
@@ -23368,20 +23496,20 @@
   },
   "subunit.need": {
    "0x8": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x8"
    }
   },
   "subunit.need.size": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x10"
    }
   },
   "supply_flow.size": {
    "0x10": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x10"
    }
   },
   "supply_node": {
@@ -23418,28 +23546,28 @@
   },
   "supply_province": {
    "0x0": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x0"
    },
    "0x30": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x30"
    },
    "0x8": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x8"
    }
   },
   "supply_province.size": {
    "0xd8": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0xd8"
    }
   },
   "supply_state.size": {
    "0x28": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x28"
    }
   },
   "topbar": {
@@ -23872,8 +24000,8 @@
   },
   "unit.leader": {
    "0x38": {
-    "confidence": "unverified",
-    "new": null
+    "confidence": "filled",
+    "new": "0x38"
    }
   }
  },
