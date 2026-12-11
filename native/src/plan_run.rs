@@ -25129,7 +25129,7 @@ fn war_block_owed(state: &State, plan: &Value, now: GameHour) -> bool {
 /// one short thing, the burst before a declaration, the speed step or the strategy's judgement,
 /// returned before the war's turn, and one whose budget the reads had spent cut the block before
 /// its first step): at war or within LONG_CALL_NEAR of a dated declaration, a tick after which a
-/// war-block step last ran WAR_DAY_DUE or more ago gives the block its turn at its end, whatever
+/// war-block step would otherwise pass a game day by the next tick gives the block its turn at its end, whatever
 /// the tick did, its reads free of the tick's budget (the block keeps its own burst bound).
 fn war_day_turn(
     state: &mut State,
@@ -25153,22 +25153,31 @@ fn war_day_turn(
     let ran_before = WAR_BLOCK_STEPS
         .iter()
         .all(|s| state.done.contains_key(&format!("{WAR_BLOCK_RAN}{s}")));
+    // the block's turn at the tick's end is stamped with the hour it runs at, and it is owed
+    // when, the next tick as long as this one, a step would otherwise pass a game day
     if !ran_before
-        || !war_steps_owed(state, plan, now, WAR_DAY_DUE)
+        || !war_steps_owed(state, plan, now, WAR_DAY_DUE_MIN)
         || state.oblige.soil_until.is_some_and(|t| now < t)
         || line.as_deref().is_some_and(|l| l.starts_with("obliged:"))
     {
         return out;
     }
+    let was = TICK_EXEMPT.with(|c| c.replace(true));
+    let end = game_hour(state, tools).max(now);
+    TICK_EXEMPT.with(|c| c.set(was));
+    let due_age = DAY.saturating_sub(end - now).max(WAR_DAY_DUE_MIN);
+    if !war_steps_owed(state, plan, end, due_age) {
+        return out;
+    }
     let cut = TICK_CUT.with(|c| c.replace(false));
     let exempt = TICK_EXEMPT.with(|c| c.replace(true));
     let before = input_calls();
-    let ran = war_block_run(state, tools, plan, lease, now);
+    let ran = war_block_run(state, tools, plan, lease, end);
     TICK_EXEMPT.with(|c| c.set(exempt));
     TICK_CUT.with(|c| c.set(cut || c.get()));
-    trace_lanes(now, "war_day_turn");
+    trace_lanes(end, "war_day_turn");
     let ran = ran?;
-    state.round.war_acted(now, input_calls() != before);
+    state.round.war_acted(end, input_calls() != before);
     // a tick its budget cut stays cut: its lane is carried to the next one
     if budget_cut {
         return out;
@@ -25179,8 +25188,9 @@ fn war_day_turn(
         _ => return out,
     })
 }
-/// A war-block step not run for this long gets the block's turn at the tick's end (game hours).
-const WAR_DAY_DUE: GameHour = DAY * 3 / 4;
+/// The least age at which a war-block step is owed at a tick's end (game hours): a day less the
+/// tick's own span, never under this.
+const WAR_DAY_DUE_MIN: GameHour = DAY / 4;
 
 /// Whether, at war or near a dated declaration, a war-block step last ran `age` or more ago.
 fn war_steps_owed(state: &State, plan: &Value, now: GameHour, age: GameHour) -> bool {
@@ -25201,6 +25211,10 @@ fn war_steps_owed(state: &State, plan: &Value, now: GameHour, age: GameHour) -> 
 
 /// How long since a war-block step ran makes it owed before other work (game hours).
 const WAR_OWED: GameHour = DAY / 2;
+/// `done` key: the game hour the checkpoints and contingencies were last judged.
+const STRATEGY_LIGHT: &str = "strategy:light";
+/// They are judged again this long after (game hours), so within a game day of anything.
+const STRATEGY_LIGHT_EVERY: GameHour = DAY * 3 / 4;
 /// The wall ms the last judgement of the strategy keys took (a `done` key).
 const STRATEGY_COST: &str = "strategy:cost_ms";
 /// The game time a judgement may take is at most 1 / STRATEGY_SHARE of the game's.
@@ -25427,16 +25441,34 @@ fn strategy_step(
         // the atoms this judgement could not read stay in the `strategy` block until the next
         let earlier = std::mem::take(&mut state.strategy.unknown);
         let began = Wall::now();
-        judge_strategy(state, tools, plan, now);
+        judge_strategy(state, tools, plan, now, false);
         state.done.insert(
             STRATEGY_COST.to_string(),
             began.elapsed().as_millis() as GameHour,
         );
+        state.done.insert(STRATEGY_LIGHT.to_string(), now);
         let unread: Vec<&String> = state.strategy.unknown.keys().collect();
         state.strategy.summary["unknown_atoms"] = json!(unread);
         for (atom, why) in earlier {
             state.strategy.unknown.entry(atom).or_insert(why);
         }
+    } else if !state.sched.dated_head
+        && state.done.get(STRATEGY_LIGHT).is_none_or(|t| {
+            now < *t
+                || now >= t + STRATEGY_LIGHT_EVERY
+                // a checkpoint's date came since the last look: it is judged now
+                || list(plan, "checkpoints").iter().any(|c| {
+                    c["by"]
+                        .as_str()
+                        .and_then(crate::plan_predicate::date_hour)
+                        .is_some_and(|by| by > *t && by <= now)
+                })
+        })
+    {
+        // CHECKPOINTS AND CONTINGENCIES ARE JUDGED WITHIN A GAME DAY, ALWAYS (coordinator 9, 11 Dec
+        // 2026): their atoms are few; only the phases' judgement keeps the strategy's spacing
+        state.done.insert(STRATEGY_LIGHT.to_string(), now);
+        judge_strategy(state, tools, plan, now, true);
     }
     strategy_overrides(state, plan)
 }
@@ -25603,7 +25635,9 @@ fn revise_missed(state: &mut State, checkpoint: &Value, rows: &[Truth]) {
 
 /// One judgement of the strategy keys: phases in order, then checkpoints that are due, then
 /// contingencies (both may force a phase), then the goal; the digest block is rebuilt.
-fn judge_strategy(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
+/// `light`: the checkpoints and contingencies only (the phases keep their spacing, see
+/// `strategy_step`).
+fn judge_strategy(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour, light: bool) {
     let phases = phase_list(plan);
     if state
         .strategy
@@ -25648,7 +25682,8 @@ fn judge_strategy(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameH
         }
     }
     // a. phases: with none active the first whose `enter` holds; on through `exit`
-    for _ in 0..=phases.len() {
+    let rounds = if light { 0 } else { phases.len() + 1 };
+    for _ in 0..rounds {
         let current = state
             .strategy
             .phase

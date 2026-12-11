@@ -424,7 +424,13 @@ pub(super) fn span_bound(
     let floor = plan["speed"]["floor"]
         .as_i64()
         .filter(|f| (1..=5).contains(f))
-        .unwrap_or(if phase == "war" || near { 1 } else { 2 });
+        // at war counts whatever the phase reads: a war with no land front reads as peace work
+        // (J2p's gate, 04.18: 'speed 1 -> 2 with heavy peace work' at war with ENG and FRA)
+        .unwrap_or(if phase == "war" || near || state.war_active {
+            1
+        } else {
+            2
+        });
     let mut speed = game;
     while speed > floor && span(speed) > 24 {
         speed -= 1;

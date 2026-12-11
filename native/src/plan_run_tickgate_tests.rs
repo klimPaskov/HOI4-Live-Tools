@@ -450,6 +450,15 @@ fn j2p_tick_gate_declarations_on_their_day_and_war_steps_daily() {
     for tag in ["DEN", "NOR", "HOL", "BEL", "LUX"] {
         report.push(format!("{tag} declared {}", show(declared(&orders, tag))));
     }
+    // THE BAR (coordinator 9, 11 Dec 11:40): a war step runs at least once a game day; a gap
+    // that carries a dated declaration burst (a declaration order inside it) is war work and may
+    // last up to two game days
+    let bursts: Vec<GameHour> = orders
+        .iter()
+        .filter(|(_, _, n, a)| n == "hoi4_diplomacy_act" && a.to_string().contains("declare"))
+        .map(|(_, h, _, _)| *h)
+        .collect();
+    let mut over: Vec<String> = Vec::new();
     let mut gaps: Vec<(String, GameHour)> = seen
         .steps
         .iter()
@@ -458,8 +467,21 @@ fn j2p_tick_gate_declarations_on_their_day_and_war_steps_daily() {
             let mut from = 0;
             let mut prev = date_hour("1940.4.1").unwrap();
             for h in hours.iter().chain(std::iter::once(&end)) {
-                if h.saturating_sub(prev) > gap {
-                    gap = h.saturating_sub(prev);
+                let span = h.saturating_sub(prev);
+                let burst = bursts.iter().any(|b| *b >= prev && *b <= *h);
+                if span > if burst { 2 * DAY } else { DAY } {
+                    over.push(format!(
+                        "war step {step}: {span} game hours without a run from {}{}",
+                        hour_ymd(prev),
+                        if burst {
+                            " (a declaration burst inside)"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                if span > gap {
+                    gap = span;
                     from = prev;
                 }
                 prev = *h;
@@ -541,10 +563,19 @@ fn j2p_tick_gate_declarations_on_their_day_and_war_steps_daily() {
             ));
         }
     }
-    for (step, gap) in &gaps {
-        if *gap > DAY {
-            fails.push(format!("war step {step}: {gap} game hours without a run"));
-        }
+    fails.extend(over);
+    // a checkpoint is judged within a game day of its date (coordinator 9: plan v3's
+    // cp_1940_weser_den, by 04.20)
+    let by = date_hour("1940.4.20").unwrap();
+    match state.strategy.checkpoints.get("cp_1940_weser_den") {
+        Some((at, met)) if *at < by + DAY => report.push(format!(
+            "cp_1940_weser_den judged {} (met {met})",
+            hour_ymd(*at)
+        )),
+        other => fails.push(format!(
+            "cp_1940_weser_den not judged within a day of 04.20: {:?}",
+            other.map(|(at, met)| (hour_ymd(*at), *met))
+        )),
     }
     if !never.is_empty() {
         fails.push(format!("war steps never run: {never:?}"));
