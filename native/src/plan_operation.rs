@@ -5740,8 +5740,23 @@ pub(super) fn unready(state: &State, plan: &Value, target: &str) -> Option<Strin
                 && !state.done.contains_key(&key(id, "exec"))
                 && strings(op, "enemies").iter().any(|e| e == target)
                 && !attack_refused(state, op)
+                && !waits_only_for_the_war(state, id, op, target)
         })
         .map(|(id, _)| id)
+}
+
+/// The operation's last pass ended prepared and waiting for its execute_on, and that trigger
+/// names the war with this declaration's own target: only the declaration makes it hold, so the
+/// operation is ready for that declaration (whatever its front draw still lacks in peace).
+/// R-q15, J2l (11 Dec 2026): op_weser_den read 'prepared, waits for execute_on' (execute_on
+/// at_war_with:DEN) from 04.01, never ':ready' (its line 912-99-911-37 'does not draw in peace'),
+/// and held Denmark's and Norway's declaration of 04.09 its full 10 days, to 04.21.
+fn waits_only_for_the_war(state: &State, id: &str, op: &Value, target: &str) -> bool {
+    state.op_notes.get(id).map(String::as_str)
+        == Some(format!("operation {id}: prepared, waits for execute_on").as_str())
+        && op["execute_on"]
+            .to_string()
+            .contains(&format!("\"at_war_with:{target}\""))
 }
 
 /// The operation's attack order (hoi4_army_offensive) stands refused for one of its formations'
