@@ -2616,6 +2616,8 @@ struct CoverEpisode {
 
 /// An order spanning fewer game hours than this is never held for a date (a click or two).
 const SLOW_ORDER_HOURS: GameHour = 6;
+/// Game hours before a dated declaration from which an order of unknown length waits for it.
+const UNKNOWN_ORDER_FENCE: GameHour = 2 * DAY;
 
 impl State {
     /// THE DECLARATION'S DAY ENDS THE TICK (J2f, 11 Dec 2026: one tick ran from 04.03.10 to
@@ -2642,7 +2644,22 @@ impl State {
         // 2026: hoi4_mio_trait took 44 s, hoi4_air_wing_create 11 s, 8 and 2 game days at speed
         // 3): an order whose last run, at the speed the game runs, would end past the fence is
         // not sent before the dated work is done
-        let secs = tool_last_secs(name)?;
+        // AN ORDER OF UNKNOWN LENGTH DOES NOT START ON THE EVE OF THE DATE (J2n, 11 Dec 2026: the
+        // tick of 04.08.14 sent hoi4_mio_trait twice, its first calls of the run, 48.5 s; at speed
+        // 2 the game ran to 04.13 and DEN and NOR were declared in the next tick, plan 04.09):
+        // within UNKNOWN_ORDER_FENCE of a dated declaration an order never timed in this run
+        // waits for it; the war's own orders (the declaration's burst) do not
+        let Some(secs) = tool_last_secs(name) else {
+            return (!war_order(name) && fence.saturating_sub(hour) <= UNKNOWN_ORDER_FENCE).then(
+                || {
+                    format!(
+                    "deferred: {name} has no measured length in this run and the dated declaration \
+                     of {} is near; it goes once that is done",
+                    hour_ymd(fence)
+                )
+                },
+            );
+        };
         let speed = self
             .done
             .get("spdw:read_speed")

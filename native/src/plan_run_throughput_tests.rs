@@ -1809,6 +1809,43 @@ fn r_q16_an_operation_held_by_a_refusal_only_the_war_lifts_holds_no_declaration(
     );
 }
 
+/// J2n (11 Dec 2026, native.stderr [step] 1542): the tick that began 04.08.14 (60796741) sent
+/// hoi4_mio_trait twice, the run's first calls of it, 48.5 s together; at speed 2 the game ran
+/// to about 04.13, and DEN and NOR were declared back to back (6.7 s apart, request ids
+/// plan-dp-...-19 and -20) in the next tick, plan 04.09. An order never timed in this run waits
+/// within two game days of a dated declaration; the war's own orders do not.
+#[test]
+fn j2n_an_order_of_unknown_length_waits_on_the_eve_of_the_date() {
+    let day = super::date_hour("1940.4.9").unwrap();
+    let game = Game::new(false);
+    game.hour.set(day - 10);
+    let mut state = State::default();
+    state.sched.fence = Some(day);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_mio_trait",
+            json!({"mio": "GER_mauser_organization", "trait": "t"}),
+            "t",
+        )
+        .unwrap();
+    assert!(
+        !ok && why.starts_with("deferred: hoi4_mio_trait has no measured length"),
+        "{why}"
+    );
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_army_plan",
+            json!({"army": "Army 3", "execute": true}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "the declaration's burst goes: {why}");
+}
+
 /// J2f (11 Dec 2026): the tick of 04.03.10 ran 46 s at speed 3 and passed Denmark's day near
 /// its 30th second; its rename (946021.4) went at about 04.10.15. Once the clock has reached
 /// the tick's fence an order is deferred; the declaration itself and an event answer are not.
@@ -1819,6 +1856,7 @@ fn j2f_an_order_after_the_declarations_day_came_waits_for_the_next_tick() {
     game.hour.set(day - 2);
     let mut state = State::default();
     state.sched.fence = Some(day);
+    note_tool_secs("hoi4_army_rename", 0.5);
     let (ok, why) = state
         .act(
             &game,
