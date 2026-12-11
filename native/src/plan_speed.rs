@@ -71,6 +71,9 @@ use crate::error::Result;
 use serde_json::{json, Value};
 
 const RULE: &str = "speed";
+/// The game hour of the last tick that ended at its budget with due rows not reached (plan_run.rs
+/// `run`): heavy work for this rule for a game day.
+pub(super) const DUE_CUT: &str = "spdw:due_cut";
 /// How often the phase is read (game hours): a declaration is seen within a quarter of a day.
 const READ_HOURS: GameHour = 6;
 /// A loss, an own state lost or a planned war declared counts this long (a game week).
@@ -662,12 +665,16 @@ pub(super) fn step(
         .copied()
         .filter(|d| now / 24 - d < HEAVY_WINDOW / 24)
         .collect();
-    // STARVED LANES HOLD THE RULE'S SPEED (COORDINATOR 6, 6 Dec 2026: c11s rose to 4-5 'in a
-    // stretch without heavy work' with 49 lanes starved): work the executor has not reached is
-    // work under way; while any pass lane is starved the speed never rises, and 4 or 5 drops back
-    // to the phase's speed at once
+    // S1936 (owner, 11 Dec 2026: "why is the game speed at 3 at peace work?"): starved lanes held
+    // 3 through the whole peace ('50 lanes starved'); a slow executor is no reason to keep the
+    // game slow when nothing is due. Speed 3 holds only while a tick really ended at its budget
+    // with rows fallen due and not reached (DUE_CUT, set by the runner), within the last day.
     let starved = super::starved_lanes(state, now);
-    let heavy_sustained = preparing || window.len() >= HEAVY_DAYS || starved > 0;
+    let due_cut = state
+        .done
+        .get(DUE_CUT)
+        .is_some_and(|at| now.saturating_sub(*at) < 24);
+    let heavy_sustained = preparing || window.len() >= HEAVY_DAYS || due_cut;
     // a human in the game (multiplayer, a human host, or a speed a human chose in this run):
     // only the human may choose speed 5. The executor is alone only when the plan says so
     // (`speed.alone`, set by an unattended harness) and no human's speed change was seen.
@@ -721,8 +728,8 @@ pub(super) fn step(
     };
     // why a faster speed is not taken now (the hold's reason, logged at every hold: bu193c ran
     // at 3 from 09.01 to 11.27 with no line saying why)
-    let held_by = if starved > 0 {
-        "lanes are starved (the executor has not reached their work)"
+    let held_by = if due_cut {
+        "a tick ended at its budget with due rows not reached"
     } else if !calm.dwell_over {
         "the chosen speed holds its dwell (14 game days and 90 real seconds since the last change)"
     } else if calm.heavy_sustained {
@@ -1451,10 +1458,11 @@ mod tests {
         assert!(!st.done.contains_key("spd:phase:far"));
     }
 
-    /// COORDINATOR 6, 6 Dec 2026 (c11s: speed 4-5 with 49 lanes starved): a starved pass lane
-    /// drops 5 to the phase's speed at once and no faster speed is taken while it starves.
+    /// S1936 (owner, 11 Dec 2026: "why is the game speed at 3 at peace work?"): starved lanes no
+    /// longer hold 3 ('50 lanes starved' all peace); a tick that ended at its budget with due rows
+    /// not reached does, for a game day.
     #[test]
-    fn starved_lanes_hold_the_rule_speed_and_drop_five_at_once() {
+    fn only_a_tick_cut_with_due_work_holds_three_not_starved_lanes() {
         const DAY: GameHour = 24;
         let alone = json!({"speed": {"alone": true}});
         let t0 = 1000 * 365 * DAY;
@@ -1467,28 +1475,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(out.contains("speed 3 -> 5"), "{out}");
-        // the trade lane, seen 31 days ago, never turned: starved
+        // the trade lane, seen 31 days ago, never turned: starved, and 5 holds
         st.sched.pass_names.insert("trade");
         st.sched.fair_seen.insert("trade", t0);
-        let out = step(&mut st, &tools, &alone, "l", t0 + 31 * DAY)
+        assert!(step(&mut st, &tools, &alone, "l", t0 + 31 * DAY)
+            .unwrap()
+            .is_none());
+        assert!(st.done.contains_key("spd:phase:far"));
+        // a tick ended at its budget with due rows not reached: 3 at once
+        st.done.insert(DUE_CUT.into(), t0 + 32 * DAY);
+        let out = step(&mut st, &tools, &alone, "l", t0 + 32 * DAY + 6)
             .unwrap()
             .unwrap();
-        assert!(
-            out.contains("speed 5 -> 3") && out.contains("1 lane(s) starved"),
-            "{out}"
-        );
-        // starved for two months more: 3 throughout
-        for day in 32..90 {
-            set_real(10_000 + day * 1000);
-            assert!(step(&mut st, &tools, &alone, "l", t0 + day * DAY)
-                .unwrap()
-                .is_none());
-        }
-        assert!(st.done.contains_key("spd:phase:peace"));
-        // served: the faster speed again after the dwell
-        st.sched.turns.insert("trade", t0 + 90 * DAY);
+        assert!(out.contains("speed 5 -> 3"), "{out}");
+        // a day later, nothing due unfinished: faster again after the dwell
         set_real(1_000_000);
-        let out = step(&mut st, &tools, &alone, "l", t0 + 91 * DAY)
+        let out = step(&mut st, &tools, &alone, "l", t0 + 60 * DAY)
             .unwrap()
             .unwrap();
         assert!(out.contains("speed 3 -> "), "{out}");
