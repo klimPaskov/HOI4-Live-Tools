@@ -394,6 +394,13 @@ fn content(mut value: Value) -> Value {
     items.extend(images.into_iter().filter(|i| i["type"] == "image"));
     json!({ "content": items })
 }
+/// A tool answer with where its milliseconds went in `_meta.phases_ms` (crate::call_ms), outside the content.
+fn with_phases(mut result: Value, phases: Option<Value>) -> Value {
+    if let (Some(p), Some(o)) = (phases, result.as_object_mut()) {
+        o.insert("_meta".into(), json!({ "phases_ms": p }));
+    }
+    result
+}
 fn page_bounds(object: &serde_json::Map<String, Value>) -> Result<(usize, usize)> {
     let integer = |key: &str, default: u64, low: u64, high: u64| -> Result<usize> {
         let value = object
@@ -1988,27 +1995,29 @@ impl Server {
                 })?;
                 let commands = commands.unwrap();
                 // LT-3: a campaign never plays on an edited save (save_edit.rs): every acting tool refuses
-                if let Some(plan) = commands.plan_path() {
-                    if crate::session_mode::kind_kept(Some(&plan))
-                        == crate::session_mode::Kind::Campaign
+                crate::call_ms::part("guards", || -> Result<()> {
+                    let kind = crate::session_mode::kind_kept(commands.plan_path().as_deref());
+                    if kind != crate::session_mode::Kind::Campaign {
+                        return Ok(());
+                    }
+                    if let Some(dir) = commands
+                        .plan_path()
+                        .as_deref()
+                        .and_then(std::path::Path::parent)
                     {
-                        if let Some(dir) = plan.parent() {
-                            crate::save_edit::refuse_in_campaign(dir)?;
+                        crate::save_edit::refuse_in_campaign(dir)?;
+                    }
+                    // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
+                    // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
+                    if crate::fair_guard::GUARDED_TOOLS.contains(&name) {
+                        let run = crate::fair_guard::run_of(commands.plan_path().as_deref());
+                        if run.fair {
+                            let facts = commands.fair_facts(process.as_ref());
+                            crate::fair_guard::check(name, args, &run, facts.as_deref())?;
                         }
                     }
-                }
-                // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
-                // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
-                if crate::fair_guard::GUARDED_TOOLS.contains(&name)
-                    && crate::session_mode::kind_kept(commands.plan_path().as_deref())
-                        == crate::session_mode::Kind::Campaign
-                {
-                    let run = crate::fair_guard::run_of(commands.plan_path().as_deref());
-                    if run.fair {
-                        let facts = commands.fair_facts(process.as_ref());
-                        crate::fair_guard::check(name, args, &run, facts.as_deref())?;
-                    }
-                }
+                    Ok(())
+                })?;
                 // seat G 10 Dec: an interface input with `verify` is proved from the game: each probe's read
                 // before and after goes through this server (the visibility rule applies to it), the
                 // adapter gets the input without `verify`, the receipt is Verified or Diverged
@@ -2182,31 +2191,37 @@ impl Server {
                     return Some(json!({"jsonrpc":"2.0","id":id,"result":v}));
                 }
                 let args = &args;
-                Ok(match self.call(name, args, commands) {
-                    Ok(v) => content(v),
-                    Err(mut e)
-                        if e.code == "invalid_date" && crate::calendar::wants_game_window() =>
-                    {
-                        // a testing session whose game calendar is not read yet (no initialize
-                        // reached it): read it now, the process was used by this call anyway
-                        resolve_game_calendar(
-                            self.process.as_ref().map(|p| p.as_ref() as &dyn Process),
-                        );
-                        if !crate::calendar::wants_game_window() {
-                            e.message.push_str(
+                let book = crate::call_ms::begin();
+                let answered = self.call(name, args, commands);
+                let phases = book.finish();
+                Ok(with_phases(
+                    match answered {
+                        Ok(v) => content(v),
+                        Err(mut e)
+                            if e.code == "invalid_date" && crate::calendar::wants_game_window() =>
+                        {
+                            // a testing session whose game calendar is not read yet (no initialize
+                            // reached it): read it now, the process was used by this call anyway
+                            resolve_game_calendar(
+                                self.process.as_ref().map(|p| p.as_ref() as &dyn Process),
+                            );
+                            if !crate::calendar::wants_game_window() {
+                                e.message.push_str(
                                 "; the loaded game's own calendar is now read (testing session): call again",
                             );
+                            }
+                            let mut v = content(json!({"error":e}));
+                            v["isError"] = json!(true);
+                            v
                         }
-                        let mut v = content(json!({"error":e}));
-                        v["isError"] = json!(true);
-                        v
-                    }
-                    Err(e) => {
-                        let mut v = content(json!({"error":e}));
-                        v["isError"] = json!(true);
-                        v
-                    }
-                })
+                        Err(e) => {
+                            let mut v = content(json!({"error":e}));
+                            v["isError"] = json!(true);
+                            v
+                        }
+                    },
+                    phases,
+                ))
             }
             _ => Err((-32601, "Method not found")),
         };

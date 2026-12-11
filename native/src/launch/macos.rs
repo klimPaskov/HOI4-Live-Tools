@@ -1596,7 +1596,9 @@ impl Commands for MacClock {
         }
         // Plan role names (army_layout name_hint) stand for the army bound to the role; a
         // settlement of an earlier dispatch resolves the same way, so its action still matches.
-        let (resolved_arguments, resolved) = self.resolve_army_roles(process, name, arguments);
+        let (resolved_arguments, resolved) = crate::call_ms::part("roles", || {
+            self.resolve_army_roles(process, name, arguments)
+        });
         let arguments = resolved_arguments.as_ref().unwrap_or(arguments);
         // An order (a call with a request_id) writes where its seconds went (crate::phase).
         let order = arguments
@@ -1742,7 +1744,7 @@ impl MacClock {
         let health_before = (guard_pause && arguments.get("lease_token").is_some())
             .then(|| menu_guard::check(process, &*self.keys, &self.pause))
             .flatten();
-        let scope = guard_pause.then(|| self.pause.begin());
+        let scope = guard_pause.then(|| crate::call_ms::part("pause_begin", || self.pause.begin()));
         let menus_before = ui::menus_closed();
         let sent_before = crate::pause_guard::sent_on_this_thread();
         let started = std::time::Instant::now();
@@ -1817,7 +1819,7 @@ impl MacClock {
                 self.army_screen_ready(process, name, arguments.get("lease_token").is_some())
             })
         })
-        .and_then(|()| self.call_inner(process, name, arguments))
+        .and_then(|()| crate::call_ms::part("tool", || self.call_inner(process, name, arguments)))
         .and_then(not_applied_is_error);
         if army_tool && result.is_err() {
             // a failed army order may have left a window or a selection behind
@@ -1851,11 +1853,13 @@ impl MacClock {
             return result;
         };
         let sent = crate::pause_guard::sent_on_this_thread() != sent_before;
-        let verdict = if !sent {
-            scope.untouched()
-        } else {
-            end_pause_scope(self.process.as_ref(), &*self.keys, scope, menus_before)
-        };
+        let verdict = crate::call_ms::part("pause_end", || {
+            if !sent {
+                scope.untouched()
+            } else {
+                end_pause_scope(self.process.as_ref(), &*self.keys, scope, menus_before)
+            }
+        });
         let health = health_before.or_else(|| {
             sent.then(|| menu_guard::check(process, &*self.keys, &self.pause))
                 .flatten()
