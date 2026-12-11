@@ -12476,3 +12476,74 @@ fn j2n_a_hold_whose_steps_all_fail_for_a_day_ends() {
         .unwrap()
         .contains("front of Army 5 near state 8"));
 }
+
+/// J2n (native.stderr [ops]): op_france's 'clear Army Group 1 (its front stands off its own
+/// piece [51]): drawn again: false deferred: the lanes have this tick's input' from 04.15
+/// (60796963) to 04.24 and 'front of Armee West Nord near state 28: false deferred' from 04.26
+/// (60797235) to 05.16: the operation's order owed the input goes first in the next turn, and
+/// once owed half a game day the war's turn takes the input (`input_owed_since`, plan_run
+/// by_command_turn's overdue); the order taken clears it. Function-level.
+#[test]
+fn j2n_an_operation_order_deferred_for_the_input_is_owed_it_within_a_day() {
+    struct Deferring;
+    impl Tools for Deferring {
+        fn call(&self, _: &str, _: &Value) -> Result<Value> {
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let plan = json!({"operations": [
+        {"id": "op_weser_den", "enemies": ["DEN"]},
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"]},
+        {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"]}]});
+    let active: Vec<(String, Value)> = list(&plan, "operations")
+        .iter()
+        .map(|o| (text(&o["id"]).to_string(), o.clone()))
+        .collect();
+    let first = 60796963;
+    let mut state = State {
+        last_hour: first,
+        ..Default::default()
+    };
+    for id in ["op_weser_den", "op_lowlands", "op_france"] {
+        state.done.insert(format!("op:{id}:turn"), first);
+    }
+    // the war's turn by command alone: the mouse order waits
+    state.sched.input_yield = true;
+    super::super::note_tool_input("hoi4_army_front", true);
+    let line = order(
+        &mut state,
+        &Deferring,
+        "l",
+        "op_france",
+        "front of Armee West Nord near state 28",
+        "hoi4_army_front",
+        json!({"army": "Armee West Nord", "state_id": 28}),
+    )
+    .unwrap();
+    assert!(
+        line.contains("deferred: the lanes have this tick's input"),
+        "{line}"
+    );
+    assert_eq!(input_owed_since(&state), Some(first));
+    // the next turn: op_france first
+    assert_eq!(turn_order(&state, &plan, &active, first + 6)[0], 2);
+    // owed half a day: the war's turn takes the input
+    state.sched.input_yield = false;
+    state.last_hour = first + INPUT_OWED_LIMIT;
+    let line = order(
+        &mut state,
+        &Deferring,
+        "l",
+        "op_france",
+        "front of Armee West Nord near state 28",
+        "hoi4_army_front",
+        json!({"army": "Armee West Nord", "state_id": 28}),
+    )
+    .unwrap();
+    assert!(line.contains("true"), "{line}");
+    assert_eq!(
+        input_owed_since(&state),
+        None,
+        "taken within the day: no longer owed"
+    );
+}

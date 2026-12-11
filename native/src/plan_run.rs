@@ -5772,7 +5772,11 @@ fn lanes_tick_inner(
         // command alone: its mouse orders go in this tick and the lanes wait. p129b (28 Nov 2026):
         // 126 and 129 game hours without an acting war turn while politics (23 s) and refused
         // event answers (33 s) took the ticks' input and 2-10 war orders waited.
-        let overdue = state.sched.war_watch.overdue(now);
+        // an operation's order owed the input half a game day takes it in this war turn (the
+        // turn is not by command alone): J2n, op_france's prepare orders waited 9 and 20 days
+        let overdue = state.sched.war_watch.overdue(now)
+            || plan_operation::input_owed_since(state)
+                .is_some_and(|t| now.saturating_sub(t) >= plan_operation::INPUT_OWED_LIMIT);
         let by_command_only = by_command_turn(op_war, owed, declaring, due, overdue);
         if let Some(line) = war_lane_turn(state, tools, plan, lease, now, by_command_only)? {
             return Ok(Tick::Acted(line));
