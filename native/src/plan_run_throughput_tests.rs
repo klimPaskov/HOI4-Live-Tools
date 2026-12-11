@@ -1739,16 +1739,12 @@ fn r_q15_an_operation_waiting_only_for_the_declarations_war_does_not_hold_it() {
     let plan = j2f_plan();
     let mut state = State::default();
     state.done.insert("op:op_weser_den:prep".into(), 60796560);
-    state.op_notes.insert(
-        "op_weser_den".into(),
-        "operation op_weser_den: prepared, waits for execute_on".into(),
-    );
+    state
+        .done
+        .insert("op:op_weser_den:awaitwar".into(), 60796612);
     assert_eq!(super::plan_operation::unready(&state, &plan, "DEN"), None);
-    // still preparing (J2k's 04.01 burst): it holds
-    state.op_notes.insert(
-        "op_weser_den".into(),
-        "operation op_weser_den: front of Army Group 3 near state 912: false deferred".into(),
-    );
+    // still preparing (J2k's 04.01 burst: an order since clears the mark): it holds
+    state.done.remove("op:op_weser_den:awaitwar");
     assert_eq!(
         super::plan_operation::unready(&state, &plan, "DEN").as_deref(),
         Some("op_weser_den")
@@ -1756,10 +1752,9 @@ fn r_q15_an_operation_waiting_only_for_the_declarations_war_does_not_hold_it() {
     // waiting for another war's trigger: it holds this declaration
     let mut other = plan.clone();
     other["operations"][0]["execute_on"] = json!("at_war_with:NOR");
-    state.op_notes.insert(
-        "op_weser_den".into(),
-        "operation op_weser_den: prepared, waits for execute_on".into(),
-    );
+    state
+        .done
+        .insert("op:op_weser_den:awaitwar".into(), 60796612);
     assert_eq!(
         super::plan_operation::unready(&state, &other, "DEN").as_deref(),
         Some("op_weser_den")
@@ -1789,17 +1784,13 @@ fn r_q16_an_operation_held_by_a_refusal_only_the_war_lifts_holds_no_declaration(
     ] {
         state.done.insert(k.into(), v);
     }
-    state.op_notes.insert(
-        "op_lowlands".into(),
-        "operation op_lowlands: prepared, waits for execute_on".into(),
-    );
-    state.op_notes.insert(
-        "op_france".into(),
-        "operation op_france: front of Army Group 4 near state 29: false no_border: No front \
-         line was placed: state 29 (held by FRA) touches no state GER controls, so no front can \
-         face it; move into it by sea or air, or hold the states around it"
-            .into(),
-    );
+    // op_france's front of Army Group 4 near state 29 refused no_border (war_only_step)
+    assert!(super::plan_operation::war_only_step(
+        "hoi4_army_front",
+        &json!({"army": "Army Group 4", "state_id": 29}),
+        "no_border"
+    ));
+    state.done.insert("op:op_france:warstep".into(), 60797501);
     for day in ["1940.5.10", "1940.5.11"] {
         state.last_hour = super::date_hour(day).unwrap() + 6;
         for tag in ["HOL", "BEL", "LUX"] {
@@ -1810,13 +1801,8 @@ fn r_q16_an_operation_held_by_a_refusal_only_the_war_lifts_holds_no_declaration(
             );
         }
     }
-    // an order still to be given at peace holds as before
-    state.op_notes.insert(
-        "op_france".into(),
-        "operation op_france: form the group of Armee West Süd, Army 8, Army 1: false deferred: \
-         the lanes have this tick's input"
-            .into(),
-    );
+    // a peace step since (J2n: 'assemble Army 8: true Verified') clears the mark: it holds
+    state.done.remove("op:op_france:warstep");
     assert_eq!(
         super::plan_operation::unready(&state, &plan, "HOL").as_deref(),
         Some("op_france")
@@ -2115,19 +2101,4 @@ fn r_q12_an_order_is_never_answered_tick_budget() {
     );
     assert!(state.failures.is_empty());
     TICK_CUT.with(|c| c.set(false));
-}
-
-/// R-q13 (J2k): Army Group 2's execute refused 'no battle plan; draw a front line first' after
-/// the first pass of 05.10: the declaration does not wait for it.
-#[test]
-fn r_q13_a_declaration_does_not_wait_on_an_execute_only_the_war_allows() {
-    let first = super::date_hour("1940.5.10").unwrap() + 6;
-    let mut state = State::default();
-    state.done.insert("preexec0".into(), first);
-    assert!(!execute_needs_the_war(&state));
-    state.failures.insert(
-        "hoi4_army_plan {\"army\":\"Armee Pommern\",\"execute\":true}".into(),
-        vec![first + 47],
-    );
-    assert!(execute_needs_the_war(&state));
 }

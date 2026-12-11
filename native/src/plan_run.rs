@@ -16643,21 +16643,6 @@ fn first_pass(prev: Option<GameHour>, now: GameHour) -> GameHour {
     prev.filter(|t| now >= *t && now - *t < FIRST_PASS_KEPT)
         .unwrap_or(now)
 }
-/// An attacker's execute was refused since the first pass for want of a battle plan (the front
-/// is drawn on an enemy border, which only the war makes): the declaration does not wait for it;
-/// before the war, readiness is the armies in their start areas, and the front and the execute
-/// follow in the tick after the war starts (R-q13, J2k: 'execute Army Group 2: ... Armee Pommern:
-/// false invalid_target: This army has no battle plan; draw a front line first' from 05.12).
-fn execute_needs_the_war(state: &State) -> bool {
-    let Some(first) = state.done.get("preexec0").copied() else {
-        return false;
-    };
-    state.failures.iter().any(|(what, hours)| {
-        what.starts_with("hoi4_army_plan ")
-            && what.contains("\"execute\":true")
-            && hours.iter().any(|h| *h >= first)
-    })
-}
 
 /// The first pass, kept whatever its age while the declarations due are the ones it was for.
 /// Pure.
@@ -16803,7 +16788,7 @@ fn declare_first_inner(
     // VERIFIED BEFORE THE DECLARATION: an attacker the roster does not read executing holds the
     // declaration for PRE_HOLD game hours at most (then it goes out: the date counts more)
     let pending = plan_operation::pre_pending(state, now);
-    if !pending.is_empty() && within_hold(state) && !execute_needs_the_war(state) {
+    if !pending.is_empty() && within_hold(state) {
         return Ok(Some(format!(
             "the declaration waits for the attack to execute ({}){}",
             pending.join("; "),

@@ -3357,7 +3357,60 @@ pub(super) fn learn_centres(state: &mut State, tools: &dyn Tools, tags: &[String
 /// front is its group's is refused `army_has_no_front`; the route that works is the army's own
 /// front first (toward the same state the offensive names), then the offensive. `front_first`:
 /// the group refusal's `army_fronts` already said it has none. (ok, said)
+/// Every operation order to an army goes here: the step's class (WAR_STEP, PEACE_STEP) is
+/// recorded from its tool, its arguments and the refusal's code for `order` to keep per operation.
 fn army_order(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    tool: &str,
+    args: Value,
+    front_first: bool,
+) -> Result<(bool, String)> {
+    let refused_before = state
+        .oblige
+        .op_refused
+        .get(&(text(&args["army"]).to_string(), tool.to_string()))
+        .map(|r| r.0.clone());
+    let a = args.clone();
+    let (ok, why) = army_order_inner(state, tools, lease, tool, args, front_first)?;
+    let code = if why.starts_with("waits: ") {
+        refused_before
+    } else if ok || why.starts_with("deferred") || why.starts_with("skipped") {
+        None
+    } else {
+        Some(text(&state.last_answer["code"]).to_string())
+    };
+    if ok {
+        state.done.insert(PEACE_STEP.to_string(), state.last_hour);
+    } else if let Some(code) = code {
+        let class = if war_only_step(tool, &a, &code) {
+            WAR_STEP
+        } else {
+            PEACE_STEP
+        };
+        state.done.insert(class.to_string(), state.last_hour);
+    }
+    Ok((ok, why))
+}
+
+/// THE ONE PREDICATE (R-q18, coordinator 9, 11 Dec 2026): a step the game accepts only once the
+/// war exists: the execute of a battle plan refused for want of one (invalid_target: 'This army
+/// has no battle plan; draw a front line first', the front stands on a border only the war
+/// makes), or any order refused for want of a border or a front with the enemy. From the step's
+/// tool, arguments and the game's refusal code, never from note text. Pure.
+pub(super) fn war_only_step(tool: &str, args: &Value, code: &str) -> bool {
+    matches!(
+        code,
+        "no_border" | "army_has_no_front" | "army_without_border"
+    ) || (tool == "hoi4_army_plan" && args["execute"] == json!(true) && code == "invalid_target")
+}
+
+/// Scratch keys: the class of the last army order `army_order` saw (taken by `order`).
+const WAR_STEP: &str = "opstep:war";
+const PEACE_STEP: &str = "opstep:peace";
+
+fn army_order_inner(
     state: &mut State,
     tools: &dyn Tools,
     lease: &str,
@@ -3563,7 +3616,35 @@ fn army_order(
     }
 }
 
+/// An operation's order: after it the operation's `warstep` mark says whether its last step
+/// was one only the war lets the game take (some army's order: WAR_STEP), and any order clears
+/// the 'prepared, waits for execute_on' mark (`awaitwar`).
 fn order(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    id: &str,
+    what: &str,
+    tool: &str,
+    args: Value,
+) -> Result<String> {
+    state.done.remove(WAR_STEP);
+    state.done.remove(PEACE_STEP);
+    let out = order_inner(state, tools, lease, id, what, tool, args)?;
+    let war = state.done.remove(WAR_STEP);
+    let peace = state.done.remove(PEACE_STEP);
+    if let Some(at) = war {
+        state.done.insert(key(id, "warstep"), at);
+    } else if peace.is_some() {
+        state.done.remove(&key(id, "warstep"));
+    }
+    if war.is_some() || peace.is_some() {
+        state.done.remove(&key(id, "awaitwar"));
+    }
+    Ok(out)
+}
+
+fn order_inner(
     state: &mut State,
     tools: &dyn Tools,
     lease: &str,
@@ -5621,6 +5702,10 @@ pub(super) fn pre_pending(state: &State, now: GameHour) -> Vec<String> {
         .filter(|(k, t)| k.ends_with(":prepending") && now >= **t && now - **t <= PRE_EXECUTE)
         .filter_map(|(k, _)| {
             let id = k.strip_prefix("op:")?.strip_suffix(":prepending")?;
+            // an attacker whose execute only the war lets the game take holds no declaration
+            if waits_for_the_war(state, id, &Value::Null, None) {
+                return None;
+            }
             Some(
                 state
                     .op_notes
@@ -5740,39 +5825,27 @@ pub(super) fn unready(state: &State, plan: &Value, target: &str) -> Option<Strin
                 && !state.done.contains_key(&key(id, "exec"))
                 && strings(op, "enemies").iter().any(|e| e == target)
                 && !attack_refused(state, op)
-                && !waits_for_the_war(state, id, op, target)
+                && !waits_for_the_war(state, id, op, Some(target))
         })
         .map(|(id, _)| id)
 }
 
-/// THE DECLARATION WAITS ONLY ON WHAT PEACE CAN CHANGE (R-q16): the operation's last pass ended
-/// on something only a war changes, so it holds no declaration against its enemies (the
-/// operation does it in the war's first tick):
-/// - 'prepared, waits for execute_on' with that trigger the war on this declaration's own target
-///   (R-q15, J2l: op_weser_den held DEN and NOR from 04.09 to 04.21.11);
-/// - an order the game refused for want of a border, a front or a battle plan with an enemy no
-///   war has yet made one (WAR_ONLY_REFUSALS; J2m: op_france 'front of Army Group 4 near state
-///   29: false no_border: ... touches no state GER controls' held HOL, BEL and LUX from 05.10 to
-///   the leg's end on 05.18).
-fn waits_for_the_war(state: &State, id: &str, op: &Value, target: &str) -> bool {
-    let Some(note) = state.op_notes.get(id) else {
-        return false;
-    };
-    (*note == format!("operation {id}: prepared, waits for execute_on")
-        && op["execute_on"]
-            .to_string()
-            .contains(&format!("\"at_war_with:{target}\"")))
-        || (note.contains(": false ") && WAR_ONLY_REFUSALS.iter().any(|w| note.contains(w)))
+/// THE DECLARATION WAITS ONLY ON WHAT PEACE CAN CHANGE (R-q16, R-q18): the operation holds no
+/// declaration against `target` (None: any of its enemies) when its last step was one only the
+/// war lets the game take (`warstep`, set by `order` from `war_only_step`), or it stands
+/// prepared waiting for its execute_on and that trigger is the war on the target (`awaitwar`;
+/// R-q15, J2l: op_weser_den held DEN and NOR from 04.09 to 04.21.11). Every hold of a
+/// declaration behind an operation asks this: `unready` (the declaration step's opening hold,
+/// plan_affairs) and `pre_pending` (the pre-declaration burst's wait for attackers, plan_run).
+pub(super) fn waits_for_the_war(state: &State, id: &str, op: &Value, target: Option<&str>) -> bool {
+    state.done.contains_key(&key(id, "warstep"))
+        || (state.done.contains_key(&key(id, "awaitwar"))
+            && target.is_some_and(|t| {
+                op["execute_on"]
+                    .to_string()
+                    .contains(&format!("\"at_war_with:{t}\""))
+            }))
 }
-
-/// The game's refusals that only a war lifts at peace: no border with the enemy (so no front),
-/// no front of the army's own, no battle plan to execute.
-const WAR_ONLY_REFUSALS: [&str; 4] = [
-    "false no_border",
-    "false army_has_no_front",
-    "false army_without_border",
-    "This army has no battle plan",
-];
 
 /// The operation's attack order (hoi4_army_offensive) stands refused for one of its formations'
 /// armies (an order that took clears the mark; a refusal older than ATTACK_REFUSED_FOR is
@@ -6333,6 +6406,7 @@ fn one(
             id.to_string(),
             format!("operation {id}: prepared, waits for execute_on"),
         );
+        state.done.insert(key(id, "awaitwar"), now);
         return Ok(None);
     }
     // EXECUTE: every attacker, never a hold. At war an attacker whose offensive never read back

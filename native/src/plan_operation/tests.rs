@@ -12279,3 +12279,129 @@ fn j2e_a_groups_offensive_goes_as_one_objective() {
     assert_eq!(sent[1]["state_id"], json!(99));
     assert!(sent[1].get("states").is_none());
 }
+
+/// R-q18, J2n (11 Dec 2026, feed.jsonl seq 192-204, plan_state.json): op_lowlands ready since
+/// 60796939; the pre-declaration burst of 05.13.11 (60797578) sent 'execute Army Group 2' to its
+/// armies: Armee Pommern, Armee Mitte, Armee Süd; on 05.15.09 each was refused invalid_target
+/// 'This army has no battle plan; draw a front line first', on 05.13 and 05.18 each 'waits'
+/// / 'skipped' on that refusal. The game's own answers replayed through the operation's order:
+/// the execute is a step only the war lets the game take, so op_lowlands holds no declaration on
+/// HOL, BEL or LUX, neither the burst's wait for attackers nor the opening's hold; an execute the
+/// game took (a peace step) clears it.
+struct J2nExecute(RefCell<Vec<String>>, RefCell<bool>);
+impl Tools for J2nExecute {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if name == "hoi4_armies" {
+            return Ok(json!({"armies": [
+                {"army": "Armee Pommern", "army_group": "Army Group 2", "division_count": 18},
+                {"army": "Armee Mitte", "army_group": "Army Group 2", "division_count": 18},
+                {"army": "Armee Süd", "army_group": "Army Group 2", "division_count": 16}],
+                "army_groups": [{"army_group": "Army Group 2"}]}));
+        }
+        if name == "hoi4_army_plan" && args.get("request_id").is_some() {
+            self.0.borrow_mut().push(text(&args["army"]).to_string());
+            if *self.1.borrow() {
+                return Ok(json!({"receipt": {"status": "Verified"}}));
+            }
+            return Err(crate::error::Error::new(
+                "invalid_target",
+                "This army has no battle plan; draw a front line first",
+            ));
+        }
+        Ok(json!({}))
+    }
+}
+
+#[test]
+fn r_q18_j2n_an_execute_only_the_war_allows_holds_no_low_countries_declaration() {
+    let plan = json!({"operations": [
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"], "execute_on": "at_war_with:HOL",
+         "formations": [{"army": "Armee Pommern", "role": "line"}]}]});
+    let tools = J2nExecute(RefCell::new(Vec::new()), RefCell::new(false));
+    let mut state = State {
+        army_only: vec!["hoi4_army_plan".to_string()],
+        ..Default::default()
+    };
+    let burst = 60797578;
+    state.last_hour = burst;
+    for (k, v) in [
+        ("op:op_lowlands:prep", 60796560),
+        ("op:op_lowlands:primed", 60796939),
+        ("op:op_lowlands:ready", 60796939),
+        ("op:op_lowlands:prepending", burst),
+    ] {
+        state.done.insert(k.into(), v);
+    }
+    let line = order(
+        &mut state,
+        &tools,
+        "l",
+        "op_lowlands",
+        "execute Army Group 2",
+        "hoi4_army_plan",
+        json!({"army": "Army Group 2", "execute": true}),
+    )
+    .unwrap();
+    assert!(line.contains("Armee Pommern: false"), "{line}");
+    assert_eq!(
+        tools.0.borrow().len(),
+        3,
+        "the three armies' executes were sent"
+    );
+    assert!(state.done.contains_key("op:op_lowlands:warstep"));
+    // the burst's wait for attackers and the opening's hold both pass
+    assert!(pre_pending(&state, burst + 1).is_empty());
+    for tag in ["HOL", "BEL", "LUX"] {
+        assert_eq!(unready(&state, &plan, tag), None, "{tag}");
+    }
+    // 05.18: the repeats ('waits' on the refusal) keep the mark
+    let _ = order(
+        &mut state,
+        &tools,
+        "l",
+        "op_lowlands",
+        "execute Army Group 2",
+        "hoi4_army_plan",
+        json!({"army": "Army Group 2", "execute": true}),
+    )
+    .unwrap();
+    assert!(state.done.contains_key("op:op_lowlands:warstep"));
+    // an execute the game takes is a peace step: the attackers hold again until they read back
+    *tools.1.borrow_mut() = true;
+    state.oblige.op_refused.clear();
+    state.failures.clear();
+    let _ = order(
+        &mut state,
+        &tools,
+        "l",
+        "op_lowlands",
+        "execute Army Group 2",
+        "hoi4_army_plan",
+        json!({"army": "Army Group 2", "execute": true}),
+    )
+    .unwrap();
+    assert!(!state.done.contains_key("op:op_lowlands:warstep"));
+    assert!(!pre_pending(&state, burst + 1).is_empty());
+}
+
+#[test]
+fn r_q18_the_war_only_classes_by_tool_and_code() {
+    let exec = json!({"army": "A", "execute": true});
+    assert!(war_only_step("hoi4_army_plan", &exec, "invalid_target"));
+    assert!(!war_only_step(
+        "hoi4_army_plan",
+        &json!({"army": "A"}),
+        "invalid_target"
+    ));
+    assert!(war_only_step("hoi4_army_front", &json!({}), "no_border"));
+    assert!(war_only_step(
+        "hoi4_army_offensive",
+        &json!({}),
+        "army_has_no_front"
+    ));
+    assert!(!war_only_step(
+        "hoi4_army_front",
+        &json!({}),
+        "input_geometry_unverified"
+    ));
+}
