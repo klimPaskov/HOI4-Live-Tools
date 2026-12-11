@@ -1062,6 +1062,38 @@ fn status_field(ctx: &mut Ctx, field: &str) -> Read<f64> {
     })
 }
 
+/// THE OWN STATES' TABLE ANSWERS `controls_state` (coordinator 9, 11 Dec 2026, R-q21: J2p's
+/// strategy judged 36 controls_state atoms by one hoi4_states read each, 0.2 s a read in the
+/// supervisor's flow, 10 s a judgement): the player's own table (`{query: <me>}`, read once a
+/// tick and shared with the other atoms) lists every state the player owns or controls with its
+/// controller, so a state in it is controlled when its controller is the player and a state
+/// not in it is not controlled. None when the table is unread or may be cut at its limit (the
+/// state's own read decides then).
+fn own_table_controls(ctx: &mut Ctx, me: &str, id: i64) -> Read<Option<bool>> {
+    let args = json!({"query": me});
+    let Some(read) = ctx.read("hoi4_states", &args) else {
+        // a read the tick's budget cut is not remembered: the atom is unknown this tick (the
+        // state's own read would cost another call the budget has not got)
+        if !ctx.cache.reads.contains_key(&format!("hoi4_states {args}")) {
+            return Err("hoi4_states read cut by the tick's budget".into());
+        }
+        return Ok(None);
+    };
+    let Some(rows) = read["states"].as_array() else {
+        return Ok(None);
+    };
+    if rows.len() >= OWN_TABLE_LIMIT || read["truncated"] == json!(true) {
+        return Ok(None);
+    }
+    Ok(Some(
+        rows.iter()
+            .find(|r| r["state_id"].as_i64() == Some(id))
+            .is_some_and(|r| r["controller"].as_str() == Some(me)),
+    ))
+}
+/// hoi4_states' default row limit: a table this long may be cut.
+const OWN_TABLE_LIMIT: usize = 200;
+
 /// The hoi4_states row of one state id.
 fn state_row(ctx: &mut Ctx, id: i64) -> Read<Value> {
     let read = ctx
@@ -1697,7 +1729,11 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
         }
         "controls_state" => {
             let me = ctx.me()?;
-            let row = state_row(ctx, id_arg(atom)?)?;
+            let id = id_arg(atom)?;
+            if let Some(held) = own_table_controls(ctx, &me, id)? {
+                return Ok(Reading::Flag(held));
+            }
+            let row = state_row(ctx, id)?;
             Ok(Reading::Flag(
                 row["controller"].as_str() == Some(me.as_str()),
             ))
@@ -1879,7 +1915,10 @@ mod tests {
                         "victory_points": [{"province": 2, "victory_points": 5, "controller": "ETH"}],
                         "provinces_held_by_others": [{"province": 1, "controller": "ITA"}]}],
                         "victory_points": {"share_held_by_others": 0.75}},
-                    "ITA": {"states": [{"state_id": 1, "owner": "ITA", "controller": "ITA"}]},
+                    // the player's table lists the states it owns or controls (550 and 551 held)
+                    "ITA": {"states": [{"state_id": 1, "owner": "ITA", "controller": "ITA"},
+                        {"state_id": 550, "owner": "ETH", "controller": "ITA"},
+                        {"state_id": 551, "owner": "ETH", "controller": "ITA"}]},
                     "AUS": {"states": []}
                 }),
             ),
