@@ -413,10 +413,18 @@ pub(super) fn span_bound(
     }
     let recent = state.round.longest_step(now, SPAN_DAYS);
     let span = |speed: i64| (recent * 1000.0 / day_ms(state, speed) * 24.0).ceil() as GameHour;
+    // AT WAR AND NEAR A DATED COMMITMENT THE FLOOR IS SPEED 1 (coordinator 9, 11 Dec 2026, R-q21:
+    // the floor was 2, the war's own speed, so the bound could never lower the speed it was
+    // built for; J2p's ticks spanned 26-100 game hours at speed 2 through Denmark's and Norway's
+    // day and no speed order was ever sent): a player lowers the speed for the few days around a
+    // declaration; never a pause. The plan's `speed.floor` still rules when it is written.
+    let near = super::plan_affairs::next_dated_day(state, plan, now)
+        .is_some_and(|d| d.saturating_sub(now) <= DATED_NEAR)
+        || super::plan_affairs::dated_due(state, plan, now);
     let floor = plan["speed"]["floor"]
         .as_i64()
         .filter(|f| (1..=5).contains(f))
-        .unwrap_or(2);
+        .unwrap_or(if phase == "war" || near { 1 } else { 2 });
     let mut speed = game;
     while speed > floor && span(speed) > 24 {
         speed -= 1;
@@ -433,6 +441,8 @@ pub(super) fn span_bound(
 }
 /// The game days of steps `span_bound` weighs.
 const SPAN_DAYS: GameHour = 3;
+/// How near a dated declaration lowers `span_bound`'s floor to speed 1 (game hours).
+const DATED_NEAR: GameHour = 10 * 24;
 /// The longest lead `declare_lead` gives (game hours).
 const DECLARE_LEAD_MAX: GameHour = 14 * 24;
 
