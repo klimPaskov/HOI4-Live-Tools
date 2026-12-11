@@ -12206,3 +12206,76 @@ fn j2f_an_operation_whose_attack_stands_refused_holds_no_declaration() {
     );
     assert_eq!(unready(&state, &plan, "DEN"), None);
 }
+
+#[test]
+fn j2e_the_declarations_burst_runs_only_its_own_operations() {
+    // J2g (11 Dec 2026, tick ending 1796948435): Denmark's burst ran op_lowlands' Armee Süd detach (11.5 s)
+    // before both declarations; J2e: in Denmark's and Norway's burst op_lowlands (HOL) sent
+    // its second-echelon detach (19 s) before the declaration went out
+    let game = Game::new();
+    let plan = plan();
+    let mut state = State::default();
+    // op_pol has started its prepare; the burst is for a declaration on FRA (op_west's enemy)
+    state.done.insert(key("op_pol", "prep"), START - DAY);
+    state.done.insert("preexec".into(), START);
+    state.done.insert(format!("{PRE_FOR}FRA"), START);
+    let lines = burst(&mut state, &game, &plan, START);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(game.orders().is_empty(), "{:?}", game.orders());
+    // the burst over, op_pol prepares again
+    let mut state = State::default();
+    state.done.insert(key("op_pol", "prep"), START - DAY);
+    assert!(!burst(&mut state, &game, &plan, START).is_empty());
+}
+
+#[test]
+fn j2e_a_groups_offensive_goes_as_one_objective() {
+    // J2e (11 Dec 2026): 'offensive of Army Group 3 through 912-99-911-37: false
+    // army_group_not_army: ... its offensive goes only in process under its split-0 front (one
+    // objective, no states list ...)', then to its armies: army_has_no_front x2
+    struct Groups(RefCell<Vec<(String, Value)>>);
+    impl Tools for Groups {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            match name {
+                "hoi4_armies" => Ok(json!({
+                    "armies": [{"army": "Armee Dänemark", "army_group": "Army Group 3", "division_count": 4},
+                               {"army": "Army 3", "army_group": "Army Group 3", "division_count": 20}],
+                    "army_groups": [{"army_group": "Army Group 3"}]})),
+                "hoi4_army_offensive" if args["army"] == json!("Army Group 3") && args["states"].is_array() => {
+                    Err(crate::error::Error::new("army_group_not_army", "one objective, no states list")
+                        .with_data(json!({"army_group": "Army Group 3", "armies": ["Armee Dänemark", "Army 3"]})))
+                }
+                "hoi4_army_offensive" if args["army"] != json!("Army Group 3") => Err(
+                    crate::error::Error::new("army_has_no_front", "an army group's front is not its own"),
+                ),
+                _ => Ok(json!({"receipt": {"status": "Verified"}})),
+            }
+        }
+    }
+    let tools = Groups(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    let line = order(
+        &mut state,
+        &tools,
+        "lease",
+        "op_weser_den",
+        "offensive of Army Group 3 through 912-99-911-37",
+        "hoi4_army_offensive",
+        json!({"army": "Army Group 3", "state_id": 99, "states": [912, 99, 911, 37]}),
+    )
+    .unwrap();
+    assert!(line.contains(": true "), "{line}");
+    let sent: Vec<Value> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .map(|(_, a)| a.clone())
+        .collect();
+    // the line's list is refused, then the group takes one objective
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1]["army"], json!("Army Group 3"));
+    assert_eq!(sent[1]["state_id"], json!(99));
+    assert!(sent[1].get("states").is_none());
+}

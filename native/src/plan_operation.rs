@@ -3576,7 +3576,8 @@ fn order(
     // coordinator 9 (03:42): the group stays the unit of commitment, but a tool that takes one
     // army (the server refuses a group there: `army_group_not_army`) is addressed to the group's
     // armies directly, so no call known to be refused is sent
-    if state.army_only.iter().any(|t| t == tool) {
+    let group_offensive_ok = tool == "hoi4_army_offensive" && !state.group_one_refused;
+    if state.army_only.iter().any(|t| t == tool) && !group_offensive_ok {
         let roster = tools
             .call("hoi4_armies", &json!({"threat": false}))
             .unwrap_or(Value::Null);
@@ -3606,10 +3607,56 @@ fn order(
         }
     }
     let (mut ok, mut why) = army_order(state, tools, lease, tool, args.clone(), false)?;
+    // J2e (11 Dec 2026): a group's offensive takes ONE objective (the server: "its offensive goes
+    // only in process under its split-0 front (one objective, no states list ...)"); the line's
+    // states list went to Army Group 3, was refused army_group_not_army, and every later offensive
+    // of the group went to its armies, which have no front of their own (army_has_no_front x2,
+    // then 'waits' for the rest of the leg). Refused with a states list, the group's offensive
+    // goes once more as one objective (the line's last state, or its state_id) before its armies
+    // take it.
+    let mut args = args;
+    if !ok
+        && state.last_answer["code"] == json!("army_group_not_army")
+        && tool == "hoi4_army_offensive"
+        && args["states"].is_array()
+        && !state.group_one_refused
+    {
+        let mut one = args.clone();
+        if one["state_id"].is_null() {
+            one["state_id"] = ints(&args["states"])
+                .last()
+                .map_or(Value::Null, |s| json!(s));
+        }
+        if let Some(o) = one.as_object_mut() {
+            o.remove("states");
+        }
+        let first = why.clone();
+        // the refusal just kept for the group was the states list's, not this order's
+        state
+            .oblige
+            .op_refused
+            .remove(&(text(&args["army"]).to_string(), tool.to_string()));
+        (ok, why) = army_order(state, tools, lease, tool, one.clone(), false)?;
+        why = format!("{why} (one objective, after: {first})");
+        if !ok && state.last_answer["code"] == json!("army_group_not_army") {
+            state.group_one_refused = true;
+        }
+        args = one;
+    }
     // an order addressed to an army group where the tool takes armies (the server's
     // `army_group_not_army` names the group's armies): each army of the group takes it
+    if !ok
+        && state.last_answer["code"] == json!("army_group_not_army")
+        && tool == "hoi4_army_offensive"
+        && !args["states"].is_array()
+    {
+        // a one-objective offensive refused too: no in-process path, the armies take it
+        state.group_one_refused = true;
+    }
     if !ok && state.last_answer["code"] == json!("army_group_not_army") {
-        if !state.army_only.iter().any(|t| t == tool) {
+        if !state.army_only.iter().any(|t| t == tool)
+            && (tool != "hoi4_army_offensive" || state.group_one_refused)
+        {
             state.army_only.push(tool.to_string());
         }
         let data = state.last_answer["data"].clone();
@@ -3949,10 +3996,19 @@ pub(super) fn step(
     let wars = tools.call("hoi4_wars", &json!({}))?;
     judge::check(state, tools, plan, &roster, &wars, now);
     lend_idle(state, plan, ops, &active, &roster, &wars, now);
-    if let Some(line) = idle_holds(state, tools, plan, &active, &roster, &wars, lease, now)? {
-        return Ok(Some(line));
+    // THE DECLARATION'S BURST IS ITS OPERATIONS' ALONE (J2e, 11 Dec 2026: Denmark's
+    // pre-declaration burst detached op_lowlands' second echelon, 19 s, before the declaration):
+    // while it runs, the idle holds and every other operation wait for the next turn
+    let burst = pre_executing(state, now);
+    if !burst {
+        if let Some(line) = idle_holds(state, tools, plan, &active, &roster, &wars, lease, now)? {
+            return Ok(Some(line));
+        }
     }
     for (id, op) in &active {
+        if burst && !pre_executing_op(state, op, now) {
+            continue;
+        }
         // AN OPERATION THAT PREPARES YIELDS TO OWN SOIL (c8, GATE T3; live1206b 1939.10.15-19:
         // op_lowlands marched Heeresgruppe Ost west while Memel and Königsberg were held): while
         // an obliged own-soil duty holds, no prepare order goes out; it resumes when the hold

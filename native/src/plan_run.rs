@@ -968,6 +968,9 @@ pub struct State {
     /// The tools the server refused for an army group (`army_group_not_army`): an operation
     /// addresses a group's armies directly for them from then on.
     army_only: Vec<String>,
+    /// A one-objective offensive of an army group was refused `army_group_not_army` (no
+    /// in-process path): the group's offensives go to its armies (plan_operation `order`, J2e).
+    group_one_refused: bool,
 
     boot: u64,
     bad: HashMap<String, GameHour>,
@@ -2007,6 +2010,7 @@ impl Default for State {
             last_result: Value::Null,
             last_answer: Value::Null,
             army_only: Vec::new(),
+            group_one_refused: false,
             boot: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
