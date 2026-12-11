@@ -94,8 +94,45 @@ impl Sim<'_> {
     }
 }
 
+thread_local! {
+    /// The real instant the last simulated call returned: the executor's own time runs from it
+    /// to the next call (see `executor_ms`).
+    static LAST_END: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    /// Tool -> (calls, the executor's own real ms before them).
+    static EXECUTOR_MS: RefCell<BTreeMap<String, (u32, f64)>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// The executor's own real time between simulated calls, by the tool it led to (the gate's
+/// measurement of the code path the record's felt cost includes; run in release for the leg's
+/// figures).
+fn executor_ms() -> Vec<(String, (u32, f64))> {
+    let mut v: Vec<_> = EXECUTOR_MS
+        .with(|m| m.borrow().clone())
+        .into_iter()
+        .collect();
+    v.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+    v
+}
+
 impl Tools for Sim<'_> {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if let Some(t) = LAST_END.with(|c| c.get()) {
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            EXECUTOR_MS.with(|m| {
+                let mut m = m.borrow_mut();
+                let e = m.entry(name.to_string()).or_default();
+                e.0 += 1;
+                e.1 += ms;
+            });
+        }
+        let out = self.call_inner(name, args);
+        LAST_END.with(|c| c.set(Some(std::time::Instant::now())));
+        out
+    }
+}
+
+impl Sim<'_> {
+    fn call_inner(&self, name: &str, args: &Value) -> Result<Value> {
         self.calls.set(self.calls.get() + 1);
         let order = args.get("request_id").is_some();
         let ms = if order {
@@ -238,7 +275,7 @@ impl Tools for Sim<'_> {
 }
 
 fn cost_of(fixture: &Value) -> Cost {
-    let reads = fixture["reads"]
+    let mut reads: HashMap<String, f64> = fixture["reads"]
         .as_object()
         .map(|o| {
             o.iter()
@@ -260,11 +297,23 @@ fn cost_of(fixture: &Value) -> Cost {
         }
         orders.insert(k.clone(), q);
     }
+    // THE PATH'S COST (coordinator 9, 11 Dec 2026): the record's felt cost of a call is what the
+    // tool serves plus the supervisor's path, about 200 ms a call in J2p (`overhead_ms`; the
+    // executor's own time between calls measures 0.06 ms a call in release). GATE_PATH_MS models
+    // the path at another cost: every read and order pays it instead of the record's.
+    let recorded = fixture["overhead_ms"].as_f64().unwrap_or(200.0);
+    let path = std::env::var("GATE_PATH_MS")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(recorded);
+    for ms in reads.values_mut() {
+        *ms = (*ms - recorded).max(1.0) + path;
+    }
     Cost {
         reads,
         orders: RefCell::new(orders),
         order_mean,
-        overhead: fixture["overhead_ms"].as_f64().unwrap_or(200.0),
+        overhead: path,
         unpause_s: fixture["unpause_s"].as_f64().unwrap_or(0.0),
         hour_ms2: fixture["hour_ms_speed2"].as_f64().unwrap_or(575.6),
     }
@@ -438,6 +487,19 @@ fn j2p_tick_gate_declarations_on_their_day_and_war_steps_daily() {
         longest
             .iter()
             .map(|(s, h, t)| format!("{t} {s:.1} s = {h:.0} h"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    let cpu = executor_ms();
+    let total: f64 = cpu.iter().map(|(_, (_, ms))| ms).sum();
+    let n: u32 = cpu.iter().map(|(_, (n, _))| n).sum();
+    report.push(format!(
+        "executor's own real time: {total:.0} ms over {n} calls ({:.2} ms a call); by the next \
+         tool: {}",
+        total / f64::from(n.max(1)),
+        cpu.iter()
+            .take(8)
+            .map(|(t, (n, ms))| format!("{t} x{n} {:.1} ms each", ms / f64::from(*n)))
             .collect::<Vec<_>>()
             .join(", ")
     ));
