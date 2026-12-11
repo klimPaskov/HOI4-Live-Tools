@@ -1766,6 +1766,63 @@ fn r_q15_an_operation_waiting_only_for_the_declarations_war_does_not_hold_it() {
     );
 }
 
+/// R-q16, J2m (11 Dec 2026, plan_state.json at 60797705 and native.stderr [ops] of 05.10-05.18):
+/// op_lowlands ready since 60796586, op_france started (prep 60796560), never ready, its note
+/// 'front of Army Group 4 near state 29: false no_border' (state 29 held by FRA touches no state
+/// GER controls: only the Low Countries' war gives it a border). HOL, BEL and LUX were held on
+/// it from 05.10.06 (declwait 60797501) to the leg's end. A hold only a war lifts holds no
+/// declaration: on 05.10 and 05.11 no operation holds any of the three.
+#[test]
+fn r_q16_an_operation_held_by_a_refusal_only_the_war_lifts_holds_no_declaration() {
+    let plan = json!({"operations": [
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"], "execute_on": "at_war_with:HOL",
+         "planning_gate": true, "formations": [{"army": "Armee Pommern", "role": "line"}]},
+        {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"],
+         "execute_on": "at_war_with:HOL", "planning_gate": true,
+         "formations": [{"army": "Panzergruppe Ost", "role": "mobile"}]}]});
+    let mut state = State::default();
+    for (k, v) in [
+        ("op:op_lowlands:prep", 60796560),
+        ("op:op_lowlands:primed", 60796586),
+        ("op:op_lowlands:ready", 60796586),
+        ("op:op_france:prep", 60796560),
+    ] {
+        state.done.insert(k.into(), v);
+    }
+    state.op_notes.insert(
+        "op_lowlands".into(),
+        "operation op_lowlands: prepared, waits for execute_on".into(),
+    );
+    state.op_notes.insert(
+        "op_france".into(),
+        "operation op_france: front of Army Group 4 near state 29: false no_border: No front \
+         line was placed: state 29 (held by FRA) touches no state GER controls, so no front can \
+         face it; move into it by sea or air, or hold the states around it"
+            .into(),
+    );
+    for day in ["1940.5.10", "1940.5.11"] {
+        state.last_hour = super::date_hour(day).unwrap() + 6;
+        for tag in ["HOL", "BEL", "LUX"] {
+            assert_eq!(
+                super::plan_operation::unready(&state, &plan, tag),
+                None,
+                "{tag} on {day}"
+            );
+        }
+    }
+    // an order still to be given at peace holds as before
+    state.op_notes.insert(
+        "op_france".into(),
+        "operation op_france: form the group of Armee West Süd, Army 8, Army 1: false deferred: \
+         the lanes have this tick's input"
+            .into(),
+    );
+    assert_eq!(
+        super::plan_operation::unready(&state, &plan, "HOL").as_deref(),
+        Some("op_france")
+    );
+}
+
 /// J2f (11 Dec 2026): the tick of 04.03.10 ran 46 s at speed 3 and passed Denmark's day near
 /// its 30th second; its rename (946021.4) went at about 04.10.15. Once the clock has reached
 /// the tick's fence an order is deferred; the declaration itself and an event answer are not.

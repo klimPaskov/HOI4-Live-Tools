@@ -5740,24 +5740,39 @@ pub(super) fn unready(state: &State, plan: &Value, target: &str) -> Option<Strin
                 && !state.done.contains_key(&key(id, "exec"))
                 && strings(op, "enemies").iter().any(|e| e == target)
                 && !attack_refused(state, op)
-                && !waits_only_for_the_war(state, id, op, target)
+                && !waits_for_the_war(state, id, op, target)
         })
         .map(|(id, _)| id)
 }
 
-/// The operation's last pass ended prepared and waiting for its execute_on, and that trigger
-/// names the war with this declaration's own target: only the declaration makes it hold, so the
-/// operation is ready for that declaration (whatever its front draw still lacks in peace).
-/// R-q15, J2l (11 Dec 2026): op_weser_den read 'prepared, waits for execute_on' (execute_on
-/// at_war_with:DEN) from 04.01, never ':ready' (its line 912-99-911-37 'does not draw in peace'),
-/// and held Denmark's and Norway's declaration of 04.09 its full 10 days, to 04.21.
-fn waits_only_for_the_war(state: &State, id: &str, op: &Value, target: &str) -> bool {
-    state.op_notes.get(id).map(String::as_str)
-        == Some(format!("operation {id}: prepared, waits for execute_on").as_str())
+/// THE DECLARATION WAITS ONLY ON WHAT PEACE CAN CHANGE (R-q16): the operation's last pass ended
+/// on something only a war changes, so it holds no declaration against its enemies (the
+/// operation does it in the war's first tick):
+/// - 'prepared, waits for execute_on' with that trigger the war on this declaration's own target
+///   (R-q15, J2l: op_weser_den held DEN and NOR from 04.09 to 04.21.11);
+/// - an order the game refused for want of a border, a front or a battle plan with an enemy no
+///   war has yet made one (WAR_ONLY_REFUSALS; J2m: op_france 'front of Army Group 4 near state
+///   29: false no_border: ... touches no state GER controls' held HOL, BEL and LUX from 05.10 to
+///   the leg's end on 05.18).
+fn waits_for_the_war(state: &State, id: &str, op: &Value, target: &str) -> bool {
+    let Some(note) = state.op_notes.get(id) else {
+        return false;
+    };
+    (*note == format!("operation {id}: prepared, waits for execute_on")
         && op["execute_on"]
             .to_string()
-            .contains(&format!("\"at_war_with:{target}\""))
+            .contains(&format!("\"at_war_with:{target}\"")))
+        || (note.contains(": false ") && WAR_ONLY_REFUSALS.iter().any(|w| note.contains(w)))
 }
+
+/// The game's refusals that only a war lifts at peace: no border with the enemy (so no front),
+/// no front of the army's own, no battle plan to execute.
+const WAR_ONLY_REFUSALS: [&str; 4] = [
+    "false no_border",
+    "false army_has_no_front",
+    "false army_without_border",
+    "This army has no battle plan",
+];
 
 /// The operation's attack order (hoi4_army_offensive) stands refused for one of its formations'
 /// armies (an order that took clears the mark; a refusal older than ATTACK_REFUSED_FOR is
