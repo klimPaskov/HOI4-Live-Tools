@@ -656,7 +656,9 @@ fn tick_read_fresh(name: &str) -> Duration {
 /// The land reads that cost the most, shared as long as the economy's in a tick (a land order still
 /// forgets them, see [`read_survives`]): J2c (10 Dec 2026) read hoi4_wars 199 times in 22 runs at
 /// 375 ms each, 75 of the executor's 274 wall seconds, about 9 times a tick.
-const SLOW_LAND_READS: [&str; 1] = ["hoi4_wars"];
+/// J2e (11 Dec 2026): one 61-second tick read hoi4_supply 35 times (13.7 s) and hoi4_states 54
+/// times (11.9 s): shared for TICK_SLOW_FRESH too.
+const SLOW_LAND_READS: [&str; 3] = ["hoi4_wars", "hoi4_supply", "hoi4_states"];
 /// Reads that are never shared: the change feed and the date stop's state.
 const TICK_UNSHARED_READS: [&str; 3] = ["hoi4_observe", "hoi4_wait_change", "hoi4_date_stop"];
 /// Memory reads an order cannot move, whatever it is: the map's province graph.
@@ -1144,6 +1146,10 @@ struct Persist {
 /// The lanes' last turns (see [`lanes`]).
 #[derive(Default)]
 struct Sched {
+    /// The day of the next dated declaration (set at each tick's start, see
+    /// `plan_affairs::next_dated_day`): an order the tick would send once the game's clock has
+    /// passed it is deferred, so the next tick's declaration block comes first.
+    fence: Option<GameHour>,
     /// Domain -> the game hour it was last offered a turn (acted or found nothing to do).
     turns: HashMap<&'static str, GameHour>,
     /// The war-first block (or the idle research/focus pass) already ran in this tick, so the
@@ -2517,6 +2523,28 @@ struct CoverEpisode {
 }
 
 impl State {
+    /// THE DECLARATION'S DAY ENDS THE TICK (J2f, 11 Dec 2026: one tick ran from 04.03.10 to
+    /// 04.12.09 at speed 3 and Denmark's day, 04.09, passed inside it): once the game's clock (one
+    /// overview read, about 2 ms) has reached the tick's fence, every order but a declaration or
+    /// the clock's own is deferred, so the tick ends and the next one's declaration block runs.
+    fn fence_defers(&mut self, tools: &dyn Tools, name: &str) -> Option<String> {
+        let fence = self.sched.fence?;
+        if matches!(
+            name,
+            "hoi4_diplomacy_act" | "hoi4_time" | "hoi4_event_choose"
+        ) {
+            return None;
+        }
+        let hour = game_hour(self, tools);
+        (hour >= fence).then(|| {
+            format!(
+                "deferred: the day of a dated declaration ({}) came during the tick; the \
+                 declaration goes first in the next",
+                hour_ymd(fence)
+            )
+        })
+    }
+
     /// Some(the deferral) while a transient window covers the game and `name` needs the input
     /// (an unknown tool counts as needing it) and no probe is due.
     fn cover_defers(&mut self, name: &str) -> Option<String> {
@@ -3329,6 +3357,11 @@ impl State {
             ));
         }
         if let Some(why) = self.cover_defers(name) {
+            self.sched.deferred = true;
+            self.last_ok = Some(false);
+            return Ok((false, why));
+        }
+        if let Some(why) = self.fence_defers(tools, name) {
             self.sched.deferred = true;
             self.last_ok = Some(false);
             return Ok((false, why));
@@ -5408,6 +5441,10 @@ fn lanes_tick_inner(
     state.sched.war_ran = war_first;
     let lanes = lanes(plan, war_first);
     state.sched.pass_names = lanes.iter().map(|(n, _)| *n).collect();
+    state.sched.fence = war_first
+        .then(|| plan_affairs::next_dated_day(state, plan, now))
+        .flatten();
+    let dated_due = war_first && plan_affairs::dated_due(state, plan, now);
     // the speed rule ahead of the war lane: it reads every 6 game hours and acts only when the
     // phase changes, and behind a war lane that acts every tick it never ran once an operation
     // prepared (w46f1, 23 Nov 2026: its last read on the third day, the whole war at speed 3)
@@ -5421,8 +5458,9 @@ fn lanes_tick_inner(
             // 2026: 'speed 3 -> 2 ... the declaration on POL is due' took the tick of 09.02.09,
             // the next tick came 9 game hours later and Poland was declared on 09.03.02)
             if war_first
-                && plan_operation::awaiting_war(state)
-                && plan_affairs::declaration_near(state, tools, plan, now, 0)
+                && (dated_due
+                    || (plan_operation::awaiting_war(state)
+                        && plan_affairs::declaration_near(state, tools, plan, now, 0)))
                 && state.sched.tick_turned.insert("declare")
             {
                 state.sched.war_tick = Some(state.sched.tick_no);
@@ -5431,6 +5469,19 @@ fn lanes_tick_inner(
                     return Ok(Tick::Acted(format!("{line}; {d}")));
                 }
             }
+            return Ok(Tick::Acted(line));
+        }
+    }
+    // A DATED DECLARATION ON ITS DAY GOES FIRST, ahead of the obliged duties, whether or not its
+    // operation reads prepared (J2f, 11 Dec 2026: from 04.09 to 04.16 the block never opened;
+    // the last tick sent an obliged new air wing (11 s) and two MIO traits (48 s) instead)
+    if dated_due && state.sched.tick_turned.insert("declare") {
+        state.sched.tick_turned.insert("dated");
+        state.sched.war_tick = Some(state.sched.tick_no);
+        let before = input_calls();
+        if let Some(line) = declare_first(state, tools, plan, lease, now)? {
+            state.round.war_acted(now, input_calls() != before);
+            trace_lanes(now, "declare_first (dated)");
             return Ok(Tick::Acted(line));
         }
     }
@@ -15686,6 +15737,10 @@ struct Round {
     /// real seconds its taken orders kept the executor; the last 30 days (the speed rule weighs
     /// them against a game day's length at each speed, see HEAVY_GAME_DAYS).
     work_days: Vec<(GameHour, f64)>,
+    /// (game day, real seconds): per day, the longest whole tick (its reads, waits and orders),
+    /// the last 30 days. J2f (11 Dec 2026): ticks of 44, 43, 28 and 20 s while the taken orders'
+    /// seconds (`work_days`) read about 20: the declaration's lead was a third of the step.
+    step_days: Vec<(GameHour, f64)>,
     /// (game hour, real seconds) of every action, the last LOAD_KEEP (the management load).
     costs: Vec<(GameHour, f64)>,
     /// Orders the game took, counted (see [`State::act`]), and the count at the last lane action:
@@ -15819,6 +15874,27 @@ impl Round {
 
     /// An action that did work today and kept the executor `secs` real seconds (per day the
     /// longest is kept, the last 30 days).
+    /// A whole tick at `now` kept the executor `secs` real seconds.
+    pub(super) fn step_took(&mut self, now: GameHour, secs: f64) {
+        let day = now / DAY;
+        match self.step_days.last_mut() {
+            Some((d, s)) if *d == day => *s = s.max(secs),
+            _ => self.step_days.push((day, secs)),
+        }
+        self.step_days.retain(|(d, _)| day - d <= 30);
+    }
+
+    /// The longest action or whole tick of the last `days` game days before `now`'s day.
+    pub(super) fn longest_step(&self, now: GameHour, days: GameHour) -> f64 {
+        let day = now / DAY;
+        self.work_days
+            .iter()
+            .chain(&self.step_days)
+            .filter(|(d, s)| *d + days >= day && s.is_finite())
+            .map(|(_, s)| *s)
+            .fold(0.0_f64, f64::max)
+    }
+
     pub(super) fn work_day(&mut self, now: GameHour, secs: f64) {
         let day = now / DAY;
         match self.work_days.last_mut() {
@@ -27072,6 +27148,10 @@ fn save_memory(state: &mut State, path: &Path, now: GameHour) {
     }
 }
 
+/// A tick that kept the executor this long is slow: the spectator camera waits for a quick one
+/// (a camera move back costs 5-15 s of game time; resident.rs SLOW_STEP logs such steps).
+const CAMERA_AFTER_TICK: Duration = Duration::from_secs(5);
+
 /// Run the plan for up to `seconds`, returning early when an event needs the
 /// model's choice or the runner must stop (peace conference). The plan file is
 /// read before every tick, so changes apply at once.
@@ -27142,10 +27222,17 @@ pub fn run(
             inner: tools,
             seen: Default::default(),
         };
+        let tick_began = std::time::Instant::now();
         let step = tick(state, &shared, &plan, lease, now);
+        state
+            .round
+            .step_took(now, tick_began.elapsed().as_secs_f64());
         // the camera returns once a burst of acting ticks is over (or the run yields), never
-        // between two orders of the burst
-        if !matches!(step, Ok(Tick::Acted(_))) {
+        // between two orders of the burst, and never after a slow tick (J2e, 11 Dec 2026: a
+        // 46-second tick formed an army by mouse, which moved the view, and the camera's way back
+        // took another 15 s of game time at speed 3): it waits for a quick tick
+        let camera_ok = tick_began.elapsed() < CAMERA_AFTER_TICK;
+        if !matches!(step, Ok(Tick::Acted(_))) && camera_ok {
             spectator_step(tools, &plan, lease, now);
         }
         if state.persist.restored {
@@ -27198,7 +27285,9 @@ pub fn run(
                 // (w17: plan runs held the broker 63% of the wall time, 4 s sleeps included).
                 // After 3 s of work the run returns so the next caller gets the input.
                 if start.elapsed() >= RUN_YIELD {
-                    spectator_step(tools, &plan, lease, now);
+                    if camera_ok {
+                        spectator_step(tools, &plan, lease, now);
+                    }
                     break json!("yield");
                 }
                 Duration::ZERO

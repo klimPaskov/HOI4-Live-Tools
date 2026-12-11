@@ -12185,3 +12185,24 @@ fn j2e_the_orders_before_the_declaration_stop_when_the_games_clock_passes_the_ho
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(idle.len(), 2, "{idle:?}");
 }
+
+/// J2f (11 Dec 2026, plan leg-v3): op_weser_den's offensive for Armee Dänemark and Army 3 was
+/// refused army_has_no_front on 04.01 and 04.03 (no border with a hostile state before the
+/// war); the operation never read ready and would have held Denmark's declaration to 04.19.
+#[test]
+fn j2f_an_operation_whose_attack_stands_refused_holds_no_declaration() {
+    let plan = json!({"operations": [{"id": "op_weser_den", "enemies": ["DEN"],
+        "formations": [{"army": "Armee Dänemark", "role": "line"}, {"army": "Army 3", "role": "line"}]}]});
+    let mut state = State::default();
+    state.done.insert(key("op_weser_den", "prep"), 60796560);
+    state.last_hour = super::super::date_hour("1940.4.9").unwrap() + 15;
+    assert_eq!(
+        unready(&state, &plan, "DEN").as_deref(),
+        Some("op_weser_den")
+    );
+    state.oblige.op_refused.insert(
+        ("Armee Dänemark".into(), "hoi4_army_offensive".into()),
+        ("army_has_no_front".into(), String::new(), 60796624),
+    );
+    assert_eq!(unready(&state, &plan, "DEN"), None);
+}
