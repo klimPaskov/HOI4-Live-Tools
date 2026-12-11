@@ -703,17 +703,54 @@ pub fn refuse_in_campaign_with(run_dir: &Path, registry: Option<&Path>) -> Resul
         ));
     }
     if let (Some(reg), Some(save)) = (registry, continued_save(&run_dir.join("userdata"))) {
-        if let Ok(bytes) = std::fs::read(&save) {
-            if registered_copies(reg).contains(&body_sha256(&bytes)) {
-                return Err(err(
-                    "edited_save_in_campaign",
-                    "the loaded save's bytes are an edited copy listed in the user-level registry \
-                     (renamed or moved, marks stripped)",
-                ));
-            }
+        if registered_body(&save, reg) {
+            return Err(err(
+                "edited_save_in_campaign",
+                "the loaded save's bytes are an edited copy listed in the user-level registry \
+                 (renamed or moved, marks stripped)",
+            ));
         }
     }
     Ok(())
+}
+
+/// A file as the registry check keys it: path, length, modification time (and inode on unix). Any write to the
+/// file changes it; None when the file cannot be stat'ed.
+type FileKey = (PathBuf, u64, Option<std::time::SystemTime>, u64);
+fn file_key(path: &Path) -> Option<FileKey> {
+    let m = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(&m);
+    #[cfg(not(unix))]
+    let ino = 0;
+    Some((path.to_path_buf(), m.len(), m.modified().ok(), ino))
+}
+
+/// Whether the loaded save's body hash is listed in the registry. R-q21 (11 Dec): this ran on every tool call of a
+/// campaign (protocol.rs, before each adapter call) and read and hashed the whole loaded save (47 MB in the France
+/// legs) each time: about 190 ms a call, the whole executor tick. The verdict depends only on the two files'
+/// bytes, so it is kept until either file changes (length, modification time or inode): the game's next save, a
+/// new continue_game.json target or a registry line computes it again, once.
+fn registered_body(save: &Path, registry: &Path) -> bool {
+    type Seen = (FileKey, Option<FileKey>, bool);
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let Some(save_key) = file_key(save) else {
+        return false;
+    };
+    let reg_key = file_key(registry);
+    let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((s, r, listed)) = seen.as_ref() {
+        if *s == save_key && *r == reg_key && save_key.2.is_some() {
+            return *listed;
+        }
+    }
+    let Ok(bytes) = std::fs::read(save) else {
+        return false;
+    };
+    let listed = registered_copies(registry).contains(&body_sha256(&bytes));
+    // the key read before the bytes: a write during the read changes the file's key, so the next call reads again
+    *seen = Some((save_key, reg_key, listed));
+    listed
 }
 
 pub fn tool() -> Value {
