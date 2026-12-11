@@ -12712,3 +12712,164 @@ fn an_army_that_missed_its_groups_offensive_is_owed_it() {
         "{sent:?} / {again}"
     );
 }
+
+/// J3c (11 Dec 2026, 05.12.20, two days into the war with Holland): a fresh ask answered 'Armee
+/// Pommern stands on no border with a hostile state (its states [51, 56])' while the recorded
+/// hoi4_wars read Holland hostile across own states [51, 56, 57]. The province graph lists the
+/// provinces of the states it is asked for only (launch/macos.rs `province_graph_answer`), and
+/// the army's own front asked it for the army's states alone. With J3c's recorded reads (the
+/// armies' states, the borders) and a graph of that shape, every army of the group gets its own
+/// front on the Dutch border.
+#[test]
+fn j3c_an_armys_own_front_finds_the_hostile_border_its_states_touch() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-j3c/border_reads.json"
+    ))
+    .unwrap();
+    // provinces of 51, 56 and 57 touching provinces of Holland's 35 and 36 (the graph's shape)
+    let provinces: Vec<(i64, i64, Vec<i64>)> = vec![
+        (5100, 51, vec![3600, 5600]),
+        (5600, 56, vec![3600, 3500, 5100, 5700]),
+        (5700, 57, vec![3500, 5600]),
+        (3600, 36, vec![5100, 5600, 3500]),
+        (3500, 35, vec![5600, 5700, 3600]),
+    ];
+    struct Server(
+        Value,
+        Vec<(i64, i64, Vec<i64>)>,
+        RefCell<Vec<(String, Value)>>,
+        RefCell<Vec<String>>,
+    );
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.2.borrow_mut().push((name.to_string(), args.clone()));
+            match name {
+                "hoi4_wars" | "hoi4_armies" => return Ok(self.0[name].clone()),
+                "hoi4_province_graph" => {
+                    let asked: Vec<i64> = args["states"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .collect();
+                    let rows: Vec<Value> = self
+                        .1
+                        .iter()
+                        .filter(|(_, s, _)| asked.contains(s))
+                        .map(|(p, s, n)| json!({"province": p, "state_id": s,
+                            "borders": n.iter().map(|q| json!({"province": q})).collect::<Vec<_>>()}))
+                        .collect();
+                    return Ok(json!({"provinces": rows}));
+                }
+                _ => {}
+            }
+            let army = text(&args["army"]).to_string();
+            if name == "hoi4_army_offensive" && army == "Army Group 2" {
+                let data = json!({"armies": ["Armee Pommern", "Armee Mitte", "Armee Süd"],
+                    "army_fronts": [{"army": "Armee Pommern", "fronts": []},
+                        {"army": "Armee Mitte", "fronts": []}, {"army": "Armee Süd", "fronts": []}]});
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_front" {
+                self.3.borrow_mut().push(army.clone());
+            }
+            if name == "hoi4_army_offensive" && !self.3.borrow().contains(&army) {
+                return Err(crate::error::Error::new(
+                    "army_has_no_front",
+                    "no front of its own",
+                ));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(
+        fx,
+        provinces,
+        RefCell::new(Vec::new()),
+        RefCell::new(Vec::new()),
+    );
+    let mut state = State {
+        last_hour: super::super::date_hour("1940.5.12").unwrap() + 20,
+        war_active: true,
+        ..Default::default()
+    };
+    let out = order(
+        &mut state,
+        &tools,
+        "lease",
+        "op_lowlands",
+        "offensive of Army Group 2 through 36",
+        "hoi4_army_offensive",
+        json!({"army": "Army Group 2", "state_id": 36, "states": [36]}),
+    )
+    .unwrap();
+    let fronts: Vec<(String, Value)> = tools
+        .2
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_front" && a.get("request_id").is_some())
+        .map(|(_, a)| (text(&a["army"]).to_string(), a["state_id"].clone()))
+        .collect();
+    for army in ["Armee Pommern", "Armee Mitte", "Armee Süd"] {
+        assert!(
+            fronts
+                .iter()
+                .any(|(a, s)| a == army && (s == &json!(35) || s == &json!(36))),
+            "{army}: {fronts:?} / {out}"
+        );
+    }
+    assert!(!out.contains("stands on no border"), "{out}");
+}
+
+/// J3c (coordinator 9): an offensive no army of the group could be given at war (each refused for
+/// want of a front or a border) is a failing operation the same day, not on day 9.7.
+#[test]
+fn j3c_an_attack_no_army_can_take_is_raised_failing_at_once() {
+    struct Server;
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            match name {
+                "hoi4_armies" => {
+                    return Ok(json!({"armies": [{"army": "Armee Nord", "army_group": "HG",
+                        "states": {"5": 3}, "division_count": 3}]}))
+                }
+                "hoi4_wars" => return Ok(json!({"borders": []})),
+                "hoi4_province_graph" => return Ok(json!({"provinces": []})),
+                _ => {}
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("HG") {
+                let data = json!({"armies": ["Armee Nord"],
+                    "army_fronts": [{"army": "Armee Nord", "fronts": []}]});
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_offensive" {
+                return Err(crate::error::Error::new("army_has_no_front", "no front"));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let mut state = State {
+        last_hour: super::super::date_hour("1940.5.11").unwrap(),
+        war_active: true,
+        ..Default::default()
+    };
+    let out = order(
+        &mut state,
+        &Server,
+        "lease",
+        "op_x",
+        "offensive of HG through 36",
+        "hoi4_army_offensive",
+        json!({"army": "HG", "state_id": 36}),
+    )
+    .unwrap();
+    assert!(
+        state.op_notes.contains_key("op_x:notgiven")
+            && state.done.contains_key(&key("op_x", "notgiven")),
+        "{out}"
+    );
+}

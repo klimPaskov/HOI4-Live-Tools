@@ -3587,8 +3587,18 @@ fn army_order_inner(
                     .collect::<Vec<_>>()
             })
             .collect();
+        // J3c (11 Dec 2026, 05.12.20: 'Armee Pommern stands on no border with a hostile state (its
+        // states [51, 56])' two days into the war with Holland, whose border row read own states
+        // [51, 56, 57] against [35, 36]): the graph lists the provinces of the states it is asked
+        // for only, and a border province of another state has no state there; asked for the
+        // army's own states alone, no border to any other state could be found. The graph is
+        // asked for the army's states and the hostile states across, and the hostile border rows'
+        // own states answer when it does not read.
+        let mut ask: Vec<i64> = stands.iter().chain(hostile.iter()).copied().collect();
+        ask.sort_unstable();
+        ask.dedup();
         let graph = tools
-            .call("hoi4_province_graph", &json!({"states": stands}))
+            .call("hoi4_province_graph", &json!({"states": ask}))
             .unwrap_or(Value::Null);
         let adj = super::plan_oblige::state_adjacency(&graph);
         let mut across: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -3596,6 +3606,31 @@ fn army_order_inner(
             for n in adj.get(s).into_iter().flatten() {
                 if hostile.contains(n) {
                     across.entry(*n).or_default().push(*s);
+                }
+            }
+        }
+        if across.is_empty() {
+            for b in list(&wars, "borders")
+                .iter()
+                .filter(|b| b["hostile"] == json!(true))
+            {
+                let own: Vec<i64> = b["own_border_states"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64)
+                    .filter(|s| stands.contains(s))
+                    .collect();
+                if own.is_empty() {
+                    continue;
+                }
+                for n in b["neighbour_states"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64)
+                {
+                    across.entry(n).or_default().extend(own.iter().copied());
                 }
             }
         }
@@ -3800,6 +3835,51 @@ pub(super) fn stalled(state: &State, id: &str) -> Option<String> {
     })
 }
 
+/// AN ATTACK THAT CANNOT BE GIVEN IS A FAILING OPERATION AT ONCE (coordinator 9, J3c: the group's
+/// offensive went to its armies, none had or got a front of its own, lines_drawn 0, and the
+/// operational judge raised the operation failing on day 9.7): at war, a group's offensive that
+/// no army took, every army refused for want of a front or a border, raises `operation_failing`
+/// (verdict `attack_not_given`, critical) on the feed the same game day, once a day per
+/// operation; the planner takes it as a critical trigger.
+fn attack_not_given(state: &mut State, id: &str, tool: &str, any: bool, said: &[String]) {
+    if any || tool != "hoi4_army_offensive" || !state.war_active || said.is_empty() {
+        return;
+    }
+    let frontless = |w: &String| {
+        [
+            "army_has_no_front",
+            "army_without_border",
+            "own_front_refused_before",
+            "no_border",
+        ]
+        .iter()
+        .any(|c| w.contains(c))
+    };
+    if !said.iter().all(frontless) {
+        return;
+    }
+    let k = key(id, "notgiven");
+    if state
+        .done
+        .get(&k)
+        .is_some_and(|at| state.last_hour.saturating_sub(*at) < DAY)
+    {
+        return;
+    }
+    state.done.insert(k, state.last_hour);
+    let detail = json!({"kind": crate::watch::OPERATION_FAILING, "state": "raised",
+        "operation": id, "verdict": "attack_not_given", "severity": "critical",
+        "source": "operation", "game_hour": state.last_hour,
+        "summary": format!("operation {id}: the offensive could not be given to any army: {}",
+            said.join("; ")),
+        "armies": said});
+    crate::watch::feed().note(crate::watch::OPERATION_FAILING, true, detail);
+    state.op_notes.insert(
+        format!("{id}:notgiven"),
+        format!("attack not given: {}", said.join("; ")),
+    );
+}
+
 /// Scratch key prefix: the armies of a group an offensive fanned out to that did not take it
 /// (`op:<id>:owed:<group>:<army>`, the order's objective in `op_notes` under the same key).
 fn owed_prefix(id: &str, group: &str) -> String {
@@ -3907,6 +3987,7 @@ fn order_inner(
                 .collect();
             if !armies.is_empty() {
                 let (any, said) = to_armies(state, tools, lease, id, tool, &args, &armies, &[])?;
+                attack_not_given(state, id, tool, any, &said);
                 return Ok(format!(
                     "{what}: {any} to {name}'s armies: {}",
                     said.join("; ")
@@ -3986,6 +4067,7 @@ fn order_inner(
             .map(|r| text(&r["army"]).to_string())
             .collect();
         let (any, said) = to_armies(state, tools, lease, id, tool, &args, &armies, &frontless)?;
+        attack_not_given(state, id, tool, any, &said);
         if !said.is_empty() {
             ok = any;
             why = format!("{why}; to the group's armies: {}", said.join("; "));
