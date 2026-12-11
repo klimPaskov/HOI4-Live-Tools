@@ -847,7 +847,14 @@ mod tests {
         });
         assert_eq!(
             got,
-            [Some(0xf8), Some(0x298), Some(0x2e8), Some(0x2f0), Some(0x300), Some(0x320)]
+            [
+                Some(0xf8),
+                Some(0x298),
+                Some(0x2e8),
+                Some(0x2f0),
+                Some(0x300),
+                Some(0x320)
+            ]
         );
         assert!(notes3.is_empty());
         // a value a reader leaves out because its field is refused is named in the answer
@@ -858,6 +865,8 @@ mod tests {
             answer["unverified_fields"]["fields"],
             serde_json::json!(["CEquipmentVariant+0x2e0 (refused)"])
         );
+        // JV1i: a production line's equipment type goes through the table (+0x3e0 -> +0x3e8), never a fixed +0x3e0
+        assert_eq!(macos_field(AA, &variant, 0x3e0).unwrap(), 0x3e8);
         // JV1h value job: a ship design's max strength stays at +0x2d8 on 1.20.2 (103 of 103 ships)
         let (m, notes2) =
             with_field_notes(|| macos_field(AA, &Class::new("CEquipmentVariant", 0), 0x2d8));
