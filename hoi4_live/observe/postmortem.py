@@ -495,10 +495,10 @@ def operation_findings(ops):
         if not o["idle"]:
             continue
         out.append({"severity": "high", "kind": "operation_idle",
-                    "text": f"{o['op']} at war ({', '.join(o['enemies']) or '?'}) and judged failing from {o['from']} "
-                            f"({o['triggers']} times): on {o['idle_reads']} of {o['reads']} daily army reads to "
-                            f"{o['last']} no attack line executed (up to {o['attack_armies_max']} armies held one, at "
-                            f"most {o['executing_max']} executing; never executed: {', '.join(o['armies_idle'][:8])})",
+                    "text": f"{o['op']} at war ({', '.join(o['enemies']) or '?'}) from {o['from']} (judged failing "
+                            f"{o['triggers']} times): up to {o['attack_armies_max']} armies held an attack line, at "
+                            f"most {o['executing_max']} executing on any of {o['reads']} daily army reads to "
+                            f"{o['last']}; never executed: {', '.join(o['armies_idle'][:8])}",
                     "evidence": "calls.jsonl hoi4_armies plan[].executing; planner/journal.jsonl operation_failing"})
     return out
 
