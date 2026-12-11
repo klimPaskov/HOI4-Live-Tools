@@ -329,14 +329,14 @@ fn a_run_with_nothing_to_do_looks_again_on_the_next_game_hour() {
     let mut game = Game::new(true);
     game.step = 1;
     let mut state = State::default();
-    let at = std::time::Instant::now();
+    let at = Wall::now();
     let now = wait_next_hour(&mut state, &game, START, Duration::from_secs(5));
     assert!(now > START);
     assert!(at.elapsed() < Duration::from_secs(1), "no fixed sleep");
     // a clock that stands still (a paused game) waits the longest wait only
     let still = Game::new(true);
     let mut state = State::default();
-    let at = std::time::Instant::now();
+    let at = Wall::now();
     let now = wait_next_hour(&mut state, &still, START, Duration::from_millis(250));
     assert_eq!(now, START);
     assert!(at.elapsed() >= Duration::from_millis(250));
@@ -1262,7 +1262,7 @@ fn pr9b_replayed_after_the_rounds_input_order_a_waiting_input_lane_has_another_w
     let mut state = State::default();
     ready(&mut state);
     let mut lines = Vec::new();
-    let at = std::time::Instant::now();
+    let at = Wall::now();
     let started = at - Duration::from_millis(1200);
     input_sweep(
         &mut state,
@@ -1289,7 +1289,7 @@ fn pr9b_replayed_after_the_rounds_input_order_a_waiting_input_lane_has_another_w
     let game = QuickMouse(Game::new(false));
     let mut state = State::default();
     ready(&mut state);
-    let started = std::time::Instant::now() - Duration::from_millis(2100);
+    let started = Wall::now() - Duration::from_millis(2100);
     input_sweep(
         &mut state,
         &game,
@@ -1313,7 +1313,7 @@ fn pr9b_replayed_after_the_rounds_input_order_a_waiting_input_lane_has_another_w
         &plan,
         "l",
         START,
-        std::time::Instant::now(),
+        Wall::now(),
         Duration::ZERO,
         &mut lines,
     )
@@ -1330,7 +1330,7 @@ fn pr9b_replayed_after_the_rounds_input_order_a_waiting_input_lane_has_another_w
         &plan,
         "l",
         START,
-        std::time::Instant::now(),
+        Wall::now(),
         Duration::ZERO,
         &mut lines,
     )
@@ -1488,7 +1488,7 @@ fn s1pol_replayed_at_war_a_lane_past_the_fairness_promise_has_an_input_turn_in_a
         }
         state.war_active = war;
     };
-    let long_tick = || std::time::Instant::now() - Duration::from_millis(4800);
+    let long_tick = || Wall::now() - Duration::from_millis(4800);
     let run = |state: &mut State| {
         let game = Game::new(false);
         let mut lines = Vec::new();
@@ -1547,7 +1547,7 @@ fn c13n_replayed_the_war_floor_goes_to_the_starved_lane_not_to_a_lane_with_rows_
         &plan,
         "l",
         START,
-        std::time::Instant::now() - Duration::from_millis(4800),
+        Wall::now() - Duration::from_millis(4800),
         Duration::from_millis(2400),
         &mut lines,
     )
@@ -1596,7 +1596,7 @@ fn s2aw_replayed_a_lane_whose_row_falls_due_has_its_turn_first_and_one_with_noth
         &plan,
         "l",
         early,
-        std::time::Instant::now(),
+        Wall::now(),
         Duration::ZERO,
         &mut lines,
     )
@@ -1655,7 +1655,7 @@ fn p10a_replayed_a_lane_quiet_on_its_input_turns_rests_and_the_lane_that_acted_g
         &plan,
         "l",
         START,
-        std::time::Instant::now(),
+        Wall::now(),
         Duration::ZERO,
         &mut lines,
     )

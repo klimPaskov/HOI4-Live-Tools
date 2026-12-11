@@ -302,6 +302,77 @@ use std::{
     time::Duration,
 };
 
+/// THE EXECUTOR'S WALL CLOCK (coordinator 9, 11 Dec 2026, the tick-level gate): every real-time
+/// measure of the executor (a tick's length, a call's length, the run's yield, a read's sharing,
+/// a wait for the next game hour) goes through this clock. In the program it is the process's
+/// monotonic clock; the tick-level gate sets a simulated one (`sim_wall_set`) whose seconds the
+/// fake game advances by the measured length of each call, so the real ticks run against the
+/// time a live leg measured.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub(crate) struct Wall(f64);
+
+thread_local! {
+    /// The simulated wall clock (seconds), when a test drives one.
+    static SIM_WALL: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Seconds on the executor's wall clock.
+fn wall_secs() -> f64 {
+    if let Some(s) = SIM_WALL.with(|c| c.get()) {
+        return s;
+    }
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
+
+/// The simulated wall clock of this thread, when a test drives one.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn sim_wall_now() -> Option<f64> {
+    SIM_WALL.with(|c| c.get())
+}
+
+/// Sets (or clears) the simulated wall clock of this thread (the tick-level gate).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn sim_wall_set(secs: Option<f64>) {
+    SIM_WALL.with(|c| c.set(secs));
+}
+
+impl Wall {
+    pub(crate) fn now() -> Wall {
+        Wall(wall_secs())
+    }
+    pub(crate) fn elapsed(&self) -> Duration {
+        Duration::from_secs_f64((wall_secs() - self.0).max(0.0))
+    }
+    pub(crate) fn saturating_duration_since(&self, earlier: Wall) -> Duration {
+        Duration::from_secs_f64((self.0 - earlier.0).max(0.0))
+    }
+}
+impl std::ops::Add<Duration> for Wall {
+    type Output = Wall;
+    fn add(self, d: Duration) -> Wall {
+        Wall(self.0 + d.as_secs_f64())
+    }
+}
+impl std::ops::Sub<Duration> for Wall {
+    type Output = Wall;
+    fn sub(self, d: Duration) -> Wall {
+        Wall(self.0 - d.as_secs_f64())
+    }
+}
+
+/// Waits `d` on the executor's wall clock (a simulated clock moves on at once).
+fn wall_sleep(d: Duration) {
+    if let Some(s) = SIM_WALL.with(|c| c.get()) {
+        SIM_WALL.with(|c| c.set(Some(s + d.as_secs_f64())));
+        return;
+    }
+    crate::phase::sleep(d);
+}
+
 /// The air war by situation (`air_situation`): fighters sized to win or stay out, CAS over our
 /// battles, reach by range and base.
 #[path = "plan_air.rs"]
@@ -615,7 +686,7 @@ struct Timed<'a> {
 }
 impl Tools for Timed<'_> {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
-        let t = std::time::Instant::now();
+        let t = Wall::now();
         let out = self.inner.call(name, args);
         let mut spent = self.spent.borrow_mut();
         let e = spent.entry(name.to_string()).or_insert((0, 0));
@@ -634,13 +705,13 @@ impl Tools for Timed<'_> {
 /// twelve tools were shared and every order cleared them all.
 struct TickReads<'a> {
     inner: &'a dyn Tools,
-    seen: std::cell::RefCell<HashMap<String, (std::time::Instant, Value)>>,
+    seen: std::cell::RefCell<HashMap<String, (Wall, Value)>>,
     /// THE TICK'S BUDGET as a game hour (see [`tick_stop_at`]): once the game's clock reaches it
     /// the tick's reads fail `tick_budget` and its orders are deferred; the tick ends and what
     /// it did not reach goes next tick.
     stop_at: Option<GameHour>,
     /// The last clock read of the budget check (they are throttled to TICK_CLOCK_EVERY).
-    clock_at: std::cell::Cell<Option<std::time::Instant>>,
+    clock_at: std::cell::Cell<Option<Wall>>,
 }
 
 thread_local! {
@@ -834,7 +905,7 @@ impl Tools for TickReads<'_> {
                 .get()
                 .is_none_or(|t| t.elapsed() >= TICK_CLOCK_EVERY);
             if due {
-                self.clock_at.set(Some(std::time::Instant::now()));
+                self.clock_at.set(Some(Wall::now()));
                 let hour = self
                     .inner
                     .call("hoi4_overview", &json!({}))
@@ -870,7 +941,7 @@ impl Tools for TickReads<'_> {
         let out = self.inner.call(name, args)?;
         self.seen
             .borrow_mut()
-            .insert(key, (std::time::Instant::now(), out.clone()));
+            .insert(key, (Wall::now(), out.clone()));
         Ok(out)
     }
 }
@@ -888,6 +959,10 @@ thread_local! {
     /// Tool -> the real seconds its last sent order kept the executor (see `State::fence_defers`).
     static TOOL_SECS: std::cell::RefCell<HashMap<String, f64>> = std::cell::RefCell::new(HashMap::new());
 }
+/// `done` key prefix: tool -> the wall ms its last order took, kept across runs.
+const TOOL_MS: &str = "toolms:";
+/// How near a dated declaration puts the long-call class in force (game hours).
+const LONG_CALL_NEAR: GameHour = 10 * DAY;
 /// The real seconds tool `name`'s last sent order took on this thread.
 fn tool_last_secs(name: &str) -> Option<f64> {
     TOOL_SECS.with(|m| m.borrow().get(name).copied())
@@ -933,8 +1008,20 @@ struct Metered<'a> {
 }
 impl Tools for Metered<'_> {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        // an input call outside `act` meets the dated declaration's fence and the long-call
+        // class too (see `fence_gate`), and is timed like an order of `act`
+        let input_call = args.get("lease_token").is_some() && args.get("request_id").is_some();
+        if input_call && !IN_ACT.with(|c| c.get()) {
+            if let Some(why) = fence_gate(name) {
+                return Err(Error::new("fence_deferred", why));
+            }
+        }
         let sent = crate::pause_guard::sent_on_this_thread();
+        let began = Wall::now();
         let out = self.inner.call(name, args);
+        if input_call && out.is_ok() {
+            note_tool_secs(name, began.elapsed().as_secs_f64());
+        }
         let moved = crate::pause_guard::sent_on_this_thread() != sent;
         let by_command = match &out {
             Ok(body) => reply_in_process(body),
@@ -1241,6 +1328,8 @@ struct Sched {
     /// `plan_affairs::next_dated_day`): an order the tick would send once the game's clock has
     /// passed it is deferred, so the next tick's declaration block comes first.
     fence: Option<GameHour>,
+    /// A dated declaration is due this tick (see `dated_head`): no judgement read before it.
+    dated_head: bool,
     /// Domain -> the game hour it was last offered a turn (acted or found nothing to do).
     turns: HashMap<&'static str, GameHour>,
     /// The war-first block (or the idle research/focus pass) already ran in this tick, so the
@@ -2358,6 +2447,119 @@ fn moves_divisions(tool: &str) -> bool {
     matches!(tool, "hoi4_army_detach" | "hoi4_army_merge")
 }
 
+/// THE FENCE OF A DATED DECLARATION (see `State::fence_defers`): Some(why) when `name`, sent at
+/// game hour `hour`, must wait for the dated declaration of hour `fence`: the fence passed, an
+/// order of unknown length on its eve, or one whose last run would end past it. A declaration,
+/// the clock and an event answer never wait, nor the war's own orders on the eve. Pure but for
+/// the run's measured lengths.
+fn fence_rule(
+    name: &str,
+    hour: GameHour,
+    fence: GameHour,
+    day_ms: f64,
+    speed: i64,
+) -> Option<String> {
+    if matches!(
+        name,
+        "hoi4_diplomacy_act" | "hoi4_time" | "hoi4_event_choose"
+    ) {
+        return None;
+    }
+    if hour >= fence {
+        return Some(format!(
+            "deferred: the day of a dated declaration ({}) came during the tick; the \
+             declaration goes first in the next",
+            hour_ymd(fence)
+        ));
+    }
+    // AN ORDER THAT TAKES LONGER THAN THE TIME TO THE DATE WAITS FOR THE DATE (J2f, 11 Dec
+    // 2026: hoi4_mio_trait took 44 s, hoi4_air_wing_create 11 s, 8 and 2 game days at speed
+    // 3): an order whose last run, at the speed the game runs, would end past the fence is
+    // not sent before the dated work is done
+    // AN ORDER OF UNKNOWN LENGTH DOES NOT START ON THE EVE OF THE DATE (J2n, 11 Dec 2026: the
+    // tick of 04.08.14 sent hoi4_mio_trait twice, its first calls of the run, 48.5 s; at speed
+    // 2 the game ran to 04.13 and DEN and NOR were declared in the next tick, plan 04.09):
+    // within UNKNOWN_ORDER_FENCE of a dated declaration an order never timed in this run
+    // waits for it; the war's own orders (the declaration's burst) do not
+    let Some(secs) = tool_last_secs(name) else {
+        return (!war_order(name) && fence.saturating_sub(hour) <= UNKNOWN_ORDER_FENCE).then(
+            || {
+                format!(
+                "deferred: {name} has no measured length in this run and the dated declaration \
+                 of {} is near; it goes once that is done",
+                hour_ymd(fence)
+            )
+            },
+        );
+    };
+    let span = (secs * 1000.0 / day_ms * 24.0).ceil() as GameHour;
+    (span >= SLOW_ORDER_HOURS && hour + span >= fence).then(|| {
+        format!(
+            "deferred: {name} took {secs:.0} s last time, {span} game hours at speed {speed}, \
+             past the dated declaration of {}; it goes once that is done",
+            hour_ymd(fence)
+        )
+    })
+}
+
+/// The tick's gate for every input call (see `Metered`, `fence_gate`), set at each tick's start.
+#[derive(Clone, Copy)]
+struct TickGate {
+    /// The next dated declaration's day, if any.
+    fence: Option<GameHour>,
+    /// The tick's game hour and wall second at its start.
+    at: GameHour,
+    began: f64,
+    /// The wall ms of a game day at the speed the game runs, and that speed.
+    day_ms: f64,
+    speed: i64,
+    /// At war or near a dated declaration: the longest call (s) that fits a game day at the
+    /// lowest speed the executor may take (see `long_call_rule`).
+    long_bar: Option<f64>,
+}
+
+thread_local! {
+    static TICK_GATE: std::cell::Cell<Option<TickGate>> = const { std::cell::Cell::new(None) };
+    /// An order of `State::act` is on its way (its gate was judged there).
+    static IN_ACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The gate's answer for an input call (`lease_token` and `request_id`), inside `State::act` or
+/// outside it (a listing visit, a tree read through a panel): the dated declaration's fence, the
+/// game hour estimated from the wall clock since the tick began at the measured rate, and the
+/// long-call class. R-q21 (J2p, 11 Dec 2026): the 44.3 s `hoi4_mio_trait` listing of 04.08 was
+/// sent outside `act`, and `act`'s fence never saw it.
+fn fence_gate(name: &str) -> Option<String> {
+    let g = TICK_GATE.with(|c| c.get())?;
+    let hour = g.at + ((wall_secs() - g.began) * 1000.0 / g.day_ms * 24.0) as GameHour;
+    g.fence
+        .and_then(|fence| fence_rule(name, hour, fence, g.day_ms, g.speed))
+        .or_else(|| g.long_bar.and_then(|bar| long_call_rule(name, bar)))
+}
+
+/// A CALL LONGER THAN A GAME DAY IS ITS OWN CLASS (coordinator 9, 11 Dec 2026, R-q21: J2o and J2p
+/// measured `hoi4_mio_trait` at 24-44 s, two to three game days at speed 2, and every war step
+/// waited behind it): at war or near a dated declaration, a call whose measured length exceeds a
+/// game day at the lowest speed the executor may take waits (the tool is to be made faster); a
+/// declaration, the clock, an event answer and the war's own orders never wait. Pure but for
+/// the measured lengths.
+fn long_call_rule(name: &str, bar: f64) -> Option<String> {
+    if matches!(
+        name,
+        "hoi4_diplomacy_act" | "hoi4_time" | "hoi4_event_choose"
+    ) || war_order(name)
+    {
+        return None;
+    }
+    let secs = tool_last_secs(name)?;
+    (secs > bar).then(|| {
+        format!(
+            "deferred: {name} took {secs:.0} s last time, more than a game day ({bar:.0} s) at \
+             the lowest speed; at war or near a dated declaration it waits"
+        )
+    })
+}
+
 fn war_order(tool: &str) -> bool {
     matches!(
         tool,
@@ -2626,54 +2828,14 @@ impl State {
     /// the clock's own is deferred, so the tick ends and the next one's declaration block runs.
     fn fence_defers(&mut self, tools: &dyn Tools, name: &str) -> Option<String> {
         let fence = self.sched.fence?;
-        if matches!(
-            name,
-            "hoi4_diplomacy_act" | "hoi4_time" | "hoi4_event_choose"
-        ) {
-            return None;
-        }
         let hour = game_hour(self, tools);
-        if hour >= fence {
-            return Some(format!(
-                "deferred: the day of a dated declaration ({}) came during the tick; the \
-                 declaration goes first in the next",
-                hour_ymd(fence)
-            ));
-        }
-        // AN ORDER THAT TAKES LONGER THAN THE TIME TO THE DATE WAITS FOR THE DATE (J2f, 11 Dec
-        // 2026: hoi4_mio_trait took 44 s, hoi4_air_wing_create 11 s, 8 and 2 game days at speed
-        // 3): an order whose last run, at the speed the game runs, would end past the fence is
-        // not sent before the dated work is done
-        // AN ORDER OF UNKNOWN LENGTH DOES NOT START ON THE EVE OF THE DATE (J2n, 11 Dec 2026: the
-        // tick of 04.08.14 sent hoi4_mio_trait twice, its first calls of the run, 48.5 s; at speed
-        // 2 the game ran to 04.13 and DEN and NOR were declared in the next tick, plan 04.09):
-        // within UNKNOWN_ORDER_FENCE of a dated declaration an order never timed in this run
-        // waits for it; the war's own orders (the declaration's burst) do not
-        let Some(secs) = tool_last_secs(name) else {
-            return (!war_order(name) && fence.saturating_sub(hour) <= UNKNOWN_ORDER_FENCE).then(
-                || {
-                    format!(
-                    "deferred: {name} has no measured length in this run and the dated declaration \
-                     of {} is near; it goes once that is done",
-                    hour_ymd(fence)
-                )
-                },
-            );
-        };
         let speed = self
             .done
             .get("spdw:read_speed")
             .copied()
             .unwrap_or(3)
             .clamp(1, 5);
-        let span = (secs * 1000.0 / plan_speed::day_ms(self, speed) * 24.0).ceil() as GameHour;
-        (span >= SLOW_ORDER_HOURS && hour + span >= fence).then(|| {
-            format!(
-                "deferred: {name} took {secs:.0} s last time, {span} game hours at speed {speed}, \
-                 past the dated declaration of {}; it goes once that is done",
-                hour_ymd(fence)
-            )
-        })
+        fence_rule(name, hour, fence, plan_speed::day_ms(self, speed), speed)
     }
 
     /// Some(the deferral) while a transient window covers the game and `name` needs the input
@@ -3000,8 +3162,12 @@ impl State {
             object.remove("lease_token");
         }
         let signature = format!("{name} {shown}");
-        let began = std::time::Instant::now();
-        let out = self.act_inner(tools, lease, name, args, tag)?;
+        let began = Wall::now();
+        // `act` judged the fence itself, at the game's read hour (see `Metered`)
+        IN_ACT.with(|c| c.set(true));
+        let out = self.act_inner(tools, lease, name, args, tag);
+        IN_ACT.with(|c| c.set(false));
+        let out = out?;
         if out.0 || !out.1.starts_with("deferred") {
             note_tool_secs(name, began.elapsed().as_secs_f64());
         }
@@ -3504,7 +3670,12 @@ impl State {
                 "deferred: the tick reached its budget; the order goes in the next tick".into(),
             ));
         }
-        if let Some(why) = self.fence_defers(tools, name) {
+        if let Some(why) = self.fence_defers(tools, name).or_else(|| {
+            TICK_GATE
+                .with(|c| c.get())?
+                .long_bar
+                .and_then(|b| long_call_rule(name, b))
+        }) {
             self.sched.deferred = true;
             self.last_ok = Some(false);
             return Ok((false, why));
@@ -3524,7 +3695,7 @@ impl State {
             );
             object.insert("lease_token".into(), json!(lease));
         }
-        let began = std::time::Instant::now();
+        let began = Wall::now();
         self.last_result = Value::Null;
         self.last_answer = Value::Null;
         let mut result = self.dispatch(tools, name, &args);
@@ -4376,7 +4547,23 @@ pub fn tick(
                 || plan_operation::executing_any(state)
                 || plan_operation::preparing(state)),
     };
+    // the lengths measured in earlier runs are known from the first call (see `long_call_rule`)
+    for (k, ms) in &state.done {
+        if let Some(name) = k.strip_prefix(TOOL_MS) {
+            if tool_last_secs(name).is_none() {
+                note_tool_secs(name, *ms as f64 / 1000.0);
+            }
+        }
+    }
     let out = tick_inner(state, &slow, plan, lease, now);
+    TICK_GATE.with(|c| c.set(None));
+    TOOL_SECS.with(|m| {
+        for (name, secs) in m.borrow().iter() {
+            state
+                .done
+                .insert(format!("{TOOL_MS}{name}"), (secs * 1000.0) as GameHour);
+        }
+    });
     state.slow_reads = cache.into_inner();
     state.slow_failed = failed.into_inner();
     out
@@ -4579,9 +4766,17 @@ fn tick_inner(
     // contingencies' overrides are merged over the plan for the rest of this tick. One predicate
     // context per tick: every read behind a predicate happens at most once.
     state.pcache = None;
+    // A DUE DATED COMMITMENT HEADS THE TICK (coordinator 9, 11 Dec 2026, R-q21: J2p's ticks of
+    // 04.09 began with the strategy's judgement, 40-odd state reads of about 0.2 s each, 10-14 s
+    // of wall and half a game day at speed 2, before the declaration block was reached): while a
+    // dated declaration is due, the tick's judgement reads (strategy, stage, the lanes' rows) are
+    // left to the tick after it, which judges with what the declaration changed
+    state.sched.dated_head = dated_head(state, plan, now);
     let merged = strategy_step(state, tools, plan, now);
     // continuous planning (reads only): the next stage asked for when this one is finished
-    plan_stage::step(state, tools, plan, now);
+    if !state.sched.dated_head {
+        plan_stage::step(state, tools, plan, now);
+    }
     if !state.stage.summary.is_null() && state.strategy.summary.is_object() {
         state.strategy.summary["continuous"] = state.stage.summary.clone();
     }
@@ -4768,7 +4963,7 @@ fn tick_inner(
                 waiting.get_or_insert((key, false));
                 continue;
             }
-            let began = std::time::Instant::now();
+            let began = Wall::now();
             let (ok, why) = state.act(tools, lease, "hoi4_event_choose", args, "ev")?;
             // a transient window over the game: no failure; the event waits for the next pass
             if !ok && why.starts_with("deferred: ") {
@@ -4929,7 +5124,7 @@ fn lanes_turns(
     state.sched.war_watch.roll(now, at_war);
     trace_lanes(now, "tick");
     let many = plan["scheduler"]["many_lanes"] != json!(false);
-    let started = std::time::Instant::now();
+    let started = Wall::now();
     let turns_before = state.sched.lane_turn_count;
     let inputs_before = input_calls();
     let reads_before = TICK_READS.with(|c| c.get());
@@ -4939,7 +5134,7 @@ fn lanes_turns(
     let mut longest_input = Duration::ZERO;
     if many && plan["scheduler"]["due_first"] != json!(false) {
         due_eval(state, tools, plan, now);
-        let round = std::time::Instant::now();
+        let round = Wall::now();
         let before = input_calls();
         if let Some(line) = due_turn(state, tools, plan, lease, now)? {
             lines.push(line);
@@ -4950,7 +5145,7 @@ fn lanes_turns(
     }
     for _ in 0..most.max(1) {
         let before = input_calls();
-        let round = std::time::Instant::now();
+        let round = Wall::now();
         match lanes_tick(state, tools, plan, lease, now)? {
             Tick::Acted(line) => {
                 lines.push(line);
@@ -5031,7 +5226,7 @@ fn sweep(
     now: GameHour,
     lines: &mut Vec<String>,
 ) -> Result<()> {
-    let started = std::time::Instant::now();
+    let started = Wall::now();
     let war_first = plan["war"].is_object()
         && plan["war"]["enabled"] != json!(false)
         && plan["war"]["first"] != json!(false);
@@ -5074,7 +5269,7 @@ fn sweep(
         }
         state.last_ok = None;
         let before = all_notes(state);
-        let at = std::time::Instant::now();
+        let at = Wall::now();
         let yielded = state.sched.yielded;
         let outer = (state.sched.input_yield, state.sched.input_probe);
         if probe {
@@ -5172,7 +5367,11 @@ fn lane_whens<'a>(plan: &'a Value, lane: &str) -> Vec<&'a Value> {
 /// 1939.10.17 to 1940.04.04 though its row's `when` held from 01.25, and the navy lane one turn in
 /// the leg: a landing orders about 50 game days before its date.
 fn due_eval(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
-    let started = std::time::Instant::now();
+    // a due dated declaration heads the tick: no row is judged before it (see `dated_head`)
+    if state.sched.dated_head {
+        return;
+    }
+    let started = Wall::now();
     let mut names: Vec<&'static str> = lanes(plan, true)
         .iter()
         .chain(lanes(plan, false).iter())
@@ -5182,7 +5381,12 @@ fn due_eval(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
     names.sort();
     names.dedup();
     names.sort_by_key(|n| state.sched.due.get(n).map_or(0, |&(at, _)| at + 1));
+    let mut judged = false;
+    let mut over = false;
     for name in names {
+        if over {
+            break;
+        }
         if started.elapsed() >= DUE_BUDGET {
             break;
         }
@@ -5194,10 +5398,20 @@ fn due_eval(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
         if whens.is_empty() {
             continue;
         }
-        let due = whens
-            .into_iter()
-            .filter(|w| judge(state, tools, w, now) == Truth::True)
-            .count();
+        // THE BUDGET HOLDS PER ROW, NOT PER LANE (R-q21, J2p: one lane's rows read 20-odd states,
+        // 0.2 s each, against a budget of 0.3 s checked between lanes): past the budget the lane
+        // is left unjudged for the next tick; the first lane of a tick is judged whole
+        let mut due = 0;
+        for w in whens {
+            if judged && started.elapsed() >= DUE_BUDGET {
+                over = true;
+                break;
+            }
+            if judge(state, tools, w, now) == Truth::True {
+                due += 1;
+            }
+        }
+        judged = true;
         if due > 0 && last.is_some_and(|(_, n)| n == 0) {
             state.sched.due_fresh.insert(name, now);
             trace_lanes(now, &format!("due {name}: {due} row(s) fell due"));
@@ -5254,7 +5468,7 @@ fn due_turn(
         state.sched.turns.insert(name, now);
         state.last_ok = None;
         let before = all_notes(state);
-        let at = std::time::Instant::now();
+        let at = Wall::now();
         let opened = open_turn(state, name, now);
         let result = step(state, tools, plan, lease, now)?;
         let (result, input) = close_turn(state, name, opened, result);
@@ -5339,7 +5553,7 @@ fn input_sweep(
     plan: &Value,
     lease: &str,
     now: GameHour,
-    started: std::time::Instant,
+    started: Wall,
     longest_input: Duration,
     lines: &mut Vec<String>,
 ) -> Result<()> {
@@ -5419,7 +5633,7 @@ fn input_sweep(
         state.sched.turns.insert(name, now);
         state.last_ok = None;
         let before = all_notes(state);
-        let at = std::time::Instant::now();
+        let at = Wall::now();
         let opened = open_turn(state, name, now);
         let result = step(state, tools, plan, lease, now)?;
         let (result, input) = close_turn(state, name, opened, result);
@@ -5508,7 +5722,7 @@ fn lanes_tick(
     now: GameHour,
 ) -> Result<Tick> {
     // the management load (plan_speed.rs): the real seconds each action took, by game hour
-    let started = std::time::Instant::now();
+    let started = Wall::now();
     state.round.pace_at(now, started);
     let out = lanes_tick_inner(state, tools, plan, lease, now)?;
     if matches!(out, Tick::Acted(_)) {
@@ -5549,17 +5763,17 @@ fn wait_next_hour(
     hour: GameHour,
     most: Duration,
 ) -> GameHour {
-    let until = std::time::Instant::now() + most;
+    let until = Wall::now() + most;
     loop {
         let now = game_hour(state, tools);
         if now > hour {
             return now;
         }
-        let left = until.saturating_duration_since(std::time::Instant::now());
+        let left = until.saturating_duration_since(Wall::now());
         if left.is_zero() {
             return now;
         }
-        crate::phase::sleep(left.min(CLOCK_POLL));
+        wall_sleep(left.min(CLOCK_POLL));
     }
 }
 
@@ -5587,6 +5801,27 @@ fn lanes_tick_inner(
     state.sched.fence = war_first
         .then(|| plan_affairs::next_dated_day(state, plan, now))
         .flatten();
+    let speed = state
+        .done
+        .get("spdw:read_speed")
+        .copied()
+        .unwrap_or(3)
+        .clamp(1, 5);
+    let near = state
+        .sched
+        .fence
+        .is_some_and(|f| f.saturating_sub(now) <= LONG_CALL_NEAR)
+        || plan_affairs::dated_due(state, plan, now);
+    let gate = TickGate {
+        fence: state.sched.fence,
+        at: now,
+        began: wall_secs(),
+        day_ms: plan_speed::day_ms(state, speed),
+        speed,
+        long_bar: (war_first && (state.war_active || near))
+            .then(|| plan_speed::day_ms(state, 1) / 1000.0),
+    };
+    TICK_GATE.with(|c| c.set(Some(gate)));
     let dated_due = war_first && plan_affairs::dated_due(state, plan, now);
     // A DATED DECLARATION ON ITS DAY GOES FIRST, ahead of the speed step and the obliged duties
     // (J2g: 35 s of the declaration tick went before its first call), whether or not its
@@ -5921,7 +6156,7 @@ fn lanes_tick_inner(
         state.sched.turns.insert(name, now);
         state.last_ok = None;
         let before = all_notes(state);
-        let started = std::time::Instant::now();
+        let started = Wall::now();
         let opened = open_turn(state, name, now);
         let result = step(state, tools, plan, lease, now)?;
         let (result, _) = close_turn(state, name, opened, result);
@@ -6028,7 +6263,7 @@ fn war_lane_turn(
     let before = input_calls();
     let sent = state.sched.acts_sent;
     let yielded = state.sched.yielded;
-    let started = std::time::Instant::now();
+    let started = Wall::now();
     state.sched.input_yield = by_command_only;
     let out = war_lane(state, tools, plan, lease, now);
     state.sched.input_yield = false;
@@ -6097,7 +6332,7 @@ fn overdue_turns(
         }
     }
     due.sort();
-    let started = std::time::Instant::now();
+    let started = Wall::now();
     for (_, i) in due {
         if started.elapsed() > FAIR_BUDGET {
             break;
@@ -6114,7 +6349,7 @@ fn overdue_turns(
         state.sched.turns.insert(name, now);
         state.last_ok = None;
         let before = all_notes(state);
-        let at = std::time::Instant::now();
+        let at = Wall::now();
         let opened = open_turn(state, name, now);
         let result = step(state, tools, plan, lease, now)?;
         let (result, _) = close_turn(state, name, opened, result);
@@ -6764,7 +6999,7 @@ fn soil_step(
         .oblige
         .committed
         .insert(army.clone(), (target, now + plan_oblige::OBLIGED_HOLD));
-    let began = std::time::Instant::now();
+    let began = Wall::now();
     let mut said: Vec<String> = Vec::new();
     let send = |state: &mut State, tool: &str, args: Value, said: &mut Vec<String>| {
         let tag = match tool {
@@ -12741,7 +12976,7 @@ fn retake(
     if waits_for_input(state, lead_tool) {
         return Ok(Soil::Waits);
     }
-    let began = std::time::Instant::now();
+    let began = Wall::now();
     let mut said: Vec<String> = Vec::new();
     let send = |state: &mut State, tool: &str, args: Value, said: &mut Vec<String>| {
         let tag = match tool {
@@ -13758,7 +13993,7 @@ fn issue_lanes_from(
     for duty in duties {
         let before = input_calls();
         let yielded = state.sched.yielded;
-        let started = std::time::Instant::now();
+        let started = Wall::now();
         let last_call = plan_oblige::SOIL_CLASSES
             .iter()
             .any(|c| duty.class.starts_with(c))
@@ -13873,7 +14108,7 @@ fn issue_lanes_from(
         state.sched.turns.insert(name, now);
         state.last_ok = None;
         let all_before = all_notes(state);
-        let started = std::time::Instant::now();
+        let started = Wall::now();
         let opened = open_turn(state, name, now);
         let result = step(state, tools, plan, lease, now)?;
         let (result, _) = close_turn(state, name, opened, result);
@@ -15533,7 +15768,7 @@ fn fast_lanes_turn(
         }
         state.last_ok = None;
         let before = all_notes(state);
-        let started = std::time::Instant::now();
+        let started = Wall::now();
         let opened = open_turn(state, key, now);
         let result = step(state, tools, plan, lease, now)?;
         let (result, _) = close_turn(state, key, opened, result);
@@ -15933,7 +16168,7 @@ struct Round {
     secs: HashMap<&'static str, f64>,
     /// The last tick's (real instant, game hour) and the game hours that pass per real second
     /// while the game runs (a moving mean; see `pace_at`).
-    pace: Option<(std::time::Instant, GameHour)>,
+    pace: Option<(Wall, GameHour)>,
     hours_per_sec: f64,
     /// Wall seconds per lane since the war's last offer (moved into the watchdog at each offer).
     since_war: HashMap<&'static str, f64>,
@@ -15985,7 +16220,7 @@ impl Round {
     }
 
     /// Lane `name`'s step returned (`acted`: it gave an order) after it began at `started`.
-    fn timed(&mut self, name: &'static str, acted: bool, started: std::time::Instant) {
+    fn timed(&mut self, name: &'static str, acted: bool, started: Wall) {
         let secs = started.elapsed().as_secs_f64();
         if acted {
             self.secs.insert(name, secs);
@@ -15999,7 +16234,7 @@ impl Round {
 
     /// A tick at game hour `now`: the game's pace in game hours per real second, measured over
     /// the running stretches only (a paused game moves no hour and leaves the mean alone).
-    fn pace_at(&mut self, now: GameHour, at: std::time::Instant) {
+    fn pace_at(&mut self, now: GameHour, at: Wall) {
         if let Some((t, h)) = self.pace {
             let secs = at.saturating_duration_since(t).as_secs_f64();
             // a sample over a pause (no tick for 30 s) would read the pause as a slow game
@@ -17179,7 +17414,7 @@ fn war_first_steps(
     let declaring = declaring_cut(state, near, now);
     war_block_starved(state, now);
     let budget = plan["war"]["burst_seconds"].as_u64().unwrap_or(30);
-    let began = std::time::Instant::now();
+    let began = Wall::now();
     let outer_yield = state.sched.input_yield;
     let mut input_used = false;
     let mut pending = Vec::new();
@@ -17207,7 +17442,7 @@ fn war_first_steps(
         state.sched.input_yield = outer_yield || input_used || (declaring && i > 0);
         state.last_ok = None;
         let opened = journal_open(state);
-        let step_began = std::time::Instant::now();
+        let step_began = Wall::now();
         let reads_before = TICK_READS.with(|c| c.get());
         let out = step(state, tools, plan, lease, now);
         // the block's cost by step (native.stderr `[wbstep]`): wall ms, reads shared and made
@@ -17501,7 +17736,7 @@ fn war_burst_for(
         .filter(|h| *h > 0)
         .unwrap_or(WAR_BURST_HOURS);
     let hour0 = state.last_hour;
-    let began = std::time::Instant::now();
+    let began = Wall::now();
     let mut lines: Vec<String> = Vec::new();
     let mut any_ok = false;
     state.war_tick.clear();
@@ -24849,6 +25084,62 @@ fn pocket_fall_back(
 /// Game hours between two judgements of the strategy keys (a change of the keys is judged at once).
 const STRATEGY_EVERY: GameHour = 6;
 
+/// THE STRATEGY'S JUDGEMENT TAKES ITS SHARE OF THE GAME DAY, NOT ALL OF IT (coordinator 9, 11 Dec
+/// 2026, R-q21: J2p judged the strategy keys every 6 game hours, 40-odd state reads at about 0.2 s
+/// each, 10 s of wall, and every tick of 04.01-05.11 at speed 2 (13.8 s a game day) was cut at
+/// its budget before the war block was reached): the game hours between two judgements are at
+/// least four times what the last one cost at the speed the game runs, so the judgement keeps at
+/// most a quarter of the game's time; at least STRATEGY_EVERY, at most STRATEGY_EVERY_MAX.
+fn strategy_every(state: &State) -> GameHour {
+    let cost_ms = state.done.get(STRATEGY_COST).copied().unwrap_or(0) as f64;
+    let speed = state
+        .done
+        .get("spdw:read_speed")
+        .copied()
+        .unwrap_or(3)
+        .clamp(1, 5);
+    let hour_ms = plan_speed::day_ms(state, speed) / 24.0;
+    let share = (cost_ms * STRATEGY_SHARE / hour_ms).ceil() as GameHour;
+    share.clamp(STRATEGY_EVERY, STRATEGY_EVERY_MAX)
+}
+/// THE WAR'S STEPS ARE DUE BEFORE THE STRATEGY'S JUDGEMENT (coordinator 9, 11 Dec 2026, R-q21: in
+/// J2p and its tick gate the judgement's ten seconds took the tick's budget, and the war block,
+/// reached after it, was cut before its first step for days): at war or within LONG_CALL_NEAR of
+/// a dated declaration, while a war-block step last ran WAR_OWED or more ago, the judgement waits
+/// for a tick after the block has run (at most STRATEGY_EVERY_MAX after the last).
+fn war_block_owed(state: &State, plan: &Value, now: GameHour) -> bool {
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    let near = plan_affairs::next_dated_day(state, plan, now)
+        .is_some_and(|d| d.saturating_sub(now) <= LONG_CALL_NEAR);
+    war_first
+        && (state.war_active || near)
+        && WAR_BLOCK_STEPS.iter().any(|s| {
+            state
+                .done
+                .get(&format!("{WAR_BLOCK_RAN}{s}"))
+                .is_none_or(|t| now.saturating_sub(*t) >= WAR_OWED)
+        })
+}
+/// How long since a war-block step ran makes it owed before other work (game hours).
+const WAR_OWED: GameHour = DAY / 2;
+/// The wall ms the last judgement of the strategy keys took (a `done` key).
+const STRATEGY_COST: &str = "strategy:cost_ms";
+/// The game time a judgement may take is at most 1 / STRATEGY_SHARE of the game's.
+const STRATEGY_SHARE: f64 = 4.0;
+/// The longest wait between two judgements of the strategy keys (game hours).
+const STRATEGY_EVERY_MAX: GameHour = 4 * DAY;
+
+/// Whether a dated declaration of the war-first plan is due now (its day reached, not sent): the
+/// tick then makes no judgement read before the declaration block. Pure but for the plan's rows.
+fn dated_head(state: &State, plan: &Value, now: GameHour) -> bool {
+    plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false)
+        && plan_affairs::dated_due(state, plan, now)
+}
+
 /// The strategy layer: what is kept in plan_state.json (phase, settled checkpoints, active
 /// contingencies, goal status) and what the current run reports.
 #[derive(Default)]
@@ -25047,13 +25338,23 @@ fn strategy_step(
     let signature = Value::Array(keys.iter().map(|v| (*v).clone()).collect()).to_string();
     let due = match &state.strategy.evaluated {
         None => true,
-        Some((at, seen)) => *seen != signature || now < *at || now >= at + STRATEGY_EVERY,
-    };
+        Some((at, seen)) => {
+            *seen != signature
+                || now < *at
+                || now >= at + STRATEGY_EVERY_MAX
+                || (now >= at + strategy_every(state) && !war_block_owed(state, plan, now))
+        }
+    } && !state.sched.dated_head;
     if due {
         state.strategy.evaluated = Some((now, signature));
         // the atoms this judgement could not read stay in the `strategy` block until the next
         let earlier = std::mem::take(&mut state.strategy.unknown);
+        let began = Wall::now();
         judge_strategy(state, tools, plan, now);
+        state.done.insert(
+            STRATEGY_COST.to_string(),
+            began.elapsed().as_millis() as GameHour,
+        );
         let unread: Vec<&String> = state.strategy.unknown.keys().collect();
         state.strategy.summary["unknown_atoms"] = json!(unread);
         for (atom, why) in earlier {
@@ -27499,7 +27800,7 @@ pub fn run(
         spent: Default::default(),
     };
     let tools: &dyn Tools = &timed;
-    let start = std::time::Instant::now();
+    let start = Wall::now();
     let deadline = start + Duration::from_secs(seconds);
     let mut actions: Vec<String> = Vec::new();
     let mut construction: Option<String> = None;
@@ -27537,7 +27838,7 @@ pub fn run(
             clock_at: Default::default(),
         };
         TICK_CUT.with(|c| c.set(false));
-        let tick_began = std::time::Instant::now();
+        let tick_began = Wall::now();
         let step = match tick(state, &shared, &plan, lease, now) {
             // what the tick did not reach goes in the next one (its lane is offered first)
             Err(e) if e.code == "tick_budget" || TICK_CUT.with(|c| c.get()) => {
@@ -27643,7 +27944,7 @@ pub fn run(
                 nothing_pause(state)
             }
         };
-        if std::time::Instant::now() + pause >= deadline {
+        if Wall::now() + pause >= deadline {
             break json!("deadline");
         }
         if pause.is_zero() {
@@ -27988,6 +28289,10 @@ mod plan_replay;
 #[cfg(test)]
 #[path = "plan_replay_game.rs"]
 mod plan_replay_game;
+// The tick-level gate (coordinator 9, 11 Dec 2026): `run` on a simulated wall clock.
+#[cfg(test)]
+#[path = "plan_run_tickgate_tests.rs"]
+mod tickgate_tests;
 
 #[cfg(test)]
 mod tests {
@@ -28257,11 +28562,9 @@ mod tests {
         state
             .done
             .insert("op:op_poland:prep".into(), day - 20 * DAY);
-        let t0 = std::time::Instant::now() - std::time::Duration::from_secs(9);
+        let t0 = Wall::now() - std::time::Duration::from_secs(9);
         state.round.timed("designs", true, t0);
-        state
-            .round
-            .timed("politics", true, std::time::Instant::now());
+        state.round.timed("politics", true, Wall::now());
         state.round.timed("construction", false, t0);
         assert!(state.round.slow("designs"));
         assert!(!state.round.slow("politics"));
@@ -28296,7 +28599,7 @@ mod tests {
         assert!(!held(&mut state, "designs", day - 20 * DAY));
         // the pace is measured while the game runs only
         let mut round = super::Round::default();
-        let t = std::time::Instant::now();
+        let t = Wall::now();
         round.pace_at(100, t);
         round.pace_at(100, t + std::time::Duration::from_secs(5));
         assert_eq!(round.hours_per_sec, 0.0);
