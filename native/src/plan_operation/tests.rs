@@ -13004,3 +13004,58 @@ fn j3d_every_attacking_army_that_holds_no_executing_order_gets_one() {
         None
     );
 }
+
+/// J3d item 4 (J3b 06.25-07.10: Army 5's offensive into Luxembourg executed, planning 0.58, its
+/// division in province 11435 out of combat for 15 days, nothing raised): from the recorded
+/// daily reads, the stand is raised `attack_stalled` once it has lasted three game days, once,
+/// with the strength on the Luxembourg border the reads show as its cause.
+#[test]
+fn j3d_an_executing_attack_that_neither_moves_nor_fights_is_raised_stalled() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-j3d/stall_reads.json"
+    ))
+    .unwrap();
+    struct Server(RefCell<Value>);
+    impl Tools for Server {
+        fn call(&self, name: &str, _args: &Value) -> Result<Value> {
+            let r = self.0.borrow();
+            Ok(if r[name].is_null() {
+                json!({"provinces": []})
+            } else {
+                r[name].clone()
+            })
+        }
+    }
+    let reads = list(&fx, "reads").to_vec();
+    let tools = Server(RefCell::new(reads[0].clone()));
+    let plan = json!({"operations": [{"id": "op_lux", "enemies": ["LUX"],
+        "formations": [{"army": "Army 5", "role": "line"}]}]});
+    let hours = [
+        super::super::date_hour("1940.6.25").unwrap() + 9,
+        super::super::date_hour("1940.6.28").unwrap(),
+        super::super::date_hour("1940.6.30").unwrap() + 12,
+    ];
+    let mut state = State {
+        war_active: true,
+        ..Default::default()
+    };
+    let mut said = Vec::new();
+    for (i, now) in hours.iter().enumerate() {
+        *tools.0.borrow_mut() = reads[i].clone();
+        state.last_hour = *now;
+        said.push(outcome_step(&mut state, &tools, &plan, "l", *now).unwrap());
+    }
+    assert!(said[0].is_none() && said[1].is_none(), "{said:?}");
+    let line = said[2].clone().unwrap_or_default();
+    assert!(
+        line.contains("attack_stalled: Army 5") && line.contains("strength 19 own to 17 LUX"),
+        "{line}"
+    );
+    assert!(state.op_notes.contains_key("op_lux:stalled:Army 5"));
+    // the same stand is not raised again the next day
+    let next = hours[2] + DAY;
+    state.last_hour = next;
+    assert!(outcome_step(&mut state, &tools, &plan, "l", next)
+        .unwrap()
+        .is_none_or(|l| !l.contains("attack_stalled")));
+}
