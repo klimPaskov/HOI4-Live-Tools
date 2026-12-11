@@ -793,7 +793,10 @@ mod tests {
         let mut a = serde_json::json!({"armies": [1, 2], "unassigned": []});
         assert!(flag_or_refuse_empty_lists(&mut a, &notes, AA).is_none());
         assert_eq!(a["armies"], serde_json::json!([1, 2]));
-        assert_eq!(a["unverified_fields"]["empty"], serde_json::json!(["unassigned"]));
+        assert_eq!(
+            a["unverified_fields"]["empty"],
+            serde_json::json!(["unassigned"])
+        );
         let mut b = serde_json::json!({"invasions": [], "count": 0});
         assert_eq!(
             flag_or_refuse_empty_lists(&mut b, &notes, AA).unwrap().code,
