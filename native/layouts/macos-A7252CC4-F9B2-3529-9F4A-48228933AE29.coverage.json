@@ -13744,7 +13744,7 @@
    },
    "CSubUnitDefinition+0x270": {
     "new": "0x270",
-    "why": "register-proved matched functions read it unchanged (2 votes)"
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
    },
    "CEquipmentVariant+0x2e8": {
     "new": "0x2f0",
@@ -13864,6 +13864,38 @@
    },
    "CEquipmentVariant+0x298": {
     "new": "0x298",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x268": {
+    "new": "0x268",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x278": {
+    "new": "0x280",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x280": {
+    "new": "0x288",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x288": {
+    "new": "0x290",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x290": {
+    "new": "0x298",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x298": {
+    "new": "0x2a0",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x2a0": {
+    "new": "0x2a8",
+    "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
+   },
+   "CSubUnitDefinition+0x2a8": {
+    "new": "0x2b0",
     "why": "carried from 1.20.2 (value-proven there); not checked on this build, noted"
    }
   }

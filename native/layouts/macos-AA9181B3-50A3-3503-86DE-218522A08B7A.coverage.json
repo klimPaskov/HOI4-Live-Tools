@@ -13790,15 +13790,15 @@
    },
    "CSubUnitDefinition+0x270": {
     "new": "0x270",
-    "why": "register-proved matched functions read it unchanged (2 votes)"
+    "why": "JV1j value job (11 Dec): organisation and hit points of every template unit equal 1.20.1 at the same offset"
    },
    "CSubUnitDefinition+0x290": {
-    "new": "0x290",
-    "why": "JV1d: 5 class-proven votes for 0x290 (registers that read a moved CSubUnitDefinition field at its new offset); with +0x270 unchanged it brackets the weight/armor/piercing keys +0x280/+0x288/+0x2a0 at delta 0 (now carried as unverified, noted, no longer refused); one vote 0x278->0x280 contradicts and is not taken"
+    "new": "0x298",
+    "why": "JV1j value job (11 Dec): the sub-unit stats are the design stats struct 0x68 lower (hit points = max strength at +0x270); on 1.20.2 a field was added after max strength (designs: speed..fuel +8, all proven), and the sub-unit reads match: cavalry/recon maximum_speed 0.6 (common/units/cavalry.txt) now reads at +0x280, weight reads 0 at +0x2a0; the 0x290/0x2a8 identities of JV1d came from contaminated matched-function votes. Filled (noted) until the value rerun"
    },
    "CSubUnitDefinition+0x2a8": {
-    "new": "0x2a8",
-    "why": "JV1d: 13 class-proven votes for 0x2a8 (registers that read a moved CSubUnitDefinition field at its new offset); with +0x270 unchanged it brackets the weight/armor/piercing keys +0x280/+0x288/+0x2a0 at delta 0 (now carried as unverified, noted, no longer refused); one vote 0x278->0x280 contradicts and is not taken"
+    "new": "0x2b0",
+    "why": "JV1j value job (11 Dec): the sub-unit stats are the design stats struct 0x68 lower (hit points = max strength at +0x270); on 1.20.2 a field was added after max strength (designs: speed..fuel +8, all proven), and the sub-unit reads match: cavalry/recon maximum_speed 0.6 (common/units/cavalry.txt) now reads at +0x280, weight reads 0 at +0x2a0; the 0x290/0x2a8 identities of JV1d came from contaminated matched-function votes. Filled (noted) until the value rerun"
    },
    "CEquipmentVariant+0x2e8": {
     "new": "0x2f0",
@@ -13919,6 +13919,30 @@
    "CEquipmentVariant+0x298": {
     "new": "0x298",
     "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CSubUnitDefinition+0x268": {
+    "new": "0x268",
+    "why": "JV1j value job (11 Dec): organisation and hit points of every template unit equal 1.20.1 at the same offset"
+   },
+   "CSubUnitDefinition+0x278": {
+    "new": "0x280",
+    "why": "JV1j value job (11 Dec): the sub-unit stats are the design stats struct 0x68 lower (hit points = max strength at +0x270); on 1.20.2 a field was added after max strength (designs: speed..fuel +8, all proven), and the sub-unit reads match: cavalry/recon maximum_speed 0.6 (common/units/cavalry.txt) now reads at +0x280, weight reads 0 at +0x2a0; the 0x290/0x2a8 identities of JV1d came from contaminated matched-function votes. Filled (noted) until the value rerun"
+   },
+   "CSubUnitDefinition+0x280": {
+    "new": "0x288",
+    "why": "JV1j value job (11 Dec): the sub-unit stats are the design stats struct 0x68 lower (hit points = max strength at +0x270); on 1.20.2 a field was added after max strength (designs: speed..fuel +8, all proven), and the sub-unit reads match: cavalry/recon maximum_speed 0.6 (common/units/cavalry.txt) now reads at +0x280, weight reads 0 at +0x2a0; the 0x290/0x2a8 identities of JV1d came from contaminated matched-function votes. Filled (noted) until the value rerun"
+   },
+   "CSubUnitDefinition+0x288": {
+    "new": "0x290",
+    "why": "JV1j value job (11 Dec): the sub-unit stats are the design stats struct 0x68 lower (hit points = max strength at +0x270); on 1.20.2 a field was added after max strength (designs: speed..fuel +8, all proven), and the sub-unit reads match: cavalry/recon maximum_speed 0.6 (common/units/cavalry.txt) now reads at +0x280, weight reads 0 at +0x2a0; the 0x290/0x2a8 identities of JV1d came from contaminated matched-function votes. Filled (noted) until the value rerun"
+   },
+   "CSubUnitDefinition+0x298": {
+    "new": "0x2a0",
+    "why": "JV1j value job (11 Dec): the sub-unit stats are the design stats struct 0x68 lower (hit points = max strength at +0x270); on 1.20.2 a field was added after max strength (designs: speed..fuel +8, all proven), and the sub-unit reads match: cavalry/recon maximum_speed 0.6 (common/units/cavalry.txt) now reads at +0x280, weight reads 0 at +0x2a0; the 0x290/0x2a8 identities of JV1d came from contaminated matched-function votes. Filled (noted) until the value rerun"
+   },
+   "CSubUnitDefinition+0x2a0": {
+    "new": "0x2a8",
+    "why": "JV1j value job (11 Dec): the sub-unit stats are the design stats struct 0x68 lower (hit points = max strength at +0x270); on 1.20.2 a field was added after max strength (designs: speed..fuel +8, all proven), and the sub-unit reads match: cavalry/recon maximum_speed 0.6 (common/units/cavalry.txt) now reads at +0x280, weight reads 0 at +0x2a0; the 0x290/0x2a8 identities of JV1d came from contaminated matched-function votes. Filled (noted) until the value rerun"
    }
   }
  }

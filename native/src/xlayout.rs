@@ -814,32 +814,31 @@ mod tests {
             (
                 macos_field(AA, &WING, 0x938),
                 macos_field(AA, &WING, 0x320),
-                macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2c0),
+                macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2bc),
                 macos_field(AA, &Class::new("supply_node", 0), 0x10),
             )
         });
         assert_eq!(name.unwrap(), 0x940);
         // The wing's unit type: settled from the binaries (coverage disp_evidence), unchanged.
         assert_eq!(unit.unwrap(), 0x320);
-        // +0x2c0 lies between +0x2a8 (did not move) and +0x300 (moved): refused, never guessed.
-        assert_eq!(sub.unwrap_err().code, "unsupported_field");
+        // +0x2bc lies between +0x2a8 (+8, filled) and +0x300 (+8): carried by one delta, named
+        assert_eq!(sub.unwrap(), 0x2c4);
         // A class with no mapped field: carried, and named as unverified.
         assert_eq!(region.unwrap(), 0x10);
         assert_eq!(
             notes,
             vec![
-                "CSubUnitDefinition+0x2c0 (refused)".to_string(),
+                "CSubUnitDefinition+0x2bc (unverified)".to_string(),
                 "supply_node+0x10 (unverified)".to_string()
             ]
         );
         // The key build reads its keys and notes nothing.
         let (v, notes) = with_field_notes(|| macos_field(MACOS_KEY_BUILD, &WING, 0x320));
         assert_eq!((v.unwrap(), notes.len()), (0x320, 0));
-        // JV1d: weight/armor/piercing (+0x2a0/+0x280/+0x288) lie between +0x270, +0x290 and +0x2a8, none moved:
-        // carried, named, no longer refused
+        // JV1j: weight (+0x2a0) moved by 8 with the stats after hit points (filled until the value rerun)
         let (w, notes) =
             with_field_notes(|| macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2a0));
-        assert_eq!(w.unwrap(), 0x2a0);
+        assert_eq!(w.unwrap(), 0x2a8);
         // R-q20 / JV1j value job: the design stats read in place up to +0x2d8, maximum speed, armour, piercing,
         // reliability and fuel 8 further on (every design's 1.20.1 value found there), nothing noted
         let variant = Class::new("CEquipmentVariant", 0);
