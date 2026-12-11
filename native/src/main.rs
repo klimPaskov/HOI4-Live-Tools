@@ -157,6 +157,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().is_some() {
         return Err("Unexpected extra argument".into());
     }
+    // J3c: a runtime started by the user flow's supervisor has no in-process environment; the run's launcher
+    // names the module's channel in RUN/inproc.json (before any thread starts)
+    #[cfg(target_os = "macos")]
+    if let Some(directory) = &mac_input {
+        launch::macos::adopt_run_channel(directory);
+    }
     let (process, unavailable) = match session {
         Some(p) => match platform::open(&p) {
             Ok(process) => (Some(process), None),

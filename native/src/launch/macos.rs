@@ -1689,6 +1689,10 @@ impl Commands for MacClock {
         }
     }
 }
+/// J3c: adopt the in-process channel the run's launcher opened (RUN/inproc.json) when the environment names none.
+pub fn adopt_run_channel(directory: &std::path::Path) {
+    inproc::adopt_run_channel(directory)
+}
 impl MacClock {
     fn call_resolved(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
         // D12: the argument rules the replay gate applies offline (crate::arg_check), applied here first, so the

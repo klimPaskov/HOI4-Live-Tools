@@ -84,6 +84,56 @@ pub(super) fn mode_from(value: Option<&str>) -> Mode {
     }
 }
 
+/// J3c/J3d (11 Dec): the channel a run's launcher opened, for a runtime started without the in-process environment.
+/// The user flow's supervisor starts the native runtime with its own environment, so HOI4_INPROC_SOCK and
+/// HOI4_BACKEND never reached it: the module listened on RUN/inproc.sock while every in-process route of the
+/// executor answered capability_unavailable (order delete, army detach, ...). The launcher that loads the module
+/// writes RUN/inproc.json (module, channel, post families): loading it there is the explicit in-process choice, so
+/// the runtime adopts the channel and the in-process backend unless the environment says otherwise (an explicit
+/// HOI4_BACKEND, gui included, and an explicit HOI4_INPROC_SOCK always win). Pure: returns what to set.
+pub(super) fn run_channel(
+    manifest: Option<&Value>,
+    env_sock: Option<&str>,
+    env_backend: Option<&str>,
+) -> (Option<String>, Option<&'static str>) {
+    let channel = manifest
+        .and_then(|m| m["channel"].as_str())
+        .filter(|c| !c.is_empty() && c.ends_with(".sock"));
+    let sock = match (env_sock.filter(|s| !s.is_empty()), channel) {
+        (None, Some(c)) => Some(c.to_string()),
+        _ => None,
+    };
+    let backend = match env_backend.map(str::trim).filter(|b| !b.is_empty()) {
+        None if channel.is_some() => Some("inprocess"),
+        _ => None,
+    };
+    (sock, backend)
+}
+
+/// Apply [`run_channel`] for the run directory at startup (single-threaded, before any route is asked).
+pub(super) fn adopt_run_channel(directory: &std::path::Path) {
+    let manifest = std::fs::read(directory.join("inproc.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let (sock, backend) = run_channel(
+        manifest.as_ref(),
+        std::env::var("HOI4_INPROC_SOCK").ok().as_deref(),
+        std::env::var("HOI4_BACKEND").ok().as_deref(),
+    );
+    if let Some(s) = &sock {
+        std::env::set_var("HOI4_INPROC_SOCK", s);
+    }
+    if let Some(b) = backend {
+        std::env::set_var("HOI4_BACKEND", b);
+    }
+    if sock.is_some() || backend.is_some() {
+        eprintln!(
+            "[inproc] {}",
+            json!({"adopted_from": "inproc.json", "channel": sock, "backend": backend})
+        );
+    }
+}
+
 pub(super) fn mode() -> Mode {
     mode_from(std::env::var("HOI4_BACKEND").ok().as_deref())
 }
@@ -993,6 +1043,32 @@ pub(super) fn mouse_declined(what: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn j3c_a_runtime_without_the_environment_adopts_the_launchers_channel() {
+        let m = json!({"module": "m.dylib", "channel": "/r/inproc.sock", "post": "orders,units"});
+        // the user flow's case: nothing in the environment
+        assert_eq!(
+            run_channel(Some(&m), None, None),
+            (Some("/r/inproc.sock".to_string()), Some("inprocess"))
+        );
+        assert_eq!(mode_from(Some("inprocess")), Mode::InProcess);
+        // the environment always wins (gui stays gui, an explicit socket stays)
+        assert_eq!(
+            run_channel(Some(&m), Some("/x.sock"), Some("gui")),
+            (None, None)
+        );
+        assert_eq!(
+            run_channel(Some(&m), None, Some("auto")),
+            (Some("/r/inproc.sock".to_string()), None)
+        );
+        // no module loaded by the launcher: nothing changes
+        assert_eq!(run_channel(None, None, None), (None, None));
+        assert_eq!(
+            run_channel(Some(&json!({"channel": ""})), None, None),
+            (None, None)
+        );
+    }
+
     #[test]
     fn every_hello_path_the_runtime_reads_is_in_the_one_list() {
         // live round -zp: group_tree read stage2.common.handle_off, which the module's hello never sent
