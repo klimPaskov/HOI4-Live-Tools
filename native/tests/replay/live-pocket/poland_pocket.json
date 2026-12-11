@@ -1,51 +1,433 @@
 {
-  "_about": "Poland-shaped pocket (the fault that ended the 6 Dec stream), in the shapes of the recorded hoi4_pockets / hoi4_states / hoi4_wars / hoi4_armies / hoi4_supply reads (DRESS-q26): Poland capitulated, two provinces of conquered Warszawa (state 10) still Polish and cut off, a Polish division in 3544 (not readable: the map shows the province's controller only); the war goes on in the west.",
-  "hoi4_wars": {
-    "wars": {"at_war": true, "enemies": ["POL", "FRA", "ENG"],
-      "wars": [{"enemy": {"tag": "POL"}, "enemy_capitulated": true},
-               {"enemy": {"tag": "FRA"}, "enemy_capitulated": false},
-               {"enemy": {"tag": "ENG"}, "enemy_capitulated": false}]},
-    "borders": [{"hostile": true, "neighbour_tag": "FRA", "neighbour_states": [30],
-      "own_border_states": [64], "neighbour_divisions_in_border_states": 20,
-      "own_divisions_in_border_states": 8, "hostile_divisions_in_border_states": 20}],
-    "occupied_own_states": []
+ "_about": "Poland-shaped pocket (the fault that ended the 6 Dec stream), in the shapes of the recorded hoi4_pockets / hoi4_states / hoi4_wars / hoi4_armies / hoi4_supply reads (DRESS-q26): Poland capitulated, two provinces of conquered Warszawa (state 10) still Polish and cut off, a Polish division in 3544 (not readable: the map shows the province's controller only); the war goes on in the west. Two pockets that must not count: Corsica (state 1, every province French, France still fighting: an island without a naval base) and a Dutch colony (state 666, every province Dutch, Holland capitulated: the w42g2 case).",
+ "hoi4_wars": {
+  "wars": {
+   "at_war": true,
+   "enemies": [
+    "POL",
+    "FRA",
+    "ENG",
+    "HOL"
+   ],
+   "wars": [
+    {
+     "enemy": {
+      "tag": "POL"
+     },
+     "enemy_capitulated": true
+    },
+    {
+     "enemy": {
+      "tag": "FRA"
+     },
+     "enemy_capitulated": false
+    },
+    {
+     "enemy": {
+      "tag": "ENG"
+     },
+     "enemy_capitulated": false
+    },
+    {
+     "enemy": {
+      "tag": "HOL"
+     },
+     "enemy_capitulated": true
+    }
+   ]
   },
-  "hoi4_pockets": {
-    "enemy_side": ["POL", "FRA", "ENG"],
-    "pockets": [{"province_ids": [3544, 6558], "provinces": 2, "states": [10], "touches_port": false}],
-    "supplied_areas": 3
-  },
-  "hoi4_states:10": {"states": [{"state_id": 10, "name": "Warszawa", "owner": "POL", "controller": "GER",
-    "x": 3550.0, "z": 1600.0,
+  "borders": [
+   {
+    "hostile": true,
+    "neighbour_tag": "FRA",
+    "neighbour_states": [
+     30
+    ],
+    "own_border_states": [
+     64
+    ],
+    "neighbour_divisions_in_border_states": 20,
+    "own_divisions_in_border_states": 8,
+    "hostile_divisions_in_border_states": 20
+   }
+  ],
+  "occupied_own_states": []
+ },
+ "hoi4_pockets": {
+  "enemy_side": [
+   "POL",
+   "FRA",
+   "ENG",
+   "HOL"
+  ],
+  "pockets": [
+   {
+    "province_ids": [
+     3838,
+     9851,
+     11804
+    ],
+    "provinces": 3,
+    "states": [
+     1
+    ],
+    "touches_port": false
+   },
+   {
+    "province_ids": [
+     3544,
+     6558
+    ],
+    "provinces": 2,
+    "states": [
+     10
+    ],
+    "touches_port": false
+   },
+   {
+    "province_ids": [
+     12100
+    ],
+    "provinces": 1,
+    "states": [
+     666
+    ],
+    "touches_port": false
+   }
+  ],
+  "supplied_areas": 3
+ },
+ "hoi4_states:10": {
+  "states": [
+   {
+    "state_id": 10,
+    "name": "Warszawa",
+    "owner": "POL",
+    "controller": "GER",
+    "x": 3550.0,
+    "z": 1600.0,
     "provinces": [
-      {"province": 3544, "controller": "POL", "coastal": false, "is_port": false, "terrain": "forest", "x": 3552.0, "z": 1602.0},
-      {"province": 6558, "controller": "POL", "coastal": false, "is_port": false, "terrain": "plains", "x": 3556.0, "z": 1598.0},
-      {"province": 9572, "controller": "GER", "coastal": false, "is_port": false, "terrain": "urban", "victory_points": 20.0, "x": 3548.0, "z": 1604.0},
-      {"province": 11497, "controller": "GER", "coastal": false, "is_port": false, "terrain": "plains", "x": 3540.0, "z": 1596.0}],
-    "victory_points": [{"controller": "GER", "province": 9572, "value": 20.0}]}]},
-  "hoi4_states:POL": {"states": [
-    {"state_id": 10, "owner": "POL", "controller": "GER", "x": 3550.0, "z": 1600.0,
-     "victory_points": [{"controller": "GER", "province": 9572, "value": 20.0}]},
-    {"state_id": 11, "owner": "POL", "controller": "GER", "x": 3470.0, "z": 1585.0,
-     "victory_points": [{"controller": "GER", "province": 3420, "value": 5.0}]}]},
-  "hoi4_states:GER": {"states": [
-    {"state_id": 64, "owner": "GER", "controller": "GER", "x": 2900.0, "z": 1500.0},
-    {"state_id": 59, "owner": "GER", "controller": "GER", "x": 3300.0, "z": 1560.0}]},
-  "hoi4_armies": {"armies": [
-    {"army": "Army 3", "army_group": null, "division_count": 10, "states": {"11": 7, "10": 3}, "main_state": 11, "plan": []},
-    {"army": "Army 4", "army_group": null, "division_count": 8, "states": {"59": 8}, "main_state": 59, "plan": []},
-    {"army": "Army 6", "army_group": null, "division_count": 12, "states": {"64": 12}, "main_state": 64, "plan": []}]},
-  "hoi4_supply": {"divisions": [
-    {"id": "3.1", "army": "Army 3", "state_id": 10, "province_id": 9572, "in_combat": true},
-    {"id": "3.2", "army": "Army 3", "state_id": 10, "province_id": 9572, "in_combat": false},
-    {"id": "3.3", "army": "Army 3", "state_id": 10, "province_id": 11497, "in_combat": false},
-    {"id": "3.4", "army": "Army 3", "state_id": 11, "province_id": 3420, "in_combat": false},
-    {"id": "3.5", "army": "Army 3", "state_id": 11, "province_id": 3420, "in_combat": false},
-    {"id": "3.6", "army": "Army 3", "state_id": 11, "province_id": 3420, "in_combat": false},
-    {"id": "3.7", "army": "Army 3", "state_id": 11, "province_id": 3420, "in_combat": false},
-    {"id": "3.8", "army": "Army 3", "state_id": 11, "province_id": 3420, "in_combat": false},
-    {"id": "3.9", "army": "Army 3", "state_id": 11, "province_id": 3420, "in_combat": false},
-    {"id": "3.10", "army": "Army 3", "state_id": 11, "province_id": 3420, "in_combat": false},
-    {"id": "4.1", "army": "Army 4", "state_id": 59, "province_id": 3300, "in_combat": false},
-    {"id": "4.2", "army": "Army 4", "state_id": 59, "province_id": 3300, "in_combat": false}]}
+     {
+      "province": 3544,
+      "controller": "POL",
+      "coastal": false,
+      "is_port": false,
+      "terrain": "forest",
+      "x": 3552.0,
+      "z": 1602.0
+     },
+     {
+      "province": 6558,
+      "controller": "POL",
+      "coastal": false,
+      "is_port": false,
+      "terrain": "plains",
+      "x": 3556.0,
+      "z": 1598.0
+     },
+     {
+      "province": 9572,
+      "controller": "GER",
+      "coastal": false,
+      "is_port": false,
+      "terrain": "urban",
+      "victory_points": 20.0,
+      "x": 3548.0,
+      "z": 1604.0
+     },
+     {
+      "province": 11497,
+      "controller": "GER",
+      "coastal": false,
+      "is_port": false,
+      "terrain": "plains",
+      "x": 3540.0,
+      "z": 1596.0
+     }
+    ],
+    "victory_points": [
+     {
+      "controller": "GER",
+      "province": 9572,
+      "value": 20.0
+     }
+    ]
+   }
+  ]
+ },
+ "hoi4_states:POL": {
+  "states": [
+   {
+    "state_id": 10,
+    "owner": "POL",
+    "controller": "GER",
+    "x": 3550.0,
+    "z": 1600.0,
+    "victory_points": [
+     {
+      "controller": "GER",
+      "province": 9572,
+      "value": 20.0
+     }
+    ]
+   },
+   {
+    "state_id": 11,
+    "owner": "POL",
+    "controller": "GER",
+    "x": 3470.0,
+    "z": 1585.0,
+    "victory_points": [
+     {
+      "controller": "GER",
+      "province": 3420,
+      "value": 5.0
+     }
+    ]
+   }
+  ]
+ },
+ "hoi4_states:GER": {
+  "states": [
+   {
+    "state_id": 64,
+    "owner": "GER",
+    "controller": "GER",
+    "x": 2900.0,
+    "z": 1500.0
+   },
+   {
+    "state_id": 59,
+    "owner": "GER",
+    "controller": "GER",
+    "x": 3300.0,
+    "z": 1560.0
+   }
+  ]
+ },
+ "hoi4_armies": {
+  "armies": [
+   {
+    "army": "Army 3",
+    "army_group": null,
+    "division_count": 10,
+    "states": {
+     "11": 7,
+     "10": 3
+    },
+    "main_state": 11,
+    "plan": []
+   },
+   {
+    "army": "Army 4",
+    "army_group": null,
+    "division_count": 8,
+    "states": {
+     "59": 8
+    },
+    "main_state": 59,
+    "plan": [
+     {
+      "kind": "front",
+      "executing": true,
+      "offensives": [
+       {
+        "executing": true,
+        "target": {
+         "states": [
+          30
+         ]
+        }
+       }
+      ],
+      "divisions": 8
+     }
+    ]
+   },
+   {
+    "army": "Army 6",
+    "army_group": null,
+    "division_count": 12,
+    "states": {
+     "64": 12
+    },
+    "main_state": 64,
+    "plan": []
+   }
+  ]
+ },
+ "hoi4_supply": {
+  "divisions": [
+   {
+    "id": "3.1",
+    "army": "Army 3",
+    "state_id": 10,
+    "province_id": 9572,
+    "in_combat": true
+   },
+   {
+    "id": "3.2",
+    "army": "Army 3",
+    "state_id": 10,
+    "province_id": 9572,
+    "in_combat": false
+   },
+   {
+    "id": "3.3",
+    "army": "Army 3",
+    "state_id": 10,
+    "province_id": 11497,
+    "in_combat": false
+   },
+   {
+    "id": "3.4",
+    "army": "Army 3",
+    "state_id": 11,
+    "province_id": 3420,
+    "in_combat": false
+   },
+   {
+    "id": "3.5",
+    "army": "Army 3",
+    "state_id": 11,
+    "province_id": 3420,
+    "in_combat": false
+   },
+   {
+    "id": "3.6",
+    "army": "Army 3",
+    "state_id": 11,
+    "province_id": 3420,
+    "in_combat": false
+   },
+   {
+    "id": "3.7",
+    "army": "Army 3",
+    "state_id": 11,
+    "province_id": 3420,
+    "in_combat": false
+   },
+   {
+    "id": "3.8",
+    "army": "Army 3",
+    "state_id": 11,
+    "province_id": 3420,
+    "in_combat": false
+   },
+   {
+    "id": "3.9",
+    "army": "Army 3",
+    "state_id": 11,
+    "province_id": 3420,
+    "in_combat": false
+   },
+   {
+    "id": "3.10",
+    "army": "Army 3",
+    "state_id": 11,
+    "province_id": 3420,
+    "in_combat": false
+   },
+   {
+    "id": "4.1",
+    "army": "Army 4",
+    "state_id": 59,
+    "province_id": 3300,
+    "in_combat": false
+   },
+   {
+    "id": "4.2",
+    "army": "Army 4",
+    "state_id": 59,
+    "province_id": 3300,
+    "in_combat": false
+   }
+  ]
+ },
+ "hoi4_states:1": {
+  "states": [
+   {
+    "state_id": 1,
+    "name": "Corsica",
+    "owner": "FRA",
+    "controller": "FRA",
+    "x": 2948.0,
+    "z": 1364.0,
+    "provinces": [
+     {
+      "province": 3838,
+      "controller": "FRA",
+      "coastal": true,
+      "is_port": false,
+      "terrain": "hills",
+      "x": 2946.0,
+      "z": 1366.0
+     },
+     {
+      "province": 9851,
+      "controller": "FRA",
+      "coastal": true,
+      "is_port": false,
+      "terrain": "mountain",
+      "x": 2950.0,
+      "z": 1362.0
+     },
+     {
+      "province": 11804,
+      "controller": "FRA",
+      "coastal": true,
+      "is_port": false,
+      "terrain": "hills",
+      "x": 2948.0,
+      "z": 1360.0
+     }
+    ]
+   }
+  ]
+ },
+ "hoi4_states:666": {
+  "states": [
+   {
+    "state_id": 666,
+    "name": "Colony",
+    "owner": "HOL",
+    "controller": "HOL",
+    "x": 1900.0,
+    "z": 900.0,
+    "provinces": [
+     {
+      "province": 12100,
+      "controller": "HOL",
+      "coastal": true,
+      "is_port": false,
+      "terrain": "jungle",
+      "x": 1900.0,
+      "z": 900.0
+     }
+    ]
+   }
+  ]
+ },
+ "hoi4_states:FRA": {
+  "states": [
+   {
+    "state_id": 1,
+    "owner": "FRA",
+    "controller": "FRA",
+    "x": 2948.0,
+    "z": 1364.0
+   }
+  ]
+ },
+ "hoi4_states:HOL": {
+  "states": [
+   {
+    "state_id": 666,
+    "owner": "HOL",
+    "controller": "HOL",
+    "x": 1900.0,
+    "z": 900.0
+   }
+  ]
+ }
 }

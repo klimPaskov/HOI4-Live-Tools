@@ -13335,7 +13335,20 @@ fn pocket_a_capitulated_enemy_s_pocket_in_conquered_land_is_cleared_and_keeps_it
         .insert(key("op_poland", "fought:POL"), now - 30 * DAY);
     let wars = fx["hoi4_wars"].clone();
     let roster = fx["hoi4_armies"].clone();
-    let at_war: Vec<String> = vec!["POL".into(), "FRA".into(), "ENG".into()];
+    let at_war: Vec<String> = vec!["POL".into(), "FRA".into(), "ENG".into(), "HOL".into()];
+    // Holland capitulated before (op_lowlands counted it out)
+    state
+        .done
+        .insert(key("op_lowlands", "fought:HOL"), now - 20 * DAY);
+    assert!(enemy_out(
+        &mut state,
+        &tools,
+        "op_lowlands",
+        &wars,
+        &at_war,
+        "HOL",
+        now
+    ));
     // as at 63bb0ddf: capitulated, no state on our border: out
     assert!(enemy_out(
         &mut state,
@@ -13348,7 +13361,10 @@ fn pocket_a_capitulated_enemy_s_pocket_in_conquered_land_is_cleared_and_keeps_it
     ));
     // the capitulation's pocket read: Army 3 (in and beside Warszawa) leaves op_poland and moves
     // its out-of-combat divisions, those in Warszawa first, onto 3544
-    let said = pocket_watch(&mut state, &tools, &plan, "l", now, &roster, &at_war, true).unwrap();
+    let said = pocket_watch(
+        &mut state, &tools, &plan, "l", now, &roster, &wars, &at_war, true,
+    )
+    .unwrap();
     let moves = |tools: &Keyed| -> Vec<Value> {
         tools
             .sent
@@ -13395,20 +13411,22 @@ fn pocket_a_capitulated_enemy_s_pocket_in_conquered_land_is_cleared_and_keeps_it
         "l",
         now + DAY,
         &roster,
+        &wars,
         &at_war,
         false,
     )
     .unwrap();
     assert_eq!(moves(&tools).len(), 1);
-    // past the deadline and still standing: the next nearest army (Army 4) joins
+    // past the deadline and still standing: the next nearest army joins; Army 4 holds an
+    // executing offensive and is never taken, so Army 6 goes
     let later = now + POCKET_DEADLINE + 1;
     let said = pocket_watch(
-        &mut state, &tools, &plan, "l", later, &roster, &at_war, false,
+        &mut state, &tools, &plan, "l", later, &roster, &wars, &at_war, false,
     )
     .unwrap();
     let m = moves(&tools);
     assert_eq!(m.len(), 2, "{said:?}");
-    assert_eq!(m[1]["army"], json!("Army 4"));
+    assert_eq!(m[1]["army"], json!("Army 6"));
     assert!(said.iter().any(|l| l.contains("still standing")));
     assert!(!enemy_out(
         &mut state,
@@ -13423,7 +13441,7 @@ fn pocket_a_capitulated_enemy_s_pocket_in_conquered_land_is_cleared_and_keeps_it
     tools.reads.borrow_mut()["hoi4_pockets"]["pockets"] = json!([]);
     let gone = later + DAY + 1;
     pocket_watch(
-        &mut state, &tools, &plan, "l", gone, &roster, &at_war, false,
+        &mut state, &tools, &plan, "l", gone, &roster, &wars, &at_war, false,
     )
     .unwrap();
     assert!(!state.done.keys().any(|k| k.starts_with("oppocket:of:")

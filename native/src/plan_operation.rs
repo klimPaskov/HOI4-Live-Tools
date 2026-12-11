@@ -4044,7 +4044,7 @@ pub(super) fn outcome_step(
         return Ok(None);
     }
     lines_first.extend(pocket_watch(
-        state, tools, plan, lease, now, &roster, &fighting, new_cap,
+        state, tools, plan, lease, now, &roster, &wars, &fighting, new_cap,
     )?);
     let burst = state
         .done
@@ -4419,6 +4419,8 @@ const POCKET_DEADLINE: GameHour = 2 * DAY;
 /// Divisions sent on one pocket by one army (out of combat, those standing in the pocket's
 /// states first).
 const POCKET_DIVISIONS: usize = 6;
+/// New pocket orders a read sends at most.
+const POCKET_ORDERS: usize = 2;
 /// A cut-off area larger than this is a theatre for the operations, not a pocket to clear.
 const POCKET_MAX_PROVINCES: usize = 64;
 
@@ -4441,6 +4443,7 @@ fn pocket_watch(
     lease: &str,
     now: GameHour,
     roster: &Value,
+    wars: &Value,
     fighting: &[String],
     new_cap: bool,
 ) -> Result<Vec<String>> {
@@ -4495,11 +4498,28 @@ fn pocket_watch(
     let mut holders: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut duties: Vec<(i64, i64, String, Vec<i64>)> = Vec::new();
     for (ids, states) in &pockets {
+        // INSIDE OUR LAND ONLY (coordinator 9, 19:22: the 05.28 read's pockets were Corsica,
+        // Madagascar, Guangzhouwan: enemy colonies and islands with no naval base): the provinces
+        // of the pocket's states outside it, read from their controllers; one of them ours for a
+        // capitulated enemy, all of them ours (the pocket enclosed) for one still fighting, whose
+        // other pockets are its operation's
+        let around: Vec<&String> = prov
+            .iter()
+            .filter(|(p, (s, _, _, _))| states.contains(s) && !ids.contains(p))
+            .map(|(_, (_, c, _, _))| c)
+            .collect();
+        let ours = around.iter().any(|c| **c == me);
+        let enclosed = ours && around.iter().all(|c| **c == me);
         let mut theirs: Vec<(i64, i64, String)> = ids
             .iter()
             .filter_map(|p| {
                 let (s, c, _, _) = prov.get(p)?;
-                (!c.is_empty() && *c != me && fighting.contains(c)).then(|| (*p, *s, c.clone()))
+                let fallen = crate::plan_predicate::game_capitulated(wars, c) == Some(true);
+                (!c.is_empty()
+                    && *c != me
+                    && fighting.contains(c)
+                    && (enclosed || (ours && fallen)))
+                    .then(|| (*p, *s, c.clone()))
             })
             .collect();
         if theirs.is_empty() {
@@ -4547,7 +4567,12 @@ fn pocket_watch(
         .call("hoi4_supply", &json!({"summary": false}))
         .unwrap_or(Value::Null);
     let mut out = Vec::new();
+    let mut sent = 0;
     for (p, s, tag, states) in duties {
+        // at most POCKET_ORDERS a read: one read never strips the operations
+        if sent >= POCKET_ORDERS {
+            break;
+        }
         let first = states[0];
         let sent_at = state.done.get(&format!("{POCKET_SENT}{first}")).copied();
         if sent_at.is_some_and(|t| now >= t && now - t < POCKET_DEADLINE) {
@@ -4570,6 +4595,8 @@ fn pocket_watch(
                     .get(a)
                     .is_some_and(|op| op.starts_with("volunteers:"))
                 || tried(a)
+                // never an army holding an executing offensive
+                || army_row(roster, a).is_some_and(|r| !executing_targets(roster, r).is_empty())
         };
         let ranked = super::plan_oblige::ranked_armies(roster, &pos, s, &states, &skip);
         let Some((army, _)) = ranked.first().cloned() else {
@@ -4596,6 +4623,7 @@ fn pocket_watch(
         }
         super::release_from_operation(state, &army, now);
         let (ok, w) = state.act(tools, lease, "hoi4_army_move", args, "pk")?;
+        sent += 1;
         state.done.insert(format!("{POCKET_SENT}{first}"), now);
         state
             .done
