@@ -165,7 +165,7 @@ fn session_kind(commands: Option<&dyn Commands>) -> crate::session_mode::Kind {
             return *kind;
         }
     }
-    let kind = crate::session_mode::of(path.as_deref()).kind;
+    let kind = crate::session_mode::kind_kept(path.as_deref());
     *seen = Some((path, Instant::now(), kind));
     kind
 }
@@ -1989,7 +1989,7 @@ impl Server {
                 let commands = commands.unwrap();
                 // LT-3: a campaign never plays on an edited save (save_edit.rs): every acting tool refuses
                 if let Some(plan) = commands.plan_path() {
-                    if crate::session_mode::of(Some(&plan)).kind
+                    if crate::session_mode::kind_kept(Some(&plan))
                         == crate::session_mode::Kind::Campaign
                     {
                         if let Some(dir) = plan.parent() {
@@ -2000,7 +2000,7 @@ impl Server {
                 // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
                 // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
                 if crate::fair_guard::GUARDED_TOOLS.contains(&name)
-                    && crate::session_mode::of(commands.plan_path().as_deref()).kind
+                    && crate::session_mode::kind_kept(commands.plan_path().as_deref())
                         == crate::session_mode::Kind::Campaign
                 {
                     let run = crate::fair_guard::run_of(commands.plan_path().as_deref());

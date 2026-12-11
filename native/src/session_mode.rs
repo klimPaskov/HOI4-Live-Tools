@@ -384,6 +384,50 @@ pub fn of(plan_path: Option<&Path>) -> Session {
     }
 }
 
+/// The session kind of `of`, kept while the plan file and the campaign latch are unchanged (R-q21, 11 Dec): the
+/// server asked it before every adapter call and parsed the whole plan each time (about 1 MB in the France legs).
+/// The kind depends only on the plan's bytes and on the latch file, so it is computed again when the plan's length,
+/// modification time or inode changes or the latch appears; without a plan file (the test opt-in decides) it is
+/// not kept.
+pub fn kind_kept(plan_path: Option<&Path>) -> Kind {
+    type Key = (PathBuf, u64, Option<std::time::SystemTime>, u64, bool);
+    static SEEN: std::sync::Mutex<Option<(Key, Kind)>> = std::sync::Mutex::new(None);
+    let key = plan_path.and_then(|p| {
+        let m = std::fs::metadata(p).ok().filter(|m| m.is_file())?;
+        #[cfg(unix)]
+        let ino = std::os::unix::fs::MetadataExt::ino(&m);
+        #[cfg(not(unix))]
+        let ino = 0;
+        let modified = m.modified().ok()?;
+        Some((
+            p.to_path_buf(),
+            m.len(),
+            Some(modified),
+            ino,
+            latched(p.parent()),
+        ))
+    });
+    let Some(key) = key else {
+        return of(plan_path).kind;
+    };
+    if let Some((k, kind)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *k == key {
+            return *kind;
+        }
+    }
+    let kind = of(plan_path).kind;
+    // the latch `of` may have written belongs to the key: read it again
+    let key = (
+        key.0,
+        key.1,
+        key.2,
+        key.3,
+        latched(plan_path.and_then(Path::parent)),
+    );
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, kind));
+    kind
+}
+
 thread_local! {
     static AUTOMATION: Cell<u32> = const { Cell::new(0) };
 }
@@ -582,6 +626,62 @@ mod review_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r_q21_the_kept_kind_follows_every_plan_change_and_the_latch() {
+        let d = dir("q21kind");
+        let plan = d.join("plan.json");
+        let same = |p: &Path| {
+            let kept = kind_kept(Some(p));
+            assert_eq!(kept, of(Some(p)).kind);
+            kept
+        };
+        std::fs::write(&plan, br#"{"mode": "test", "steps": []}"#).unwrap();
+        assert_eq!(same(&plan), Kind::Testing);
+        assert_eq!(same(&plan), Kind::Testing);
+        std::fs::write(&plan, br#"{"_validator": {"mode": "fair"}, "steps": []}"#).unwrap();
+        assert_eq!(same(&plan), Kind::Campaign);
+        // a campaign directory never reads as testing again, the kept kind included
+        std::fs::write(&plan, br#"{"mode": "test", "steps": []}"#).unwrap();
+        assert_eq!(same(&plan), Kind::Campaign);
+        // without a plan file nothing is kept
+        let none = d.join("none.json");
+        assert_eq!(kind_kept(Some(&none)), of(Some(&none)).kind);
+    }
+
+    /// R-q21 measure: the session kind of a 1 MB plan (the France legs' size), parsed and kept.
+    /// `cargo test --release --lib -- --ignored bench_plan_kind --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_plan_kind_of_a_1_mb_plan() {
+        let d = dir("q21kb");
+        let plan = d.join("plan.json");
+        let steps: Vec<serde_json::Value> = (0..4000)
+            .map(|i| serde_json::json!({"id": format!("s{i}"), "tool": "hoi4_production", "args": {"line": i, "note": "x".repeat(200)}}))
+            .collect();
+        std::fs::write(
+            &plan,
+            serde_json::json!({"_validator": {"mode": "fair"}, "steps": steps}).to_string(),
+        )
+        .unwrap();
+        let mut parsed = std::time::Duration::MAX;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let _ = of(Some(&plan));
+            parsed = parsed.min(t.elapsed());
+        }
+        let _ = kind_kept(Some(&plan));
+        let mut kept = std::time::Duration::MAX;
+        for _ in 0..20 {
+            let t = std::time::Instant::now();
+            let _ = kind_kept(Some(&plan));
+            kept = kept.min(t.elapsed());
+        }
+        eprintln!(
+            "plan kind ({} bytes): parsed every call {parsed:?}; kept {kept:?}",
+            std::fs::metadata(&plan).unwrap().len()
+        );
+    }
 
     #[test]
     fn test_mode_has_its_own_file_beside_the_owned_session() {
