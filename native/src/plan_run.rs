@@ -635,6 +635,41 @@ impl Tools for Timed<'_> {
 struct TickReads<'a> {
     inner: &'a dyn Tools,
     seen: std::cell::RefCell<HashMap<String, (std::time::Instant, Value)>>,
+    /// THE TICK'S BUDGET as a game hour (see [`tick_stop_at`]): once the game's clock reaches it
+    /// the tick's reads fail `tick_budget` and its orders are deferred; the tick ends and what
+    /// it did not reach goes next tick.
+    stop_at: Option<GameHour>,
+    /// The last clock read of the budget check (they are throttled to TICK_CLOCK_EVERY).
+    clock_at: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+thread_local! {
+    /// The running tick reached its budget (set by [`TickReads`], cleared at each tick's start):
+    /// `State::act` defers every order but a declaration's.
+    static TICK_CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How often (wall) the tick's budget reads the clock.
+const TICK_CLOCK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 250 });
+
+/// THE TICK IS THE UNIT (coordinator 9, 11 Dec 2026, J2g: the tick across 04.09 was 54.9 s of
+/// reads, air_region_probe x3 13.1 s, states x72 12.1 s, supply x21 7.3 s, focus_available x3
+/// 5.2 s, from 04.06.05 to 04.10.13 at speed 2): a tick ends at the next dated declaration's
+/// day, and in any case one game day after it began. Pure.
+fn tick_stop_at(next_dated: Option<GameHour>, now: GameHour) -> GameHour {
+    next_dated.map_or(now + DAY, |d| d.min(now + DAY))
+}
+
+/// Tools the budget never stops: the clock, and a declaration with the reads it needs.
+fn budget_exempt(name: &str) -> bool {
+    matches!(
+        name,
+        "hoi4_overview"
+            | "hoi4_time"
+            | "hoi4_diplomacy_act"
+            | "hoi4_diplomacy_state"
+            | "hoi4_diplomacy"
+    )
 }
 const TICK_READ_FRESH: Duration = Duration::from_secs(2);
 /// builder 286c: the economy and research reads (production, stockpile, supply, states, trade,
@@ -775,6 +810,30 @@ fn read_survives(action: &str, read: &str) -> bool {
 }
 impl Tools for TickReads<'_> {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if let Some(stop) = self.stop_at.filter(|_| !budget_exempt(name)) {
+            if TICK_CUT.with(|c| c.get()) {
+                return Err(Error::new("tick_budget", "the tick's budget is spent"));
+            }
+            let due = self
+                .clock_at
+                .get()
+                .is_none_or(|t| t.elapsed() >= TICK_CLOCK_EVERY);
+            if due {
+                self.clock_at.set(Some(std::time::Instant::now()));
+                let hour = self
+                    .inner
+                    .call("hoi4_overview", &json!({}))
+                    .ok()
+                    .and_then(|o| o["date"]["raw"].as_i64());
+                if hour.is_some_and(|h| h >= stop) {
+                    TICK_CUT.with(|c| c.set(true));
+                    return Err(Error::new(
+                        "tick_budget",
+                        format!("the tick reached its budget ({})", hour_ymd(stop)),
+                    ));
+                }
+            }
+        }
         if args.get("request_id").is_some() {
             self.seen.borrow_mut().retain(|key, _| {
                 read_survives(name, key.split_once(' ').map_or(key.as_str(), |(n, _)| n))
@@ -1161,6 +1220,8 @@ struct Persist {
 /// The lanes' last turns (see [`lanes`]).
 #[derive(Default)]
 struct Sched {
+    /// The lane the last tick was cut in at its budget: offered first in the next tick.
+    carried: Option<&'static str>,
     /// The day of the next dated declaration (set at each tick's start, see
     /// `plan_affairs::next_dated_day`): an order the tick would send once the game's clock has
     /// passed it is deferred, so the next tick's declaration block comes first.
@@ -3403,6 +3464,14 @@ impl State {
             self.last_ok = Some(false);
             return Ok((false, why));
         }
+        if TICK_CUT.with(|c| c.get()) && !budget_exempt(name) {
+            self.sched.deferred = true;
+            self.last_ok = Some(false);
+            return Ok((
+                false,
+                "deferred: the tick reached its budget; the order goes in the next tick".into(),
+            ));
+        }
         if let Some(why) = self.fence_defers(tools, name) {
             self.sched.deferred = true;
             self.last_ok = Some(false);
@@ -5487,6 +5556,20 @@ fn lanes_tick_inner(
         .then(|| plan_affairs::next_dated_day(state, plan, now))
         .flatten();
     let dated_due = war_first && plan_affairs::dated_due(state, plan, now);
+    // A DATED DECLARATION ON ITS DAY GOES FIRST, ahead of the speed step and the obliged duties
+    // (J2g: 35 s of the declaration tick went before its first call), whether or not its
+    // operation reads prepared (J2f, 11 Dec 2026: from 04.09 to 04.16 the block never opened;
+    // the last tick sent an obliged new air wing (11 s) and two MIO traits (48 s) instead)
+    if dated_due && state.sched.tick_turned.insert("declare") {
+        state.sched.tick_turned.insert("dated");
+        state.sched.war_tick = Some(state.sched.tick_no);
+        let before = input_calls();
+        if let Some(line) = declare_first(state, tools, plan, lease, now)? {
+            state.round.war_acted(now, input_calls() != before);
+            trace_lanes(now, "declare_first (dated)");
+            return Ok(Tick::Acted(line));
+        }
+    }
     // the speed rule ahead of the war lane: it reads every 6 game hours and acts only when the
     // phase changes, and behind a war lane that acts every tick it never ran once an operation
     // prepared (w46f1, 23 Nov 2026: its last read on the third day, the whole war at speed 3)
@@ -5511,19 +5594,6 @@ fn lanes_tick_inner(
                     return Ok(Tick::Acted(format!("{line}; {d}")));
                 }
             }
-            return Ok(Tick::Acted(line));
-        }
-    }
-    // A DATED DECLARATION ON ITS DAY GOES FIRST, ahead of the obliged duties, whether or not its
-    // operation reads prepared (J2f, 11 Dec 2026: from 04.09 to 04.16 the block never opened;
-    // the last tick sent an obliged new air wing (11 s) and two MIO traits (48 s) instead)
-    if dated_due && state.sched.tick_turned.insert("declare") {
-        state.sched.tick_turned.insert("dated");
-        state.sched.war_tick = Some(state.sched.tick_no);
-        let before = input_calls();
-        if let Some(line) = declare_first(state, tools, plan, lease, now)? {
-            state.round.war_acted(now, input_calls() != before);
-            trace_lanes(now, "declare_first (dated)");
             return Ok(Tick::Acted(line));
         }
     }
@@ -5571,7 +5641,17 @@ fn lanes_tick_inner(
     // comes before the fast lanes and the fairness, so its mouse work is first in urgency and its
     // orders by command are never left behind a fast lane's mouse order, which ends the tick's
     // rounds (w92c, 28 Nov 2026: 11 operation turns in 33 war days)
-    let war_leads = war_first && op_war && !due;
+    // A TICK CUT AT ITS BUDGET HANDS THE NEXT ONE TO THE WAR when the war's turn has not been
+    // offered for a game day (J2g: the war block's roles, operations, layout, lines and names
+    // steps waited 5 game days behind long steps ahead of them; the rotation of edd99274 orders
+    // the turns between ticks, but each tick was one step of 20-55 s that never reached it)
+    let carried = state.sched.carried.take().is_some();
+    let war_owed = carried
+        && state
+            .round
+            .war_offered
+            .is_none_or(|at| now.saturating_sub(at) >= DAY);
+    let war_leads = war_first && (op_war || war_owed) && !due;
     if !due && !war_leads {
         if let Some(line) =
             lanes_first_turns(state, tools, plan, lease, now, &lanes, war_first && op_war)?
@@ -27260,12 +27340,28 @@ pub fn run(
         if !state.persist.restored && now > 0 {
             restore_memory(state, tools, &plan, plan_path, now);
         }
+        let stop_at = tick_stop_at(plan_affairs::next_dated_day(state, &plan, now), now);
         let shared = TickReads {
             inner: tools,
             seen: Default::default(),
+            stop_at: Some(stop_at),
+            clock_at: Default::default(),
         };
+        TICK_CUT.with(|c| c.set(false));
         let tick_began = std::time::Instant::now();
-        let step = tick(state, &shared, &plan, lease, now);
+        let step = match tick(state, &shared, &plan, lease, now) {
+            // what the tick did not reach goes in the next one (its lane is offered first)
+            Err(e) if e.code == "tick_budget" || TICK_CUT.with(|c| c.get()) => {
+                state.sched.carried = Some(state.sched.cur_lane);
+                Ok(Tick::Acted(format!(
+                    "tick ended at its budget ({}): {} carried to the next tick",
+                    hour_ymd(stop_at),
+                    state.sched.cur_lane
+                )))
+            }
+            other => other,
+        };
+        TICK_CUT.with(|c| c.set(false));
         state
             .round
             .step_took(now, tick_began.elapsed().as_secs_f64());

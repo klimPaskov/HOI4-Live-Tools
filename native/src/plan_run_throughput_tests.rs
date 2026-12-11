@@ -250,6 +250,8 @@ fn the_snapshot_is_shared_and_an_order_forgets_only_what_its_family_moves() {
     let reads = TickReads {
         inner: &game,
         seen: Default::default(),
+        stop_at: None,
+        clock_at: Default::default(),
     };
     for _ in 0..3 {
         reads.call("hoi4_armies", &json!({})).unwrap();
@@ -1824,4 +1826,101 @@ fn j2f_an_order_slower_than_the_time_to_the_date_waits_for_the_date() {
         )
         .unwrap();
     assert!(ok, "{why}");
+}
+
+/// J2g's tick across 04.09 (native.stderr [step] ending 1796948392, 54.9 s, 04.06.05 to
+/// 04.10.13 at speed 2, 11.7 wall s a game day): its reads with their recorded seconds.
+fn j2g_tick_reads() -> Vec<(&'static str, f64)> {
+    let mut calls = Vec::new();
+    for i in 0..72 {
+        calls.push(("hoi4_states", 12.061 / 72.0));
+        if i % 3 == 0 && calls.iter().filter(|c| c.0 == "hoi4_supply").count() < 21 {
+            calls.push(("hoi4_supply", 7.332 / 21.0));
+        }
+        if i % 24 == 0 {
+            calls.push(("hoi4_air_region_probe", 13.116 / 3.0));
+            calls.push(("hoi4_focus_available", 5.167 / 3.0));
+        }
+    }
+    calls
+}
+
+/// The record's reads replayed against a clock that runs at J2g's pace while they take their
+/// seconds.
+struct J2gClock {
+    hour: Cell<f64>,
+}
+impl Tools for J2gClock {
+    fn call(&self, name: &str, _args: &Value) -> Result<Value> {
+        if name == "hoi4_overview" {
+            return Ok(json!({"date": {"raw": self.hour.get() as GameHour}}));
+        }
+        let secs = j2g_tick_reads()
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(0.0, |(_, s)| *s);
+        self.hour.set(self.hour.get() + secs * 24.0 / 11.7);
+        Ok(json!({}))
+    }
+}
+
+/// THE TICK IS THE UNIT (coordinator 9, 02:33): replaying J2g's reads tick after tick from
+/// 04.06.05, each tick ends at its budget (one game day, or Denmark's day), so a tick begins
+/// on 04.09 within one call's span (the longest, a 4.4 s air region probe, 9 game hours), where
+/// J2g's one tick ran on to 04.10.13; a tick that reached its budget defers its orders.
+#[test]
+fn j2g_replayed_a_tick_ends_at_its_budget_and_the_declarations_day_begins_a_tick() {
+    let day = super::date_hour("1940.4.9").unwrap();
+    let start = super::date_hour("1940.4.6").unwrap() + 5;
+    let game = J2gClock {
+        hour: Cell::new(start as f64),
+    };
+    let mut begins = Vec::new();
+    let mut now = start;
+    while now < day {
+        begins.push(now);
+        let reads = TickReads {
+            inner: &game,
+            seen: Default::default(),
+            stop_at: Some(tick_stop_at(Some(day), now)),
+            clock_at: Default::default(),
+        };
+        TICK_CUT.with(|c| c.set(false));
+        let mut cut = false;
+        for (i, (name, _)) in j2g_tick_reads().iter().enumerate() {
+            // distinct keys: the record's reads are not shared
+            if reads.call(name, &json!({"n": i})).is_err() {
+                cut = true;
+                break;
+            }
+        }
+        assert!(cut, "the J2g tick is longer than its budget");
+        // a cut tick defers its orders
+        let mut state = State::default();
+        let (ok, why) = state
+            .act(
+                &game,
+                "l",
+                "hoi4_army_detach",
+                json!({"army": "Armee Süd"}),
+                "t",
+            )
+            .unwrap();
+        assert!(
+            !ok && why.starts_with("deferred: the tick reached its budget"),
+            "{why}"
+        );
+        TICK_CUT.with(|c| c.set(false));
+        now = game.hour.get() as GameHour;
+        assert!(
+            now - begins.last().unwrap() <= DAY + 9,
+            "one tick ran past its budget"
+        );
+    }
+    assert!(
+        now >= day && now <= day + 9,
+        "a tick begins on Denmark's day: {}",
+        now - day
+    );
+    assert!(begins.len() >= 3);
 }
