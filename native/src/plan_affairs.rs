@@ -1825,6 +1825,26 @@ pub fn dated_due(state: &State, plan: &Value, now: GameHour) -> bool {
     })
 }
 
+/// How long a due dated declaration heads the tick (game hours after its day).
+pub const DATED_HEAD_SPAN: GameHour = 2 * DAY;
+
+/// [`dated_due`] bounded to its first DATED_HEAD_SPAN: only then does it head the tick (the
+/// judgement reads wait for it). J3b (11 Dec 2026): dip_declare_den, due since 04.09 and never
+/// sent (Denmark out of the war), read due on every tick from 05.01 to 07.11; the strategy, the
+/// stage and every lane's due rows were never judged, so cp_1940_lowlands was never missed and
+/// C_france_stall never applied. A declaration that has not gone out in its span still goes
+/// through the declaration block; it no longer starves the judgement.
+pub fn dated_heading(state: &State, plan: &Value, now: GameHour) -> bool {
+    list(plan, "diplomacy").iter().any(|item| {
+        let target = dip_target(item);
+        dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+            && !state
+                .done
+                .contains_key(&dip_key(item, "declare_war", &target))
+            && planned_day(item).is_some_and(|d| now >= d && now < d + DATED_HEAD_SPAN)
+    })
+}
+
 /// The earliest day of a dated declaration not sent and not yet due (after `now`): a tick that
 /// runs past it stops sending other orders (see `State::fence_defers`).
 pub fn next_dated_day(state: &State, plan: &Value, now: GameHour) -> Option<GameHour> {

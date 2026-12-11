@@ -29,6 +29,10 @@ READ_EVERY = 15
 ROLLBACK_DAYS = 10
 ROLLBACK_MARGIN = 3
 FAILURE_KINDS = ("autopilot_step_failed",)
+# Blocked small orders (a construction item, a trait pick, a production line given up) wait to go in one update
+# with the next ones, at most this many game days, unless a weightier trigger fires first (J3b: 42 of 47 updates
+# were single blocked orders, and they took the hour's model calls)
+BLOCKED_BATCH_DAYS = 5
 FAILURE_REASONS = ("refused", "order_given_up")
 
 
@@ -65,7 +69,9 @@ class PlannerWorker:
         self.thread = None
         self.watch = None
         self.events_log = []
-        self.counts = {"ticks": 0, "updates": 0, "applied": 0, "rejected": 0, "no_change": 0, "rollbacks": 0, "triggers": {}}
+        self.counts = {"ticks": 0, "updates": 0, "applied": 0, "rejected": 0, "no_change": 0, "rollbacks": 0, "triggers": {},
+                       "batched": 0}
+        self.held = []          # blocked small-order triggers waiting for their batch
         self.hour = None
 
     def attach(self, facts, tools=None):
@@ -117,12 +123,27 @@ class PlannerWorker:
         h = hz.estimate(plan, snap, self.costs, pstate)
         fired = self.triggers.evaluate(plan, snap, h, events)
         self._save_memory()
-        if not fired or self.busy():
+        if self.busy():
             return None
-        self.triggers.fired(fired, snap["day"])
-        for t in fired:
-            self.counts["triggers"][t["kind"]] = self.counts["triggers"].get(t["kind"], 0) + 1
-        self._save_memory()
+        if fired:
+            self.triggers.fired(fired, snap["day"])
+            for t in fired:
+                self.counts["triggers"][t["kind"]] = self.counts["triggers"].get(t["kind"], 0) + 1
+            self._save_memory()
+        # blocked small orders are held and go together: with the next weightier trigger, or when the oldest
+        # has waited BLOCKED_BATCH_DAYS
+        small = [t for t in fired if t["kind"] in tg.SMALL]
+        if small:
+            for t in small:
+                t.setdefault("held_day", snap["day"])
+            known = {t["id"] for t in self.held}
+            self.held += [t for t in small if t["id"] not in known]
+            self.counts["batched"] += len(small)
+        weighty = [t for t in fired if t["kind"] not in tg.SMALL]
+        due = self.held and snap["day"] - min(t["held_day"] for t in self.held) >= BLOCKED_BATCH_DAYS
+        if not (weighty or due):
+            return None
+        fired, self.held = tg.ranked(weighty + self.held), []
         if self.background and not wait:
             self.thread = threading.Thread(target=self._update, args=(fired, snap, h, pstate), daemon=True)
             self.thread.start()

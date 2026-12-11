@@ -179,12 +179,14 @@ class Updater:
                  "principles": [p["id"] for p in packet["principles"]]}
         proposals = []
         if self.proposer is not None:
-            allowed, why = (True, "") if self.proposer.name == "agent" else self.budget.allow(escalated)
+            from .triggers import critical as is_critical
+            dear = is_critical(triggers)
+            allowed, why = (True, "") if self.proposer.name == "agent" else self.budget.allow(escalated, dear)
             if allowed:
                 got = self.proposer.propose(folder, escalated)
                 if self.proposer.name == "model":
                     self.budget.record(got["seconds"], got.get("tokens"), escalated, got.get("role"),
-                                       ok=got.get("patch") is not None)
+                                       ok=got.get("patch") is not None, critical=dear)
                 info = {k: got.get(k) for k in ("role", "model", "seconds", "tokens", "usage", "cost_usd", "exit")
                         if got.get(k) is not None}
                 if isinstance(got.get("patch"), dict):
