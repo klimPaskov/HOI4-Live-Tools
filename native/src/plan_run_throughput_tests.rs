@@ -2164,3 +2164,36 @@ fn j2o_the_war_block_resumes_at_the_step_the_budget_cut() {
     state.done.insert(WAR_BLOCK_CUT.into(), (n - 1) as i64);
     assert_eq!(war_block_start(&mut state, n), 0);
 }
+
+/// J2o (11 Dec 2026, plan_state.json): layoutopen:Panzergruppe Süd from 04.01 to the end, the
+/// role never formed, and the roles step ran the whole layout in every turn while the budget
+/// ended the tick in it (wbran:roles to 60797707, every later step 60796560). A pass that
+/// ordered nothing is not run again while the membership reads the same, for at most a game day;
+/// a membership change or a day re-derives it. Function-level.
+#[test]
+fn j2o_the_roles_step_costs_what_changed() {
+    struct Roster(std::cell::RefCell<i64>);
+    impl Tools for Roster {
+        fn call(&self, name: &str, _: &Value) -> Result<Value> {
+            assert_eq!(name, "hoi4_armies");
+            Ok(json!({"armies": [
+                {"army": "Panzergruppe Ost", "division_count": *self.0.borrow(), "army_group": "Army Group 1"},
+                {"army": "Armee Süd", "division_count": 16, "army_group": "Army Group 2"}]}))
+        }
+    }
+    let tools = Roster(std::cell::RefCell::new(24));
+    let now = 60796584;
+    let mut state = State::default();
+    let fp = membership_print(&tools);
+    assert!(!roles_quiet(&state, fp, now), "no quiet pass yet: it runs");
+    // the pass ordered nothing
+    state.done.insert(ROLES_PRINT.into(), fp.unwrap());
+    state.done.insert(ROLES_QUIET.into(), now);
+    assert!(roles_quiet(&state, membership_print(&tools), now + 12));
+    // three Panzer-Divisionen move: the membership changed, it runs
+    *tools.0.borrow_mut() = 21;
+    assert!(!roles_quiet(&state, membership_print(&tools), now + 13));
+    // the same membership a game day later: it runs
+    *tools.0.borrow_mut() = 24;
+    assert!(!roles_quiet(&state, membership_print(&tools), now + DAY));
+}

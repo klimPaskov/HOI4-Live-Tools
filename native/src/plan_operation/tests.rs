@@ -4302,22 +4302,28 @@ fn planning_gate_holds_the_ready_until_the_bonus_is_built_or_the_date_forces_it(
     assert!(planning_held(&mut state, "o", &op, &units, &roster(0.14), START + DAY).is_some());
     // built to 0.9 of the cap: ready
     assert!(planning_held(&mut state, "o", &op, &units, &roster(0.28), START + 2 * DAY).is_none());
-    // a plateau two days long below the cap counts as the cap (doctrines, no HQ)
+    // a plateau a game day long below the cap counts as the cap (doctrines, no HQ), and the note
+    // says the value it went with (J2o: op_france 0.296 from 04.01, held to the leg's end)
     let mut state = State::default();
     assert!(planning_held(&mut state, "o", &op, &units, &roster(0.2), START).is_some());
-    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.2), START + DAY).is_some());
-    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.2), START + 2 * DAY).is_none());
-    // a dated declaration waits at most max_wait_days past its date
+    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.2), START + DAY).is_none());
+    assert!(state.op_notes["o:planning_went"].contains("goes with planning 0.20 (not risen since"));
+    // a dated declaration waits at most max_wait_days past its date, and only for a value it can
+    // reach at 0.02 a day within them
     let mut state = State::default();
     mark_due(&mut state, "o", START);
     let op = json!({"planning_gate": {"max_wait_days": 3}});
-    let mut p = 0.01;
+    let mut p = 0.20;
     for d in 0..3 {
         p += 0.02;
         let note = planning_held(&mut state, "o", &op, &units, &roster(p), START + d * DAY);
         assert!(note.is_some_and(|n| n.contains("days past its date")));
     }
-    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.09), START + 3 * DAY).is_none());
+    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.26), START + 3 * DAY).is_none());
+    let mut state = State::default();
+    mark_due(&mut state, "o", START);
+    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.03), START).is_none());
+    assert!(state.op_notes["o:planning_went"].contains("cannot reach the wanted value"));
 }
 
 #[test]
