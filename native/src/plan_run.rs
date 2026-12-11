@@ -19313,6 +19313,47 @@ fn layout_pool_step(
     let cfg = &plan["armies"];
     let max = cfg["max"].as_u64().unwrap_or(24);
     let roles: HashSet<String> = state.layout.values().cloned().collect();
+    let volunteer = |n: &str| {
+        state
+            .op_owned
+            .get(n)
+            .is_some_and(|o| o.starts_with("volunteers:"))
+    };
+    // AN ARMY OF A ROLE OR AN OPERATION OVER ITS COMMANDER'S LIMIT splits its surplus off into a
+    // free army (S1936, 11 Dec 2026:
+    // Heinrici's army of op_poland held 46 of 24 for months while Manstein held 4: the armies
+    // step hides an operation's armies and this step skipped them)
+    for a in full {
+        let name = text(&a["army"]).to_string();
+        if name.is_empty()
+            || !(roles.contains(&name) || state.op_owned.contains_key(&name))
+            || volunteer(&name)
+            || state.skipped(now, "layoutpool", &name)
+        {
+            continue;
+        }
+        let count = a["division_count"].as_u64().unwrap_or(0);
+        let cap = command_cap(&a["division_limit"], max, cfg);
+        if count <= cap {
+            continue;
+        }
+        // the split-off army is no operation's: it is free for own soil, or the straggler rule
+        // joins it to a line army with room (the guard lets an over-limit split through)
+        let chunk = (count - cap).clamp(1, 19);
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_army_split",
+            json!({"army": name, "count": chunk, "over_limit": true}),
+            "lp",
+        )?;
+        if !ok {
+            state.skip(now, "layoutpool", &name, 2 * DAY);
+        }
+        return Ok(Some(format!(
+            "layout: {name} holds {count} of {cap}: {chunk} split off into a free army: {ok} {why}"
+        )));
+    }
     for a in full {
         let name = text(&a["army"]).to_string();
         if name.is_empty()
@@ -36981,6 +37022,40 @@ mod tests {
         let (_, args) = calls.iter().find(|(n, _)| n == "hoi4_army_detach").unwrap();
         assert_eq!(args["into"], "West");
         assert_eq!(args["divisions"], json!(["a", "b", "c"]));
+    }
+
+    #[test]
+    fn an_operations_army_over_its_limit_splits_its_surplus_into_a_free_army() {
+        // S1936 (11 Dec 2026): Heinrici's op_poland army held 46 of 24 while Manstein held 4
+        let ids: Vec<String> = (0..46).map(|i| format!("d{i}")).collect();
+        let roster = json!({"armies": [
+            {"army": "Big", "division_count": 46, "division_limit": 24, "commander": "H",
+             "army_group": "AG", "divisions": ids},
+            {"army": "Full", "division_count": 24, "commander": "W", "army_group": "AG"},
+            {"army": "Small", "division_count": 4, "commander": "M", "army_group": "AG"},
+            {"army": "Legion", "division_count": 1, "commander": "K"}]});
+        let tools = fake(vec![("hoi4_armies", roster)]);
+        let plan = json!({"armies": {"max": 24}, "army_layout": [
+            {"name_hint": "Big", "role": "strike"}, {"name_hint": "Full", "role": "strike"},
+            {"name_hint": "Small", "role": "strike"}]});
+        let mut state = State::default();
+        for h in ["Big", "Full", "Small"] {
+            state.layout.insert(h.into(), h.into());
+            state.op_owned.insert(h.into(), "op_poland".into());
+        }
+        state
+            .op_owned
+            .insert("Legion".into(), "volunteers:spain".into());
+        let line = layout_pool_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(line.contains("Big holds 46 of 24"), "{line}");
+        let calls = tools.calls.borrow();
+        let (_, args) = calls.iter().find(|(n, _)| n == "hoi4_army_split").unwrap();
+        assert_eq!(args["army"], "Big");
+        assert_eq!(args["count"], 19);
+        // the executor's marker never reaches the tool
+        assert!(args.get("over_limit").is_none());
     }
 
     #[test]
