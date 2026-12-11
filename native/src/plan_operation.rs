@@ -4279,8 +4279,16 @@ fn not_attacking(
             idle.push((name, id.to_string()));
         }
     };
+    // an army the obliged responder stopped (a losing attack) rests until its hold ends: the
+    // outcome rule does not execute it again (DRESS-q26, 05.13-05.29: Army 16 stopped 14 times
+    // by the oblige and executed 11 times by this rule, a stop and an execute a day)
     let skip = |row: &Value, name: &str| {
-        row["division_count"].as_i64().unwrap_or(0) == 0 || state.inv_owned.contains_key(name)
+        row["division_count"].as_i64().unwrap_or(0) == 0
+            || state.inv_owned.contains_key(name)
+            || state
+                .war_cool
+                .get(name)
+                .is_some_and(|until| state.last_hour < *until)
     };
     let mut at_war: Vec<(String, Vec<String>)> = Vec::new();
     for (i, op) in list(plan, "operations").iter().enumerate() {

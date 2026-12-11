@@ -13059,3 +13059,35 @@ fn j3d_an_executing_attack_that_neither_moves_nor_fights_is_raised_stalled() {
         .unwrap()
         .is_none_or(|l| !l.contains("attack_stalled")));
 }
+
+/// DRESS-q26 (05.13-05.29: the oblige stopped Army 16's losing attack 14 times and the outcome
+/// rule executed it again 11 times, a stop and an execute a day): an army the obliged responder
+/// stopped rests until its hold ends; the outcome rule does not offer it an attack meanwhile.
+#[test]
+fn dress_an_army_the_oblige_stopped_is_not_executed_again_by_the_outcome_rule() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-j3d/outcome_reads.json"
+    ))
+    .unwrap();
+    let plan = json!({"operations": [
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"], "formations": [
+            {"army": "Armee Pommern", "role": "line"}, {"army": "Armee Mitte", "role": "line"},
+            {"army": "Armee Süd", "role": "line"}]}]});
+    let now = super::super::date_hour("1940.5.16").unwrap() + 22;
+    let mut state = State {
+        last_hour: now,
+        war_active: true,
+        ..Default::default()
+    };
+    let wars = &fx["hoi4_wars"];
+    let fighting = war_tags(wars);
+    let idle = not_attacking(&state, &plan, &fx["hoi4_armies"], wars, &fighting);
+    assert!(idle.iter().any(|(a, _)| a == "Armee Mitte"), "{idle:?}");
+    state.war_cool.insert("Armee Mitte".into(), now + 3 * DAY);
+    let idle = not_attacking(&state, &plan, &fx["hoi4_armies"], wars, &fighting);
+    assert!(!idle.iter().any(|(a, _)| a == "Armee Mitte"), "{idle:?}");
+    // the hold over, it is offered again
+    state.last_hour = now + 4 * DAY;
+    let idle = not_attacking(&state, &plan, &fx["hoi4_armies"], wars, &fighting);
+    assert!(idle.iter().any(|(a, _)| a == "Armee Mitte"), "{idle:?}");
+}
