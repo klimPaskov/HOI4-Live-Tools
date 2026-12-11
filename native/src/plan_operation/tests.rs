@@ -12873,3 +12873,123 @@ fn j3c_an_attack_no_army_can_take_is_raised_failing_at_once() {
         "{out}"
     );
 }
+
+/// J3d (11 Dec 2026, the daily reads of 05.16.22, war day 6): Armee Mitte (11 divisions) and
+/// Armee West Süd held no order (battle_plan_orders 0, plan_executing false) and none of their
+/// divisions stood on an executing front; Army Group 2's executing front held only Armee
+/// Pommern's 3 and Armee Süd's 2. The outcome rule reads that once a game day and gives each
+/// army that does not attack its own front on the hostile border and executes it, past the
+/// remembered refusals (an own-front memory and an unchanged-refusal wait on Armee Mitte here).
+#[test]
+fn j3d_every_attacking_army_that_holds_no_executing_order_gets_one() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-j3d/outcome_reads.json"
+    ))
+    .unwrap();
+    // provinces of the own border states and Holland's 35 and 36 (the graph lists asked states)
+    let provinces: Vec<(i64, i64, Vec<i64>)> = vec![
+        (4200, 42, vec![9800, 5100]),
+        (5100, 51, vec![3600, 5600, 4200, 9800]),
+        (5600, 56, vec![3600, 3500, 5100, 5700]),
+        (5700, 57, vec![3500, 5600]),
+        (3600, 36, vec![5100, 5600, 3500]),
+        (3500, 35, vec![5600, 5700, 3600]),
+        (9800, 980, vec![4200, 5100]),
+    ];
+    struct Server(
+        Value,
+        Vec<(i64, i64, Vec<i64>)>,
+        RefCell<Vec<(String, Value)>>,
+    );
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.2.borrow_mut().push((name.to_string(), args.clone()));
+            match name {
+                "hoi4_wars" | "hoi4_armies" => Ok(self.0[name].clone()),
+                "hoi4_province_graph" => {
+                    let asked: Vec<i64> = args["states"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .collect();
+                    let rows: Vec<Value> = self
+                        .1
+                        .iter()
+                        .filter(|(_, s, _)| asked.contains(s))
+                        .map(|(p, s, n)| json!({"province": p, "state_id": s,
+                            "borders": n.iter().map(|q| json!({"province": q})).collect::<Vec<_>>()}))
+                        .collect();
+                    Ok(json!({"provinces": rows}))
+                }
+                _ => Ok(json!({"receipt": {"status": "Verified"}})),
+            }
+        }
+    }
+    let tools = Server(fx, provinces, RefCell::new(Vec::new()));
+    let plan = json!({"operations": [
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"], "formations": [
+            {"army": "Armee Pommern", "role": "line"}, {"army": "Armee Mitte", "role": "line"},
+            {"army": "Armee Süd", "role": "line"}]},
+        {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"], "formations": [
+            {"army": "Panzergruppe Ost", "role": "mobile"}, {"army": "Armee West Süd", "role": "line"},
+            {"army": "Armee Nord", "role": "line"}]}]});
+    let now = super::super::date_hour("1940.5.16").unwrap() + 22;
+    let mut state = State {
+        last_hour: now,
+        war_active: true,
+        ..Default::default()
+    };
+    // the memories J3d held: the own front refused before, and the unchanged-refusal wait
+    state.oblige.front_refused.insert(
+        "Armee Mitte".into(),
+        (
+            "Armee Mitte stands on no border with a hostile state".into(),
+            "x".into(),
+        ),
+    );
+    state.oblige.op_refused.insert(
+        ("Armee Mitte".into(), "hoi4_army_offensive".into()),
+        ("army_has_no_front".into(), "[]/0".into(), now),
+    );
+    let mut lines = Vec::new();
+    for _ in 0..6 {
+        if let Some(l) = outcome_step(&mut state, &tools, &plan, "lease", now).unwrap() {
+            lines.push(l);
+        }
+    }
+    let sent = tools.2.borrow();
+    let given = |army: &str, tool: &str| {
+        sent.iter()
+            .any(|(n, a)| n == tool && a.get("request_id").is_some() && a["army"] == json!(army))
+    };
+    for army in ["Armee Mitte", "Armee West Süd"] {
+        assert!(
+            given(army, "hoi4_army_front") && given(army, "hoi4_army_plan"),
+            "{army}: {lines:?}"
+        );
+    }
+    // Armee Nord and Panzergruppe Ost execute their own fronts; Armee Pommern (3 of 3) and Armee
+    // Süd (2 of 2) stand on Army Group 2's executing front: they attack
+    for army in [
+        "Armee Nord",
+        "Panzergruppe Ost",
+        "Armee Pommern",
+        "Armee Süd",
+    ] {
+        assert!(!given(army, "hoi4_army_front"), "{army} attacks: {lines:?}");
+    }
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("outcome rule: Armee Mitte")
+                && l.contains("own_front_refused_before")
+                && l.contains("hoi4_army_offensive waits")),
+        "{lines:?}"
+    );
+    // once a game day: nothing more today
+    assert_eq!(
+        outcome_step(&mut state, &tools, &plan, "lease", now + 1).unwrap(),
+        None
+    );
+}
