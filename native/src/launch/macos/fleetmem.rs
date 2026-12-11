@@ -129,9 +129,18 @@ pub(super) fn expect(
     if is_object(r, address, vtable, image)? {
         Ok(())
     } else {
+        // JV1c: name the vtable found and the one wanted (image-relative), so a record shows the wrong hop
+        let found = if address == 0 {
+            0
+        } else {
+            r.u64(address)?.wrapping_sub(image)
+        };
         Err(Error::new(
             "invalid_object",
-            format!("{what} has an unexpected type"),
+            format!(
+                "{what} has an unexpected type (at 0x{address:x}: vtable +0x{found:x}, wanted +0x{:x})",
+                img(r.string_abi(), vtable)?
+            ),
         ))
     }
 }

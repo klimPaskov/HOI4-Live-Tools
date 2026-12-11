@@ -1609,18 +1609,38 @@ impl Commands for MacClock {
             .get("request_id")
             .and_then(Value::as_str)
             .and_then(|id| self.state.lock().ok()?.actions.settled_status(id));
-        let ((mut result, unverified), posts) = inproc_session::with_request_posts(
+        let build = crate::builds::READER_BUILD;
+        let (((mut result, unverified), failed), posts) = inproc_session::with_request_posts(
             arguments.get("request_id").and_then(Value::as_str),
-            || crate::xlayout::with_field_notes(|| self.call_resolved(process, name, arguments)),
+            || {
+                crate::xlayout::with_read_record(build, || {
+                    crate::xlayout::with_field_notes(|| {
+                        self.call_resolved(process, name, arguments)
+                    })
+                })
+            },
         );
         // JV1b: a read (no request id) whose answer holds an empty list and that went through fields not
         // validated on this game build answers unsupported_field, never [] (crate::xlayout::refuse_empty_lists).
+        // JV1c: nor when one of its reads failed and the tool swallowed the failure (read_failed, with the hops).
         if arguments.get("request_id").is_none() {
             if let Some(e) = result.as_ref().ok().and_then(|v| {
-                crate::xlayout::refuse_empty_lists(v, &unverified, crate::builds::READER_BUILD)
+                crate::xlayout::refuse_empty_lists(v, &unverified, build)
+                    .or_else(|| crate::xlayout::refuse_failed_lists(v, &failed, build))
             }) {
                 result = Err(e);
             }
+        }
+        if !failed.is_empty() {
+            if let Err(e) = result.as_mut() {
+                if e.data.is_none() {
+                    e.data = Some(json!({"read_failures": failed}));
+                }
+            }
+            eprintln!(
+                "[read_failed] {}",
+                json!({"tool": name, "ok": result.is_ok(), "read_failures": failed})
+            );
         }
         if let Ok(v) = result.as_mut() {
             inproc_session::attach_posts(v, posts);
