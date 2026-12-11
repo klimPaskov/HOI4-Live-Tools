@@ -99,6 +99,22 @@ pub(super) fn decision(ch: &mut Channel, decision: u64) -> Routed {
     }
 }
 
+/// The answer every other key of the own tree gets while a focus runs, from one key's answer: the game's start button
+/// refuses them all with FOCUS_OTHER_IN_PROGRESS (the running focus named). None when no focus runs. Pure.
+pub(super) fn running_answer(answer: &Value, key: &str) -> Option<Value> {
+    match answer["key"].as_str()? {
+        "FOCUS_OTHER_IN_PROGRESS" => {
+            let mut a = answer.clone();
+            a["inferred"] = json!("a focus runs: the game was asked once for this call");
+            Some(a)
+        }
+        "FOCUS_IN_PROGRESS" => Some(json!({"can_start": false, "key": "FOCUS_OTHER_IN_PROGRESS",
+            "other": key, "source": answer["source"].clone(),
+            "inferred": "a focus runs: the game was asked once for this call"})),
+        _ => None,
+    }
+}
+
 /// hoi4_focus_available's rows with the game's answers laid over them (see launch/macos.rs merge_focus_answers).
 pub(super) fn merge_answers(report: &mut Value, answers: Option<Vec<Option<Value>>>) {
     let Some(rows) = report["focuses"].as_array_mut() else {
@@ -135,6 +151,27 @@ pub(super) fn merge_answers(report: &mut Value, answers: Option<Vec<Option<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S1936 (11 Dec 2026): 591 in-game checks in two minutes, all FOCUS_OTHER_IN_PROGRESS: one answer of a running
+    /// focus stands for every other key; an ordinary refusal does not.
+    #[test]
+    fn a_running_focus_answers_every_other_key_once() {
+        let other =
+            json!({"can_start": false, "key": "FOCUS_OTHER_IN_PROGRESS", "other": "GER_rhineland"});
+        let a = running_answer(&other, "GER_x").unwrap();
+        assert_eq!(a["key"], "FOCUS_OTHER_IN_PROGRESS");
+        assert_eq!(a["other"], "GER_rhineland");
+        let own = json!({"can_start": false, "key": "FOCUS_IN_PROGRESS"});
+        let a = running_answer(&own, "GER_rhineland").unwrap();
+        assert_eq!(a["key"], "FOCUS_OTHER_IN_PROGRESS");
+        assert_eq!(a["other"], "GER_rhineland");
+        assert!(running_answer(
+            &json!({"can_start": false, "key": "FOCUS_CANNOT_START"}),
+            "k"
+        )
+        .is_none());
+        assert!(running_answer(&json!({"can_start": true}), "k").is_none());
+    }
 
     #[test]
     fn rows_the_game_did_not_answer_say_why_and_a_running_focus_keeps_the_script_reason() {

@@ -386,6 +386,12 @@ pub(super) fn plan_structure(
     out
 }
 
+/// Whether `army` is the army of a layout role (a binding of `state.layout` other than its own
+/// name merged away: a binding a merge made points at the army it joined).
+fn layout_bound(state: &State, army: &str) -> bool {
+    state.layout.values().any(|a| a == army)
+}
+
 /// The armies the plan names (operations' formations, plan groups, the layout, invasions,
 /// volunteers), resolved through the layout bindings; and the task armies in progress with
 /// their task (the read's naval-invasion and paradrop orders are added by [`plan_structure`]).
@@ -498,6 +504,13 @@ pub(super) fn structure_step(
     for (src, tgt, why) in &s.merges {
         let k = format!("merge:{src}");
         if state.skipped(now, "structure", &k) {
+            continue;
+        }
+        // NEVER A LAYOUT ARMY MERGED AWAY (S1936, 11 Dec 2026: the layout carved Armee Nord and
+        // Armee West Nord out of Armee Süd, each got a general and a name, and the structure step
+        // merged each straight back, again and again): an army bound to a layout role is the
+        // plan's, the layout re-forms it, so it is never a merge's source
+        if layout_bound(state, src) {
             continue;
         }
         state.skip(now, "structure", &k, DAY);
