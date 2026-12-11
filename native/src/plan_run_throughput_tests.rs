@@ -1728,6 +1728,44 @@ fn j2f_replayed_the_declaration_block_opens_on_its_day_with_the_operation_unread
     assert_eq!(state.sched.fence, super::date_hour("1940.5.10"));
 }
 
+/// R-q15, J2l (11 Dec 2026, plan_state.json and native.stderr [ops]): op_weser_den prepared from
+/// 60796560, never ':ready' nor ':primed' (its line 'does not draw for Army Group 3 in peace'),
+/// its note 'prepared, waits for execute_on' from 04.01 to 04.21; execute_on at_war_with:DEN.
+/// It held DEN's declaration its full 10 days (04.09 to 04.21.11, 'waited its bound (at most 10
+/// days)'). Waiting only for the war its own declaration starts, it holds no declaration on DEN;
+/// an operation still at its orders (another note) holds as before.
+#[test]
+fn r_q15_an_operation_waiting_only_for_the_declarations_war_does_not_hold_it() {
+    let plan = j2f_plan();
+    let mut state = State::default();
+    state.done.insert("op:op_weser_den:prep".into(), 60796560);
+    state.op_notes.insert(
+        "op_weser_den".into(),
+        "operation op_weser_den: prepared, waits for execute_on".into(),
+    );
+    assert_eq!(super::plan_operation::unready(&state, &plan, "DEN"), None);
+    // still preparing (J2k's 04.01 burst): it holds
+    state.op_notes.insert(
+        "op_weser_den".into(),
+        "operation op_weser_den: front of Army Group 3 near state 912: false deferred".into(),
+    );
+    assert_eq!(
+        super::plan_operation::unready(&state, &plan, "DEN").as_deref(),
+        Some("op_weser_den")
+    );
+    // waiting for another war's trigger: it holds this declaration
+    let mut other = plan.clone();
+    other["operations"][0]["execute_on"] = json!("at_war_with:NOR");
+    state.op_notes.insert(
+        "op_weser_den".into(),
+        "operation op_weser_den: prepared, waits for execute_on".into(),
+    );
+    assert_eq!(
+        super::plan_operation::unready(&state, &other, "DEN").as_deref(),
+        Some("op_weser_den")
+    );
+}
+
 /// J2f (11 Dec 2026): the tick of 04.03.10 ran 46 s at speed 3 and passed Denmark's day near
 /// its 30th second; its rename (946021.4) went at about 04.10.15. Once the clock has reached
 /// the tick's fence an order is deferred; the declaration itself and an event answer are not.
