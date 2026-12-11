@@ -430,12 +430,12 @@ def findings(run, events, end=None):
 
 # ------------------------------------------------------------------- operations at war that do not execute
 ATTACK_KINDS = ("front", "offensive", "kind_3", "spearhead")   # an army's attack line (area_defense is a hold)
-IDLE_SHARE = 0.5   # an operation is idle when most of its reads from the first failing day show no attack executing
+IDLE_SHARE = 0.5   # idle: on most reads no attack line executes, or most of its attacking armies never execute one
 
 
 def operations_idle(run):
-    """Per operation the executor judged failing (planner journal trigger operation_failing:<op>): from that day
-    on, the daily hoi4_armies reads (calls.jsonl) counted for armies with an attack line and armies executing it.
+    """Per operation at war (from the first day the war on one of its enemies was valued, or the executor judged it
+    failing: planner journal trigger operation_failing:<op>): from that day on, the daily hoi4_armies reads (calls.jsonl) counted for armies with an attack line and armies executing it.
     [{"op", "enemies", "from", "reads", "idle_reads", "attack_armies_max", "executing_max", "armies_idle",
     "triggers", "idle"}] (idle: no attack executing on most reads)."""
     from .runlogs import body_date
@@ -449,11 +449,21 @@ def operations_idle(run):
                 count[op] += 1
                 if r.get("date") and (op not in first or str(r["date"]) < first[op]):
                     first[op] = str(r["date"])
+    # an operation is measured from the day it was judged failing or, earlier, the first day the war on one of its
+    # enemies was valued (war_value.jsonl: the wars the run fought)
+    for w in _jsonl(os.path.join(run, "war_value.jsonl")):
+        d = str(w.get("date") or "")
+        for op, o in ops.items():
+            if d and w.get("war") in (o.get("enemies") or []) and (op not in first or d < first[op]):
+                first[op] = d
     reads, date = [], None
-    for c in _jsonl(os.path.join(run, "calls.jsonl")):
-        b = c.get("body")
+    rows = [(float(d.get("utc") or 0), {"date": {"text": d["date"]}}, None)
+            for d in (_json(p) or {} for p in glob.glob(os.path.join(run, "state", "*.json"))) if d.get("date")]
+    rows += [(float(c.get("utc") or 0), c.get("body"), c.get("tool")) for c in _jsonl(os.path.join(run, "calls.jsonl"))]
+    rows.sort(key=lambda r: r[0])   # most calls carry no date: the newest dated read or state snapshot before them
+    for _u, b, tool in rows:
         date = body_date(b) or date
-        if c.get("tool") == "hoi4_armies" and isinstance(b, dict) and isinstance(b.get("armies"), list) and date:
+        if tool == "hoi4_armies" and isinstance(b, dict) and isinstance(b.get("armies"), list) and date:
             att, ex = set(), set()
             for a in b["armies"]:
                 rows = [p for p in a.get("plan") or [] if isinstance(p, dict) and p.get("kind") in ATTACK_KINDS]
@@ -473,7 +483,8 @@ def operations_idle(run):
                     "reads": len(rs), "idle_reads": len(idle),
                     "attack_armies_max": max(len(r[1]) for r in rs), "executing_max": max(len(r[2]) for r in rs),
                     "armies_idle": sorted(a for a in never if a), "triggers": count[op],
-                    "idle": len(idle) > IDLE_SHARE * len(rs)})
+                    "idle": len(idle) > IDLE_SHARE * len(rs)
+                    or len(never) >= IDLE_SHARE * max(len(r[1]) for r in rs) > 0})
     return out
 
 
