@@ -1513,6 +1513,34 @@ pub(super) fn invasion_fast_step(
     }
 }
 
+/// Game hours after its march order an army still standing where it was ordered from is
+/// ordered again (a sea-crossing march shows no heading until it sails, so not at once).
+const MARCH_CHECK: GameHour = 2 * DAY;
+
+/// The states the landing army was seen in while it marched, each with the date it was first
+/// seen there, and the times it was ordered again (the abort's evidence).
+fn march_trail(state: &State, id: &str) -> String {
+    let prefix = format!("inv:{id}:at:");
+    let mut seen: Vec<(GameHour, String)> = state
+        .done
+        .iter()
+        .filter_map(|(k, t)| Some((*t, k.strip_prefix(&prefix)?.to_string())))
+        .collect();
+    seen.sort();
+    let reorders = state
+        .done
+        .get(&format!("inv:{id}:reorders"))
+        .copied()
+        .unwrap_or(0);
+    format!(
+        "{}; ordered again {reorders} time(s)",
+        seen.iter()
+            .map(|(t, s)| format!("state {s} from {}", super::hour_ymd(*t)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
 /// THE LANDING AHEAD OF THE WAR STEP (R-q17, J2m 11 Dec 2026): while the war leads every tick
 /// and its step ends each one at the tick's budget ('tick ended at its budget: war carried to the
 /// next tick' every day from 04.20 to 05.07), the invasion lane's turn never came: from NOR's
@@ -2006,9 +2034,19 @@ fn invasion_lane(
         // aborted 05.05 'did not reach state 58 in 30 days' with no march ever ordered)
         let marched = state.done.get(&format!("inv:{id}:move:{army}")).copied();
         let formed = state.done.get(&format!("inv:{id}:formed")).copied();
-        let stage_from = turn.max(formed.unwrap_or(0)).max(marched.unwrap_or(0));
+        // (the first march order: an order sent again does not restart the clock)
+        let first_march = state
+            .done
+            .get(&format!("inv:{id}:march0"))
+            .copied()
+            .or(marched);
+        let stage_from = turn.max(formed.unwrap_or(0)).max(first_march.unwrap_or(0));
         if here != Some(from) {
+            // WHERE IT STOOD EACH TIME IT WAS LOOKED AT (R-q19): the first hour in each state
+            let seen_key = format!("inv:{id}:at:{}", here.unwrap_or(-1));
+            state.done.entry(seen_key).or_insert(now);
             if marched.is_some() && now - stage_from > stage_days {
+                let seen = march_trail(state, &id);
                 abort_invasion(
                     state,
                     plan,
@@ -2016,14 +2054,36 @@ fn invasion_lane(
                     &id,
                     &armies,
                     format!(
-                        "{army} did not reach state {from} in {} days",
+                        "{army} did not reach state {from} in {} days (seen: {seen})",
                         stage_days / DAY
                     ),
-                    json!({"army": army, "main_state": here, "from_state": from}),
+                    json!({"army": army, "main_state": here, "from_state": from, "seen": seen}),
                 );
                 return Ok(None);
             }
             let moved = format!("inv:{id}:move:{army}");
+            // A MOVE THAT DID NOT MOVE IS NOT ON ITS WAY (R-q19, J2n: 'Army 7 to the port state
+            // 58: true Verified' with divisions_heading 0, then 'on its way' for 30 days and the
+            // abort): the army still in the state it was ordered from MARCH_CHECK after its
+            // order is ordered again (the ledger forgets the order), and told by name
+            let ordered_in = state.done.get(&format!("inv:{id}:movefrom")).copied();
+            if let (Some(at), Some(h)) = (marched, here) {
+                if ordered_in == Some(h) && now.saturating_sub(at) >= MARCH_CHECK {
+                    state.done.remove(&moved);
+                    let args = json!({"army": army, "state_id": from});
+                    state.ledger_forget("hoi4_army_move", &args);
+                    let n = state.done.entry(format!("inv:{id}:reorders")).or_insert(0);
+                    *n += 1;
+                    note(
+                        state,
+                        &label,
+                        format!(
+                            "{army} still stands in state {h} {} days after its move to state {from}: ordered again",
+                            now.saturating_sub(at) / DAY
+                        ),
+                    );
+                }
+            }
             if here.is_some() && !state.done.contains_key(&moved) {
                 let (ok, why) = state.act(
                     tools,
@@ -2034,6 +2094,10 @@ fn invasion_lane(
                 )?;
                 if ok {
                     state.done.insert(moved, now);
+                    state
+                        .done
+                        .insert(format!("inv:{id}:movefrom"), here.unwrap_or(-1));
+                    state.done.entry(format!("inv:{id}:march0")).or_insert(now);
                 } else {
                     state.skip(now, "inv", &id, DAY);
                 }
@@ -2044,7 +2108,14 @@ fn invasion_lane(
             if let Some(line) = invasion_support(state, tools, plan, lease, &id, &entry, now)? {
                 return Ok(Some(line));
             }
-            note(state, &label, format!("{army} on its way to state {from}"));
+            note(
+                state,
+                &label,
+                format!(
+                    "{army} on its way to state {from} (in state {})",
+                    here.map_or("unknown".into(), |h| h.to_string())
+                ),
+            );
             state.skip(now, "inv", &id, DAY / 2);
             return Ok(None);
         }
@@ -8317,13 +8388,41 @@ mod tests {
         assert!(out.contains("Ostseeflotte patrol: true"), "{out}");
         assert!(out.contains("Reserve fleet 5 patrol: true"), "{out}");
         assert!(!out.contains("U-Flottille"), "{out}");
-        // 4. a slow march: no abort 20 days after the march (the operation is 61 days old)
+        // R-q19 (J2n, 11 Dec 2026: 'Army 7 to the port state 58: true Verified' with
+        // divisions_heading 0, the army never left, 'on its way' 30 days, then the abort): two
+        // days after its order the army still stands where it was ordered from: ordered again
+        let out = at(&mut state, 3).unwrap();
+        assert!(out.contains("Army 5 to the port state 58: true"), "{out}");
+        assert!(
+            state.military.notes["invasion:inv_weser_oslo"]
+                .contains("Army 5 still stands in state 56 2 days after its move to state 58"),
+            "{:?}",
+            state.military.notes
+        );
+        // 4. a slow march (it left: state 57): no abort 20 days after the first march order,
+        // and the note says where it stands
+        let mut moving = tools.1.clone();
+        moving["armies"][0]["division_count"] = json!(14);
+        moving["armies"].as_array_mut().unwrap().push(
+            json!({"army": "Army 5", "army_group": null, "battle_plan_orders": 0,
+                "plan_executing": false, "division_count": 6, "main_state": 57}),
+        );
+        tools.0.reply("hoi4_armies", moving);
         assert_eq!(at(&mut state, 21), None);
         assert!(!state.done.contains_key("inv:inv_weser_oslo:aborted"));
-        assert!(state.military.notes["invasion:inv_weser_oslo"].contains("on its way to state 58"));
-        // 5. 30 days after the march order: the stage clock runs out
+        assert!(state.military.notes["invasion:inv_weser_oslo"]
+            .contains("on its way to state 58 (in state 57)"));
+        // 5. 30 days after the first march order: the stage clock runs out, and the abort says
+        // what each look saw
         assert_eq!(at(&mut state, 32), None);
         assert!(state.done.contains_key("inv:inv_weser_oslo:aborted"));
+        let told = state.military.notes["invasion:inv_weser_oslo"].clone();
+        assert!(
+            told.contains("seen: state 56 from")
+                && told.contains("state 57 from")
+                && told.contains("ordered again 1 time(s)"),
+            "{told}"
+        );
     }
 
     /// t297l3 (6 Dec 2026): at war the order for Oslo was 'order_not_kept' and the landing was
