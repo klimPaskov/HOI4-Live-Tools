@@ -13011,10 +13011,8 @@ fn j3d_every_attacking_army_that_holds_no_executing_order_gets_one() {
 /// with the strength on the Luxembourg border the reads show as its cause.
 #[test]
 fn j3d_an_executing_attack_that_neither_moves_nor_fights_is_raised_stalled() {
-    let fx: Value = serde_json::from_str(include_str!(
-        "../../tests/replay/live-j3d/stall_reads.json"
-    ))
-    .unwrap();
+    let fx: Value =
+        serde_json::from_str(include_str!("../../tests/replay/live-j3d/stall_reads.json")).unwrap();
     struct Server(RefCell<Value>);
     impl Tools for Server {
         fn call(&self, name: &str, _args: &Value) -> Result<Value> {
@@ -13108,9 +13106,14 @@ impl Tools for Replay {
             return Ok(json!({"provinces": []}));
         }
         if args.get("request_id").is_some() {
-            self.sent.borrow_mut().push((name.to_string(), args.clone()));
+            self.sent
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
             if self.refuse == Some(name) {
-                return Err(crate::error::Error::new("inproc_refused", "refused in process"));
+                return Err(crate::error::Error::new(
+                    "inproc_refused",
+                    "refused in process",
+                ));
             }
             return Ok(json!({"receipt": {"status": "Verified"}}));
         }
@@ -13145,7 +13148,10 @@ fn dress_a_front_without_an_arrow_and_a_stale_arrow_are_drawn_again() {
         ..Default::default()
     };
     state.done.insert(format!("{OUTCOME_WAR}BEL,HOL,LUX"), war);
-    assert_eq!(arrow_patience(&plan, war, war + DAY).map(|p| p / DAY), Some(6));
+    assert_eq!(
+        arrow_patience(&plan, war, war + DAY).map(|p| p / DAY),
+        Some(6)
+    );
     let roster = fx["arrows"]["hoi4_armies"].clone();
     let wars = fx["arrows"]["hoi4_wars"].clone();
     // 05.11: Army Group 1's front 358 on [42, 51] has no offensive: one to 980
@@ -13153,17 +13159,15 @@ fn dress_a_front_without_an_arrow_and_a_stale_arrow_are_drawn_again() {
     state.last_hour = first;
     let said = arrow_watch(&mut state, &tools, &plan, "l", first, &roster, &wars).unwrap();
     assert!(
-        said.iter().any(|l| l.contains("front 358") && l.contains("offensive to 980")),
+        said.iter()
+            .any(|l| l.contains("front 358") && l.contains("offensive to 980")),
         "{said:?}"
     );
     // 05.18: the arrows to 35 and 7 read the same for 7 days: each group gets a new arrow
     let later = super::super::date_hour("1940.5.18").unwrap() + 12;
     state.last_hour = later;
     let said = arrow_watch(&mut state, &tools, &plan, "l", later, &roster, &wars).unwrap();
-    assert!(
-        said.iter().any(|l| l.contains("arrow to [35]")),
-        "{said:?}"
-    );
+    assert!(said.iter().any(|l| l.contains("arrow to [35]")), "{said:?}");
     assert!(said.iter().any(|l| l.contains("arrow to [7]")), "{said:?}");
     let offensives = tools
         .sent
@@ -13177,7 +13181,9 @@ fn dress_a_front_without_an_arrow_and_a_stale_arrow_are_drawn_again() {
     state.last_hour = again;
     let said = arrow_watch(&mut state, &tools, &plan, "l", again, &roster, &wars).unwrap();
     assert!(
-        !said.iter().any(|l| l.contains("front 358") || l.contains("arrow to [35]")),
+        !said
+            .iter()
+            .any(|l| l.contains("front 358") || l.contains("arrow to [35]")),
         "{said:?}"
     );
 }
@@ -13228,9 +13234,11 @@ fn dress_an_overdrawn_stack_keeps_what_its_supply_carries() {
     // 14 there, 5 carried: at most 9 step back, none in combat
     assert!(moved > 0 && moved <= 9, "{moves:?}");
     // once a day
-    assert!(overdraw_watch(&mut state, &tools, "l", now + 1, &roster, &wars)
-        .unwrap()
-        .is_empty());
+    assert!(
+        overdraw_watch(&mut state, &tools, "l", now + 1, &roster, &wars)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// DRESS-q26 (Army Group 1's offensive through 35 waited "refused inproc_refused and nothing
@@ -13269,4 +13277,165 @@ fn dress_an_input_route_refusal_does_not_hold_an_order_at_war() {
         .filter(|(n, _)| n == "hoi4_army_offensive")
         .count();
     assert_eq!(sent, 2, "{:?}", tools.sent.borrow());
+}
+
+/// Reads keyed by tool, and by `<tool>:<query>` where a query is given; orders recorded.
+struct Keyed {
+    reads: RefCell<Value>,
+    sent: RefCell<Vec<(String, Value)>>,
+}
+impl Tools for Keyed {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if args.get("request_id").is_some() {
+            self.sent
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            return Ok(json!({"receipt": {"status": "Verified"}}));
+        }
+        let reads = self.reads.borrow();
+        if let Some(q) = args["query"].as_str() {
+            let v = &reads[format!("{name}:{q}").as_str()];
+            if !v.is_null() {
+                return Ok(v.clone());
+            }
+        }
+        let v = &reads[name];
+        Ok(if v.is_null() { json!({}) } else { v.clone() })
+    }
+}
+
+/// THE POCKET (coordinator 9, 11 Dec: the fault that ended the 6 Dec stream). Poland
+/// capitulated with two provinces of conquered Warszawa still its own and cut off: at
+/// 63bb0ddf op_poland counted it out (no state on our border, capitulated) and nothing faced
+/// the pocket. Now the pocket is a duty: the nearest army is released from its operation and
+/// moves a detachment onto it, measured again at the deadline (the next army joins); Poland is
+/// back in its operation while the pocket stands, and out once it is gone.
+#[test]
+fn pocket_a_capitulated_enemy_s_pocket_in_conquered_land_is_cleared_and_keeps_it_in() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-pocket/poland_pocket.json"
+    ))
+    .unwrap();
+    let tools = Keyed {
+        reads: RefCell::new(fx.clone()),
+        sent: RefCell::new(Vec::new()),
+    };
+    let plan = json!({"war": {"me": "GER"}});
+    let now = super::super::date_hour("1939.10.6").unwrap() + 6;
+    let mut state = State {
+        war_active: true,
+        last_hour: now,
+        ..Default::default()
+    };
+    state
+        .op_owned
+        .insert("Army 3".to_string(), "op_poland".to_string());
+    state
+        .done
+        .insert(key("op_poland", "fought:POL"), now - 30 * DAY);
+    let wars = fx["hoi4_wars"].clone();
+    let roster = fx["hoi4_armies"].clone();
+    let at_war: Vec<String> = vec!["POL".into(), "FRA".into(), "ENG".into()];
+    // as at 63bb0ddf: capitulated, no state on our border: out
+    assert!(enemy_out(
+        &mut state,
+        &tools,
+        "op_poland",
+        &wars,
+        &at_war,
+        "POL",
+        now
+    ));
+    // the capitulation's pocket read: Army 3 (in and beside Warszawa) leaves op_poland and moves
+    // its out-of-combat divisions, those in Warszawa first, onto 3544
+    let said = pocket_watch(&mut state, &tools, &plan, "l", now, &roster, &at_war, true).unwrap();
+    let moves = |tools: &Keyed| -> Vec<Value> {
+        tools
+            .sent
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_move")
+            .map(|(_, a)| a.clone())
+            .collect()
+    };
+    let m = moves(&tools);
+    assert_eq!(m.len(), 1, "{said:?}");
+    assert_eq!(m[0]["army"], json!("Army 3"));
+    assert_eq!(m[0]["state_id"], json!(10));
+    assert_eq!(m[0]["province_id"], json!(3544));
+    let ids: Vec<&str> = m[0]["divisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(ids.len(), POCKET_DIVISIONS);
+    assert_eq!(&ids[..2], &["3.2", "3.3"]);
+    assert!(!ids.contains(&"3.1"), "a division in combat stays");
+    assert!(!state.op_owned.contains_key("Army 3"));
+    assert!(said
+        .iter()
+        .any(|l| l.contains("pocket of POL at province 3544")));
+    // BACK IN before it re-emerges: op_poland faces Poland again while the pocket stands
+    assert!(!enemy_out(
+        &mut state,
+        &tools,
+        "op_poland",
+        &wars,
+        &at_war,
+        "POL",
+        now + 1
+    ));
+    assert!(!state.done.contains_key(&key("op_poland", "out:POL")));
+    // a day on, inside its deadline: nothing more is sent
+    pocket_watch(
+        &mut state,
+        &tools,
+        &plan,
+        "l",
+        now + DAY,
+        &roster,
+        &at_war,
+        false,
+    )
+    .unwrap();
+    assert_eq!(moves(&tools).len(), 1);
+    // past the deadline and still standing: the next nearest army (Army 4) joins
+    let later = now + POCKET_DEADLINE + 1;
+    let said = pocket_watch(
+        &mut state, &tools, &plan, "l", later, &roster, &at_war, false,
+    )
+    .unwrap();
+    let m = moves(&tools);
+    assert_eq!(m.len(), 2, "{said:?}");
+    assert_eq!(m[1]["army"], json!("Army 4"));
+    assert!(said.iter().any(|l| l.contains("still standing")));
+    assert!(!enemy_out(
+        &mut state,
+        &tools,
+        "op_poland",
+        &wars,
+        &at_war,
+        "POL",
+        later
+    ));
+    // the pocket is ours: its records end and Poland is out again
+    tools.reads.borrow_mut()["hoi4_pockets"]["pockets"] = json!([]);
+    let gone = later + DAY + 1;
+    pocket_watch(
+        &mut state, &tools, &plan, "l", gone, &roster, &at_war, false,
+    )
+    .unwrap();
+    assert!(!state.done.keys().any(|k| k.starts_with("oppocket:of:")
+        || k.starts_with("oppocket:sent:")
+        || k.starts_with("oppocket:tried:")));
+    assert!(enemy_out(
+        &mut state,
+        &tools,
+        "op_poland",
+        &wars,
+        &at_war,
+        "POL",
+        gone
+    ));
 }

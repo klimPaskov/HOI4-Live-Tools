@@ -4000,6 +4000,7 @@ pub(super) fn outcome_step(
     }
     let mut fighting = war_tags(&wars);
     fighting.sort();
+    let mut lines_first: Vec<String> = Vec::new();
     // A WAR BEGUN IS READ AT ONCE (coordinator 9, J3d: the declaration tick ran 120 s, the
     // operations' orders in it refused or unread, and the war block's next turn came two game
     // days later): a new enemy makes the read due now, and for the first game day of it every
@@ -4013,7 +4014,27 @@ pub(super) fn outcome_step(
         state.done.insert(war_sig, now);
         state.done.insert(OUTCOME_BURST.to_string(), now);
     }
-    if !new_war && !pending && !read_due {
+    // A CAPITULATION IS READ AT ONCE: the pockets a newly capitulated enemy leaves inside our
+    // land are looked for in the same call, whatever the day's read
+    let mut fallen: Vec<&String> = fighting
+        .iter()
+        .filter(|t| crate::plan_predicate::game_capitulated(&wars, t) == Some(true))
+        .collect();
+    fallen.sort();
+    let cap_sig = format!(
+        "{POCKET_CAP}{}",
+        fallen
+            .iter()
+            .map(|t| t.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let new_cap = !fallen.is_empty() && !state.done.contains_key(&cap_sig);
+    if new_cap {
+        state.done.retain(|k, _| !k.starts_with(POCKET_CAP));
+        state.done.insert(cap_sig, now);
+    }
+    if !new_war && !pending && !read_due && !new_cap {
         return Ok(None);
     }
     let roster = tools
@@ -4022,6 +4043,9 @@ pub(super) fn outcome_step(
     if roster.is_null() {
         return Ok(None);
     }
+    lines_first.extend(pocket_watch(
+        state, tools, plan, lease, now, &roster, &fighting, new_cap,
+    )?);
     let burst = state
         .done
         .get(OUTCOME_BURST)
@@ -4038,7 +4062,8 @@ pub(super) fn outcome_step(
         .take(if burst { usize::MAX } else { 1 })
         .cloned()
         .collect();
-    let mut lines = stall_watch(state, tools, plan, now, &roster, &wars);
+    let mut lines = std::mem::take(&mut lines_first);
+    lines.extend(stall_watch(state, tools, plan, now, &roster, &wars));
     lines.extend(arrow_watch(state, tools, plan, lease, now, &roster, &wars)?);
     lines.extend(overdraw_watch(state, tools, lease, now, &roster, &wars)?);
     for (army, id) in offer {
@@ -4099,7 +4124,9 @@ fn across_by_odds(wars: &Value, graph: &Value, line: &[i64]) -> Vec<(i64, f64, S
             continue;
         }
         let mine = b["own_divisions_in_border_states"].as_f64().unwrap_or(0.0);
-        let foe = b["hostile_divisions_in_border_states"].as_f64().unwrap_or(0.0);
+        let foe = b["hostile_divisions_in_border_states"]
+            .as_f64()
+            .unwrap_or(0.0);
         let ratio = mine / foe.max(1.0);
         for t in list(b, "neighbour_states").iter().filter_map(Value::as_i64) {
             let pen = crossings(graph, &[t], line)
@@ -4379,6 +4406,215 @@ fn overdraw_watch(
     Ok(out)
 }
 
+/// Scratch keys of the pocket watch: an enemy tag holding a pocket in the last read (`POCKET_OF`),
+/// the capitulated tags read last (`POCKET_CAP`), a pocket's order hour (`POCKET_SENT`, by its
+/// first state) and the armies already sent on it (`POCKET_TRIED`, `<state>:<army>`).
+const POCKET_OF: &str = "oppocket:of:";
+const POCKET_CAP: &str = "oppocket:cap:";
+const POCKET_SENT: &str = "oppocket:sent:";
+const POCKET_TRIED: &str = "oppocket:tried:";
+/// A pocket still standing this long after its order is measured and sent on again (the next
+/// nearest army joins).
+const POCKET_DEADLINE: GameHour = 2 * DAY;
+/// Divisions sent on one pocket by one army (out of combat, those standing in the pocket's
+/// states first).
+const POCKET_DIVISIONS: usize = 6;
+/// A cut-off area larger than this is a theatre for the operations, not a pocket to clear.
+const POCKET_MAX_PROVINCES: usize = 64;
+
+/// THE POCKET DUTY (coordinator 9, 11 Dec 2026; the fault that ended the 6 Dec stream: Poland
+/// capitulated, provinces of it stood cut off inside our conquered land with a division in them,
+/// no operation or duty faced them, and they re-emerged). At war, daily and at once on every new
+/// capitulation: the enemy land cut off from its supply (`hoi4_pockets` over every enemy at
+/// war; what the map shows) whose provinces' controllers are read from their states
+/// (`hoi4_states`) is a duty that never ends while it stands: the nearest army free of a
+/// landing, volunteers or a temporary army's state is released from its operation and moves a
+/// detachment onto the pocket's province (a move into an enemy-held province attacks it); each
+/// `POCKET_DEADLINE` the pocket is measured again and, still standing, the next nearest army is
+/// sent too. Every enemy holding a pocket is recorded (`POCKET_OF`) so its operation never
+/// counts it out (`enemy_out`). Any country, any mod.
+#[allow(clippy::too_many_arguments)]
+fn pocket_watch(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    roster: &Value,
+    fighting: &[String],
+    new_cap: bool,
+) -> Result<Vec<String>> {
+    if fighting.is_empty() || (!new_cap && state.skipped(now, "oppocket", "x")) {
+        return Ok(Vec::new());
+    }
+    state.skip(now, "oppocket", "x", DAY);
+    let Ok(read) = tools.call("hoi4_pockets", &json!({"enemy": fighting})) else {
+        return Ok(Vec::new());
+    };
+    let me = player(tools, plan);
+    // province -> (state, controller, x, z), from the pockets' states
+    let mut prov: HashMap<i64, (i64, String, f64, f64)> = HashMap::new();
+    let mut read_states: HashSet<i64> = HashSet::new();
+    let mut pockets: Vec<(Vec<i64>, Vec<i64>)> = Vec::new();
+    for p in list(&read, "pockets") {
+        let ids: Vec<i64> = list(p, "province_ids")
+            .iter()
+            .filter_map(Value::as_i64)
+            .collect();
+        let states: Vec<i64> = list(p, "states").iter().filter_map(Value::as_i64).collect();
+        if ids.is_empty() || ids.len() > POCKET_MAX_PROVINCES || states.is_empty() {
+            continue;
+        }
+        for s in &states {
+            if !read_states.insert(*s) {
+                continue;
+            }
+            let Ok(r) = tools.call("hoi4_states", &json!({"query": s.to_string()})) else {
+                continue;
+            };
+            for row in list(&r, "states") {
+                let sid = row["state_id"].as_i64().unwrap_or(*s);
+                for q in list(row, "provinces") {
+                    if let Some(pid) = q["province"].as_i64() {
+                        prov.insert(
+                            pid,
+                            (
+                                sid,
+                                text(&q["controller"]).to_string(),
+                                q["x"].as_f64().unwrap_or(0.0),
+                                q["z"].as_f64().unwrap_or(0.0),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        pockets.push((ids, states));
+    }
+    // the tags holding a pocket now (a pocket province's controller, never ours)
+    let mut holders: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut duties: Vec<(i64, i64, String, Vec<i64>)> = Vec::new();
+    for (ids, states) in &pockets {
+        let mut theirs: Vec<(i64, i64, String)> = ids
+            .iter()
+            .filter_map(|p| {
+                let (s, c, _, _) = prov.get(p)?;
+                (!c.is_empty() && *c != me && fighting.contains(c)).then(|| (*p, *s, c.clone()))
+            })
+            .collect();
+        if theirs.is_empty() {
+            continue;
+        }
+        theirs.sort();
+        for (_, _, c) in &theirs {
+            holders.insert(c.clone());
+        }
+        let (p, s, c) = theirs[0].clone();
+        duties.push((p, s, c, states.clone()));
+    }
+    state.done.retain(|k, _| {
+        k.strip_prefix(POCKET_OF)
+            .is_none_or(|t| holders.contains(t))
+    });
+    for t in &holders {
+        state.done.insert(format!("{POCKET_OF}{t}"), now);
+    }
+    // the pockets gone: their records end
+    let standing: HashSet<String> = duties.iter().map(|d| d.3[0].to_string()).collect();
+    state.done.retain(|k, _| {
+        let rest = k
+            .strip_prefix(POCKET_SENT)
+            .or_else(|| k.strip_prefix(POCKET_TRIED));
+        rest.is_none_or(|r| standing.contains(r.split(':').next().unwrap_or_default()))
+    });
+    // positions: our states and the holders' (a conquered state is still owned by its enemy)
+    let mut pos: HashMap<i64, (f64, f64)> = HashMap::new();
+    for tag in std::iter::once(&me).chain(holders.iter()) {
+        if let Ok(r) = tools.call("hoi4_states", &json!({"query": tag})) {
+            for row in list(&r, "states") {
+                if let (Some(id), Some(x), Some(z)) = (
+                    row["state_id"].as_i64(),
+                    row["x"].as_f64(),
+                    row["z"].as_f64(),
+                ) {
+                    pos.insert(id, (x, z));
+                }
+            }
+        }
+    }
+    let reserve = strings(&plan["war"], "reserve");
+    let supply = tools
+        .call("hoi4_supply", &json!({"summary": false}))
+        .unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    for (p, s, tag, states) in duties {
+        let first = states[0];
+        let sent_at = state.done.get(&format!("{POCKET_SENT}{first}")).copied();
+        if sent_at.is_some_and(|t| now >= t && now - t < POCKET_DEADLINE) {
+            continue;
+        }
+        if let (false, Some((x, z))) = (pos.contains_key(&s), prov.get(&p).map(|v| (v.2, v.3))) {
+            pos.insert(s, (x, z));
+        }
+        let tried = |a: &str| {
+            state
+                .done
+                .contains_key(&format!("{POCKET_TRIED}{first}:{a}"))
+        };
+        let skip = |a: &str| {
+            reserve.iter().any(|r| r == a)
+                || state.inv_owned.contains_key(a)
+                || state.oblige.temp_armies.values().any(|t| t.name == a)
+                || state
+                    .op_owned
+                    .get(a)
+                    .is_some_and(|op| op.starts_with("volunteers:"))
+                || tried(a)
+        };
+        let ranked = super::plan_oblige::ranked_armies(roster, &pos, s, &states, &skip);
+        let Some((army, _)) = ranked.first().cloned() else {
+            state.op_notes.insert(
+                format!("pocket:{first}"),
+                format!("pocket of {tag} at province {p} (state {s}): no army free to send"),
+            );
+            continue;
+        };
+        // a detachment: out of combat, those standing in the pocket's states first
+        let mut ids: Vec<(bool, String)> = list(&supply, "divisions")
+            .iter()
+            .filter(|d| text(&d["army"]) == army && d["in_combat"] != json!(true))
+            .filter_map(|d| {
+                let near = d["state_id"].as_i64().is_some_and(|x| states.contains(&x));
+                Some((!near, d["id"].as_str()?.to_string()))
+            })
+            .collect();
+        ids.sort();
+        ids.truncate(POCKET_DIVISIONS);
+        let mut args = json!({"army": army, "state_id": s, "province_id": p});
+        if !ids.is_empty() {
+            args["divisions"] = json!(ids.into_iter().map(|d| d.1).collect::<Vec<_>>());
+        }
+        super::release_from_operation(state, &army, now);
+        let (ok, w) = state.act(tools, lease, "hoi4_army_move", args, "pk")?;
+        state.done.insert(format!("{POCKET_SENT}{first}"), now);
+        state
+            .done
+            .insert(format!("{POCKET_TRIED}{first}:{army}"), now);
+        let line = format!(
+            "pocket of {tag} at province {p} (state {s}){}: {army} sent onto it: {ok} {w}",
+            match sent_at {
+                Some(t) => format!(", still standing {} hours after its order", now - t),
+                None => String::new(),
+            }
+        );
+        state
+            .op_notes
+            .insert(format!("pocket:{first}"), line.clone());
+        out.push(line);
+    }
+    Ok(out)
+}
+
 /// Game days an attacking army may stand still and out of combat before it is raised stalled.
 const STALL_WATCH_DAYS: GameHour = 3;
 /// Scratch key prefixes of the stall watch: the army's positions read last (a hash), since when
@@ -4480,7 +4716,12 @@ fn stall_watch(
         }
         let mut at: Vec<(String, i64)> = divs
             .iter()
-            .map(|d| (text(&d["id"]).to_string(), d["province_id"].as_i64().unwrap_or(0)))
+            .map(|d| {
+                (
+                    text(&d["id"]).to_string(),
+                    d["province_id"].as_i64().unwrap_or(0),
+                )
+            })
             .collect();
         at.sort();
         let fp = {
@@ -4572,7 +4813,9 @@ fn stall_causes(
             continue;
         }
         let mine = b["own_divisions_in_border_states"].as_i64().unwrap_or(0);
-        let foe = b["hostile_divisions_in_border_states"].as_i64().unwrap_or(0);
+        let foe = b["hostile_divisions_in_border_states"]
+            .as_i64()
+            .unwrap_or(0);
         if foe > 0 && mine < ASSAULT_SUPERIORITY * foe {
             causes.push(format!(
                 "strength {mine} own to {foe} {} divisions on the border (below {ASSAULT_SUPERIORITY} to 1)",
@@ -7260,30 +7503,7 @@ fn one(
     // 15 days after Belgium was declared)
     let mut out: Vec<String> = Vec::new();
     for e in &all_enemies {
-        let fought = state.done.contains_key(&key(id, &format!("fought:{e}")));
-        let ok = key(id, &format!("out:{e}"));
-        if !fought {
-            continue;
-        }
-        // a remnant still holding land on our border fights on (w43c1, 23 Nov 2026: the
-        // Netherlands kept 2 of 91 points in Zeeland, the units left for Belgium and Holland
-        // retook 20 points): out only with no state touching ours
-        // (none of its divisions on our border: its states there are empty, w43n1)
-        let touching = crate::plan_predicate::border_held(wars, e);
-        // BACK IN: an enemy that un-capitulated (the game's own flag reads false again) and holds
-        // our border with its divisions is faced again (w150a, 29 Nov 2026: Belgium capitulated on
-        // day 11, op_lowlands marked it out and released its units, the Allies walked back in and
-        // Belgium came back while no operation faced it)
-        if state.done.contains_key(&ok) && at_war.contains(e) && came_back(wars, e) {
-            state.done.remove(&ok);
-            continue;
-        }
-        if !at_war.contains(e)
-            || state.done.contains_key(&ok)
-            || left_the_land(state, id, wars, e)
-            || (!touching && holds(state, tools, &json!(format!("capitulated:{e}")), now))
-        {
-            state.done.entry(ok).or_insert(now);
+        if enemy_out(state, tools, id, wars, &at_war, e, now) {
             out.push(e.clone());
         }
     }
@@ -15457,6 +15677,62 @@ fn widen_wings(units: &mut [Unit], enemies: &[String], wars: &Value) {
             }
         }
     }
+}
+
+/// OUT for one enemy of operation `id`: fought and no longer at war, or capitulated with no state
+/// on our border, or its land left (`left_the_land`); recorded once (`out:<TAG>`) and kept. An
+/// enemy that still holds a POCKET inside our land (`pocket_held`) is never out, and one marked
+/// out is faced again the moment such a pocket is read (BACK IN before it re-emerges). False for
+/// an enemy never fought.
+fn enemy_out(
+    state: &mut State,
+    tools: &dyn Tools,
+    id: &str,
+    wars: &Value,
+    at_war: &[String],
+    e: &str,
+    now: GameHour,
+) -> bool {
+    let at_war = at_war.iter().any(|t| t == e);
+    let fought = state.done.contains_key(&key(id, &format!("fought:{e}")));
+    let ok = key(id, &format!("out:{e}"));
+    if !fought {
+        return false;
+    }
+    // a remnant still holding land on our border fights on (w43c1, 23 Nov 2026: the
+    // Netherlands kept 2 of 91 points in Zeeland, the units left for Belgium and Holland
+    // retook 20 points): out only with no state touching ours
+    // (none of its divisions on our border: its states there are empty, w43n1)
+    let touching = crate::plan_predicate::border_held(wars, e);
+    // POCKETS (coordinator 9, 11 Dec: the fault that ended the 6 Dec stream): a capitulated
+    // enemy keeping provinces cut off inside land we control is not out while they stand
+    let pocket = at_war && pocket_held(state, e);
+    // BACK IN: an enemy that un-capitulated (the game's own flag reads false again) and holds
+    // our border with its divisions is faced again (w150a, 29 Nov 2026: Belgium capitulated on
+    // day 11, op_lowlands marked it out and released its units, the Allies walked back in and
+    // Belgium came back while no operation faced it); so is one holding a pocket, before it can
+    if state.done.contains_key(&ok) && at_war && (pocket || came_back(wars, e)) {
+        state.done.remove(&ok);
+        return false;
+    }
+    if pocket {
+        return false;
+    }
+    if !at_war
+        || state.done.contains_key(&ok)
+        || left_the_land(state, id, wars, e)
+        || (!touching && holds(state, tools, &json!(format!("capitulated:{e}")), now))
+    {
+        state.done.entry(ok).or_insert(now);
+        return true;
+    }
+    false
+}
+
+/// Whether the last pockets read (`pocket_watch`) found provinces of `tag` cut off inside our
+/// land.
+fn pocket_held(state: &State, tag: &str) -> bool {
+    state.done.contains_key(&format!("{POCKET_OF}{tag}"))
 }
 
 /// An enemy that un-capitulated: the game's own capitulated flag reads false (not unread) and
