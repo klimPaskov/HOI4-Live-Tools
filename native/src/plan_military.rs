@@ -1517,6 +1517,52 @@ pub(super) fn invasion_fast_step(
 /// ordered again (a sea-crossing march shows no heading until it sails, so not at once).
 const MARCH_CHECK: GameHour = 2 * DAY;
 
+/// The refusals of an order drawn from afar that send the army to the port first: the source,
+/// the army's place, or a drawing the game did not keep (`order_may_go`, J2o).
+const STAGE_FIRST_CODES: [&str; 5] = [
+    "source_not_coastal",
+    "army_location_unknown",
+    "order_not_kept",
+    "input_readback_failed",
+    "invasion_refused",
+];
+
+/// Whether the landing order may be drawn now: no `execute_when`, or it holds, or the entry's
+/// pre-war opt-in (`prewar_order: true`) the game has not refused.
+fn order_may_go(
+    state: &mut State,
+    tools: &dyn Tools,
+    entry: &Value,
+    id: &str,
+    now: GameHour,
+) -> bool {
+    if entry["execute_when"].is_null()
+        || when_holds(state, tools, &entry["execute_when"], now) == Truth::True
+    {
+        return true;
+    }
+    entry["prewar_order"] == json!(true)
+        && !state.done.contains_key(&format!("inv:{id}:prewar_refused"))
+}
+
+/// The preparation days the game counts on the landing order (hoi4_invasion_gates
+/// `preparation_days_done`): the order onto `province` when it is given and read, else the one
+/// non-executing order when there is one; None when unread or not told apart.
+fn prepared_days(tools: &dyn Tools, province: Option<i64>) -> Option<f64> {
+    let gates = tools.call("hoi4_invasion_gates", &json!({})).ok()?;
+    let rows: Vec<&Value> = list(&gates, "invasions")
+        .iter()
+        .filter(|r| r["executing"] != json!(true))
+        .collect();
+    let by_province = province.and_then(|p| {
+        rows.iter()
+            .find(|r| r["landing_province"].as_i64() == Some(p))
+            .copied()
+    });
+    let row = by_province.or_else(|| (rows.len() == 1).then(|| rows[0]))?;
+    row["preparation_days_done"].as_f64()
+}
+
 /// The states the landing army was seen in while it marched, each with the date it was first
 /// seen there, and the times it was ordered again (the abort's evidence).
 fn march_trail(state: &State, id: &str) -> String {
@@ -1824,19 +1870,93 @@ fn invasion_lane(
                 note(state, &label, format!("{army} executing"));
                 return Ok(None);
             }
-            if now - at < prepare {
+            // AN ORDER DRAWN FROM AFAR (J2o): the game walks the divisions to the port while the
+            // order prepares; one that still stands in the state it was ordered from MARCH_CHECK
+            // after the order is sent to the port state once by name
+            let stands = row["main_state"].as_i64();
+            if stands != Some(from) {
+                state
+                    .done
+                    .entry(format!("inv:{id}:at:{}", stands.unwrap_or(-1)))
+                    .or_insert(now);
+                let moved = format!("inv:{id}:move:{army}");
+                let ordered_in = state.done.get(&format!("inv:{id}:orderfrom")).copied();
+                if stands.is_some()
+                    && ordered_in == stands
+                    && now.saturating_sub(at) >= MARCH_CHECK
+                    && !state.done.contains_key(&moved)
+                {
+                    let (ok, why) = state.act(
+                        tools,
+                        lease,
+                        "hoi4_army_move",
+                        json!({"army": army, "state_id": from}),
+                        "im",
+                    )?;
+                    if ok {
+                        state.done.insert(moved, now);
+                        state
+                            .done
+                            .insert(format!("inv:{id}:movefrom"), stands.unwrap_or(-1));
+                        state.done.entry(format!("inv:{id}:march0")).or_insert(now);
+                    } else {
+                        state.skip(now, "inv", &id, DAY);
+                    }
+                    note(
+                        state,
+                        &label,
+                        format!(
+                            "{army} still stands in state {} {} days after its order: to the port state {from}: {ok} {why}",
+                            stands.unwrap_or(-1),
+                            now.saturating_sub(at) / DAY
+                        ),
+                    );
+                    return Ok(Some(format!(
+                        "invasion {id}: {army} to the port state {from}: {ok} {why}"
+                    )));
+                }
+            }
+            // THE WAIT FROM THE ORDER'S OWN PREPARATION (J2o): the days the game counts on the
+            // order (hoi4_invasion_gates) against the days it needs (`prepare_days`, else the
+            // techs' days); the order's hour is the count only when the order is not read
+            let read = prepared_days(tools, province.filter(|_| beach == target));
+            let needed = prepare as f64 / DAY as f64;
+            let done_days = read.unwrap_or((now - at) as f64 / DAY as f64);
+            let ready_key = format!("inv:{id}:ready:{army}");
+            if done_days < needed && !state.done.contains_key(&ready_key) {
+                let left = ((needed - done_days) * DAY as f64).ceil() as GameHour;
                 note(
                     state,
                     &label,
                     format!(
-                        "{army} prepares ({} of {} days)",
-                        (now - at) / DAY,
-                        prepare / DAY
+                        "{army} prepares ({} of {} days, {}; ready about {}){}",
+                        done_days as i64,
+                        prepare / DAY,
+                        if read.is_some() {
+                            "read from the order"
+                        } else {
+                            "counted from the order's hour"
+                        },
+                        super::hour_ymd(now + left),
+                        if stands != Some(from) {
+                            format!(
+                                "; in state {} on its way to the port state {from}",
+                                stands.map_or("unknown".into(), |h| h.to_string())
+                            )
+                        } else {
+                            String::new()
+                        }
                     ),
                 );
-                state.skip(now, "inv", &id, (at + prepare - now).min(DAY));
+                state.skip(now, "inv", &id, left.clamp(1, DAY));
                 return Ok(None);
             }
+            // the hour the preparation was first seen complete: the abort clock runs from it
+            let ready_at = *state.done.entry(ready_key).or_insert(if read.is_some() {
+                now
+            } else {
+                (at + prepare).min(now)
+            });
             // the operation's gates: the declaration, convoys, the route's dominance; the abort
             // clock runs from the declaration when the entry waits for one
             let divisions: i64 = armies
@@ -1846,7 +1966,7 @@ fn invasion_lane(
                 .sum();
             let hold = invasion_gates(state, tools, &id, &entry, divisions, now);
             let declared = state.done.get(&format!("inv:{id}:declared")).copied();
-            let ready_from = (at + prepare).max(declared.unwrap_or(0));
+            let ready_from = ready_at.max(declared.unwrap_or(0));
             if let Some(wait) = &hold {
                 if !entry["execute_when"].is_null() && declared.is_none() {
                     note(state, &label, format!("{army} prepared; holds: {wait}"));
@@ -1862,10 +1982,13 @@ fn invasion_lane(
                     &id,
                     &armies,
                     format!(
-                        "{army}'s invasion plan could not be executed for {} days (preparation or naval dominance on the route)",
-                        (now - at - prepare) / DAY
+                        "{army}'s invasion plan could not be executed for {} days after its preparation (naval dominance on the route, or the divisions not at the source; last seen in state {})",
+                        (now - ready_from) / DAY,
+                        stands.map_or("unknown".into(), |h| h.to_string())
                     ),
-                    json!({"army": army, "ordered_at_hour": at, "fleet": entry["fleet"]}),
+                    json!({"army": army, "ordered_at_hour": at, "ready_at_hour": ready_at,
+                        "prepared_days_read": read, "main_state": stands, "from_state": from,
+                        "seen": march_trail(state, &id), "fleet": entry["fleet"]}),
                 );
                 return Ok(None);
             }
@@ -2045,6 +2168,19 @@ fn invasion_lane(
             // WHERE IT STOOD EACH TIME IT WAS LOOKED AT (R-q19): the first hour in each state
             let seen_key = format!("inv:{id}:at:{}", here.unwrap_or(-1));
             state.done.entry(seen_key).or_insert(now);
+        }
+        // THE ORDER AT ONCE (coordinator 9, 11 Dec 2026, J2o): the tool takes the port state as
+        // `source_state_id` wherever the army stands (the army's own place is asked only when no
+        // source is given), and the game's own text has the source picked among the highlighted
+        // provinces, the preparation starting when the plan is drawn; the game's readiness test
+        // (`can_transfer`, hoi4_invasion_gates) wants the divisions at the source only to sail.
+        // So when the order may go now (at war, or the entry's pre-war opt-in) it is drawn from
+        // where the army stands and staging runs inside the preparation. A refusal of an order
+        // drawn from afar sets `inv:<id>:stagefirst`: the army walks to the port first, as before.
+        let order_now = here != Some(from)
+            && !state.done.contains_key(&format!("inv:{id}:stagefirst"))
+            && order_may_go(state, tools, &entry, &id, now);
+        if here != Some(from) && !order_now {
             if marched.is_some() && now - stage_from > stage_days {
                 let seen = march_trail(state, &id);
                 abort_invasion(
@@ -2187,14 +2323,42 @@ fn invasion_lane(
             args["before_war"] = json!(true);
         }
         let (ok, why) = state.act(tools, lease, "hoi4_naval_invasion", args, "in")?;
+        if !ok && here != Some(from) && STAGE_FIRST_CODES.contains(&code(&why)) {
+            // drawn from afar and refused for the source or the drawing: the army walks to the
+            // port first and the order is drawn there (the path before the order at once)
+            state.done.insert(format!("inv:{id}:stagefirst"), now);
+            state.skip(now, "inv", &id, DAY / 4);
+            note(
+                state,
+                &label,
+                format!("{army}: no order from state {} ({why}): it walks to the port state {from} first", here.map_or("unknown".into(), |h| h.to_string())),
+            );
+            return Ok(Some(format!(
+                "invasion {id}: {army} from {from} to state {beach} (army in state {}): {ok} {why}",
+                here.map_or("unknown".into(), |h| h.to_string())
+            )));
+        }
         if ok {
             state.done.insert(format!("inv:{id}:ordered:{army}"), now);
+            if here != Some(from) {
+                state
+                    .done
+                    .insert(format!("inv:{id}:orderfrom"), here.unwrap_or(-1));
+            }
             note(
                 state,
                 &label,
                 format!(
-                    "{army} ordered{}; preparation {} days, cap {cap} divisions (techs: {})",
+                    "{army} ordered{}{}; preparation {} days, cap {cap} divisions (techs: {})",
                     if before_war { " before the war" } else { "" },
+                    if here != Some(from) {
+                        format!(
+                            " from state {} (it walks to the port state {from} while it prepares)",
+                            here.map_or("unknown".into(), |h| h.to_string())
+                        )
+                    } else {
+                        String::new()
+                    },
                     prepare / DAY,
                     if techs.is_empty() {
                         "none known".to_string()
@@ -7540,45 +7704,34 @@ mod tests {
         );
         assert_eq!(state.layout["Seelöwe (sealion)"], "Army 9");
         assert_eq!(state.war_cool["Army 9"], START + 2 * DAY);
-        // the landing army moves and is ordered, not the planned one
+        // the landing army is ordered at once (at war), not the planned one: the port state is
+        // the order's source wherever the army stands (J2o), and it walks while it prepares
         let out = invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
-        assert_eq!(
-            out.as_deref(),
-            Some("invasion sealion: Army 9 to the port state 59: true Verified")
-        );
-        tools.0.reply(
-            "hoi4_armies",
-            json!({"armies": [{"army": "Army 9", "main_state": 59, "battle_plan_orders": 0,
-                "division_count": 6, "divisions": ["a"]}]}),
-        );
-        let out = invasion_step(
-            clocked(&mut state, START + DAY),
-            &tools,
-            &plan,
-            "l",
-            START + DAY,
-        )
-        .unwrap();
         assert!(out.unwrap().starts_with("invasion sealion: Army 9 from 59"));
         assert!(state.military.notes["invasion:sealion"]
             .contains("preparation 50 days, cap 6 divisions (techs: mtg_transport)"));
+        tools.0.reply(
+            "hoi4_armies",
+            json!({"armies": [{"army": "Army 9", "main_state": 59, "battle_plan_orders": 1,
+                "division_count": 6, "divisions": ["a"]}]}),
+        );
         assert_eq!(
             invasion_step(
-                clocked(&mut state, START + 50 * DAY),
+                clocked(&mut state, START + 49 * DAY),
                 &tools,
                 &plan,
                 "l",
-                START + 50 * DAY
+                START + 49 * DAY
             )
             .unwrap(),
             None
         );
         let out = invasion_step(
-            clocked(&mut state, START + 51 * DAY),
+            clocked(&mut state, START + 50 * DAY),
             &tools,
             &plan,
             "l",
-            START + 51 * DAY,
+            START + 50 * DAY,
         )
         .unwrap();
         assert_eq!(
@@ -7741,11 +7894,13 @@ mod tests {
             p
         };
         let plan = plan_at_war;
-        // the army marches first, then the fleet supports (TF 2 is already on strike force)
+        // at war the fleet supports first (TF 2 is already on strike force), then the order goes
+        // at once from where the army stands, the port state its source (J2o: it walks while it
+        // prepares)
         let out = invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
         assert_eq!(
             out.as_deref(),
-            Some("invasion sealion: Seelöwe to the port state 59: true Verified")
+            Some("invasion sealion: TF 1 patrol: true Verified; invasion sealion: TF 2 patrol: true Verified")
         );
         assert_eq!(
             state.war_cool["Seelöwe"],
@@ -7760,31 +7915,6 @@ mod tests {
         let out = invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
         assert_eq!(
             out.as_deref(),
-            Some("invasion sealion: TF 1 patrol: true Verified; invasion sealion: TF 2 patrol: true Verified")
-        );
-        assert_eq!(
-            invasion_step(
-                clocked(&mut state, START + DAY),
-                &tools,
-                &plan,
-                "l",
-                START + DAY
-            )
-            .unwrap(),
-            None
-        );
-        // in the port state: the order
-        tools.reply("hoi4_armies", invader(59, false));
-        let out = invasion_step(
-            clocked(&mut state, START + 2 * DAY),
-            &tools,
-            &plan,
-            "l",
-            START + 2 * DAY,
-        )
-        .unwrap();
-        assert_eq!(
-            out.as_deref(),
             Some("invasion sealion: Seelöwe from 59 to state 120: true Verified")
         );
         // (every surface task force patrols since c5f22a64: the order is found by its tool, not
@@ -7796,9 +7926,16 @@ mod tests {
             .expect("the invasion order");
         assert_eq!(order.1["state_id"], 120);
         assert_eq!(order.1["source_state_id"], 59);
+        assert!(!sent.iter().any(|(n, _)| n == "hoi4_army_move"));
+        // the game walks it to the port inside the preparation
+        tools.reply("hoi4_armies", {
+            let mut r = invader(59, false);
+            r["armies"][0]["battle_plan_orders"] = json!(1);
+            r
+        });
         // preparing: nothing for 10 days; then execute, refused while not ready, tried again each
         // day (267db53a: a prepared landing's execute is never held as unchanged)
-        let ordered = START + 2 * DAY;
+        let ordered = START;
         assert_eq!(
             invasion_step(
                 clocked(&mut state, ordered + 9 * DAY),
@@ -7854,8 +7991,8 @@ mod tests {
             None
         );
         assert!(fresh.done.contains_key("inv:sealion:landed"));
-        // move, two patrols, order, two refused executes (a day or more apart), execute
-        assert_eq!(actions(&tools).len(), 7);
+        // two patrols, order, two refused executes (a day or more apart), execute
+        assert_eq!(actions(&tools).len(), 6);
         assert!(
             !fresh.war_cool.contains_key("Seelöwe"),
             "released after the landing"
@@ -8057,13 +8194,8 @@ mod tests {
         assert_eq!(sent[0].0, "hoi4_army_detach");
         assert_eq!(sent[0].1["army"], "Army 7");
         assert_eq!(sent[0].1["divisions"].as_array().unwrap().len(), 4);
-        // 2. the landing army to Kiel
-        assert_eq!(
-            at(&mut state, 1).as_deref(),
-            Some("invasion inv_weser_oslo: Army 9 to the port state 58: true Verified")
-        );
-        // 3. on its way: the route's missing region and both task forces in one turn
-        // (Hochseeflotte trained: no dominance)
+        // 2. the route's missing region and both task forces in one turn (Hochseeflotte
+        // trained: no dominance)
         let out = at(&mut state, 1).unwrap();
         assert!(
             out.contains("Kriegsmarine route region Danish Belts: true Verified"),
@@ -8071,17 +8203,14 @@ mod tests {
         );
         assert!(out.contains("Hochseeflotte patrol: true"), "{out}");
         assert!(out.contains("Ostseeflotte patrol: true"), "{out}");
-        // 5. in Kiel before the declaration (Norway at peace): the pre-war order
-        let mut kiel = tools.0.replies.borrow()["hoi4_armies"].clone();
-        let rows = kiel["armies"].as_array_mut().unwrap();
-        rows.last_mut().unwrap()["main_state"] = json!(58);
-        tools.0.reply("hoi4_armies", kiel);
+        // 3. the pre-war order at once (the entry's opt-in), from state 64 with Kiel as its
+        // source (J2o: the army walks while it prepares)
         if !prewar_taken {
             tools
                 .0
                 .refusing("hoi4_naval_invasion", "before_war_not_taken");
         }
-        let out = at(&mut state, 3).unwrap();
+        let out = at(&mut state, 1).unwrap();
         let sent = actions(&tools.0);
         let order = &sent.last().unwrap().1;
         assert_eq!(sent.last().unwrap().0, "hoi4_naval_invasion");
@@ -8098,6 +8227,12 @@ mod tests {
             let now = START + d * DAY;
             invasion_step(clocked(state, now), &tools, &declared, "l", now).unwrap()
         };
+        let to_kiel = |tools: &Detach| {
+            let mut kiel = tools.0.replies.borrow()["hoi4_armies"].clone();
+            let rows = kiel["armies"].as_array_mut().unwrap();
+            rows.last_mut().unwrap()["main_state"] = json!(58);
+            tools.0.reply("hoi4_armies", kiel);
+        };
         if prewar_taken {
             // the game took it: 50 days of preparation in peace, then held for the declaration
             assert_eq!(
@@ -8105,9 +8240,10 @@ mod tests {
                 "invasion inv_weser_oslo: Army 9 from 58 to state 110: true Verified"
             );
             assert!(state.military.notes["invasion:inv_weser_oslo"]
-                .contains("Army 9 ordered before the war; preparation 50 days"));
+                .contains("Army 9 ordered before the war from state 64"));
+            to_kiel(&tools);
             assert_eq!(at(&mut state, 30), None);
-            assert!(state.military.notes["invasion:inv_weser_oslo"].contains("prepares (27 of 50"));
+            assert!(state.military.notes["invasion:inv_weser_oslo"].contains("prepares (29 of 50"));
             assert_eq!(at(&mut state, 60), None);
             assert!(state.military.notes["invasion:inv_weser_oslo"]
                 .contains("prepared; holds: execute_when false"));
@@ -8116,12 +8252,17 @@ mod tests {
                 then(&mut state, 66).as_deref(),
                 Some("invasion inv_weser_oslo: Army 9 executes: true Verified")
             );
-            // region, 2 x support, detach, move, order, execute: nothing repeated
-            assert_eq!(actions(&tools.0).len(), 7);
+            // detach, region, 2 x support, order, execute: nothing repeated, no move
+            assert_eq!(actions(&tools.0).len(), 6);
         } else {
-            // the game took none: no abort, the army waits in Kiel, said once in the notes
+            // the game took none: no abort; the army walks to Kiel and waits there
             assert!(out.contains("from 58 to state 110: false before_war_not_taken"));
             assert!(state.done.contains_key("inv:inv_weser_oslo:prewar_refused"));
+            assert_eq!(
+                at(&mut state, 2).as_deref(),
+                Some("invasion inv_weser_oslo: Army 9 to the port state 58: true Verified")
+            );
+            to_kiel(&tools);
             assert_eq!(at(&mut state, 4), None);
             assert!(state.military.notes["invasion:inv_weser_oslo"].contains(
                 "Army 9 staged in state 58; the game took no pre-war order: the order waits for execute_when (false)"
@@ -8136,7 +8277,7 @@ mod tests {
             );
             let sent = actions(&tools.0);
             assert!(sent.last().unwrap().1.get("before_war").is_none());
-            // region, 2 x support, detach, move, the refused pre-war order, the order
+            // detach, region, 2 x support, the refused pre-war order, move, the order
             assert_eq!(sent.len(), 7);
         }
         assert!(!state.done.contains_key("inv:inv_weser_oslo:aborted"));
@@ -8500,6 +8641,121 @@ mod tests {
         assert_eq!(sent[0].1["target_province"], 3321);
     }
 
+    /// J2o (coordinator 9, 11 Dec 2026): Army 7 walked 57 -> 59 -> 58 and only then the order
+    /// went, 50 days of preparation after it. The tool takes the port state as source_state_id
+    /// wherever the army stands, so the order goes on the lane's first turn and the walk runs
+    /// inside the preparation; the wait is the days the game counts on the order
+    /// (hoi4_invasion_gates), and the abort clock runs from the hour it read prepared.
+    /// Function-level.
+    #[test]
+    fn j2o_the_landing_order_goes_at_once_and_waits_on_the_orders_own_preparation() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", invader(56, false)),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({"invasions": [{"id": "p", "from_state": 58, "target_state": 110,
+            "target_province": 3171, "armies": ["Seelöwe"], "prepare_days": 50,
+            "stage_days": 30, "execute_days": 20}]});
+        let mut state = State {
+            war_active: true,
+            ..State::default()
+        };
+        let at = |state: &mut State, d: i64| {
+            let now = START + d * DAY;
+            invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
+        };
+        // 1. the order on the first turn, from where the army stands, with the port as source
+        let out = at(&mut state, 0).unwrap();
+        assert!(out.contains("from 58 to state 110: true"), "{out}");
+        let sent = actions(&tools);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "hoi4_naval_invasion");
+        assert_eq!(sent[0].1["source_state_id"], 58);
+        assert!(state.military.notes["invasion:p"]
+            .contains("from state 56 (it walks to the port state 58 while it prepares)"));
+        // 2. the game did not walk it: two days on it is sent to the port state by name, once
+        let out = at(&mut state, 3).unwrap();
+        assert!(out.contains("Seelöwe to the port state 58: true"), "{out}");
+        assert!(at(&mut state, 4).is_none());
+        assert_eq!(
+            actions(&tools)
+                .iter()
+                .filter(|(n, _)| n == "hoi4_army_move")
+                .count(),
+            1
+        );
+        // 3. the wait is the order's own count, not the days since the order
+        tools.reply(
+            "hoi4_invasion_gates",
+            json!({"invasions": [{"landing_province": 3171, "executing": false,
+                "preparation_days_done": 12.0}]}),
+        );
+        assert!(at(&mut state, 20).is_none());
+        let told = state.military.notes["invasion:p"].clone();
+        assert!(
+            told.contains("prepares (12 of 50 days, read from the order")
+                && told.contains("on its way to the port state 58"),
+            "{told}"
+        );
+        assert!(!state.done.contains_key("inv:p:ready:Seelöwe"));
+        // 4. read prepared on day 60: the execute goes, and the abort clock runs from day 60
+        tools.reply(
+            "hoi4_invasion_gates",
+            json!({"invasions": [{"landing_province": 3171, "executing": false,
+                "preparation_days_done": 50.0}]}),
+        );
+        tools.reply("hoi4_armies", {
+            let mut r = invader(58, false);
+            r["armies"][0]["battle_plan_orders"] = json!(1);
+            r
+        });
+        tools.refusing("hoi4_army_plan", "plan_not_executable");
+        let out = at(&mut state, 60).unwrap();
+        assert!(out.contains("executes: false"), "{out}");
+        assert_eq!(state.done["inv:p:ready:Seelöwe"], START + 60 * DAY);
+        at(&mut state, 75);
+        assert!(
+            !state.done.contains_key("inv:p:aborted"),
+            "15 days after ready"
+        );
+        at(&mut state, 81);
+        assert!(
+            state.done.contains_key("inv:p:aborted"),
+            "21 days after ready"
+        );
+    }
+
+    /// J2o: an order drawn from afar that the game refuses for its drawing sends the army to
+    /// the port first, as before the order at once. Function-level.
+    #[test]
+    fn j2o_an_order_refused_from_afar_stages_first() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", invader(56, false)),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({"invasions": [{"id": "p", "from_state": 58, "target_state": 110,
+            "target_province": 3171, "armies": ["Seelöwe"], "prepare_days": 50,
+            "stage_days": 30}]});
+        let mut state = State {
+            war_active: true,
+            ..State::default()
+        };
+        let at = |state: &mut State, d: i64| {
+            let now = START + d * DAY;
+            invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
+        };
+        tools.refusing("hoi4_naval_invasion", "source_not_coastal");
+        let out = at(&mut state, 0).unwrap();
+        assert!(out.contains("(army in state 56): false"), "{out}");
+        assert!(state.done.contains_key("inv:p:stagefirst"));
+        assert!(!state.done.contains_key("inv:p:aborted"));
+        tools.allow();
+        let out = at(&mut state, 1).unwrap();
+        assert!(out.contains("Seelöwe to the port state 58: true"), "{out}");
+    }
+
     /// c13n (6 Dec 2026): the landing force Army 9 (formed 04.14 from Armee West Nord) was owned
     /// by op_weser_nor, the land operation that follows the landing: its march to Kiel was refused
     /// owned_by_operation 21 times, the operation put it in a group and the opening merged 16
@@ -8596,9 +8852,10 @@ mod tests {
         let out = invasion_fast_step(clocked(&mut state, START), &tools, &plan, "l", START)
             .unwrap()
             .unwrap();
+        // (no execute_when: the order goes at once, from where the army stands; J2o)
         assert_eq!(
             out,
-            "invasion p: Seelöwe to the port state 59: true Verified"
+            "invasion p: Seelöwe from 59 to state 110: true Verified"
         );
     }
 

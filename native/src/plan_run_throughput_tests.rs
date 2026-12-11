@@ -2197,3 +2197,44 @@ fn j2o_the_roles_step_costs_what_changed() {
     *tools.0.borrow_mut() = 24;
     assert!(!roles_quiet(&state, membership_print(&tools), now + DAY));
 }
+
+/// J2o (coordinator 9, 11 Dec 2026): layoutopen:Panzergruppe Süd stood the whole leg; only op_sov
+/// names the role (prepare_from capitulated:FRA and date >= 1941.3.1), its layout `when`
+/// (state_fully_controlled:10) held from 04.01 1940. A role counts as open only for an operation
+/// that is due (started, or its prepare_from or execute_on holds). Function-level.
+#[test]
+fn j2o_a_role_of_a_far_operation_is_no_open_role() {
+    struct NoReads;
+    impl Tools for NoReads {
+        fn call(&self, name: &str, _: &Value) -> Result<Value> {
+            Err(Error::new("unexpected", name.to_string()))
+        }
+    }
+    let plan = json!({
+        "army_layout": [
+            {"name_hint": "Panzergruppe Süd", "templates": ["Pz"], "when": "date >= 1939.1.1"},
+            {"name_hint": "Armee Rhein", "templates": ["Inf"], "when": "date >= 1939.1.1"}
+        ],
+        "operations": [
+            {"id": "op_sov", "prepare_from": "date >= 1941.3.1",
+             "formations": [{"army": "Panzergruppe Süd"}]},
+            {"id": "op_france", "prepare_from": "date >= 1939.10.1",
+             "formations": [{"army": "Armee Rhein"}]}
+        ]
+    });
+    let now = super::date_hour("1940.4.1").unwrap();
+    let mut state = State::default();
+    assert!(owner_roles_missing(&mut state, &NoReads, &plan, now));
+    assert!(state.done.contains_key("layoutopen:Armee Rhein"));
+    assert!(!state.done.contains_key("layoutopen:Panzergruppe Süd"));
+    // a day after op_sov's date its role is open
+    let later = super::date_hour("1941.3.2").unwrap();
+    state.layout.insert("Armee Rhein".into(), "Army 3".into());
+    assert!(owner_roles_missing(&mut state, &NoReads, &plan, later));
+    assert!(state.done.contains_key("layoutopen:Panzergruppe Süd"));
+    // started operations count whatever their trigger reads
+    let mut state = State::default();
+    state.layout.insert("Armee Rhein".into(), "Army 3".into());
+    state.done.insert("op:op_sov:prep".into(), now);
+    assert!(owner_roles_missing(&mut state, &NoReads, &plan, now));
+}
