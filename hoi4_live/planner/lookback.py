@@ -90,13 +90,16 @@ def _cut(text, n=LINE):
 
 
 def runs_for(roots, tag, exclude=()):
-    """[(name, path)] of the run folders under the roots whose run_spec.json names `tag`, by name."""
+    """[(name, path)] of the run folders under the roots whose run_spec.json (else request.json) names `tag`."""
     out = {}
     skip = {os.path.abspath(p) for p in exclude}
     for root in roots:
-        for spec in glob.glob(os.path.join(root, "*", "run_spec.json")):
+        # run_spec.json (the campaign launcher), else request.json (the queue runner's legs)
+        for spec in glob.glob(os.path.join(root, "*", "run_spec.json")) + \
+                glob.glob(os.path.join(root, "*", "request.json")):
             run = os.path.dirname(spec)
-            if os.path.abspath(run) in skip:
+            if os.path.abspath(run) in skip or os.path.basename(run) in out or (
+                    spec.endswith("request.json") and os.path.exists(os.path.join(run, "run_spec.json"))):
                 continue
             s = _json(spec) or {}
             if str(s.get("tag") or "").upper() == tag.upper():
@@ -291,7 +294,7 @@ def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
         imp, n, source = by_cls.get(cls, (0, 0, None))
         if subject:
             imp, n, _newest = _subject_measure(subj, cls, subject)
-            source = by_cls.get(cls, (0, 0, None))[2] or ("analytics" if cls == BEHIND_CLASS else None)
+            source = by_cls.get(cls, (0, 0, None))[2] or ("analytics" if cls in (BEHIND_CLASS, OPERATION_CLASS) else None)
         claim = str(le.get("outcome") or "")
         ok = (n > 0 and le.get("status") not in ("retired", "quarantined", "superseded")
               and le.get("source") != "detector-repeat"
@@ -381,7 +384,7 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
         ends[str((f.get("end") or {}).get("cause"))] += 1
         for x in f.get("findings") or []:
             if x.get("severity") == "high":
-                kinds[x.get("kind")] += 1
+                kinds[x.get("kind")] += name not in kind_runs[x.get("kind")]   # runs, not findings
                 kind_runs[x.get("kind")].append(name)
                 example.setdefault(x.get("kind"), x.get("text"))
         for war, w in sorted((f.get("war_value") or {}).items()):
@@ -399,6 +402,7 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
     behinds = behind_records(runs, pms, store)
     secs["behind"], series_read = behind_lines([(n, {"behind": b}, {}) for n, b in behinds])
     subjects["analytics"] = analytics_measured(behinds, last_hour)
+    subjects["analytics"].update(operations_measured(pms, last_hour))
 
     fault = Counter()
     for _n, _f, faults in pms:
@@ -460,6 +464,22 @@ def analytics_measured(behinds, last_hour=None):
         for key in sorted(set(b.get("due") or {}) | behind):
             _subject_row(out, BEHIND_CLASS, key, "not_improved" if key in behind else "improved",
                          ((last_hour or {}).get(name, 0), name))
+    return out
+
+
+OPERATION_CLASS = "operation_idle"
+
+
+def operations_measured(pms, last_hour=None):
+    """{("operation_idle", op): [runs it executed, runs measured, newest]} from the post-mortems' "operations" rows
+    (an operation at war judged failing, measured on the daily army reads): the measure an operation_idle lesson
+    is admitted on."""
+    out = {}
+    for name, f, _x in pms:
+        for o in f.get("operations") or [] if isinstance(f.get("operations"), list) else []:
+            if isinstance(o, dict) and o.get("op"):
+                _subject_row(out, OPERATION_CLASS, o["op"], "not_improved" if o.get("idle") else "improved",
+                             ((last_hour or {}).get(name, 0), name))
     return out
 
 
