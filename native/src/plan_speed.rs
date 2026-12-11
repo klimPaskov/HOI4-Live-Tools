@@ -812,7 +812,8 @@ thread_local! {
 }
 #[cfg(test)]
 fn real_secs() -> i64 {
-    REAL.with(|r| r.get())
+    // the tick-level gate's simulated wall clock, when it runs one
+    super::sim_wall_now().map_or_else(|| REAL.with(|r| r.get()), |s| 1_000_000 + s as i64)
 }
 
 #[cfg(test)]
