@@ -4105,6 +4105,32 @@ fn arrow_patience(plan: &Value, war_from: GameHour, now: GameHour) -> Option<Gam
     .map(|d| d.max(DAY))
 }
 
+/// THE FORTIFIED LINE HOLDS (the owner, 11 Dec 2026: "just make sure maginot will not be
+/// attacked from day one on full force"): the target a front's new arrow goes to, best odds first
+/// among the states not yet aimed at, never a fortified state (a bunker on it in the province
+/// graph read) whose odds after its hardest crossing are below parity; with none left the front
+/// holds as it is. Pure.
+fn arrow_target(
+    wars: &Value,
+    graph: &Value,
+    line: &[i64],
+    arrows: &[i64],
+) -> Option<(i64, f64, String)> {
+    let fortified = |t: i64| {
+        list(graph, "provinces").iter().any(|p| {
+            p["state_id"].as_i64() == Some(t)
+                && list(p, "forts_in_history").iter().any(|f| {
+                    text(&f["building"]) == "bunker"
+                        && ground::fort_level(&f["level"]).unwrap_or(0) > 0
+                })
+        })
+    };
+    across_by_odds(wars, graph, line)
+        .into_iter()
+        .filter(|(t, odds, _)| !(*odds < 1.0 && fortified(*t)))
+        .find(|(t, _, _)| !arrows.contains(t))
+}
+
 /// The hostile states across `line` (a front's states) with their odds, best first: the
 /// border's own to hostile divisions, less the hardest crossing's penalty from the province
 /// graph read when one is given. Pure.
@@ -4228,10 +4254,7 @@ fn arrow_watch(
             let graph = tools
                 .call("hoi4_province_graph", &json!({"states": asked}))
                 .unwrap_or(Value::Null);
-            let Some((target, _, why)) = across_by_odds(wars, &graph, &line)
-                .into_iter()
-                .find(|(t, _, _)| !arrows.contains(t))
-            else {
+            let Some((target, _, why)) = arrow_target(wars, &graph, &line, &arrows) else {
                 continue;
             };
             state.done.insert(drawn, now);

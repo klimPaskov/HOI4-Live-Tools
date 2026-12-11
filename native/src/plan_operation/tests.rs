@@ -13457,3 +13457,34 @@ fn pocket_a_capitulated_enemy_s_pocket_in_conquered_land_is_cleared_and_keeps_it
         gone
     ));
 }
+
+/// The owner (11 Dec 2026): "just make sure maginot will not be attacked from day one on full
+/// force". From the DRESS-q26 05.18 border read: a front on 978 faces only French 28 (36 own to 27,
+/// 1.33): with a bunker of level 5 on the crossing it gets no arrow and holds; without the
+/// bunker it does; front 358 on [42, 51] still goes to Belgian 980 (66 to 7).
+#[test]
+fn dress_a_front_facing_only_a_fortified_line_gets_no_arrow() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-dress/tempo_reads.json"
+    ))
+    .unwrap();
+    let wars = fx["arrows"]["hoi4_wars"].clone();
+    let graph = |level: i64| {
+        json!({"provinces": [
+            {"province": 100, "state_id": 28, "terrain": "forest",
+             "forts_in_history": [{"building": "bunker", "level": level}],
+             "borders": [{"province": 200}]},
+            {"province": 200, "state_id": 978, "terrain": "plains", "borders": [{"province": 100}]},
+            {"province": 300, "state_id": 980, "terrain": "plains", "borders": [{"province": 400}]},
+            {"province": 400, "state_id": 42, "terrain": "plains", "borders": [{"province": 300}]}]})
+    };
+    assert_eq!(arrow_target(&wars, &graph(5), &[978], &[]), None);
+    assert_eq!(
+        arrow_target(&wars, &graph(0), &[978], &[]).map(|t| t.0),
+        Some(28)
+    );
+    assert_eq!(
+        arrow_target(&wars, &graph(5), &[42, 51], &[]).map(|t| t.0),
+        Some(980)
+    );
+}
