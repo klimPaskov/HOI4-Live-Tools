@@ -1527,4 +1527,35 @@ mod tests {
         assert!(e.message.contains("classes unreadable"));
         assert!(e.message.contains("no event window read as open"));
     }
+
+    #[test]
+    fn a_failed_read_on_a_moved_build_keeps_its_hops() {
+        struct Bad;
+        impl crate::memory::ReadMemory for Bad {
+            fn read(&self, _: u64, n: usize) -> Result<Vec<u8>> {
+                Ok(vec![0xff; n])
+            }
+            fn string_abi(&self) -> crate::memory::StringAbi {
+                crate::memory::StringAbi::LibCxx
+            }
+        }
+        impl Process for Bad {
+            fn image_base(&self) -> u64 {
+                0x100000000
+            }
+            fn check(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let aa = "AA9181B3-50A3-3503-86DE-218522A08B7A";
+        let (r, failed) = crate::xlayout::with_read_record(aa, || {
+            read(&Bad, |r, _| r.string_bounded(0x7000_0000, 64))
+        });
+        assert_eq!(r.unwrap_err().code, "invalid_string");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(
+            !failed[0]["hops"].as_array().unwrap().is_empty(),
+            "{failed:?}"
+        );
+    }
 }

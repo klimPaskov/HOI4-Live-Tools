@@ -178,15 +178,21 @@ def load_map(path):
 
 
 KEY_BUILD = 'DFA875A5-25BA-35E0-9736-627F8A5C4396'
+# A line that names the key build itself (never rewritten to the target build's id).
+KEY_LINE = re.compile(r'\bconst MACOS_KEY_BUILD\b')
 
 
 def carry(fields, conf, cls, key):
     """(status, value) of field key `cls`+`key` (hex strings) on a build whose table has `fields` {cls: {key: value}}
     and `conf` {cls: {key: confidence}}; the rules of native/src/xlayout.rs Table::carry."""
     d = fields.get(cls, {})
-    if key in d:
-        return ('verified' if conf.get(cls, {}).get(key) in ('high', 'medium') else 'unverified'), d[key]
     pairs = sorted((int(a, 16), int(b, 16)) for a, b in d.items())
+    if key in d:
+        if conf.get(cls, {}).get(key) in ('high', 'medium'):
+            return 'verified', d[key]
+        if d[key] == key and all(a == b for a, b in pairs):
+            return 'class_unmoved', key   # a filled entry of a class none of whose fields moved
+        return 'unverified', d[key]
     k = int(key, 16)
     if not pairs:
         return 'unverified', key
@@ -303,7 +309,9 @@ def plan(src_root, mapping):
         other = not mac and other_platform_block(lines, i)
         exempt = rel in not_macos or site in not_macos
         new_line = line
-        if mac:
+        # JV1d: the key build's own id (xlayout::MACOS_KEY_BUILD: "a field key is its own offset on this build")
+        # names the key, not the running build; rewritten, every field of the target build read as identity
+        if mac and not KEY_LINE.search(line):
             for a, b in idents:
                 if a in new_line:
                     new_line = new_line.replace(a, b)

@@ -104,6 +104,25 @@ same function, reads a moved field of the class at its new offset:
   `CSubUnitDefinition` +0x280, +0x288 and +0x2a0, used by `units.rs`.
 - **Result:** `NOT CLEAN`.
 
+## JV1d: the runtime read 1.19.4.1 offsets (11 Dec 2026)
+
+JV1b and JV1c changed almost nothing live, and no read answered `unsupported_field`. The cause was in the
+generator, not in the field table: `scripts/macos_build_variant.py` rewrites the key build's id to the target
+build's id on every macOS line, and that included `xlayout::MACOS_KEY_BUILD`. The 1.20.2 runtime therefore took
+itself for the key build. Every field read at its 1.19.4.1 offset (the ship name at +0x7d0 instead of +0x7d8,
+hence `hoi4_fleets` "Invalid bounded short string"), nothing was noted, and the JV1c hop recorder stayed off.
+
+- The generator never rewrites the line defining `MACOS_KEY_BUILD` (`KEY_LINE`). A test checks this on a fixture.
+  A Rust test asserts the key build's id. Test code is not rewritten, so a runtime whose constant changed fails
+  it.
+- A filled table entry of a class none of whose mapped fields moved now reads like the rest of that class
+  (`class_unmoved`). The check counts 115 unverified keys on 1.20.2 (was 252).
+- CSubUnitDefinition +0x290 (5 votes) and +0x2a8 (13 votes) are unchanged on 1.20.2. The votes are
+  class-proven: they come from registers that also read a moved field at its new offset. So weight, armor and
+  piercing (+0x2a0, +0x280, +0x288) are carried (noted), no longer refused: 0 refused keys on 1.20.2.
+- navair's settings read notes a failed module object read or a shape mismatch. An empty fleets, task_forces or
+  wings list then answers `read_failed`, never `[]`.
+
 ## Still to do
 
 The live check, run by the live engineer:
