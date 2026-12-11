@@ -2004,7 +2004,7 @@ fn j2g_replayed_a_tick_ends_at_its_budget_and_the_declarations_day_begins_a_tick
         let reads = TickReads {
             inner: &game,
             seen: Default::default(),
-            stop_at: Some(tick_stop_at(Some(day), now)),
+            stop_at: Some(tick_stop_at(Some(day), now, DAY)),
             clock_at: Default::default(),
         };
         TICK_CUT.with(|c| c.set(false));

@@ -1267,6 +1267,16 @@ pub(super) fn note_of<'a>(state: &'a State, key: &str) -> Option<&'a str> {
     state.manage.notes.get(key).map(String::as_str)
 }
 
+/// The skip kinds a game alert's appearance clears (its route's step timers); empty for an alert
+/// no step owns.
+#[cfg(test)]
+pub(super) fn alert_route_kinds(alert: &str) -> &'static [&'static str] {
+    match route(alert) {
+        Route::Step(_, kinds, _) => kinds,
+        _ => &[],
+    }
+}
+
 /// Which step fixes an alert of `hoi4_alerts` (the names of `alerts.rs`).
 fn route(alert: &str) -> Route {
     match alert {
@@ -1331,9 +1341,11 @@ fn route(alert: &str) -> Route {
         // names is its choice, noted by the rule with its reason
         "outdated_equipment_in_production" => Route::Step("naval_queue", &["mnq"], &["production"]),
         "operative_recruitable" => Route::Step("intelligence", &[], &["intelligence"]),
-        "special_project_available" | "scientist_unassigned" => {
-            Route::Step("special_projects", &[], &["special_projects"])
-        }
+        "special_project_available" | "scientist_unassigned" => Route::Step(
+            "special_projects",
+            &["spcheck", "spfac"],
+            &["special_projects"],
+        ),
         "admiral_assignable" => Route::Step("navy", &["nadm"], &["navy"]),
         // tools 165: the four frames w163b showed unnamed for 108 days, each with its owner
         "division_no_equipment" => Route::Step(
