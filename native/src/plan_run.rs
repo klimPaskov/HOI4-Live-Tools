@@ -28095,6 +28095,9 @@ pub fn run(
             // what the tick did not reach goes in the next one (its lane is offered first)
             Err(e) if e.code == "tick_budget" || TICK_CUT.with(|c| c.get()) => {
                 state.sched.carried = Some(state.sched.cur_lane);
+                if !state.sched.due_fresh.is_empty() {
+                    state.done.insert(plan_speed::DUE_CUT.into(), now);
+                }
                 Ok(Tick::Acted(format!(
                     "tick ended at its budget ({}): {} carried to the next tick",
                     hour_ymd(stop_at),
