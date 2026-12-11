@@ -159,7 +159,10 @@ pub fn line_factors(g: &Game, b: &Value) -> ([f64; 2], Vec<String>) {
             }
             Some(v) => {
                 f[side] *= (1.0 + v).max(0.0);
-                named.push(format!("{kind} {v:+} ({})", if side == 0 { "attacker" } else { "defender" }));
+                named.push(format!(
+                    "{kind} {v:+} ({})",
+                    if side == 0 { "attacker" } else { "defender" }
+                ));
             }
             None => named.push(format!("{kind} named, not applied")),
         }
@@ -283,7 +286,14 @@ pub fn score(pred: &Value, b: &Value) -> Option<Vec<Scored>> {
         let half = 1.96 * var.sqrt();
         let obs = now[m] - t0.get(m).copied().unwrap_or(0.0);
         let within = (obs - mean).abs() <= half;
-        out.push((metric.to_string(), mech.to_string(), mean, half, obs, within));
+        out.push((
+            metric.to_string(),
+            mech.to_string(),
+            mean,
+            half,
+            obs,
+            within,
+        ));
     }
     Some(out)
 }
@@ -300,7 +310,9 @@ pub fn call(host: &dyn Host, g: &Game) -> Result<Value> {
         seen::observe(&mut store, &read);
         seen::save(r, &store);
     }
-    let pfile = run.as_deref().map(|r| r.join("sim").join("predictions.json"));
+    let pfile = run
+        .as_deref()
+        .map(|r| r.join("sim").join("predictions.json"));
     let hfile = run.as_deref().map(|r| r.join("sim").join("health.json"));
     let mut preds = pfile.as_deref().map(read_json).unwrap_or_else(|| json!({}));
     let mut health = hfile.as_deref().map(read_json).unwrap_or_else(|| json!({}));
@@ -317,7 +329,13 @@ pub fn call(host: &dyn Host, g: &Game) -> Result<Value> {
         };
         let id = b["id"].as_i64().unwrap_or(0).to_string();
         if preds[&id].is_null() {
-            for (_, tpl, _, _) in rows(&b[if our_side == 0 { "attacker" } else { "defender" }]) {
+            for (_, tpl, _, _) in rows(
+                &b[if our_side == 0 {
+                    "attacker"
+                } else {
+                    "defender"
+                }],
+            ) {
                 own.entry(tpl.clone()).or_insert_with(|| {
                     resolve(Some(host), g, &json!(tpl), &Map::new(), true)
                         .ok()
@@ -364,7 +382,9 @@ pub fn call(host: &dyn Host, g: &Game) -> Result<Value> {
             w.push(entry);
             health[&mech] = json!(w);
             if let Some(r) = run.as_deref() {
-                append_record(r, &json!({
+                append_record(
+                    r,
+                    &json!({
                     "id": format!("o-{id}-{metric}"), "kind": "observation", "mechanic": [mech],
                     "status": if within { "confirmed" } else { "refuted" },
                     "label": "reconstructed_re",
@@ -374,7 +394,8 @@ pub fn call(host: &dyn Host, g: &Game) -> Result<Value> {
                     "observation": {"value": obs, "source": format!("hoi4_battles {id} h{}-h{}", p["hours0"], b["hours"]), "at": date},
                     "provenance": {"model": MODEL, "groups": g.hashes, "files": g.label,
                         "mode": if host.campaign() { "campaign" } else { "testing" }, "enemy_source": "files"},
-                    "evidence": [p["applied"].clone()]}));
+                    "evidence": [p["applied"].clone()]}),
+                );
             }
         }
         preds[&id]["status"] = json!(if all_within { "confirmed" } else { "refuted" });
@@ -399,11 +420,7 @@ pub fn call(host: &dyn Host, g: &Game) -> Result<Value> {
             "{k} {} {}/{n} within the band{}",
             if s { "SUSPECT" } else { "ok" },
             n - o,
-            if s {
-                " (queued for E1-E5 / RE)"
-            } else {
-                ""
-            }
+            if s { " (queued for E1-E5 / RE)" } else { "" }
         ));
     }
     Ok(json!({
@@ -432,9 +449,10 @@ pub fn records(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
         .filter(|r| want("kind").is_none_or(|s| r["kind"] == json!(s)))
         .filter(|r| {
             want("mechanic").is_none_or(|m| {
-                r["mechanic"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|x| x.as_str().is_some_and(|x| x.starts_with(m))))
+                r["mechanic"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|x| x.as_str().is_some_and(|x| x.starts_with(m)))
+                })
             })
         })
         .collect();

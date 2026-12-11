@@ -253,7 +253,12 @@ fn side_hour(
             (0.1 * u.hard * t.hardness * rules.hard_targeting
                 + 0.1 * u.soft * (1.0 - t.hardness) * rules.soft_targeting)
                 * if u.piercing < t.armor { 0.5 } else { 1.0 }
-                * (1.0 - if t.org_max > 0.0 { t.org / t.org_max } else { 0.0 } / 4.0)
+                * (1.0
+                    - if t.org_max > 0.0 {
+                        t.org / t.org_max
+                    } else {
+                        0.0
+                    } / 4.0)
         };
         let mut best = 0;
         for (k, t) in their_line.iter().enumerate() {
@@ -277,7 +282,12 @@ fn side_hour(
         if big_n <= 0.0 {
             continue;
         }
-        let pool = 0.1 * if i_attack { tu.defense } else { tu.breakthrough } * their_def_mult;
+        let pool =
+            0.1 * if i_attack {
+                tu.defense
+            } else {
+                tu.breakthrough
+            } * their_def_mult;
         let in_pool = big_n.min(pool.max(0.0));
         let past = (big_n - in_pool).max(0.0);
         let hits = rules.hit_def * in_pool + rules.hit_no_def * past;

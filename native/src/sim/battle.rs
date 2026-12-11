@@ -89,13 +89,7 @@ struct SideSpec {
     label: String,
 }
 
-fn side_spec(
-    host: &dyn Host,
-    g: &Game,
-    v: &Value,
-    role: &str,
-    live: bool,
-) -> Result<SideSpec> {
+fn side_spec(host: &dyn Host, g: &Game, v: &Value, role: &str, live: bool) -> Result<SideSpec> {
     let o = v
         .as_object()
         .ok_or_else(|| super::bad(format!("{role} must be {{template, country, n, ..}}")))?;
@@ -119,7 +113,11 @@ fn side_spec(
         Err(e) => return Err(e),
     };
     let f = |k: &str, d: f64| o.get(k).and_then(Value::as_f64).unwrap_or(d);
-    let n = o.get("n").and_then(Value::as_u64).unwrap_or(1).clamp(1, 200) as usize;
+    let n = o
+        .get("n")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, 200) as usize;
     let label = format!(
         "{n} x {}{}",
         q.name,
@@ -143,8 +141,20 @@ fn side_spec(
 /// The answer of `op: battle`.
 pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) -> Result<Value> {
     let rules = rules(g)?;
-    let att = side_spec(host, g, args.get("attacker").unwrap_or(&Value::Null), "attacker", live)?;
-    let def = side_spec(host, g, args.get("defender").unwrap_or(&Value::Null), "defender", live)?;
+    let att = side_spec(
+        host,
+        g,
+        args.get("attacker").unwrap_or(&Value::Null),
+        "attacker",
+        live,
+    )?;
+    let def = side_spec(
+        host,
+        g,
+        args.get("defender").unwrap_or(&Value::Null),
+        "defender",
+        live,
+    )?;
     let directions = args
         .get("directions")
         .and_then(Value::as_u64)
@@ -190,12 +200,15 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
             named.push(format!("river {r} {v:+} ({key})"));
         }
     }
-    if let Some(level) = args.get("fort").and_then(Value::as_f64).filter(|l| *l > 0.0) {
+    if let Some(level) = args
+        .get("fort")
+        .and_then(Value::as_f64)
+        .filter(|l| *l > 0.0)
+    {
         let key = "NMilitary.BASE_FORT_PENALTY";
-        let v = g
-            .defines
-            .num(key)
-            .ok_or_else(|| Error::new("unknown_define", format!("the loaded defines lack {key}")))?;
+        let v = g.defines.num(key).ok_or_else(|| {
+            Error::new("unknown_define", format!("the loaded defines lack {key}"))
+        })?;
         att_mult *= (1.0 + v * level).max(0.0);
         named.push(format!("fort {level} x {v} ({key})"));
     }
@@ -228,7 +241,15 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
         hours,
     };
     let out = combat::run(&rules, &setup, &a_side, &d_side);
-    let ans = answer(&rules, &setup, &out, &att.label, &def.label, [&au, &du], [&aic, &dic]);
+    let ans = answer(
+        &rules,
+        &setup,
+        &out,
+        &att.label,
+        &def.label,
+        [&au, &du],
+        [&aic, &dic],
+    );
     let mut m = Map::new();
     m.insert("op".into(), json!("battle"));
     for (k, v) in ans {
@@ -244,7 +265,10 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
     if let Some(run) = host.run_dir() {
         let s = super::check::suspects(&run);
         if !s.is_empty() {
-            unc.push(format!("SUSPECT mechanics (model health): {}", s.join(", ")));
+            unc.push(format!(
+                "SUSPECT mechanics (model health): {}",
+                s.join(", ")
+            ));
         }
     }
     m.insert("uncertainty".into(), json!(unc.join("; ")));
@@ -266,9 +290,11 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
             json!(out
                 .hours
                 .iter()
-                .map(|h| json!({"org_taken": h.org_taken, "str_taken": h.str_taken,
+                .map(
+                    |h| json!({"org_taken": h.org_taken, "str_taken": h.str_taken,
                     "org_sd": [h.org_var[0].sqrt(), h.org_var[1].sqrt()],
-                    "line": h.line, "line_width": h.line_width}))
+                    "line": h.line, "line_width": h.line_width})
+                )
                 .collect::<Vec<_>>()),
         );
     }

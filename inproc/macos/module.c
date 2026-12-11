@@ -3876,9 +3876,19 @@ static void run_jobd(void *ctx) {
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
     else {
         for (int i = 0; i < j->n; i++) {
-            uint64_t dom = 0, back = 0;
-            if (!sq(j->obj[i] + 0xe0, &dom) || !dom) { j->st[i] = 1; continue; }              /* no dominance object: not naval */
-            if (!sq(dom + 8, &back) || back != j->obj[i]) { j->st[i] = 2; continue; }      /* the back link disagrees */
+            /* the region's dominance object: +0xe0 on 1.19.4.1-1.20.1, +0xe8 on 1.20.2 and later (CStrategicRegion grew by
+               8 before it, JV1f 11 Dec); the slot whose object links back to the region is the one, on any build */
+            static const uint64_t dom_offs[] = {0xe0, 0xe8};
+            uint64_t dom = 0, back = 0; int any = 0, found = 0;
+            for (size_t k = 0; k < sizeof dom_offs / sizeof dom_offs[0] && !found; k++) {
+                uint64_t d = 0, b = 0;
+                if (!sq(j->obj[i] + dom_offs[k], &d) || !d) continue;
+                any = 1;
+                if (sq(d + 8, &b) && b == j->obj[i]) { dom = d; back = b; found = 1; }
+            }
+            (void)back;
+            if (!any) { j->st[i] = 1; continue; }                                             /* no dominance object: not naval */
+            if (!found) { j->st[i] = 2; continue; }                                           /* no slot links back */
             j->own[i] = ((dom_own_fn)(uintptr_t)fo)(dom, &j->tag, 0);
             j->en[i] = ((dom_enemy_fn)(uintptr_t)fe)(dom, &j->tag);
             uint64_t rec = ((dom_lookup_fn)(uintptr_t)fl)(dom + 0x28, &j->tag);

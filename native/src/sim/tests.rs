@@ -687,7 +687,18 @@ fn combat_rules() -> combat::Rules {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cunit(soft: f64, hard: f64, def: f64, bt: f64, armor: f64, prc: f64, hard_: f64, w: f64, hp: f64, org: f64) -> combat::Unit {
+fn cunit(
+    soft: f64,
+    hard: f64,
+    def: f64,
+    bt: f64,
+    armor: f64,
+    prc: f64,
+    hard_: f64,
+    w: f64,
+    hp: f64,
+    org: f64,
+) -> combat::Unit {
     combat::Unit {
         name: "u".into(),
         soft,
@@ -736,9 +747,18 @@ fn a_missing_combat_define_is_named() {
 #[test]
 fn the_corrected_spreadsheet_case_ends_in_hour_nine() {
     let r = combat_rules();
-    let you = cunit(643.6, 1175.9, 765.5, 1157.6, 73.2, 236.0, 0.76, 38.0, 344.4, 47.7);
-    let foe = cunit(442.1, 532.9, 1204.1, 618.0, 57.7, 177.8, 0.65, 38.0, 537.8, 60.6);
-    let out = combat::run(&r, &setup(35.0, 504), &side(vec![you], 3.0, 3.0), &side(vec![foe], 1.5, 1.5));
+    let you = cunit(
+        643.6, 1175.9, 765.5, 1157.6, 73.2, 236.0, 0.76, 38.0, 344.4, 47.7,
+    );
+    let foe = cunit(
+        442.1, 532.9, 1204.1, 618.0, 57.7, 177.8, 0.65, 38.0, 537.8, 60.6,
+    );
+    let out = combat::run(
+        &r,
+        &setup(35.0, 504),
+        &side(vec![you], 3.0, 3.0),
+        &side(vec![foe], 1.5, 1.5),
+    );
     assert_eq!(out.winner, Some(0));
     assert_eq!(out.end_hour, Some(9));
     let left = |s: usize| out.units[s][0].strength / out.units[s][0].hp;
@@ -753,7 +773,12 @@ fn the_corrected_spreadsheet_case_ends_in_hour_nine() {
 fn one_hour_of_an_infantry_duel_by_hand() {
     let r = combat_rules();
     let a = cunit(20.0, 2.0, 200.0, 10.0, 0.0, 5.0, 0.0, 20.0, 100.0, 60.0);
-    let out = combat::run(&r, &setup(70.0, 1), &side(vec![a.clone()], 1.0, 1.0), &side(vec![a], 1.0, 1.0));
+    let out = combat::run(
+        &r,
+        &setup(70.0, 1),
+        &side(vec![a.clone()], 1.0, 1.0),
+        &side(vec![a], 1.0, 1.0),
+    );
     let h = &out.hours[0];
     // the attacker side: 2 attacks into a pool of 20 defence: 0.2 hits
     assert!((h.org_taken[1] - 0.2 * 2.5 * 0.053).abs() < 1e-12);
@@ -767,7 +792,12 @@ fn armour_the_enemy_cannot_pierce_rolls_the_larger_dice_and_their_damage_is_cut(
     let r = combat_rules();
     let tank = cunit(20.0, 2.0, 200.0, 200.0, 20.0, 5.0, 0.0, 20.0, 100.0, 60.0);
     let inf = cunit(20.0, 2.0, 200.0, 200.0, 0.0, 5.0, 0.0, 20.0, 100.0, 60.0);
-    let out = combat::run(&r, &setup(70.0, 1), &side(vec![tank], 1.0, 1.0), &side(vec![inf.clone()], 1.0, 1.0));
+    let out = combat::run(
+        &r,
+        &setup(70.0, 1),
+        &side(vec![tank], 1.0, 1.0),
+        &side(vec![inf.clone()], 1.0, 1.0),
+    );
     let h = &out.hours[0];
     // the tank's hits on the infantry: d6 organisation (mean 3.5)
     assert!((h.org_taken[1] - 0.2 * 3.5 * 0.053).abs() < 1e-12);
@@ -780,7 +810,14 @@ fn the_round_is_monotone_and_symmetric() {
     let r = combat_rules();
     let base = cunit(60.0, 10.0, 150.0, 150.0, 5.0, 8.0, 0.1, 20.0, 200.0, 50.0);
     let run1 = |a: combat::Unit, d: combat::Unit| {
-        combat::run(&r, &setup(70.0, 1), &side(vec![a], 1.0, 1.0), &side(vec![d], 1.0, 1.0)).hours[0].clone()
+        combat::run(
+            &r,
+            &setup(70.0, 1),
+            &side(vec![a], 1.0, 1.0),
+            &side(vec![d], 1.0, 1.0),
+        )
+        .hours[0]
+            .clone()
     };
     let h0 = run1(base.clone(), base.clone());
     // symmetric sides with equal defence and breakthrough take equal damage
@@ -798,7 +835,10 @@ fn the_round_is_monotone_and_symmetric() {
         let (mut a, mut a2) = (base.clone(), base.clone());
         a.piercing = p;
         a2.piercing = p + 10.0;
-        assert!(run1(a2, armoured.clone()).org_taken[1] + 1e-12 >= run1(a, armoured.clone()).org_taken[1]);
+        assert!(
+            run1(a2, armoured.clone()).org_taken[1] + 1e-12
+                >= run1(a, armoured.clone()).org_taken[1]
+        );
     }
     let mut zero = base.clone();
     zero.soft = 0.0;
@@ -811,7 +851,12 @@ fn the_line_fills_the_width_and_stops_at_the_over_width_cap() {
     let r = combat_rules();
     let u = cunit(20.0, 2.0, 200.0, 10.0, 0.0, 5.0, 0.0, 20.0, 100.0, 60.0);
     // 70 wide: three of 20 (60), a fourth would be 80: 14% over, above -33%: it joins; a fifth no
-    let out = combat::run(&r, &setup(70.0, 1), &side(vec![u.clone(); 6], 1.0, 1.0), &side(vec![u.clone()], 1.0, 1.0));
+    let out = combat::run(
+        &r,
+        &setup(70.0, 1),
+        &side(vec![u.clone(); 6], 1.0, 1.0),
+        &side(vec![u.clone()], 1.0, 1.0),
+    );
     assert_eq!(out.hours[0].line[0], 4);
     assert_eq!(out.hours[0].line_width[0], 80.0);
 }
@@ -834,13 +879,29 @@ fn op_battle_answers_from_the_files_and_keeps_fair() {
         "attacker": {"template": "Line", "country": "AAA", "n": 3},
         "defender": {"template": "Tanks", "country": "BBB", "n": 2}});
     let out = call(&h, q.as_object().unwrap()).unwrap();
-    for k in ["result", "losses", "rates", "uncertainty", "provenance", "record"] {
+    for k in [
+        "result",
+        "losses",
+        "rates",
+        "uncertainty",
+        "provenance",
+        "record",
+    ] {
         assert!(out[k].is_string(), "{k}: {out}");
     }
     assert!(out["result"].as_str().unwrap().contains("width 60"));
-    assert!(out["uncertainty"].as_str().unwrap().contains("terrain forest attack -0.15"));
+    assert!(out["uncertainty"]
+        .as_str()
+        .unwrap()
+        .contains("terrain forest attack -0.15"));
     // a prediction record is kept
-    let recs = call(&h, json!({"op": "records", "kind": "prediction"}).as_object().unwrap()).unwrap();
+    let recs = call(
+        &h,
+        json!({"op": "records", "kind": "prediction"})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(recs["total"], json!(1));
     // an unknown terrain is named with the keys the files have
     let mut bad = q.clone();
@@ -851,14 +912,19 @@ fn op_battle_answers_from_the_files_and_keeps_fair() {
     // FAIR: an enemy template outside the files is refused in a campaign
     let mut ghost = q.clone();
     ghost["defender"] = json!({"template": "Ghost", "country": "BBB"});
-    assert_eq!(call(&h, ghost.as_object().unwrap()).unwrap_err().code, "fair_rule_refused");
+    assert_eq!(
+        call(&h, ghost.as_object().unwrap()).unwrap_err().code,
+        "fair_rule_refused"
+    );
 }
 
 /// A battle read of one own Line against two BBB Tanks on plains, `hours` in, with the side
 /// counters given.
 fn check_read(hours: i64, taken: [f64; 4]) -> Value {
-    let div = |tag: &str, t: &str, s: f64, o: f64| json!({"id": 1, "tag": tag, "template": t, "width": 6.0,
-        "strength": s, "org": o, "planning": 0.0, "supply": 1.0, "province": 11});
+    let div = |tag: &str, t: &str, s: f64, o: f64| {
+        json!({"id": 1, "tag": tag, "template": t, "width": 6.0,
+        "strength": s, "org": o, "planning": 0.0, "supply": 1.0, "province": 11})
+    };
     json!({"date": {"iso": "1940-05-14"}, "list": [
         {"id": 77, "terrain": "plains", "hours": hours, "our_side": "attacker",
          "width": {"terrain": 70.0, "attacker_max": 70.0, "directions": 1},
@@ -880,26 +946,66 @@ fn check_predicts_a_new_battle_then_scores_it_after_six_hours() {
         "hoi4_doctrines": {"folders": []}});
     h.battles = check_read(3, [1.0, 2.0, 0.5, 0.5]);
     let first = call(&h, json!({"op": "check"}).as_object().unwrap()).unwrap();
-    assert!(first["result"].as_str().unwrap().starts_with("1 predicted, 0 scored"), "{first}");
-    let preds: Value = serde_json::from_str(
-        &std::fs::read_to_string(h.run.join("sim/predictions.json")).unwrap(),
-    )
-    .unwrap();
+    assert!(
+        first["result"]
+            .as_str()
+            .unwrap()
+            .starts_with("1 predicted, 0 scored"),
+        "{first}"
+    );
+    let preds: Value =
+        serde_json::from_str(&std::fs::read_to_string(h.run.join("sim/predictions.json")).unwrap())
+            .unwrap();
     let p = &preds["77"];
     assert_eq!(p["hours0"], json!(3));
     // the game counts exactly the predicted damage over 8 hours: within the band
     let curve = p["curve"].as_array().unwrap();
-    let sum = |m: usize| curve.iter().take(8).map(|x| x[m].as_f64().unwrap()).sum::<f64>();
+    let sum = |m: usize| {
+        curve
+            .iter()
+            .take(8)
+            .map(|x| x[m].as_f64().unwrap())
+            .sum::<f64>()
+    };
     let t0 = [1.0, 2.0, 0.5, 0.5];
-    h.battles = check_read(11, [t0[0] + sum(0), t0[1] + sum(1), t0[2] + sum(2), t0[3] + sum(3)]);
+    h.battles = check_read(
+        11,
+        [
+            t0[0] + sum(0),
+            t0[1] + sum(1),
+            t0[2] + sum(2),
+            t0[3] + sum(3),
+        ],
+    );
     let second = call(&h, json!({"op": "check"}).as_object().unwrap()).unwrap();
-    assert!(second["result"].as_str().unwrap().contains("battle 77: within the band"), "{second}");
-    assert!(second["health"].as_str().unwrap().contains("land.org_damage ok 2/2"), "{second}");
-    let obs = call(&h, json!({"op": "records", "kind": "observation"}).as_object().unwrap()).unwrap();
+    assert!(
+        second["result"]
+            .as_str()
+            .unwrap()
+            .contains("battle 77: within the band"),
+        "{second}"
+    );
+    assert!(
+        second["health"]
+            .as_str()
+            .unwrap()
+            .contains("land.org_damage ok 2/2"),
+        "{second}"
+    );
+    let obs = call(
+        &h,
+        json!({"op": "records", "kind": "observation"})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(obs["total"], json!(4));
     // a third read scores nothing again
     let third = call(&h, json!({"op": "check"}).as_object().unwrap()).unwrap();
-    assert!(third["result"].as_str().unwrap().starts_with("0 predicted, 0 scored"));
+    assert!(third["result"]
+        .as_str()
+        .unwrap()
+        .starts_with("0 predicted, 0 scored"));
 }
 
 #[test]
@@ -970,12 +1076,24 @@ fn search_chooses_within_the_constraints_and_beats_or_equals_the_incumbent() {
         "constraints": {"width": [4, 10]}, "hours": 24,
         "incumbent": {"name": "Line", "regiments": {"infantry": 2, "light_armor": 1}}});
     let out = call(&h, q.as_object().unwrap()).unwrap();
-    for k in ["result", "frontier", "cost", "operation", "uncertainty", "provenance", "record", "cite"] {
+    for k in [
+        "result",
+        "frontier",
+        "cost",
+        "operation",
+        "uncertainty",
+        "provenance",
+        "record",
+        "cite",
+    ] {
         assert!(out[k].is_string(), "{k}: {out}");
     }
     // the terrain order follows the argument map's key order (serde_json's preserve_order feature or not)
     let op = out["operation"].as_str().unwrap();
-    assert!(op.contains("plains 50% (width 70)") && op.contains("forest 50% (width 60)"), "{op}");
+    assert!(
+        op.contains("plains 50% (width 70)") && op.contains("forest 50% (width 60)"),
+        "{op}"
+    );
     let cands = out["candidates"].as_array().unwrap();
     assert!(!cands.is_empty(), "{out}");
     let rs: Vec<f64> = cands.iter().map(|c| c["r"].as_f64().unwrap()).collect();
@@ -986,10 +1104,16 @@ fn search_chooses_within_the_constraints_and_beats_or_equals_the_incumbent() {
         assert!(!c["layout"].to_string().contains("heavy_at"));
     }
     // the frontier: higher IC only for higher R
-    let ics: Vec<f64> = cands.iter().map(|c| c["frontage_ic"].as_f64().unwrap()).collect();
+    let ics: Vec<f64> = cands
+        .iter()
+        .map(|c| c["frontage_ic"].as_f64().unwrap())
+        .collect();
     for i in 0..cands.len() {
         for j in 0..cands.len() {
-            assert!(!(ics[j] <= ics[i] && rs[j] > rs[i] && ics[j] < ics[i]), "dominated: {cands:?}");
+            assert!(
+                !(ics[j] <= ics[i] && rs[j] > rs[i] && ics[j] < ics[i]),
+                "dominated: {cands:?}"
+            );
         }
     }
     // the incumbent's layout is in the space: the best R is not below it
@@ -1001,7 +1125,13 @@ fn search_chooses_within_the_constraints_and_beats_or_equals_the_incumbent() {
     let best = rs.iter().cloned().fold(f64::MIN, f64::max);
     assert!(best + 1e-9 >= r_of("| incumbent Line (w6) R "), "{txt}");
     // a record to cite
-    let recs = call(&h, json!({"op": "records", "mechanic": "search"}).as_object().unwrap()).unwrap();
+    let recs = call(
+        &h,
+        json!({"op": "records", "mechanic": "search"})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(recs["total"], json!(1));
 }
 
@@ -1009,14 +1139,20 @@ fn search_chooses_within_the_constraints_and_beats_or_equals_the_incumbent() {
 fn search_refuses_a_hidden_enemy_in_a_campaign_and_needs_our_techs() {
     let t = battle_game();
     let q = |h: &Fake, versus: Value, country: Option<&str>| {
-        let mut a = json!({"op": "search", "game_dir": h.game, "versus": versus, "terrain": "plains"});
+        let mut a =
+            json!({"op": "search", "game_dir": h.game, "versus": versus, "terrain": "plains"});
         if let Some(c) = country {
             a["country"] = json!(c);
         }
         call(h, a.as_object().unwrap())
     };
     let h = fake(&t, true);
-    let e = q(&h, json!({"template": "Ghost", "country": "BBB"}), Some("AAA")).unwrap_err();
+    let e = q(
+        &h,
+        json!({"template": "Ghost", "country": "BBB"}),
+        Some("AAA"),
+    )
+    .unwrap_err();
     assert_eq!(e.code, "fair_rule_refused");
     let e = q(&h, json!({"template": "Tanks", "country": "BBB"}), None).unwrap_err();
     assert_eq!(e.code, "invalid_arguments");
