@@ -9519,6 +9519,18 @@
     "confidence": "high",
     "new": "0x2d8"
    },
+   "0x2e8": {
+    "confidence": "filled",
+    "new": "0x2f0"
+   },
+   "0x2f0": {
+    "confidence": "filled",
+    "new": "0x2f8"
+   },
+   "0x2f8": {
+    "confidence": "filled",
+    "new": "0x300"
+   },
    "0x360": {
     "confidence": "medium",
     "new": "0x368"

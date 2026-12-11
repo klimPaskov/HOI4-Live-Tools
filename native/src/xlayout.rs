@@ -368,7 +368,20 @@ pub(crate) fn flag_or_refuse_empty_lists(
 ) -> Option<Error> {
     // JV1f: never an error (an only list that is empty, invasion gates with nothing prepared, stays an empty list
     // with the note); a failed hop answers read_failed before this
-    refuse_empty_lists(answer, notes, build)?;
+    if refuse_empty_lists(answer, notes, build).is_none() {
+        // R-q20: a value a reader left out because this build's table cannot place its field (a design stat) is
+        // named, so a missing key is never read as zero
+        let refused: Vec<&String> = notes.iter().filter(|n| n.ends_with("(refused)")).collect();
+        if let (false, Some(m)) = (refused.is_empty(), answer.as_object_mut()) {
+            m.insert(
+                "unverified_fields".into(),
+                serde_json::json!({"empty": [], "fields": refused, "build": &build[..build.len().min(8)],
+                    "meaning": "values read through these fields are left out of this answer: this game build's \
+                                field table cannot place them"}),
+            );
+        }
+        return None;
+    }
     let empty = empty_lists(answer);
     if let Some(m) = answer.as_object_mut() {
         m.insert(
@@ -827,6 +840,23 @@ mod tests {
         let (w, notes) =
             with_field_notes(|| macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2a0));
         assert_eq!(w.unwrap(), 0x2a0);
+        // R-q20: the design stats bracketed by 0xe8 and 0x2d8 (both unmoved) read in place, noted; 0x2e8..0x2f8 +8
+        // (filled); maximum speed (0x2e0) has no place on 1.20.2 and is refused, which a stats reader leaves out
+        let variant = Class::new("CEquipmentVariant", 0);
+        let (got, notes3) = with_field_notes(|| {
+            [0xf8, 0x2a0, 0x2e8, 0x2f8, 0x2e0].map(|k| macos_field(AA, &variant, k).ok())
+        });
+        assert_eq!(
+            got,
+            [Some(0xf8), Some(0x2a0), Some(0x2f0), Some(0x300), None]
+        );
+        assert!(notes3.contains(&"CEquipmentVariant+0x2e0 (refused)".to_string()));
+        let mut answer = serde_json::json!({"designs": [{"id": 1}]});
+        assert!(flag_or_refuse_empty_lists(&mut answer, &notes3, AA).is_none());
+        assert_eq!(
+            answer["unverified_fields"]["fields"],
+            serde_json::json!(["CEquipmentVariant+0x2e0 (refused)"])
+        );
         // JV1h value job: a ship design's max strength stays at +0x2d8 on 1.20.2 (103 of 103 ships)
         let (m, notes2) =
             with_field_notes(|| macos_field(AA, &Class::new("CEquipmentVariant", 0), 0x2d8));

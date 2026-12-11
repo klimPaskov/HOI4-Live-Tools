@@ -202,7 +202,13 @@ pub(super) fn stats(r: &Reader<'_>, variant: u64) -> Result<Map<String, Value>> 
     let mut out = Map::new();
     let abi = r.string_abi();
     for (name, offset) in STATS {
-        let value = fixed_at(r, variant + fld(abi, &VARIANT, offset)?)?;
+        // R-q20: a stat this build's table cannot place is left out and noted refused, never the whole read
+        let at = match fld(abi, &VARIANT, offset) {
+            Ok(o) => o,
+            Err(e) if e.code == "unsupported_field" => continue,
+            Err(e) => return Err(e),
+        };
+        let value = fixed_at(r, variant + at)?;
         if value != 0.0 {
             out.insert(name.to_string(), json!(value));
         }

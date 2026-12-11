@@ -13745,6 +13745,18 @@
    "CSubUnitDefinition+0x270": {
     "new": "0x270",
     "why": "register-proved matched functions read it unchanged (2 votes)"
+   },
+   "CEquipmentVariant+0x2e8": {
+    "new": "0x2f0",
+    "why": "carried from 1.20.2 (filled there, no value proof); not checked on this build, noted"
+   },
+   "CEquipmentVariant+0x2f0": {
+    "new": "0x2f8",
+    "why": "carried from 1.20.2 (filled there, no value proof); not checked on this build, noted"
+   },
+   "CEquipmentVariant+0x2f8": {
+    "new": "0x300",
+    "why": "carried from 1.20.2 (filled there, no value proof); not checked on this build, noted"
    }
   }
  }
