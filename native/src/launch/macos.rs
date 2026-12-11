@@ -969,11 +969,19 @@ pub(crate) fn focus_game_answers(
     // live F70 (-zq): after 128 checks in a minute the module refuses (its stage-2 rate limit); the rows it did not
     // answer carry the refusal ({"unanswered": why}) instead of a silent script fallback
     let mut refused: Option<String> = None;
+    // S1936 (11 Dec 2026: 591 checks in two minutes, every one FOCUS_OTHER_IN_PROGRESS, each
+    // waiting up to 321 ms on the game's main thread: the stream lagged): with a focus running
+    // the game answers every key the same, so the first such answer stands for the rest and the
+    // game is asked nothing more in this call
+    let mut running: Option<Value> = None;
     Some(
         keys.iter()
             .map(|k| {
                 if let Some(why) = &refused {
                     return Some(json!({"unanswered": why}));
+                }
+                if let Some(a) = &running {
+                    return Some(a.clone());
                 }
                 let f = match crate::own_focus::focus_address(process, k) {
                     Ok(f) => f,
@@ -982,7 +990,10 @@ pub(crate) fn focus_game_answers(
                     }
                 };
                 match inproc_picks::focus_check_why(&mut ch, f) {
-                    Ok(Some(a)) => Some(a),
+                    Ok(Some(a)) => {
+                        running = inproc_picks::running_answer(&a, k);
+                        Some(a)
+                    }
                     Ok(None) => Some(json!({"unanswered": "the module's reply carried no answer"})),
                     Err(why) => {
                         refused = Some(why.clone());
