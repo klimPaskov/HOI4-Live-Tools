@@ -3571,7 +3571,7 @@ fn army_order_inner(
             state.oblige.front_refused.insert(army, (why.clone(), was));
             return Ok((false, format!("army_without_border: {why}")));
         };
-        let mut f = json!({"army": army, "state_id": across_state, "from_states": from});
+        let mut f = front_from(&army, across_state, &from);
         if let Some(why) = scoped(state, &mut f) {
             return Ok((false, why));
         }
@@ -3755,6 +3755,17 @@ pub(super) fn stalled(state: &State, id: &str) -> Option<String> {
     })
 }
 
+/// `hoi4_army_front` arguments for an own front onto `across` from the own states `from`: one
+/// state goes as `from_state`, 2 to 12 as `from_states` (the server's argument rules).
+fn front_from(army: &str, across: i64, from: &[i64]) -> Value {
+    match from {
+        [one] => json!({"army": army, "state_id": across, "from_state": one}),
+        [] => json!({"army": army, "state_id": across}),
+        many => json!({"army": army, "state_id": across,
+            "from_states": many.iter().take(12).collect::<Vec<_>>()}),
+    }
+}
+
 /// The army's own front (F54): the hostile state across the border its states touch (the
 /// operation's `target` when it is one of them, else the one most of its states touch), and the
 /// own states it is drawn from. Returns the states the army stands in, and None when it touches
@@ -3907,6 +3918,10 @@ const OUTCOME_READ: &str = "opoutcome:read";
 const OUTCOME_TRIED: &str = "opoutcome:tried:";
 /// Scratch key prefix: an army the last outcome read found not attacking.
 const OUTCOME_IDLE: &str = "opoutcome:idle:";
+/// Scratch key prefix: the enemies at war the outcome rule last saw (a new one is a new war).
+const OUTCOME_WAR: &str = "opoutcome:war:";
+/// Scratch key: the game hour a new war began for the outcome rule (its first day's burst).
+const OUTCOME_BURST: &str = "opoutcome:burst";
 /// Formation roles that do not attack (they hold, wait or stand second).
 const NOT_ATTACKING: [&str; 5] = ["hold", "reserve", "garrison", "screen", "second_echelon"];
 
@@ -3972,51 +3987,168 @@ pub(super) fn outcome_step(
         .done
         .get(OUTCOME_READ)
         .is_none_or(|t| now < *t || now - t >= DAY);
-    if !pending && !read_due {
+    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    if wars.is_null() {
+        return Ok(None);
+    }
+    let mut fighting = war_tags(&wars);
+    fighting.sort();
+    // A WAR BEGUN IS READ AT ONCE (coordinator 9, J3d: the declaration tick ran 120 s, the
+    // operations' orders in it refused or unread, and the war block's next turn came two game
+    // days later): a new enemy makes the read due now, and for the first game day of it every
+    // attacking army not attacking is offered its order in the same call, each once
+    let war_sig = format!("{OUTCOME_WAR}{}", fighting.join(","));
+    let new_war = !state.done.contains_key(&war_sig);
+    if new_war {
+        state
+            .done
+            .retain(|k, _| !k.starts_with(OUTCOME_WAR) && !k.starts_with(OUTCOME_TRIED));
+        state.done.insert(war_sig, now);
+        state.done.insert(OUTCOME_BURST.to_string(), now);
+    }
+    if !new_war && !pending && !read_due {
         return Ok(None);
     }
     let roster = tools
         .call("hoi4_armies", &json!({"threat": false}))
         .unwrap_or(Value::Null);
-    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
-    if roster.is_null() || wars.is_null() {
+    if roster.is_null() {
         return Ok(None);
     }
+    let burst = state
+        .done
+        .get(OUTCOME_BURST)
+        .is_some_and(|t| now >= *t && now - t < DAY);
     state.done.insert(OUTCOME_READ.to_string(), now);
     state.done.retain(|k, _| !k.starts_with(OUTCOME_IDLE));
-    let fighting = war_tags(&wars);
+    let idle = not_attacking(state, plan, &roster, &wars, &fighting);
+    for (a, _) in &idle {
+        state.done.insert(format!("{OUTCOME_IDLE}{a}"), now);
+    }
+    let offer: Vec<(String, String)> = idle
+        .iter()
+        .filter(|(a, _)| !tried_today(state, a))
+        .take(if burst { usize::MAX } else { 1 })
+        .cloned()
+        .collect();
+    let mut lines = Vec::new();
+    for (army, id) in offer {
+        lines.push(offer_attack(state, tools, lease, now, &roster, &army, &id)?);
+    }
+    Ok((!lines.is_empty()).then(|| lines.join("; ")))
+}
+
+/// The armies at war that do not attack, each with the operation it is judged for: every
+/// attacking formation of an operation whose enemy is at war that has no executing order (see
+/// `attacks`); every other army of an attacking formation's group that does not attack; and
+/// (J3d: Army 3, 8, 14, 16, named by no formation) every army standing in an own state on the
+/// hostile border of an operation at war with no order at all. An army an invasion holds is its
+/// invasion's.
+fn not_attacking(
+    state: &State,
+    plan: &Value,
+    roster: &Value,
+    wars: &Value,
+    fighting: &[String],
+) -> Vec<(String, String)> {
     let mut idle: Vec<(String, String)> = Vec::new();
+    let push = |idle: &mut Vec<(String, String)>, name: String, id: &str| {
+        if !idle.iter().any(|(a, _)| *a == name) {
+            idle.push((name, id.to_string()));
+        }
+    };
+    let skip = |row: &Value, name: &str| {
+        row["division_count"].as_i64().unwrap_or(0) == 0 || state.inv_owned.contains_key(name)
+    };
+    let mut at_war: Vec<(String, Vec<String>)> = Vec::new();
     for (i, op) in list(plan, "operations").iter().enumerate() {
         let id = op_id(op, i);
-        if !strings(op, "enemies").iter().any(|e| fighting.contains(e)) {
+        let enemies: Vec<String> = strings(op, "enemies")
+            .into_iter()
+            .filter(|e| fighting.contains(e))
+            .collect();
+        if enemies.is_empty() {
             continue;
         }
+        at_war.push((id.clone(), enemies));
+        let mut groups: Vec<String> = Vec::new();
         for f in list(op, "formations") {
             if NOT_ATTACKING.contains(&text(&f["role"])) {
                 continue;
             }
-            let name = name_of(state, &roster, text(&f["army"]));
-            let Some(row) = army_row(&roster, &name) else {
+            let name = name_of(state, roster, text(&f["army"]));
+            let Some(row) = army_row(roster, &name) else {
                 continue;
             };
-            if row["division_count"].as_i64().unwrap_or(0) == 0
-                || state.inv_owned.contains_key(&name)
-                || attacks(&roster, row)
-                || idle.iter().any(|(a, _)| *a == name)
-            {
-                continue;
+            if let Some(g) = row["army_group"].as_str() {
+                if !groups.iter().any(|x| x == g) {
+                    groups.push(g.to_string());
+                }
             }
-            idle.push((name, id.clone()));
+            if !skip(row, &name) && !attacks(roster, row) {
+                push(&mut idle, name, &id);
+            }
+        }
+        // the other armies of an attacking group attack with it
+        for row in list(roster, "armies") {
+            let name = text(&row["army"]).to_string();
+            if row["army_group"]
+                .as_str()
+                .is_some_and(|g| groups.iter().any(|x| x == g))
+                && !skip(row, &name)
+                && !attacks(roster, row)
+            {
+                push(&mut idle, name, &id);
+            }
         }
     }
-    for (a, _) in &idle {
-        state.done.insert(format!("{OUTCOME_IDLE}{a}"), now);
+    // an army on the hostile border of an operation at war with no order at all, whoever it is
+    for b in list(wars, "borders")
+        .iter()
+        .filter(|b| b["hostile"] == json!(true))
+    {
+        let tag = text(&b["neighbour_tag"]);
+        let Some((id, _)) = at_war.iter().find(|(_, e)| e.iter().any(|t| t == tag)) else {
+            continue;
+        };
+        let own: Vec<String> = b["own_border_states"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+            .map(|s| s.to_string())
+            .collect();
+        for row in list(roster, "armies") {
+            let name = text(&row["army"]).to_string();
+            let on_border = row["states"]
+                .as_object()
+                .is_some_and(|m| m.keys().any(|k| own.contains(k)));
+            if on_border
+                && !skip(row, &name)
+                && list(row, "plan").is_empty()
+                && !attacks(roster, row)
+            {
+                push(&mut idle, name, id);
+            }
+        }
     }
-    let Some((army, id)) = idle.iter().find(|(a, _)| !tried_today(state, a)).cloned() else {
-        return Ok(None);
-    };
+    idle
+}
+
+/// The simplest order known to work for an army that does not attack, past every remembered
+/// refusal for it: its own front on the hostile border its states touch and an execute, else its
+/// group's front executed; failing both, operation `id` is raised `attack_not_given`.
+fn offer_attack(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+    roster: &Value,
+    army: &str,
+    id: &str,
+) -> Result<String> {
+    let army = army.to_string();
     state.done.insert(format!("{OUTCOME_TRIED}{army}"), now);
-    // past every remembered refusal for this army
     let mut bypassed: Vec<String> = Vec::new();
     if let Some((why, _)) = state.oblige.front_refused.remove(&army) {
         bypassed.push(format!("own_front_refused_before ({why})"));
@@ -4039,7 +4171,7 @@ pub(super) fn outcome_step(
     let (_, pick) = own_front_pick(tools, &army, None);
     let mut attacking = false;
     if let Some((across, from)) = pick {
-        let f = json!({"army": army, "state_id": across, "from_states": from});
+        let f = front_from(&army, across, &from);
         state.ledger_forget("hoi4_army_front", &f);
         let (ok, w) = state.act(tools, lease, "hoi4_army_front", f, "of")?;
         said.push(format!("own front on {across} from {from:?}: {ok} {w}"));
@@ -4054,10 +4186,10 @@ pub(super) fn outcome_step(
         said.push("no hostile border its states touch".into());
     }
     if !attacking {
-        let group = army_row(&roster, &army)
+        let group = army_row(roster, &army)
             .and_then(|r| r["army_group"].as_str())
             .filter(|g| {
-                group_row(&roster, g)
+                group_row(roster, g)
                     .is_some_and(|r| list(r, "plan").iter().any(|o| text(&o["kind"]) == "front"))
             })
             .map(str::to_string);
@@ -4071,9 +4203,9 @@ pub(super) fn outcome_step(
     }
     state.op_acting = was;
     if !attacking {
-        raise_not_given(state, &id, &[format!("{army}: {}", said.join("; "))]);
+        raise_not_given(state, id, &[format!("{army}: {}", said.join("; "))]);
     }
-    Ok(Some(format!(
+    Ok(format!(
         "outcome rule: {army} ({id}) held no executing order at war; past {}: {}",
         if bypassed.is_empty() {
             "no remembered refusal".to_string()
@@ -4081,7 +4213,7 @@ pub(super) fn outcome_step(
             bypassed.join(", ")
         },
         said.join("; ")
-    )))
+    ))
 }
 
 /// Scratch key prefix: the armies of a group an offensive fanned out to that did not take it
