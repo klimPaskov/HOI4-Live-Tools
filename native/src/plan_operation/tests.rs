@@ -13487,4 +13487,9 @@ fn dress_a_front_facing_only_a_fortified_line_gets_no_arrow() {
         arrow_target(&wars, &graph(5), &[42, 51], &[]).map(|t| t.0),
         Some(980)
     );
+    // the outcome rule's first-war-day offer: the army whose own front faces fortified 28 from
+    // 978 holds; unfortified it attacks; the Belgian front is offered as before
+    assert!(fortified_hold(&wars, &graph(5), 28, &[978]).is_some());
+    assert!(fortified_hold(&wars, &graph(0), 28, &[978]).is_none());
+    assert!(fortified_hold(&wars, &graph(5), 980, &[42, 51]).is_none());
 }
