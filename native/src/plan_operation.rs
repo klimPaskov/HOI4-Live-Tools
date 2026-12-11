@@ -5683,9 +5683,32 @@ pub(super) fn unready(state: &State, plan: &Value, target: &str) -> Option<Strin
                 // is ready anyway)
                 && !state.done.contains_key(&key(id, "exec"))
                 && strings(op, "enemies").iter().any(|e| e == target)
+                && !attack_refused(state, op)
         })
         .map(|(id, _)| id)
 }
+
+/// The operation's attack order (hoi4_army_offensive) stands refused for one of its formations'
+/// armies (an order that took clears the mark; a refusal older than ATTACK_REFUSED_FOR is
+/// forgotten): waiting cannot make the operation ready, so it holds no declaration. J2f (11 Dec 2026): Armee Dänemark and Army 3 were refused army_has_no_front
+/// ('stands on no border with a hostile state': only the war gives them one) on 04.01 and 04.03,
+/// and op_weser_den would have held Denmark's declaration the default 10 days (to 04.19).
+pub(super) fn attack_refused(state: &State, op: &Value) -> bool {
+    list(op, "formations").iter().any(|f| {
+        state
+            .oblige
+            .op_refused
+            .get(&(
+                text(&f["army"]).to_string(),
+                "hoi4_army_offensive".to_string(),
+            ))
+            .is_some_and(|(_, _, at)| state.last_hour.saturating_sub(*at) <= ATTACK_REFUSED_FOR)
+    })
+}
+
+/// Game hours a refused attack order keeps its operation from holding a declaration (the
+/// default declaration wait, plan_affairs OP_DECLARE_WAIT).
+const ATTACK_REFUSED_FOR: GameHour = 10 * DAY;
 
 /// What holds an operation's prepare, from its notes: an army short against a small enemy of
 /// its opening (with the army and the numbers), the planning gate, its own wait. Sorted.

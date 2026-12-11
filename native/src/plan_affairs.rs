@@ -1792,6 +1792,40 @@ pub fn declaration_overdue(state: &State, plan: &Value, now: GameHour) -> bool {
     })
 }
 
+/// A dated declaration of war, not sent, whose day has come (its `when` date or `war_day` at or
+/// before `now`): the tick's declaration block opens for it on the day, ahead of the obliged
+/// duties, whether or not an operation reads prepared; `declare_first` judges its gates and its
+/// bounded hold. J2f (11 Dec 2026): op_weser_den never read ready (its offensive refused), so
+/// `awaiting_war` stayed false, `declaration_overdue` waited for the 10-day window (04.19), and
+/// the block never opened from 04.09 to 04.16 while obliged air and MIO work took the ticks.
+pub fn dated_due(state: &State, plan: &Value, now: GameHour) -> bool {
+    list(plan, "diplomacy").iter().any(|item| {
+        let target = dip_target(item);
+        dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+            && !state
+                .done
+                .contains_key(&dip_key(item, "declare_war", &target))
+            && planned_day(item).is_some_and(|d| now >= d)
+    })
+}
+
+/// The earliest day of a dated declaration not sent and not yet due (after `now`): a tick that
+/// runs past it stops sending other orders (see `State::fence_defers`).
+pub fn next_dated_day(state: &State, plan: &Value, now: GameHour) -> Option<GameHour> {
+    list(plan, "diplomacy")
+        .iter()
+        .filter(|item| {
+            let target = dip_target(item);
+            dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+                && !state
+                    .done
+                    .contains_key(&dip_key(item, "declare_war", &target))
+        })
+        .filter_map(planned_day)
+        .filter(|d| *d > now)
+        .min()
+}
+
 /// Forgets every remembered `declaration_near` answer: the next call judges again.
 pub fn declaration_near_forget(state: &mut State) {
     state.done.retain(|k, _| !k.starts_with("declnear:"));

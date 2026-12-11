@@ -1669,3 +1669,106 @@ fn p10a_replayed_a_lane_quiet_on_its_input_turns_rests_and_the_lane_that_acted_g
     close_turn(&mut state, "politics", opened, Some("acted".into()));
     assert_eq!(state.sched.quiet_in_row.get("politics"), None);
 }
+
+/// The J2f leg's plan rows (W/c9/live/q/plans/leg-v3-19400401/plan.json): Denmark's and
+/// Norway's dated declarations and op_weser_den.
+fn j2f_plan() -> Value {
+    let when = json!({"all": [{"all": ["date >= 1940.4.9", "capitulated:POL",
+        "focus_completed:GER_operation_weserubung"]}]});
+    json!({"war": {"enabled": true},
+        "diplomacy": [
+            {"id": "dip_declare_den", "action": "declare", "target": "DEN", "when": when},
+            {"id": "dip_declare_nor", "action": "declare", "target": "NOR", "when": when},
+            {"id": "dip_declare_hol", "action": "declare", "target": "HOL",
+             "when": {"all": ["date >= 1940.5.10"]}}],
+        "operations": [{"id": "op_weser_den", "enemies": ["DEN"], "execute_on": "at_war_with:DEN",
+            "formations": [{"army": "Armee Dänemark", "role": "line"},
+                           {"army": "Army 3", "role": "line"}]}]})
+}
+
+/// J2f (11 Dec 2026): the record's plan memory at the end (plan_state.json: op_weser_den
+/// prepared from 60796560, never ':ready'; the war goals on DEN and NOR marked at 60796624; no
+/// declaration key, no 'declwait'): from 04.09 to 04.16 the tick's declaration block never
+/// opened (awaiting_war false, declaration_overdue waiting for the 10-day window, 04.19). On the
+/// declaration's day the block opens in the first tick, ahead of the obliged duties.
+#[test]
+fn j2f_replayed_the_declaration_block_opens_on_its_day_with_the_operation_unready() {
+    let plan = j2f_plan();
+    let mut state = State::default();
+    for (k, v) in [
+        ("op:op_weser_den:prep", 60796560),
+        ("dipgoal:dip:id:dip_declare_den", 60796624),
+        ("dipgoal:dip:id:dip_declare_nor", 60796624),
+    ] {
+        state.done.insert(k.into(), v);
+    }
+    let day = super::date_hour("1940.4.9").unwrap();
+    // the day before: the block stays shut, the fence is the day
+    let game = Game::new(false);
+    game.hour.set(day - 9);
+    let mut early = State {
+        done: state.done.clone(),
+        ..Default::default()
+    };
+    let _ = tick(&mut early, &game, &plan, "l", day - 9);
+    assert!(!early.sched.tick_turned.contains("dated"));
+    assert_eq!(early.sched.fence, Some(day));
+    // 04.09.15 (the J2f clock after a 10-second tick at speed 2 from 04.08.13)
+    let now = day + 15;
+    let game = Game::new(false);
+    game.hour.set(now);
+    let _ = tick(&mut state, &game, &plan, "l", now);
+    assert!(
+        state.sched.tick_turned.contains("dated"),
+        "the declaration block ran in the day's first tick, ahead of the obliged duties"
+    );
+    // HOL's day is the next fence
+    assert_eq!(state.sched.fence, super::date_hour("1940.5.10"));
+}
+
+/// J2f (11 Dec 2026): the tick of 04.03.10 ran 46 s at speed 3 and passed Denmark's day near
+/// its 30th second; its rename (946021.4) went at about 04.10.15. Once the clock has reached
+/// the tick's fence an order is deferred; the declaration itself and an event answer are not.
+#[test]
+fn j2f_an_order_after_the_declarations_day_came_waits_for_the_next_tick() {
+    let day = super::date_hour("1940.4.9").unwrap();
+    let game = Game::new(false);
+    game.hour.set(day - 2);
+    let mut state = State::default();
+    state.sched.fence = Some(day);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_army_rename",
+            json!({"army": "Army 9", "name": "Panzergruppe Süd"}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "before the day: sent ({why})");
+    game.hour.set(day + 15);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_air_wing_create",
+            json!({"state_id": 66}),
+            "t",
+        )
+        .unwrap();
+    assert!(
+        !ok && why.starts_with("deferred: the day of a dated declaration (1940.4.9)"),
+        "{why}"
+    );
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_diplomacy_act",
+            json!({"action": "declare_war", "country": "DEN", "confirm": "declare_war"}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "{why}");
+    assert!(state.failures.is_empty(), "a deferral is no failure");
+}

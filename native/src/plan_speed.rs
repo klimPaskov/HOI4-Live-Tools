@@ -384,17 +384,9 @@ pub(super) fn declare_lead(state: &State) -> GameHour {
     step_span(state, 3).clamp(DECLARE_LEAD, DECLARE_LEAD_MAX)
 }
 
-/// The real seconds of the executor's longest action of the last week (`Round::work_days`).
+/// The real seconds of the executor's longest action or whole tick of the last week.
 fn longest_step_secs(state: &State) -> f64 {
-    state
-        .round
-        .work_days
-        .iter()
-        .rev()
-        .take(7)
-        .map(|(_, s)| *s)
-        .filter(|s| s.is_finite())
-        .fold(0.0_f64, f64::max)
+    state.round.longest_step(state.last_hour, 7)
 }
 
 /// The game hours the longest recent action spans at game speed `speed` (1-5).
@@ -419,13 +411,7 @@ pub(super) fn span_bound(
     if !matches!(phase, "war" | "peace") {
         return (game, None);
     }
-    let recent = state
-        .round
-        .work_days
-        .iter()
-        .filter(|(d, s)| *d >= now / 24 - SPAN_DAYS && s.is_finite())
-        .map(|(_, s)| *s)
-        .fold(0.0_f64, f64::max);
+    let recent = state.round.longest_step(now, SPAN_DAYS);
     let span = |speed: i64| (recent * 1000.0 / day_ms(state, speed) * 24.0).ceil() as GameHour;
     let floor = plan["speed"]["floor"]
         .as_i64()
@@ -890,6 +876,38 @@ mod tests {
         // never past the cap
         state.round.work_day(start + 24, 1000.0);
         assert_eq!(declare_lead(&state), DECLARE_LEAD_MAX);
+    }
+
+    /// J2f (11 Dec 2026, bins/v1201-c9int-zzf): the ticks before 04.03.10 kept the executor
+    /// 43.8, 43.0, 28.2 and 19.6 s (native.stderr [step]) while their taken orders summed to
+    /// about 20 s; at 04.03.10 the rule went to speed 3 for 'heavy peace work' and the next tick
+    /// ran to 04.12.09 over Denmark's day (04.09). The lead is the whole tick: 43.8 s is 8 game
+    /// days at speed 3 (spdw:dayms:3 5446), so 04.03.10 is war work.
+    #[test]
+    fn j2f_the_declarations_lead_is_the_whole_tick() {
+        let plan = json!({"diplomacy": [{"action": "declare", "target": "DEN",
+            "when": {"all": [{"all": ["date >= 1940.4.9", "capitulated:POL"]}]}}]});
+        let start = super::super::date_hour("1940.4.1").unwrap() + 1;
+        let at = super::super::date_hour("1940.4.3").unwrap() + 10;
+        let mut state = State::default();
+        state.done.insert("spdw:dayms:3".into(), 5446);
+        state.round.work_day(start, 19.0);
+        let w = wars(&["FRA", "ENG"], &[]);
+        for (h, secs) in [
+            (0, 43.797),
+            (0, 43.038),
+            (0, 28.151),
+            (36, 19.586),
+            (57, 10.662),
+        ] {
+            state.round.step_took(start + h, secs);
+        }
+        state.last_hour = at;
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, at).as_deref(),
+            Some("the declaration on DEN is due")
+        );
+        assert_eq!(declare_lead(&state), 194);
     }
 
     /// J2e (11 Dec 2026): the step of 04.02.13 kept the executor 61 s, 11 game days at speed 3
