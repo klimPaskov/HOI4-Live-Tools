@@ -26,6 +26,7 @@ replay); `snapshot()` returns the compact state:
 Nothing is guessed: a value no read has given stays None.
 """
 
+import re
 import datetime
 
 EPOCH = datetime.date(1, 1, 1).toordinal()
@@ -86,6 +87,8 @@ class StateBuilder:
         self.shortages = {}
         self.fill_low = {}
         self.signals = {}
+        self.politics_report = None
+        self.decisions_unplanned = None
         self.phase = None
         self.lines = {}
         self._seen = set()
@@ -253,6 +256,16 @@ class StateBuilder:
             base = reason.split(":")[0]
             if base == "political_power_idle" and isinstance(evidence.get("political_power"), (int, float)):
                 self.pp = evidence["political_power"]
+            if reason == "alert:decisions_available":
+                # the executor names the enabled decisions with no plan entry only in its message (stream 11 Dec)
+                m = re.search(r"enabled, no plan entry[^:]*:\s*([^;]+)", str(detail.get("message") or ""))
+                if m:
+                    self.decisions_unplanned = [x.strip() for x in m.group(1).split(",") if x.strip()]
+            if base == "political_power_idle":
+                # the executor's politics report: offers, each seat's line (held, waiting, empty) and the picks
+                # not held with their failing condition (the planner's packet shows it: stream 11 Dec, update 89)
+                self.politics_report = {k: evidence.get(k) for k in ("offers", "order", "picks", "political_power",
+                                                                     "reserve") if k in evidence}
             if base == "stockpile_low" and evidence.get("equipment"):
                 self.shortages[evidence["equipment"]] = {"day": day, "days_of_cover": evidence.get("days_of_cover")}
             elif base == "equipment_fill_low":
@@ -286,4 +299,5 @@ class StateBuilder:
             "centers": {str(k): list(v) for k, v in sorted(self.centers.items())},
             "armies": self.armies, "shortages": self.shortages, "fill_low": self.fill_low,
             "signals": dict(self.signals), "phase": self.phase, "lines": dict(self.lines),
+            "politics_report": self.politics_report, "decisions_unplanned": self.decisions_unplanned,
         }

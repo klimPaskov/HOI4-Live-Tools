@@ -193,7 +193,12 @@ class Updater:
         default = pt.merge([m["default"] for m in menus.values() if m.get("default")],
                            summary="default: " + "; ".join(m["default"]["summary"] for m in menus.values()
                                                            if m.get("default")))
-        packet = pk.build(plan, snap, h, triggers, menus, self.ledger, escalated)
+        try:
+            from .facts import game_dir as _game_dir
+            gdir = _game_dir(run=self.run_dir)
+        except Exception:  # the packet is built without the game's decision texts
+            gdir = None
+        packet = pk.build(plan, snap, h, triggers, menus, self.ledger, escalated, game_dir=gdir)
         # the owner's principles reach every planning packet, the packet's own domains first (J2c, 10 Dec 2026: 20
         # admitted principles in the lookback digest, none in any packet)
         from .lookback import store_for
