@@ -2733,11 +2733,15 @@ enum Widen {
     /// borders with the target or a joiner not held
     Borders(String),
     Unknown(String),
+    /// a read was cut by the tick's budget: no evidence; the check runs again next tick
+    Cut,
 }
 
 fn widening(run: &Run<'_>, item: &Value, target: &str) -> Widen {
-    let Ok(risk) = run.tools.call("hoi4_war_risk", &json!({"country": target})) else {
-        return Widen::Unknown("hoi4_war_risk unreadable".into());
+    let risk = match run.tools.call("hoi4_war_risk", &json!({"country": target})) {
+        Ok(risk) => risk,
+        Err(e) if e.code == "tick_budget" => return Widen::Cut,
+        Err(_) => return Widen::Unknown("hoi4_war_risk unreadable".into()),
     };
     if !risk["would_join"].is_array() {
         return Widen::Unknown("hoi4_war_risk names no joiners list".into());
@@ -2753,11 +2757,13 @@ fn widening(run: &Run<'_>, item: &Value, target: &str) -> Widen {
         .filter(|t| !listed.contains(&t.to_uppercase()))
         .collect();
     if !unlisted.is_empty() {
-        let Ok(countries) = run
+        let countries = match run
             .tools
             .call("hoi4_diplomacy_countries", &json!({"limit": 200}))
-        else {
-            return Widen::Unknown("hoi4_diplomacy_countries unreadable".into());
+        {
+            Ok(c) => c,
+            Err(e) if e.code == "tick_budget" => return Widen::Cut,
+            Err(_) => return Widen::Unknown("hoi4_diplomacy_countries unreadable".into()),
         };
         let rows = list(&countries, "countries");
         let states_of = |tag: &str| {
@@ -2941,6 +2947,13 @@ fn declare_check(
     }
     match widening(run, item, target) {
         Widen::Clear => {}
+        Widen::Cut => {
+            // a tick_budget answer is no evidence: no wake, no skip; next tick checks again
+            waits.push(format!(
+                "{label}: widening read cut by the tick's budget, again next tick"
+            ));
+            return Ok(None);
+        }
         Widen::Unknown(why) => {
             wake(
                 state,
@@ -7285,6 +7298,55 @@ mod tests {
             .insert("hoi4_diplomacy_act".into(), "action_disabled");
         declare_due_step(&mut typed, &tools, &plan, "l", START).unwrap();
         assert!(typed.skipped(START + 2 * DAY, "dip", "dip:id:dow"));
+    }
+
+    /// R-q11 (J2h, J2i, 11 Dec 2026): Norway's check read hoi4_war_risk after the tick's budget
+    /// had cut the tick; the cut answer was taken as 'who would join is unknown (hoi4_war_risk
+    /// unreadable)', the declaration skipped for a game day and the repeat wake suppressed, every
+    /// day; NOR was never declared. A cut answer is no evidence: no wake, no skip; the next tick
+    /// declares.
+    #[test]
+    fn r_q11_a_read_cut_by_the_tick_budget_never_skips_a_declaration() {
+        struct CutOnce<'a> {
+            inner: &'a Fake,
+            cut: std::cell::Cell<bool>,
+        }
+        impl Tools for CutOnce<'_> {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                if name == "hoi4_war_risk" && !self.cut.replace(true) {
+                    return Err(Error::new("tick_budget", "the tick's budget is spent"));
+                }
+                self.inner.call(name, args)
+            }
+        }
+        let fake = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "NOR", "would_join": ["ENG", "FRA"], "borders_not_held": []}),
+            ),
+        ]);
+        let tools = CutOnce {
+            inner: &fake,
+            cut: std::cell::Cell::new(false),
+        };
+        let plan = json!({"diplomacy": [{"id": "dip_declare_nor", "action": "declare",
+            "target": "NOR", "joiners_ok": ["ENG", "FRA", "DEN"]}]});
+        let mut state = State::default();
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(!state.skipped(START + DAY / 4, "dip", "dip:id:dip_declare_nor"));
+        assert!(wake_reasons(&mut state).is_empty());
+        // the next tick after the section's own quarter-day pause (a day's skip before)
+        let out = declare_due_step(&mut state, &tools, &plan, "l", START + DAY / 4).unwrap();
+        assert!(
+            out.as_deref()
+                .is_some_and(|o| o.contains("declare_war NOR: true")),
+            "{out:?} {:?}",
+            state.affairs.notes
+        );
     }
 
     #[test]
