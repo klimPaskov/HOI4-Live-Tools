@@ -4557,6 +4557,7 @@ pub fn tick(
     }
     let out = tick_inner(state, &slow, plan, lease, now);
     let out = war_day_turn(state, &slow, plan, lease, now, out);
+    let out = outcome_turn(state, &slow, plan, lease, now, out);
     TICK_GATE.with(|c| c.set(None));
     TOOL_SECS.with(|m| {
         for (name, secs) in m.borrow().iter() {
@@ -25122,6 +25123,46 @@ fn strategy_every(state: &State) -> GameHour {
 /// for a tick after the block has run (at most STRATEGY_EVERY_MAX after the last).
 fn war_block_owed(state: &State, plan: &Value, now: GameHour) -> bool {
     war_steps_owed(state, plan, now, WAR_OWED)
+}
+
+/// The attack outcome rule (see `plan_operation::outcome_step`) at the tick's end, exempt from
+/// the tick's budget: at war every attacking army is read once a game day for an order that
+/// executes, whatever the steps before it took or held (J3d, 11 Dec 2026: seven attacking armies
+/// stood without an order on war day 6 while the war block's steps were starved for 2 days).
+/// Not in an obliged tick or under own soil's hold (their orders come first).
+fn outcome_turn(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    out: Result<Tick>,
+) -> Result<Tick> {
+    let budget_cut = matches!(&out, Err(e) if e.code == "tick_budget");
+    let line = match &out {
+        Ok(Tick::Acted(l)) => Some(l.clone()),
+        Ok(Tick::Nothing) => None,
+        _ if budget_cut => None,
+        _ => return out,
+    };
+    if !state.war_active
+        || state.oblige.soil_until.is_some_and(|t| now < t)
+        || line.as_deref().is_some_and(|l| l.starts_with("obliged:"))
+    {
+        return out;
+    }
+    let cut = TICK_CUT.with(|c| c.replace(false));
+    let exempt = TICK_EXEMPT.with(|c| c.replace(true));
+    let got = plan_operation::outcome_step(state, tools, plan, lease, now);
+    TICK_EXEMPT.with(|c| c.set(exempt));
+    TICK_CUT.with(|c| c.set(cut));
+    match got? {
+        Some(o) => Ok(Tick::Acted(match line {
+            Some(l) => format!("{l}; {o}"),
+            None => o,
+        })),
+        None => out,
+    }
 }
 
 /// THE WAR BLOCK'S DAY IS PER GAME DAY, NOT PER TICK (coordinator 9, 11 Dec 2026, R-q21: in the
