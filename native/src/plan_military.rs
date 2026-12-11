@@ -1632,6 +1632,24 @@ fn invasion_step(
     out
 }
 
+/// The plan's operations whose front names `target` (a land route to the same state); pure.
+fn land_routes(plan: &Value, target: Option<i64>) -> Vec<String> {
+    fn names(v: &Value, s: i64) -> bool {
+        match v {
+            Value::Number(n) => n.as_i64() == Some(s),
+            Value::Array(a) => a.iter().any(|x| names(x, s)),
+            Value::Object(o) => o.values().any(|x| names(x, s)),
+            _ => false,
+        }
+    }
+    let Some(s) = target else { return Vec::new() };
+    list(plan, "operations")
+        .iter()
+        .filter(|o| names(&o["front"], s))
+        .map(|o| text(&o["id"]).to_string())
+        .collect()
+}
+
 fn invasion_lane(
     state: &mut State,
     tools: &dyn Tools,
@@ -2062,12 +2080,35 @@ fn invasion_lane(
             )?;
             if ok {
                 state.done.insert(format!("inv:{id}:exec:{army}"), now);
+                state.done.remove(&format!("inv:{id}:nx:{army}"));
             } else if code(&why) == "plan_not_executable" {
                 // prepared and not sailing (no supremacy on the route yet): tried again each day
                 // until the abort clock, never dropped by the unchanged-refusal hold (l3e297h,
                 // 6 Dec 2026: the execute was skipped as 'not taken 2 times in a row'); one
                 // turn a day, the reads between are the lane's own
                 state.skip(now, "invexec", army, DAY);
+                // NOT SAILING IS RAISED ONCE (coordinator 9, J3b/J3d: 15 equal daily clicks): the
+                // second refusal in a row at war raises the landing failing with the game's own
+                // reason and the routes the plan names (its other beaches, its follow-up, the
+                // land operations whose front names the target state), and the execute goes every third day after it
+                let nx = format!("inv:{id}:nx:{army}");
+                let n = state.done.get(&nx).copied().unwrap_or(0) + 1;
+                state.done.insert(nx, n);
+                let raised = format!("inv:{id}:notsailing");
+                if n >= 2 && !state.done.contains_key(&raised) {
+                    state.done.insert(raised, now);
+                    let detail = json!({"kind": crate::watch::OPERATION_FAILING, "state": "raised",
+                        "operation": id, "verdict": "landing_not_sailing", "severity": "critical",
+                        "source": "invasion", "game_hour": now,
+                        "summary": format!("invasion {id}: {army} is prepared at war and does not sail: {why}"),
+                        "routes": {"landing_states": entry["landing_states"],
+                            "follow_up": entry["follow_up"],
+                            "land_operations": land_routes(plan, entry["target_state"].as_i64())}});
+                    crate::watch::feed().note(crate::watch::OPERATION_FAILING, true, detail);
+                }
+                if n >= 2 {
+                    state.skip(now, "invexec", army, 3 * DAY);
+                }
             } else {
                 // 5 game days apart: never 3 refusals in the ledger's 10 days
                 state.skip(now, "invexec", army, 5 * DAY);
@@ -9547,6 +9588,53 @@ mod tests {
                 .any(|s| s.contains("not in the port state 59: no execute")),
             "{said:?}"
         );
+    }
+
+    /// J3d item 3 (11 Dec 2026: the Oslo landing was clicked 15 days running, each refused
+    /// plan_not_executable, with no word to the stage writer): a prepared landing at its port
+    /// that the game will not sail is raised failing once, with the game's reason and the land
+    /// routes the plan names, and the execute goes every third day after, not daily.
+    #[test]
+    fn j3d_a_landing_that_does_not_sail_is_raised_once_not_clicked_daily() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", invader(59, false)),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({
+            "invasions": [
+                {"id": "weser", "from_state": 59, "target_state": 120, "target_province": 3320,
+                 "armies": ["Seelöwe"], "when": "", "prepare_days": 10}],
+            "operations": [{"id": "op_norway_land", "front": {"states": [120, 121]}},
+                           {"id": "op_france", "front": {"states": [16]}}]});
+        let mut state = State {
+            war_active: true,
+            ..State::default()
+        };
+        for _ in 0..4 {
+            let out = invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
+            if out.is_some_and(|o| o.contains("to state 120: true")) {
+                break;
+            }
+        }
+        tools.reply("hoi4_armies", {
+            let mut r = invader(59, false);
+            r["armies"][0]["battle_plan_orders"] = json!(1);
+            r["armies"][0]["plan"] = json!([{"id": 350, "kind": "kind_3", "line": {"states": [120]}}]);
+            r
+        });
+        tools.refusing("hoi4_army_plan", "plan_not_executable");
+        for d in 10..22 {
+            let now = START + d * DAY;
+            let _ = invasion_step(clocked(&mut state, now), &tools, &plan, "l", now).unwrap();
+        }
+        let executes = actions(&tools)
+            .iter()
+            .filter(|(n, a)| n == "hoi4_army_plan" && a["execute"] == json!(true))
+            .count();
+        assert!((2..=5).contains(&executes), "{executes} execute clicks in 12 days");
+        assert!(state.done.contains_key("inv:weser:notsailing"));
+        assert_eq!(land_routes(&plan, Some(120)), vec!["op_norway_land".to_string()]);
     }
 }
 

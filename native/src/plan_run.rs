@@ -395,6 +395,10 @@ mod plan_command;
 /// Concentrated command: formations and their tasks, a general for every army, the army group.
 #[path = "plan_formations.rs"]
 mod plan_formations;
+/// The command structure: armies at the commanders' limits, task armies apart, a general for
+/// every army, every other army in a group (coordinator 9, J3d item 5).
+#[path = "plan_structure.rs"]
+mod plan_structure;
 /// Continuous management (alerts, templates, occupation, peace, resources, air plan, `manage`).
 #[path = "plan_manage.rs"]
 mod plan_manage;
@@ -16016,6 +16020,8 @@ fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
     if !war_first {
         out.push(("command", plan_formations::command_step));
         out.push(("armies", armies_step));
+        // the command structure after the plan's own command and armies work (J3d item 5)
+        out.push(("structure", plan_structure::structure_step));
     }
     if plan["war"].is_object()
         && plan["war"]["enabled"] != json!(false)
@@ -16040,8 +16046,10 @@ fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
 /// The weak-formation rule (`formations.act`) runs inside the war block too: its issue (a weak
 /// template fielded) found no lane and was counted "acted" by the war's orders (t1939n, 27 Nov
 /// 2026: six times, no effect).
-const WAR_BLOCK_ISSUE_LANES: [Lane; 5] = [
+const WAR_BLOCK_ISSUE_LANES: [Lane; 6] = [
     ("command", plan_formations::command_step),
+    // the command structure after the plan's own command work (J3d item 5)
+    ("structure", plan_structure::structure_step),
     ("ship", plan_ship::step),
     ("formations", formations_lane),
     // the war block's own answers to its idle rows (see [`war_idle_lane`])
@@ -17401,7 +17409,13 @@ fn war_block_run(
             }
         },
         construction_plan_step,
-        armies_step,
+        // the armies' own work, then the command structure (J3d item 5)
+        |state, tools, plan, lease, now| {
+            if let Some(line) = armies_step(state, tools, plan, lease, now)? {
+                return Ok(Some(line));
+            }
+            plan_structure::structure_step(state, tools, plan, lease, now)
+        },
         // the train line and the hub motorisation of attacking or starving armies (`logistics`)
         plan_logistics::logistics_step,
     ];

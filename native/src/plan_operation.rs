@@ -4031,11 +4031,233 @@ pub(super) fn outcome_step(
         .take(if burst { usize::MAX } else { 1 })
         .cloned()
         .collect();
-    let mut lines = Vec::new();
+    let mut lines = stall_watch(state, tools, plan, now, &roster, &wars);
     for (army, id) in offer {
         lines.push(offer_attack(state, tools, lease, now, &roster, &army, &id)?);
     }
     Ok((!lines.is_empty()).then(|| lines.join("; ")))
+}
+
+/// Game days an attacking army may stand still and out of combat before it is raised stalled.
+const STALL_WATCH_DAYS: GameHour = 3;
+/// Scratch key prefixes of the stall watch: the army's positions read last (a hash), since when
+/// they stand, and the stand already raised.
+const STALL_FP: &str = "opstall:fp:";
+const STALL_SINCE: &str = "opstall:since:";
+const STALL_RAISED: &str = "opstall:raised:";
+
+/// The target states of the offensives that execute for the army: its own executing orders',
+/// else its group's executing orders' that carry its divisions. Empty: the army does not attack
+/// (a front without an offensive holds).
+pub(super) fn executing_targets(roster: &Value, row: &Value) -> Vec<i64> {
+    let targets = |o: &Value| -> Vec<i64> {
+        list(o, "offensives")
+            .iter()
+            .filter(|x| x["executing"] != json!(false))
+            .flat_map(|x| list(&x["target"], "states").to_vec())
+            .filter_map(|v| v.as_i64())
+            .collect()
+    };
+    let own: Vec<i64> = list(row, "plan")
+        .iter()
+        .filter(|o| o["executing"] == json!(true) && o["divisions"].as_i64().unwrap_or(0) > 0)
+        .flat_map(targets)
+        .collect();
+    if !own.is_empty() {
+        return own;
+    }
+    let mine: HashSet<&str> = list(row, "divisions")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    row["army_group"]
+        .as_str()
+        .and_then(|g| group_row(roster, g))
+        .map(|g| {
+            list(g, "plan")
+                .iter()
+                .filter(|o| {
+                    o["executing"] == json!(true)
+                        && list(o, "division_ids")
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|d| mine.contains(d))
+                })
+                .flat_map(targets)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// THE STALL WATCH (coordinator 9, 11 Dec 2026, J3d item 4; J3b 06.25-07.10: Army 5's offensive
+/// into Luxembourg executed with planning 0.58 while its division stood in province 11435 out of
+/// combat for 15 days, and nothing said so): an army whose offensive executes and whose
+/// divisions neither change province nor fight for STALL_WATCH_DAYS game days is raised
+/// `operation_failing` (verdict `attack_stalled`) once a stand, with the causes the game's reads
+/// show: supply, organisation, the strength on the target's border, and a hard crossing (river,
+/// fort, terrain) from the province graph, so the stage writer can change the line, not only
+/// the dates. Read on the outcome rule's daily read.
+fn stall_watch(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+    roster: &Value,
+    wars: &Value,
+) -> Vec<String> {
+    let attacking: Vec<(String, Vec<i64>, Vec<i64>)> = list(roster, "armies")
+        .iter()
+        .filter_map(|r| {
+            let t = executing_targets(roster, r);
+            let own: Vec<i64> = r["states"]
+                .as_object()
+                .map(|m| m.keys().filter_map(|k| k.parse().ok()).collect())
+                .unwrap_or_default();
+            (!t.is_empty()).then(|| (text(&r["army"]).to_string(), t, own))
+        })
+        .collect();
+    let names: HashSet<&str> = attacking.iter().map(|(a, _, _)| a.as_str()).collect();
+    state.done.retain(|k, _| {
+        [STALL_FP, STALL_SINCE, STALL_RAISED]
+            .iter()
+            .all(|p| k.strip_prefix(p).is_none_or(|a| names.contains(a)))
+    });
+    if attacking.is_empty() {
+        return Vec::new();
+    }
+    let supply = tools
+        .call("hoi4_supply", &json!({"summary": false}))
+        .unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    for (army, targets, own) in attacking {
+        let divs: Vec<&Value> = list(&supply, "divisions")
+            .iter()
+            .filter(|d| text(&d["army"]) == army)
+            .collect();
+        if divs.is_empty() {
+            continue;
+        }
+        let mut at: Vec<(String, i64)> = divs
+            .iter()
+            .map(|d| (text(&d["id"]).to_string(), d["province_id"].as_i64().unwrap_or(0)))
+            .collect();
+        at.sort();
+        let fp = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            at.hash(&mut h);
+            (h.finish() >> 1) as i64
+        };
+        let fights = divs.iter().any(|d| d["in_combat"] == json!(true));
+        let (kf, ks, kr) = (
+            format!("{STALL_FP}{army}"),
+            format!("{STALL_SINCE}{army}"),
+            format!("{STALL_RAISED}{army}"),
+        );
+        if fights || state.done.get(&kf) != Some(&fp) {
+            state.done.insert(kf, fp);
+            state.done.insert(ks, now);
+            state.done.remove(&kr);
+            continue;
+        }
+        let since = state.done.get(&ks).copied().unwrap_or(now);
+        if now - since < STALL_WATCH_DAYS * DAY || state.done.contains_key(&kr) {
+            continue;
+        }
+        state.done.insert(kr, now);
+        let causes = stall_causes(tools, wars, &divs, &targets, &own);
+        let op = state.op_owned.get(&army).cloned().unwrap_or_else(|| {
+            list(plan, "operations")
+                .iter()
+                .find(|o| {
+                    list(o, "formations")
+                        .iter()
+                        .any(|f| text(&f["army"]) == army)
+                })
+                .map(|o| text(&o["id"]).to_string())
+                .unwrap_or_default()
+        });
+        let line = format!(
+            "attack_stalled: {army} executes its offensive into {targets:?} and has neither moved nor fought for {} days: {}",
+            (now - since) / DAY,
+            causes.join("; ")
+        );
+        let detail = json!({"kind": crate::watch::OPERATION_FAILING, "state": "raised",
+            "operation": op, "verdict": "attack_stalled", "severity": "critical",
+            "source": "operation", "game_hour": now, "army": army, "targets": targets,
+            "since_hour": since, "causes": causes, "summary": line});
+        crate::watch::feed().note(crate::watch::OPERATION_FAILING, true, detail);
+        state
+            .op_notes
+            .insert(format!("{op}:stalled:{army}"), line.clone());
+        out.push(line);
+    }
+    out
+}
+
+/// What the game's reads show holds a stalled attack: the divisions' supply and organisation,
+/// the strength on the hostile border its targets lie on (own to hostile divisions in the
+/// border states, below ASSAULT_SUPERIORITY), and the hardest crossing into the targets from
+/// the army's states (at or below ASSAULT_HARD). Never empty.
+fn stall_causes(
+    tools: &dyn Tools,
+    wars: &Value,
+    divs: &[&Value],
+    targets: &[i64],
+    own: &[i64],
+) -> Vec<String> {
+    let mut causes = Vec::new();
+    let mean = |k: &str| {
+        let v: Vec<f64> = divs.iter().filter_map(|d| d[k].as_f64()).collect();
+        (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+    };
+    if let Some(s) = mean("supply_percent").filter(|s| *s < 50.0) {
+        causes.push(format!("supply {s:.0}%"));
+    }
+    if let Some(o) = mean("organisation_ratio").filter(|o| *o < 0.5) {
+        causes.push(format!("organisation {:.0}% of the template's", o * 100.0));
+    }
+    let borders = if wars["borders"].is_array() {
+        list(wars, "borders")
+    } else {
+        list(&wars["wars"], "borders")
+    };
+    for b in borders.iter().filter(|b| b["hostile"] == json!(true)) {
+        let theirs: Vec<i64> = list(b, "neighbour_states")
+            .iter()
+            .filter_map(Value::as_i64)
+            .collect();
+        if !theirs.iter().any(|s| targets.contains(s)) {
+            continue;
+        }
+        let mine = b["own_divisions_in_border_states"].as_i64().unwrap_or(0);
+        let foe = b["hostile_divisions_in_border_states"].as_i64().unwrap_or(0);
+        if foe > 0 && mine < ASSAULT_SUPERIORITY * foe {
+            causes.push(format!(
+                "strength {mine} own to {foe} {} divisions on the border (below {ASSAULT_SUPERIORITY} to 1)",
+                text(&b["neighbour_tag"])
+            ));
+        }
+    }
+    let mut asked: Vec<i64> = own.iter().chain(targets).copied().collect();
+    asked.sort();
+    asked.dedup();
+    if let Ok(graph) = tools.call("hoi4_province_graph", &json!({"states": asked})) {
+        if let Some((_, _, pen, what)) = crossings(&graph, targets, own)
+            .into_iter()
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .filter(|c| c.2 <= ASSAULT_HARD)
+        {
+            causes.push(format!("hard crossing {what} ({pen:.2})"));
+        }
+    }
+    if causes.is_empty() {
+        causes.push(
+            "no cause the reads show (supply, organisation, border strength and crossings are fine)"
+                .to_string(),
+        );
+    }
+    causes
 }
 
 /// The armies at war that do not attack, each with the operation it is judged for: every
@@ -4057,8 +4279,16 @@ fn not_attacking(
             idle.push((name, id.to_string()));
         }
     };
+    // an army the obliged responder stopped (a losing attack) rests until its hold ends: the
+    // outcome rule does not execute it again (DRESS-q26, 05.13-05.29: Army 16 stopped 14 times
+    // by the oblige and executed 11 times by this rule, a stop and an execute a day)
     let skip = |row: &Value, name: &str| {
-        row["division_count"].as_i64().unwrap_or(0) == 0 || state.inv_owned.contains_key(name)
+        row["division_count"].as_i64().unwrap_or(0) == 0
+            || state.inv_owned.contains_key(name)
+            || state
+                .war_cool
+                .get(name)
+                .is_some_and(|until| state.last_hour < *until)
     };
     let mut at_war: Vec<(String, Vec<String>)> = Vec::new();
     for (i, op) in list(plan, "operations").iter().enumerate() {
@@ -9926,7 +10156,7 @@ fn stacking(
 }
 
 /// A free general of ours for an army without one: plain generals before field marshals.
-fn free_general(state: &State, tools: &dyn Tools, plan: &Value) -> Option<String> {
+pub(super) fn free_general(state: &State, tools: &dyn Tools, plan: &Value) -> Option<String> {
     let tag = super::plan_formations::country_tag(state, tools, plan);
     tools
         .call("hoi4_commanders", &json!({}))
