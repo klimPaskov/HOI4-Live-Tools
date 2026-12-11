@@ -3383,6 +3383,7 @@ fn army_order(
     };
     if ok {
         state.done.insert(PEACE_STEP.to_string(), state.last_hour);
+        state.done.insert(TOOK.to_string(), state.last_hour);
     } else if let Some(code) = code {
         let class = if war_only_step(tool, &a, &code) {
             WAR_STEP
@@ -3630,6 +3631,7 @@ fn order(
 ) -> Result<String> {
     state.done.remove(WAR_STEP);
     state.done.remove(PEACE_STEP);
+    state.done.remove(TOOK);
     let out = order_inner(state, tools, lease, id, what, tool, args)?;
     let war = state.done.remove(WAR_STEP);
     let peace = state.done.remove(PEACE_STEP);
@@ -3641,7 +3643,38 @@ fn order(
     if war.is_some() || peace.is_some() {
         state.done.remove(&key(id, "awaitwar"));
     }
+    // A HOLD MUST BE WORTH ITS WAIT: a step the game took is progress; a peace step refused or
+    // unverified opens the 'undone' clock (kept while nothing is taken), named in the notes
+    if state.done.remove(TOOK).is_some() {
+        state.done.remove(&key(id, "undone"));
+        state.op_notes.remove(&format!("{id}:undone"));
+    } else if peace.is_some() {
+        state
+            .done
+            .entry(key(id, "undone"))
+            .or_insert(state.last_hour);
+        state
+            .op_notes
+            .insert(format!("{id}:undone"), format!("{what}: {out}"));
+    }
     Ok(out)
+}
+
+/// Scratch key: an army order of the operation's last order was taken by the game.
+const TOOK: &str = "opstep:took";
+
+/// The operation's peace steps have been refused or unverified, nothing taken, for a game day:
+/// waiting on it buys nothing (J2n: 'front of Army 5 near state 8: false
+/// input_geometry_unverified' from 05.17). The step left undone, when stalled.
+pub(super) fn stalled(state: &State, id: &str) -> Option<String> {
+    let since = *state.done.get(&key(id, "undone"))?;
+    (state.last_hour.saturating_sub(since) >= DAY).then(|| {
+        state
+            .op_notes
+            .get(&format!("{id}:undone"))
+            .cloned()
+            .unwrap_or_default()
+    })
 }
 
 fn order_inner(
@@ -4086,10 +4119,12 @@ pub(super) fn step(
             return Ok(Some(line));
         }
     }
-    for (id, op) in &active {
+    let order = turn_order(state, plan, &active, now);
+    for (id, op) in order.iter().map(|&i| &active[i]) {
         if burst && !pre_executing_op(state, op, now) {
             continue;
         }
+        state.done.insert(key(id, "turn"), now);
         // AN OPERATION THAT PREPARES YIELDS TO OWN SOIL (c8, GATE T3; live1206b 1939.10.15-19:
         // op_lowlands marched Heeresgruppe Ost west while Memel and Königsberg were held): while
         // an obliged own-soil duty holds, no prepare order goes out; it resumes when the hold
@@ -4123,6 +4158,42 @@ pub(super) fn step(
     };
     state.skip(now, "opstep", "x", again);
     Ok(None)
+}
+
+/// THE OPERATIONS' TURNS (coordinator 9, 11 Dec 2026, J2n: op_france, prepare_from
+/// capitulated:POL true from 04.01, had no turn to 04.15 and its first order taken on 05.13: the
+/// war step stepped the operations in the plan's order and ended at the first that acted, and
+/// op_weser_den, op_weser_nor and op_lowlands acted every turn, while the tick's budget cut the
+/// step itself on 25 days; each next turn began again at the top). An operation that has had no
+/// turn for a game day goes first, the longest waiting first (a turn the budget cut resumes with
+/// the operations it did not reach); then the executing ones; then the nearest dated
+/// declaration against an enemy; then the plan's order. Pure.
+fn turn_order(
+    state: &State,
+    plan: &Value,
+    active: &[(String, Value)],
+    now: GameHour,
+) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..active.len()).collect();
+    idx.sort_by_key(|&i| {
+        let (id, op) = &active[i];
+        let last = state.done.get(&key(id, "turn")).copied();
+        let starved = last.is_none_or(|t| now.saturating_sub(t) >= DAY);
+        let day = strings(op, "enemies")
+            .iter()
+            .filter_map(|e| super::plan_affairs::declaration_day(plan, e))
+            .filter(|d| *d + DAY >= now)
+            .min()
+            .unwrap_or(GameHour::MAX);
+        (
+            !starved,
+            if starved { last.unwrap_or(0) } else { 0 },
+            !state.done.contains_key(&key(id, "exec")),
+            day,
+            i,
+        )
+    });
+    idx
 }
 
 /// Game hours a borrowing operation's width reading stays good for a loan.
@@ -5826,6 +5897,7 @@ pub(super) fn unready(state: &State, plan: &Value, target: &str) -> Option<Strin
                 && strings(op, "enemies").iter().any(|e| e == target)
                 && !attack_refused(state, op)
                 && !waits_for_the_war(state, id, op, Some(target))
+                && stalled(state, id).is_none()
         })
         .map(|(id, _)| id)
 }

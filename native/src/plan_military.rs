@@ -5013,7 +5013,8 @@ fn move_under_way(detail: &Value) -> bool {
     let heading = detail["divisions_heading"].as_u64().unwrap_or(0);
     note.contains("nothing was sent")
         || note.contains("own port")
-        || detail["under_way_by_other_route"] == json!(true)
+        // (divisions moving elsewhere are not this order's move: the tool no longer confirms it,
+        // and no caller counts it as under way; R-q19)
         || detail["sea_transfer_unverified"] == json!(true)
         // some divisions head there: the others already stand there or follow
         || (divisions > 0 && heading > 0)

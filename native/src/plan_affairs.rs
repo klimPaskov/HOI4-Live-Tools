@@ -2341,6 +2341,26 @@ fn opening_holds_by_ops(
         {
             continue;
         }
+        // A HOLD MUST BE WORTH ITS WAIT: an operation against the member whose peace steps have
+        // all been refused or unverified for a game day holds nothing; the note names the step
+        for (i, o) in list(plan, "operations").iter().enumerate() {
+            let id = item_id(o).unwrap_or_else(|| format!("#{i}"));
+            if !strings(o, "enemies").contains(&m)
+                || !state.done.contains_key(&format!("op:{id}:prep"))
+                || state.done.contains_key(&format!("op:{id}:ready"))
+            {
+                continue;
+            }
+            if let Some(step) = super::plan_operation::stalled(state, &id) {
+                note(
+                    state,
+                    &format!("declhold:{id}"),
+                    format!(
+                        "the declaration on {m} does not wait for operation {id}: its step left undone for a game day, nothing changed: {step}"
+                    ),
+                );
+            }
+        }
         let Some(op) = super::plan_operation::unready(state, plan, &m) else {
             continue;
         };
@@ -2440,6 +2460,11 @@ const JUSTIFY_DAYS: i64 = 30;
 /// Two dated declarations fall on the same game day. Pure.
 fn same_day(first: Option<GameHour>, other: Option<GameHour>) -> bool {
     matches!((first, other), (Some(a), Some(b)) if a / DAY == b / DAY)
+}
+
+/// The plan's date of the declaration of war on `target`, when it has one.
+pub(super) fn declaration_day(plan: &Value, target: &str) -> Option<GameHour> {
+    declaration_item(plan, target).and_then(planned_day)
 }
 
 fn planned_day(item: &Value) -> Option<GameHour> {

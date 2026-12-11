@@ -12405,3 +12405,74 @@ fn r_q18_the_war_only_classes_by_tool_and_code() {
         "input_geometry_unverified"
     ));
 }
+
+/// J2n (11 Dec 2026, plan.json and native.stderr [ops]): the four operations prepare from 04.01
+/// (prepare_from capitulated:POL); op_france's first note came on 04.15 (60796963) and its first
+/// order taken on 05.13, behind op_weser_den, op_weser_nor and op_lowlands, which acted in every
+/// war turn, and 25 turns the tick's budget cut. The turn order: an operation with no turn for a
+/// game day goes first (the one waiting longest first), so a turn cut by the budget resumes with
+/// the ones it did not reach; otherwise the nearest dated declaration first. Function-level.
+#[test]
+fn j2n_every_preparing_operation_gets_its_turn_and_the_nearest_declaration_leads() {
+    let plan = json!({
+        "diplomacy": [
+            {"id": "dip_declare_den", "action": "declare", "target": "DEN", "war_day": "1940.4.9"},
+            {"id": "dip_declare_nor", "action": "declare", "target": "NOR", "war_day": "1940.4.9"},
+            {"id": "dip_declare_hol", "action": "declare", "target": "HOL", "war_day": "1940.5.10"}],
+        "operations": [
+            {"id": "op_weser_den", "enemies": ["DEN"]},
+            {"id": "op_weser_nor", "enemies": ["NOR"]},
+            {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"]},
+            {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"]}]});
+    let active: Vec<(String, Value)> = list(&plan, "operations")
+        .iter()
+        .map(|o| (text(&o["id"]).to_string(), o.clone()))
+        .collect();
+    let mut state = State::default();
+    let start = 60796560; // 1940.04.01.01
+                          // the first turn: none has had one: plan order among equals, DEN/NOR's date first
+    assert_eq!(turn_order(&state, &plan, &active, start), vec![0, 1, 2, 3]);
+    // the turn reached op_weser_den, op_weser_nor and op_lowlands; the budget cut it there
+    for id in ["op_weser_den", "op_weser_nor", "op_lowlands"] {
+        state.done.insert(format!("op:{id}:turn"), start);
+    }
+    let next = turn_order(&state, &plan, &active, start + 12);
+    assert_eq!(
+        next[0], 3,
+        "op_france, never reached, goes first in the next turn"
+    );
+    // a day later all have had a turn within the day: the nearest declaration (DEN/NOR) leads
+    state.done.insert("op:op_france:turn".into(), start + 12);
+    for id in ["op_weser_den", "op_weser_nor", "op_lowlands"] {
+        state.done.insert(format!("op:{id}:turn"), start + 20);
+    }
+    let then = turn_order(&state, &plan, &active, start + 30);
+    assert_eq!(&then[..2], &[0, 1]);
+    // op_france a full day without a turn: first again
+    let later = turn_order(&state, &plan, &active, start + 12 + DAY);
+    assert_eq!(later[0], 3);
+}
+
+/// J2n (feed.jsonl seq 204, 05.18.09): op_france's 'front of Army 5 near state 8: false
+/// input_geometry_unverified' (its last peace step, nothing taken since 05.17.xx): after a game
+/// day it holds no declaration on HOL, BEL, LUX and the step is named; a step taken resets it.
+#[test]
+fn j2n_a_hold_whose_steps_all_fail_for_a_day_ends() {
+    let plan = json!({"operations": [
+        {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"], "execute_on": "at_war_with:HOL"}]});
+    let mut state = State::default();
+    state.done.insert("op:op_france:prep".into(), 60796560);
+    let refused = 60797682;
+    state.done.insert("op:op_france:undone".into(), refused);
+    state.op_notes.insert(
+        "op_france:undone".into(),
+        "front of Army 5 near state 8: false input_geometry_unverified".into(),
+    );
+    state.last_hour = refused + 6;
+    assert_eq!(unready(&state, &plan, "HOL").as_deref(), Some("op_france"));
+    state.last_hour = refused + DAY;
+    assert_eq!(unready(&state, &plan, "HOL"), None);
+    assert!(stalled(&state, "op_france")
+        .unwrap()
+        .contains("front of Army 5 near state 8"));
+}
