@@ -1974,6 +1974,22 @@ fn j2h_the_dated_block_is_not_cut_by_the_tick_budget() {
     TICK_CUT.with(|c| c.set(false));
 }
 
+/// R-q13 (J2k, 11 Dec 2026, plan_state.json): HOL, BEL and LUX's first pass was 05.10; on 05.17
+/// (preexec0 60797673) a new one began and the declaration waited again 'for the attack to
+/// execute'. The pass for the same declarations keeps its first hour.
+#[test]
+fn r_q13_the_same_declarations_keep_their_first_pass() {
+    let first = super::date_hour("1940.5.10").unwrap() + 6;
+    let later = 60797673;
+    assert_eq!(
+        same_declarations_first_pass(Some(first), true, later),
+        first
+    );
+    assert_eq!(
+        same_declarations_first_pass(Some(first), false, later),
+        later
+    );
+}
 
 /// R-q12 (J2k): 'mio ... trait ...: false skipped: held: refused (tick_budget: the tick reached
 /// its budget (1940.4.21))': an order through a cut tick's reads is deferred by `State::act`,
@@ -2006,3 +2022,17 @@ fn r_q12_an_order_is_never_answered_tick_budget() {
     TICK_CUT.with(|c| c.set(false));
 }
 
+/// R-q13 (J2k): Army Group 2's execute refused 'no battle plan; draw a front line first' after
+/// the first pass of 05.10: the declaration does not wait for it.
+#[test]
+fn r_q13_a_declaration_does_not_wait_on_an_execute_only_the_war_allows() {
+    let first = super::date_hour("1940.5.10").unwrap() + 6;
+    let mut state = State::default();
+    state.done.insert("preexec0".into(), first);
+    assert!(!execute_needs_the_war(&state));
+    state.failures.insert(
+        "hoi4_army_plan {\"army\":\"Armee Pommern\",\"execute\":true}".into(),
+        vec![first + 47],
+    );
+    assert!(execute_needs_the_war(&state));
+}
