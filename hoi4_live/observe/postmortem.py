@@ -433,6 +433,15 @@ ATTACK_KINDS = ("front", "offensive", "kind_3", "spearhead")   # an army's attac
 IDLE_SHARE = 0.5   # idle: on most reads no attack line executes, or most of its attacking armies never execute one
 
 
+def run_tag(run):
+    """The run's country: run_spec.json, request.json (queue legs), else the plan's _meta.tag."""
+    for name in ("run_spec.json", "request.json"):
+        t = (_json(os.path.join(run, name)) or {}).get("tag")
+        if t:
+            return str(t)
+    return ((_json(os.path.join(run, "plan.json")) or {}).get("_meta") or {}).get("tag")
+
+
 def operations_idle(run):
     """Per operation at war (from the first day the war on one of its enemies was valued, or the executor judged it
     failing: planner journal trigger operation_failing:<op>): from that day on, the daily hoi4_armies reads (calls.jsonl) counted for armies with an attack line and armies executing it.
@@ -664,8 +673,7 @@ def run_postmortem(run, out, base_plan=None, script=None):
         res["operations"] = operations_idle(run)
         res["findings"] = operation_findings(res["operations"]) + res["findings"]
         from ..planner.lookback import store_for
-        tag = ((_json(os.path.join(run, "plan.json")) or {}).get("_meta") or {}).get("tag")
-        res["operation_lessons"] = write_operation_lessons(run, res["operations"], store_for(run), tag)
+        res["operation_lessons"] = write_operation_lessons(run, res["operations"], store_for(run), run_tag(run))
     except Exception as ex:  # recorded, never fatal
         res["operations"] = {"error": f"{type(ex).__name__}: {ex}"}
     with open(os.path.join(out, "FINDINGS.json"), "w", encoding="utf-8") as fh:

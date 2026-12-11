@@ -90,13 +90,16 @@ def _cut(text, n=LINE):
 
 
 def runs_for(roots, tag, exclude=()):
-    """[(name, path)] of the run folders under the roots whose run_spec.json names `tag`, by name."""
+    """[(name, path)] of the run folders under the roots whose run_spec.json (else request.json) names `tag`."""
     out = {}
     skip = {os.path.abspath(p) for p in exclude}
     for root in roots:
-        for spec in glob.glob(os.path.join(root, "*", "run_spec.json")):
+        # run_spec.json (the campaign launcher), else request.json (the queue runner's legs)
+        for spec in glob.glob(os.path.join(root, "*", "run_spec.json")) + \
+                glob.glob(os.path.join(root, "*", "request.json")):
             run = os.path.dirname(spec)
-            if os.path.abspath(run) in skip:
+            if os.path.abspath(run) in skip or os.path.basename(run) in out or (
+                    spec.endswith("request.json") and os.path.exists(os.path.join(run, "run_spec.json"))):
                 continue
             s = _json(spec) or {}
             if str(s.get("tag") or "").upper() == tag.upper():

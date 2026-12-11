@@ -78,3 +78,18 @@ class OperationIdle(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QueueLegsAreLookbackRuns(unittest.TestCase):
+    """The queue runner's legs carry request.json, not run_spec.json: the lookback never read them."""
+
+    def test_a_leg_with_request_json_is_a_run_of_its_tag(self):
+        root = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(root, "legy"))
+            with open(os.path.join(root, "legy", "request.json"), "w") as f:
+                json.dump({"tag": "XXA", "mode": "fair"}, f)
+            self.assertEqual([n for n, _p in lookback.runs_for([root], "XXA")], ["legy"])
+            self.assertEqual(P.run_tag(os.path.join(root, "legy")), "XXA")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
