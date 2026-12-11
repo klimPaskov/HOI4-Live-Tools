@@ -523,8 +523,9 @@ def write_operation_lessons(run, ops, store, tag=None):
         lid = re.sub(r"[^a-z0-9_]+", "_", f"operation_idle_{o['op']}_failed".lower())
         path = os.path.join(store, "lessons", lid + ".json")
         le = _json(path) or {}
-        ev = f"{name} {o['from']}..{o['last']}: {o['idle_reads']} of {o['reads']} army reads with no attack executing " \
-             f"(up to {o['attack_armies_max']} armies with an attack line, at most {o['executing_max']} executing)"
+        ev = f"{name} {o['from']}..{o['last']}: {len(o['armies_idle'])} armies never executed their attack line " \
+             f"over {o['reads']} daily army reads (up to {o['attack_armies_max']} held one, at most " \
+             f"{o['executing_max']} executing)"
         evidence = [e for e in le.get("evidence") or [] if not str(e).startswith(name + " ")] + [ev]
         le.update({"id": lid,
                    "statement": f"{o['op']} went to war and its armies' attack lines did not execute: the operation "

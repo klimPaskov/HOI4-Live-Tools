@@ -384,7 +384,7 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
         ends[str((f.get("end") or {}).get("cause"))] += 1
         for x in f.get("findings") or []:
             if x.get("severity") == "high":
-                kinds[x.get("kind")] += 1
+                kinds[x.get("kind")] += name not in kind_runs[x.get("kind")]   # runs, not findings
                 kind_runs[x.get("kind")].append(name)
                 example.setdefault(x.get("kind"), x.get("text"))
         for war, w in sorted((f.get("war_value") or {}).items()):
