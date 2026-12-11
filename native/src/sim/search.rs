@@ -89,7 +89,12 @@ fn copies(width: f64, w: f64) -> usize {
 }
 
 /// R and the frontage IC of one division layout on the operation; pure.
-pub fn score(op: &Operation, u: &Unit, ic_div: f64, hours: usize) -> (f64, f64, Vec<(String, usize)>) {
+pub fn score(
+    op: &Operation,
+    u: &Unit,
+    ic_div: f64,
+    hours: usize,
+) -> (f64, f64, Vec<(String, usize)>) {
     let (mut r, mut ic, mut line) = (0.0, 0.0, Vec::new());
     for (key, share, width, t_attack) in &op.terrain {
         let ours = vec![u.clone(); copies(*width, u.width)];
@@ -353,10 +358,18 @@ pub fn search(
     (frontier(&all), evaluated, notes)
 }
 
-fn base_question(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) -> Result<Question> {
+fn base_question(
+    host: &dyn Host,
+    g: &Game,
+    args: &Map<String, Value>,
+    live: bool,
+) -> Result<Question> {
     let mut q = Question {
         name: "search".into(),
-        country: args.get("country").and_then(Value::as_str).map(str::to_string),
+        country: args
+            .get("country")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         ..Default::default()
     };
     if let Some(tag) = q.country.clone() {
@@ -385,7 +398,11 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
     // the enemy: a file template, or the most fielded seen template that resolves
     let (enemy_q, enemy_label) = match args.get("versus") {
         Some(Value::String(s)) if s == "seen" => {
-            let store = host.run_dir().as_deref().map(seen::load).unwrap_or_default();
+            let store = host
+                .run_dir()
+                .as_deref()
+                .map(seen::load)
+                .unwrap_or_default();
             let mut best: Option<(u64, Question, String)> = None;
             for s in store.values() {
                 let mut a = Map::new();
@@ -394,7 +411,11 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
                 if let Ok(q) = resolve(None, g, &json!(s.template), &a, false) {
                     let w = s.divisions * s.battles.max(1);
                     if best.as_ref().is_none_or(|b| w > b.0) {
-                        best = Some((w, q, format!("{}/{} (seen, battle {})", s.tag, s.template, s.last_battle)));
+                        best = Some((
+                            w,
+                            q,
+                            format!("{}/{} (seen, battle {})", s.tag, s.template, s.last_battle),
+                        ));
                     }
                 }
             }
@@ -423,7 +444,11 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
                 Err(e) => return Err(e),
             }
         }
-        _ => return Err(super::bad("search needs versus: \"seen\" or {template, country}")),
+        _ => {
+            return Err(super::bad(
+                "search needs versus: \"seen\" or {template, country}",
+            ))
+        }
     };
     let enemy = battle::unit_of(g, &enemy_q, 1.0, 1.0)?;
     let mix: Vec<(String, f64)> = match args.get("terrain") {
@@ -435,19 +460,30 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
         _ => return Err(super::bad("search needs terrain: a key or {key: share}")),
     };
     let total: f64 = mix.iter().map(|m| m.1).sum();
-    let directions = args.get("directions").and_then(Value::as_u64).unwrap_or(1).clamp(1, 4) as f64;
+    let directions = args
+        .get("directions")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, 4) as f64;
     let mut terrain = Vec::new();
     for (k, s) in &mix {
         let (w, sw, a) = g.terrain.get(k).copied().ok_or_else(|| {
             Error::new(
                 "terrain_unknown",
-                format!("No land terrain \"{k}\" in the loaded common/terrain ({})", g.terrain.keys().cloned().collect::<Vec<_>>().join(", ")),
+                format!(
+                    "No land terrain \"{k}\" in the loaded common/terrain ({})",
+                    g.terrain.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
             )
         })?;
         terrain.push((k.clone(), s / total, w + sw * (directions - 1.0), a));
     }
     let attack = args.get("role").and_then(Value::as_str) != Some("defend");
-    let hours = args.get("hours").and_then(Value::as_u64).unwrap_or(72).clamp(1, 720) as usize;
+    let hours = args
+        .get("hours")
+        .and_then(Value::as_u64)
+        .unwrap_or(72)
+        .clamp(1, 720) as usize;
     let c = args.get("constraints").cloned().unwrap_or(Value::Null);
     let limits = Limits {
         width: c["width"]
@@ -469,7 +505,11 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
         hours,
     };
     let (front, evaluated, notes) = search(g, &base, &op, &limits);
-    let top = args.get("top").and_then(Value::as_u64).unwrap_or(5).clamp(1, 20) as usize;
+    let top = args
+        .get("top")
+        .and_then(Value::as_u64)
+        .unwrap_or(5)
+        .clamp(1, 20) as usize;
     let incumbent = match args.get("incumbent") {
         Some(t) => {
             let q = resolve(if live { Some(host) } else { None }, g, t, args, true)?;
@@ -482,7 +522,10 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
     };
     let best = front
         .iter()
-        .max_by(|a, b| a.r.total_cmp(&b.r).then(b.frontage_ic.total_cmp(&a.frontage_ic)))
+        .max_by(|a, b| {
+            a.r.total_cmp(&b.r)
+                .then(b.frontage_ic.total_cmp(&a.frontage_ic))
+        })
         .cloned();
     let per_ic = front
         .iter()
@@ -505,7 +548,12 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
             thousands(p.frontage_ic),
             incumbent
                 .as_ref()
-                .map(|(n, r, ic, w)| format!(" | incumbent {n} (w{}) R {} at IC {}", fmt(*w), fmt(*r), thousands(*ic)))
+                .map(|(n, r, ic, w)| format!(
+                    " | incumbent {n} (w{}) R {} at IC {}",
+                    fmt(*w),
+                    fmt(*r),
+                    thousands(*ic)
+                ))
                 .unwrap_or_default()
         ),
         _ => "no layout fits the constraints".to_string(),
@@ -513,7 +561,14 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
     let shown: Vec<&Candidate> = front.iter().rev().take(top).collect();
     let frontier_text = shown
         .iter()
-        .map(|c| format!("IC {} R {} {}", thousands(c.frontage_ic), fmt(c.r), c.label()))
+        .map(|c| {
+            format!(
+                "IC {} R {} {}",
+                thousands(c.frontage_ic),
+                fmt(c.r),
+                c.label()
+            )
+        })
         .collect::<Vec<_>>()
         .join(" | ");
     let cost = best
@@ -568,11 +623,14 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
     }
     if let Some(dir) = host.run_dir() {
         if args.get("record").and_then(Value::as_bool).unwrap_or(true) {
-            super::check::append_record(&dir, &json!({"id": record, "kind": "finding", "mechanic": ["search.template"],
+            super::check::append_record(
+                &dir,
+                &json!({"id": record, "kind": "finding", "mechanic": ["search.template"],
                 "status": "predicted", "label": "reconstructed_re", "statement": out["result"],
                 "provenance": {"model": battle::MODEL, "groups": g.hashes, "files": g.label,
                     "mode": if host.campaign() { "campaign" } else { "testing" }},
-                "evidence": [out["frontier"], out["operation"], out["cost"]]}));
+                "evidence": [out["frontier"], out["operation"], out["cost"]]}),
+            );
         }
     }
     Ok(out)

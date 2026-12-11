@@ -166,7 +166,10 @@ pub fn terrain_of(files: &[File]) -> BTreeMap<String, (f64, f64, f64)> {
                     .and_then(|u| units::first(u.block(), "attack"))
                     .and_then(units::num)
                     .unwrap_or(0.0);
-                out.insert(n.key.clone(), (w, num("combat_support_width").unwrap_or(0.0), attack));
+                out.insert(
+                    n.key.clone(),
+                    (w, num("combat_support_width").unwrap_or(0.0), attack),
+                );
             }
         }
     }
@@ -840,12 +843,15 @@ pub fn call(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
         };
         if op == Some("battle") && args.get("record").and_then(Value::as_bool).unwrap_or(true) {
             if let Some(dir) = host.run_dir() {
-                check::append_record(&dir, &json!({"id": out["record"], "kind": "prediction",
+                check::append_record(
+                    &dir,
+                    &json!({"id": out["record"], "kind": "prediction",
                     "mechanic": ["land.org_damage", "land.str_damage"], "status": "predicted",
                     "label": "reconstructed_re", "statement": out["result"], "prediction": out["rates"],
                     "provenance": {"model": battle::MODEL, "groups": g.hashes, "files": g.label,
                         "mode": if host.campaign() { "campaign" } else { "testing" }},
-                    "evidence": [out["losses"], out["uncertainty"]]}));
+                    "evidence": [out["losses"], out["uncertainty"]]}),
+                );
             }
         }
         return Ok(out);

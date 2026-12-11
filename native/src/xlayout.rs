@@ -366,14 +366,9 @@ pub(crate) fn flag_or_refuse_empty_lists(
     notes: &[String],
     build: &str,
 ) -> Option<Error> {
-    let refusal = refuse_empty_lists(answer, notes, build)?;
-    let proven = answer.as_object().is_some_and(|m| {
-        m.values()
-            .any(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-    });
-    if !proven {
-        return Some(refusal);
-    }
+    // JV1f: never an error (an only list that is empty, invasion gates with nothing prepared, stays an empty list
+    // with the note); a failed hop answers read_failed before this
+    refuse_empty_lists(answer, notes, build)?;
     let empty = empty_lists(answer);
     if let Some(m) = answer.as_object_mut() {
         m.insert(
@@ -519,6 +514,11 @@ pub(crate) fn macos_field(build: &str, class: &Class, mac: u64) -> Result<u64> {
             return Err(e);
         }
     };
+    // JV1f (11 Dec): a build on which no field moved against the key build (1.20.0, 1.20.1) reads every key at
+    // its own offset with nothing noted, exactly as before the key-build fix (1.20.1 ran live on these offsets)
+    if !table.moved {
+        return Ok(mac);
+    }
     let carried = table.carry(class.name, mac);
     trail(|| {
         let how = match &carried {
@@ -748,6 +748,26 @@ mod tests {
     }
 
     #[test]
+    fn a_build_where_no_field_moved_reads_like_before_and_notes_nothing() {
+        // JV1f: 1.20.1 ran live on the key offsets for a week; the guard must not touch it
+        let b8 = "B8BF4554-DC8D-3381-B277-9F4E6230CBA5";
+        let (v, notes) = with_field_notes(|| {
+            (
+                macos_field(b8, &Class::new("unit.leader", 0), 0x38),
+                macos_field(b8, &Class::new("no.such.class", 0), 0x10),
+                macos_field(b8, &WING, 0x938),
+            )
+        });
+        assert_eq!(
+            (v.0.unwrap(), v.1.unwrap(), v.2.unwrap()),
+            (0x38, 0x10, 0x938)
+        );
+        assert!(notes.is_empty());
+        let ((), failed) = with_read_record(b8, || note_failed_read(&Error::new("x", "y")));
+        assert!(failed.is_empty());
+    }
+
+    #[test]
     fn the_key_build_stays_the_key_build_in_every_runtime() {
         // JV1d (11 Dec): the 1.20.2 runtime's generator rewrote this constant to 1.20.2's own id, and every field
         // read at its 1.19.4.1 offset with nothing noted or recorded. Test code is not rewritten, so a generated
@@ -797,10 +817,13 @@ mod tests {
             a["unverified_fields"]["empty"],
             serde_json::json!(["unassigned"])
         );
+        // an only list that is empty stays an empty list with the note (JV1f: invasion gates, nothing prepared)
         let mut b = serde_json::json!({"invasions": [], "count": 0});
+        assert!(flag_or_refuse_empty_lists(&mut b, &notes, AA).is_none());
+        assert_eq!(b["invasions"], serde_json::json!([]));
         assert_eq!(
-            flag_or_refuse_empty_lists(&mut b, &notes, AA).unwrap().code,
-            "unsupported_field"
+            b["unverified_fields"]["empty"],
+            serde_json::json!(["invasions"])
         );
         let mut c = serde_json::json!({"armies": []});
         assert!(flag_or_refuse_empty_lists(&mut c, &[], AA).is_none());
