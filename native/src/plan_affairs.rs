@@ -2442,6 +2442,11 @@ fn same_day(first: Option<GameHour>, other: Option<GameHour>) -> bool {
     matches!((first, other), (Some(a), Some(b)) if a / DAY == b / DAY)
 }
 
+/// The plan's date of the declaration of war on `target`, when it has one.
+pub(super) fn declaration_day(plan: &Value, target: &str) -> Option<GameHour> {
+    declaration_item(plan, target).and_then(planned_day)
+}
+
 fn planned_day(item: &Value) -> Option<GameHour> {
     if let Some(d) = item["war_day"].as_str().and_then(super::date_hour) {
         return Some(d);
