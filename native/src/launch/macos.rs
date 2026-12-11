@@ -10275,16 +10275,28 @@ impl MacClock {
                                 .is_some_and(|p| ports.contains(&p) && !wanted.contains(&p))
                         })
                 };
-                let detail = json!({"army":army,"state_id":state,"divisions_heading":now,"divisions":total,
-                    "under_way_by_other_route":now == 0 && started,
+                let elsewhere = now == 0 && started;
+                let mut detail = json!({"army":army,"state_id":state,"divisions_heading":now,"divisions":total,
+                    "under_way_by_other_route":elsewhere,
                     "sea_transfer_unverified":in_ports,
                     "note":if in_ports {"every division waits in an own port: a sea transfer shows no heading until it lands; check hoi4_armies after the crossing days instead of repeating the order"} else {""}});
-                Ok(if now > 0 || started || in_ports {
-                    journal::Outcome::Reached(detail)
-                } else if retry {
-                    journal::Outcome::Diverged(detail)
-                } else {
-                    journal::Outcome::Unchanged(detail)
+                if elsewhere {
+                    // what was seen, for the caller's next order
+                    let at = ui::read(process, armies::division_provinces).unwrap_or_default();
+                    let ids = ui::read(process, |r, i| armies::army_division_ids(r, i, army))
+                        .unwrap_or_default();
+                    detail["headings_before"] = json!(headings_before);
+                    detail["headings_after"] = json!(after);
+                    detail["provinces"] = json!(ids
+                        .iter()
+                        .map(|d| at.get(d).copied().flatten())
+                        .collect::<Vec<_>>());
+                    detail["note"] = json!("divisions moved but none heads for the target state: not confirmed as this order's move; read hoi4_armies and order again");
+                }
+                Ok(match move_settled(now, in_ports, retry) {
+                    MoveSettled::Reached => journal::Outcome::Reached(detail),
+                    MoveSettled::Diverged => journal::Outcome::Diverged(detail),
+                    MoveSettled::Unchanged => journal::Outcome::Unchanged(detail),
                 })
             };
             let mut move_reply = None;
@@ -14811,5 +14823,44 @@ mod bridge_slice3_tests {
         );
         let module = json!({"ok":false,"posted":0,"objects":1,"per_object":[{"obj":"0x1","result":"not_own"}]});
         assert!(delete_outcome(module).unwrap().is_none());
+    }
+}
+
+/// How a hoi4_army_move settles (coordinator 9, R-q19, 11 Dec 2026): confirmed only when some
+/// division heads for the target (`heading`; divisions already standing there are sent nothing
+/// by the pre-check), or every division waits in an own port for a sea transfer (which shows no
+/// heading until it sails). Divisions that moved elsewhere are not this order's success (they are
+/// reported in the detail: `under_way_by_other_route`, headings, provinces): J2n's 'Army 7 to the
+/// port state 58' read divisions_heading 0 and under_way_by_other_route true, was answered
+/// Verified, and the army never reached state 58 in 30 days. Pure.
+#[derive(Debug, PartialEq, Eq)]
+enum MoveSettled {
+    Reached,
+    Diverged,
+    Unchanged,
+}
+
+fn move_settled(heading: usize, in_ports: bool, retry: bool) -> MoveSettled {
+    if heading > 0 || in_ports {
+        MoveSettled::Reached
+    } else if retry {
+        MoveSettled::Diverged
+    } else {
+        MoveSettled::Unchanged
+    }
+}
+
+#[cfg(test)]
+mod move_settle_tests {
+    use super::*;
+
+    #[test]
+    fn r_q19_a_move_whose_divisions_head_elsewhere_is_not_confirmed() {
+        // J2n 04.01.01: Army 7 (2 divisions) -> state 58: divisions_heading 0, they moved
+        // elsewhere: not confirmed (a first try Unchanged, a retry Diverged)
+        assert_eq!(move_settled(0, false, false), MoveSettled::Unchanged);
+        assert_eq!(move_settled(0, false, true), MoveSettled::Diverged);
+        assert_eq!(move_settled(2, false, false), MoveSettled::Reached);
+        assert_eq!(move_settled(0, true, false), MoveSettled::Reached);
     }
 }
