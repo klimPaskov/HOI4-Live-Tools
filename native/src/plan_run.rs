@@ -811,6 +811,18 @@ thread_local! {
     /// Tool -> whether its last order on this thread needed the input (see [`Metered`]): what the
     /// war's turn by command alone defers (see `State::act`, `Sched::input_yield`).
     static TOOL_INPUT: std::cell::RefCell<HashMap<String, bool>> = std::cell::RefCell::new(HashMap::new());
+    /// Tool -> the real seconds its last sent order kept the executor (see `State::fence_defers`).
+    static TOOL_SECS: std::cell::RefCell<HashMap<String, f64>> = std::cell::RefCell::new(HashMap::new());
+}
+/// The real seconds tool `name`'s last sent order took on this thread.
+fn tool_last_secs(name: &str) -> Option<f64> {
+    TOOL_SECS.with(|m| m.borrow().get(name).copied())
+}
+/// Records the real seconds an order of tool `name` took.
+fn note_tool_secs(name: &str, secs: f64) {
+    TOOL_SECS.with(|m| {
+        m.borrow_mut().insert(name.to_string(), secs);
+    });
 }
 /// Whether tool `name`'s last order needed the input (None: no order of it yet on this thread).
 fn tool_last_input(name: &str) -> Option<bool> {
@@ -2522,6 +2534,9 @@ struct CoverEpisode {
     deferred: u32,
 }
 
+/// An order spanning fewer game hours than this is never held for a date (a click or two).
+const SLOW_ORDER_HOURS: GameHour = 6;
+
 impl State {
     /// THE DECLARATION'S DAY ENDS THE TICK (J2f, 11 Dec 2026: one tick ran from 04.03.10 to
     /// 04.12.09 at speed 3 and Denmark's day, 04.09, passed inside it): once the game's clock (one
@@ -2536,10 +2551,29 @@ impl State {
             return None;
         }
         let hour = game_hour(self, tools);
-        (hour >= fence).then(|| {
-            format!(
+        if hour >= fence {
+            return Some(format!(
                 "deferred: the day of a dated declaration ({}) came during the tick; the \
                  declaration goes first in the next",
+                hour_ymd(fence)
+            ));
+        }
+        // AN ORDER THAT TAKES LONGER THAN THE TIME TO THE DATE WAITS FOR THE DATE (J2f, 11 Dec
+        // 2026: hoi4_mio_trait took 44 s, hoi4_air_wing_create 11 s, 8 and 2 game days at speed
+        // 3): an order whose last run, at the speed the game runs, would end past the fence is
+        // not sent before the dated work is done
+        let secs = tool_last_secs(name)?;
+        let speed = self
+            .done
+            .get("spdw:read_speed")
+            .copied()
+            .unwrap_or(3)
+            .clamp(1, 5);
+        let span = (secs * 1000.0 / plan_speed::day_ms(self, speed) * 24.0).ceil() as GameHour;
+        (span >= SLOW_ORDER_HOURS && hour + span >= fence).then(|| {
+            format!(
+                "deferred: {name} took {secs:.0} s last time, {span} game hours at speed {speed}, \
+                 past the dated declaration of {}; it goes once that is done",
                 hour_ymd(fence)
             )
         })
@@ -2869,7 +2903,11 @@ impl State {
             object.remove("lease_token");
         }
         let signature = format!("{name} {shown}");
+        let began = std::time::Instant::now();
         let out = self.act_inner(tools, lease, name, args, tag)?;
+        if out.0 || !out.1.starts_with("deferred") {
+            note_tool_secs(name, began.elapsed().as_secs_f64());
+        }
         // REVIEW-WAR-LANE M7: an order the executor's own guards hold before any input (the
         // move budget, an owner's claim, a landing, a detachment, a deferral, combat, a recall,
         // an empty order) is counted under its signature; GIVE_UP_AFTER holds in a row wake the
