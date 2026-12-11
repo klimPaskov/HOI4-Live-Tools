@@ -6,6 +6,7 @@ pub mod arg_check;
 pub mod autopilot;
 pub mod builds;
 pub mod calendar;
+pub(crate) mod call_ms;
 pub(crate) mod decision_facts;
 pub mod doctor;
 pub mod error;

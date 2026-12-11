@@ -555,3 +555,63 @@ fn review_finding11_drive_relative_and_stream_names_are_refused_for_edits_and_li
     assert!(call(&d, ok.as_object().unwrap()).is_ok());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn r_q21_the_registry_verdict_is_kept_until_the_save_or_the_registry_changes() {
+    let r = run_dir("q21");
+    let reg = r.join("registry.jsonl");
+    let save = r.join("userdata/save games/QRV_1936.hoi4");
+    std::fs::write(&reg, "").unwrap();
+    assert!(!registered_body(&save, &reg));
+    // the registry gains the save's body: computed again
+    let line = json!({"body_sha256": body_sha256(MINI.as_bytes())});
+    std::fs::write(&reg, format!("{line}\n")).unwrap();
+    assert!(registered_body(&save, &reg));
+    // the save changes (the game saved over it): computed again, no longer listed
+    std::fs::write(&save, MINI.replace("12.500", "13.500")).unwrap();
+    assert!(!registered_body(&save, &reg));
+    // nothing changed: the kept verdict
+    assert!(!registered_body(&save, &reg));
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// R-q21 measure: the campaign check on a save the size of the France legs' (47 MB), as it was on every call and
+/// with the verdict kept. `cargo test --lib -- --ignored bench_campaign_check --nocapture`
+#[test]
+#[ignore]
+fn bench_campaign_check_on_a_47_mb_save() {
+    let r = run_dir("q21b");
+    let reg = r.join("registry.jsonl");
+    std::fs::write(&reg, "{\"body_sha256\":\"00\"}\n").unwrap();
+    let mut big = MINI.as_bytes().to_vec();
+    while big.len() < 47_000_000 {
+        big.extend_from_slice(b"\tprovince={ id=1 owner=QRV controller=QRV }\n");
+    }
+    let save = r.join("userdata/save games/QRV_1936.hoi4");
+    std::fs::write(&save, &big).unwrap();
+    std::fs::write(
+        r.join("userdata/continue_game.json"),
+        r#"{"filename":"QRV_1936.hoi4"}"#,
+    )
+    .unwrap();
+    let mut before = std::time::Duration::MAX;
+    for _ in 0..5 {
+        let t = std::time::Instant::now();
+        let bytes = std::fs::read(&save).unwrap();
+        let _ = registered_copies(&reg).contains(&body_sha256(&bytes));
+        before = before.min(t.elapsed());
+    }
+    let t = std::time::Instant::now();
+    refuse_in_campaign_with(&r, Some(&reg)).unwrap();
+    let first = t.elapsed();
+    let mut kept = std::time::Duration::MAX;
+    for _ in 0..20 {
+        let t = std::time::Instant::now();
+        refuse_in_campaign_with(&r, Some(&reg)).unwrap();
+        kept = kept.min(t.elapsed());
+    }
+    eprintln!(
+        "campaign check: before (every call) {before:?}; first call {first:?}; kept {kept:?}"
+    );
+    let _ = std::fs::remove_dir_all(&r);
+}
