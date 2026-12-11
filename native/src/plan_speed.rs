@@ -426,10 +426,12 @@ pub(super) fn span_bound(
         .filter(|f| (1..=5).contains(f))
         // at war counts whatever the phase reads: a war with no land front reads as peace work
         // (J2p's gate, 04.18: 'speed 1 -> 2 with heavy peace work' at war with ENG and FRA)
+        // in peace never under 3 (the owner, 11 Dec 2026: "2 speed should not be even used
+        // before ww2"): a slow step in peace leaves work a few days later, nothing compounds
         .unwrap_or(if phase == "war" || near || state.war_active {
             1
         } else {
-            2
+            3
         });
     let mut speed = game;
     while speed > floor && span(speed) > 24 {
@@ -575,15 +577,24 @@ pub(super) fn decide(
     if paused || human {
         return Decision::Keep;
     }
+    // DYNAMIC INSIDE A PHASE (the owner, S1936, 11 Dec 2026: "why is it at 2 speed right now?
+    // ... fix the dynamic time management"): the rule's remembered speed of the phase is what it
+    // chose then, never what it must restore now. Its speed follows what it wants now (the step's
+    // span lifted, the plan changed): a speed raised to it is adopted, a stale one is not put
+    // back (the 01.01 span bound's 2 was restored on 07.07 after the speed had been raised to 3)
     match set {
         None if current == want_internal => Decision::Holds,
         None => Decision::Set(want_internal),
-        Some(s) if s == current => Decision::Keep,
+        Some(s) if s == current && current == want_internal => Decision::Keep,
+        // the rule's own speed while it wants another now
+        Some(s) if s == current => Decision::Set(want_internal),
+        // raised or lowered to what the rule wants now: adopted
+        Some(_) if current == want_internal => Decision::Holds,
         // changed while the game ran at the rule's speed: a human chose it
         Some(s) if before == Some((s, true)) => Decision::Human,
         // changed across a pause or before the rule saw it run (a launcher's unpause, its
-        // start speed): the rule's speed again
-        Some(s) => Decision::Set(s),
+        // start speed): the rule's speed now
+        Some(_) => Decision::Set(want_internal),
     }
 }
 
@@ -767,7 +778,7 @@ pub(super) fn step(
     // 24 Nov 2026: the player unpaused at game speed 3 on 30 August, the rule took it for a
     // human's choice and kept speed 3 through the declaration it wanted at speed 2)
     if decision == Decision::Human && agent_speed_recent() {
-        decision = Decision::Set(set.unwrap_or(want));
+        decision = Decision::Set(want);
     }
     if matches!(decision, Decision::Keep | Decision::Holds) {
         let line = format!(
@@ -939,8 +950,11 @@ mod tests {
         let at = start + 11;
         assert_eq!(span_bound(&state, &json!({}), 3, "peace", at), (3, None));
         state.round.work_day(start, 61.4);
-        let (speed, why) = span_bound(&state, &json!({}), 3, "peace", at);
-        assert_eq!(speed, 2);
+        // in peace never under 3 (the owner, S1936: "2 speed should not be even used before
+        // ww2"); at war the bound lowers
+        assert_eq!(span_bound(&state, &json!({}), 3, "peace", at), (3, None));
+        let (speed, why) = span_bound(&state, &json!({}), 3, "war", at);
+        assert_eq!(speed, 1);
         assert!(why.unwrap().contains("spans 269 game hours at speed 3"));
         // the plan's floor; the wait phase's minor picks; a step older than SPAN_DAYS
         assert_eq!(
@@ -1702,6 +1716,21 @@ mod tests {
         assert_eq!(
             decide(2, false, 1, Some(1), false, Some((1, false))),
             Decision::Set(1)
+        );
+        // S1936 (11 Dec 2026): the phase's remembered speed 2 (internal 1, the 01.01 span
+        // bound's) while the rule now wants 3 (internal 2): it raises, never restores the 2
+        assert_eq!(
+            decide(1, false, 2, Some(1), false, Some((1, true))),
+            Decision::Set(2)
+        );
+        // raised to 3 by the run's own player: adopted, not put back to 2
+        assert_eq!(
+            decide(2, false, 2, Some(1), false, Some((1, true))),
+            Decision::Holds
+        );
+        assert_eq!(
+            decide(2, false, 2, Some(1), false, Some((1, false))),
+            Decision::Holds
         );
     }
 }
