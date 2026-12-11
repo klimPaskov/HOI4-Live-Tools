@@ -733,8 +733,21 @@ const TICK_CLOCK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 0 } els
 /// reads, air_region_probe x3 13.1 s, states x72 12.1 s, supply x21 7.3 s, focus_available x3
 /// 5.2 s, from 04.06.05 to 04.10.13 at speed 2): a tick ends at the next dated declaration's
 /// day, and in any case one game day after it began. Pure.
-fn tick_stop_at(next_dated: Option<GameHour>, now: GameHour) -> GameHour {
-    next_dated.map_or(now + DAY, |d| d.min(now + DAY))
+fn tick_stop_at(next_dated: Option<GameHour>, now: GameHour, span: GameHour) -> GameHour {
+    next_dated.map_or(now + span, |d| d.min(now + span))
+}
+
+/// THE TICK'S BUDGET SCALES WITH THE SPEED (S1936, 11 Dec 2026: one game day a tick is 5.1 s
+/// of wall at speed 3, 2.7 s at 4 and 1.3 s at 5; 108 of 231 ticks were cut with a lane carried,
+/// production, stockpile and logistics most, whose reads and one mouse order alone take 2-6 s):
+/// in peace a tick may run as many game days as keep its wall time at one day of speed 3; at
+/// war, or while an operation acts, one game day as before (a war order's timing matters). Pure.
+fn tick_span(at_war: bool, day_ms_3: f64, day_ms_now: f64) -> GameHour {
+    if at_war || day_ms_now <= 0.0 {
+        return DAY;
+    }
+    let days = (day_ms_3 / day_ms_now).round().clamp(1.0, 5.0) as GameHour;
+    days * DAY
 }
 
 /// Tools the budget never stops: the clock, and a declaration with the reads it needs.
@@ -5212,6 +5225,15 @@ fn lanes_turns(
     let most = lanes(plan, true).len() + lanes(plan, false).len() + FAST_LANES.len() * 2;
     let mut lines: Vec<String> = Vec::new();
     let mut longest_input = Duration::ZERO;
+    let before_picks = input_calls();
+    picks_first(state, tools, plan, lease, now, &mut lines)?;
+    // a pick that took the input takes the tick (one input order a tick, as every lane's turn);
+    // a pick by command leaves the tick to the other lanes
+    if !lines.is_empty() && input_calls() != before_picks {
+        let first = lines.remove(0);
+        state.sched.more = lines;
+        return Ok(Tick::Acted(first));
+    }
     if many && plan["scheduler"]["due_first"] != json!(false) {
         due_eval(state, tools, plan, now);
         let round = Wall::now();
@@ -5285,6 +5307,67 @@ fn lanes_turns(
     let first = lines.remove(0);
     state.sched.more = lines;
     Ok(Tick::Acted(first))
+}
+
+/// THE PICKS GO FIRST IN EVERY TICK (S1936, 11 Dec 2026: the owner: picks never wait; the
+/// special project facility idled two game months while 108 of 231 ticks ended at their budget
+/// with a lane carried): research, focus and the special projects take their turn before any
+/// other lane of the tick, outside the tick's budget, so a pick is never carried. Each step keeps
+/// its own timers (a quiet pick costs a shared read). `scheduler.picks_first: false` leaves them
+/// to the sweep and the pass.
+const PICKS: [(&str, Lane); 3] = [
+    ("research", ("fast:research", research_lane_filled)),
+    ("focus", ("fast:focus", focus_lane)),
+    (
+        "special_projects",
+        ("fast:special_projects", special_projects_step),
+    ),
+];
+
+fn picks_first(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    if plan["scheduler"]["picks_first"] == json!(false) {
+        return Ok(());
+    }
+    // at war, or while an operation acts, the war's own orders go first (their timing decides
+    // battles; a lost state's first order is due in the first tick): the picks then come through
+    // the sweep and the war's research rule
+    if state.war_active
+        || state.op_acting
+        || tools
+            .call("hoi4_wars", &json!({}))
+            .ok()
+            .is_some_and(|w| !plan_speed::enemies_at_war(&w).is_empty())
+    {
+        return Ok(());
+    }
+    for (name, (key, step)) in PICKS {
+        if state.sched.tick_turned.contains(key) {
+            continue;
+        }
+        state.last_ok = None;
+        let at = Wall::now();
+        let opened = open_turn(state, key, now);
+        let exempt = TICK_EXEMPT.with(|c| c.replace(true));
+        let stepped = step(state, tools, plan, lease, now);
+        TICK_EXEMPT.with(|c| c.set(exempt));
+        let (result, _) = close_turn(state, key, opened, stepped?);
+        state.sched.tick_turned.insert(key);
+        state.round.timed(name, result.is_some(), at);
+        if let Some(line) = result {
+            state.sched.turns.insert(name, now);
+            state.round.lane_acted(now);
+            trace_lanes(now, &format!("pick {name} acted"));
+            lines.push(line);
+        }
+    }
+    Ok(())
 }
 
 /// The tick's sweep (see [`lanes_turns`]): the fast lanes, then the pass's lanes longest
@@ -15642,6 +15725,31 @@ fn focus_lane_inner(
                                 .then(|| key.to_string())
                         })
                         .collect();
+                    // THE SLOT IS NEVER LEFT EMPTY (S1936, 11 Dec 2026: the national focus stood
+                    // empty from 1938.08.18 into 1939.03 while every filler was held as too long
+                    // for the least slack): with no filler that fits, the shortest available one
+                    // takes the slot (an empty slot makes no chain earlier)
+                    let shortest: Option<String> = if ready.is_empty() {
+                        list(&reply, "focuses")
+                            .iter()
+                            .filter(|r| r["state"] == json!("available"))
+                            .filter_map(|r| {
+                                let key = r["focus"].as_str()?;
+                                // a key skipped only as a filler too long is what this takes
+                                let held_filler = state
+                                    .stages
+                                    .focus_why
+                                    .get(key)
+                                    .is_some_and(|w| w.starts_with("filler held"));
+                                (filler_refusal(key, plan, &slacks, None).is_none()
+                                    && (held_filler || !state.skipped(now, "focus", key)))
+                                .then(|| (key.to_string(), r["days"].as_f64().unwrap_or(f64::MAX)))
+                            })
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(k, _)| k)
+                    } else {
+                        None
+                    };
                     // `open` is in focus_order: a key the GUI failed comes after every other
                     // ready one, so the rescue never sends it again while another can start
                     if let Some(key) = open
@@ -15658,6 +15766,7 @@ fn focus_lane_inner(
                             })
                         })
                         .cloned()
+                        .or(shortest)
                         // after this tick's refusal an unjudged key waits for the next tick,
                         // and nothing behind it starts meanwhile
                         .filter(|k| !(unjudged_tried && unjudged.contains(k)))
@@ -21488,8 +21597,22 @@ pub(super) fn sp_pool_signature(sp: &Value) -> u64 {
         .collect();
     keys.sort_unstable();
     keys.dedup();
+    // S1936 (11 Dec 2026): a project the facility's window did not offer for want of points was
+    // held while the pool's keys read the same, and the land facility stood idle from 1936.12.22
+    // to 1937.02 with the point earned: the points held are part of what the refusal saw
+    let mut points: Vec<(String, i64)> = list(sp, "specializations")
+        .iter()
+        .map(|s| {
+            (
+                text(&s["specialization"]).to_string(),
+                s["breakthrough_points"].as_i64().unwrap_or(0),
+            )
+        })
+        .collect();
+    points.sort_unstable();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     keys.hash(&mut h);
+    points.hash(&mut h);
     h.finish()
 }
 
@@ -28082,7 +28205,18 @@ pub fn run(
         if !state.persist.restored && now > 0 {
             restore_memory(state, tools, &plan, plan_path, now);
         }
-        let stop_at = tick_stop_at(plan_affairs::next_dated_day(state, &plan, now), now);
+        let speed = state
+            .done
+            .get("spdw:read_speed")
+            .copied()
+            .unwrap_or(3)
+            .clamp(1, 5);
+        let span = tick_span(
+            state.war_active || state.op_acting,
+            plan_speed::day_ms(state, 3),
+            plan_speed::day_ms(state, speed),
+        );
+        let stop_at = tick_stop_at(plan_affairs::next_dated_day(state, &plan, now), now, span);
         let shared = TickReads {
             inner: tools,
             seen: Default::default(),
@@ -30076,7 +30210,11 @@ mod tests {
         let step = tick(&mut state, &tools, &plan, "lease", START).unwrap();
         assert_eq!(step, Tick::Acted("research support_weapons slot 1".into()));
         let calls = tools.calls.borrow();
-        let (name, args) = calls.last().unwrap();
+        // the pick goes first in the tick (the other lanes may follow it by command)
+        let (name, args) = calls
+            .iter()
+            .find(|(_, a)| a.get("request_id").is_some())
+            .unwrap();
         assert_eq!(name, "hoi4_research_start");
         assert_eq!(args["slot"], json!(1));
         assert_eq!(args["lease_token"], json!("lease"));
@@ -32407,6 +32545,99 @@ mod tests {
     }
 
     #[test]
+    fn a_project_refused_for_want_of_points_is_picked_once_the_point_is_earned() {
+        // S1936 (11 Dec 2026): on 1936.12.22 the land facility's window did not offer the
+        // engineering vehicles at 0 land points; the refusal was kept while the pool's keys read
+        // the same, and the facility did basic research into 1937.02 with the point earned
+        let read = |points: i64| {
+            let mut r = sp_read(
+                &[(3499, "land", Some("Eduard Grote"), None)],
+                &[],
+                &[("sp_land_military_engineering_vehicles", "land")],
+                25,
+                &[],
+            );
+            r["specializations"] =
+                json!([{"specialization": "land", "breakthrough_points": points}]);
+            r
+        };
+        let panel = json!({"projects": [{"key": "sp_land_military_engineering_vehicles",
+            "available_now": false}]});
+        let plan =
+            json!({"special_projects": {"priority": ["sp_land_military_engineering_vehicles"]}});
+        let mut state = State::default();
+        let tools = fake(vec![
+            ("hoi4_special_projects", read(0)),
+            ("hoi4_special_projects_panel", panel.clone()),
+        ]);
+        tools.refuse("hoi4_special_project_assign", "project_not_offered");
+        state.clock = START;
+        special_projects_step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(sp_actions(&tools).len(), 1);
+        // the point earned: the next read picks it
+        let tools = fake(vec![
+            ("hoi4_special_projects", read(1)),
+            ("hoi4_special_projects_panel", panel),
+        ]);
+        state.clock = START + 31 * DAY;
+        special_projects_step(&mut state, &tools, &plan, "l", START + 31 * DAY).unwrap();
+        assert_eq!(
+            sp_actions(&tools),
+            vec![(
+                "hoi4_special_project_assign".to_string(),
+                json!({"facility_id": 3499, "project": "sp_land_military_engineering_vehicles"})
+            )]
+        );
+    }
+
+    #[test]
+    fn the_peace_tick_budget_is_one_speed_three_day_of_wall_time() {
+        // S1936 (11 Dec 2026): at speed 4 and 5 the one-game-day budget was 2.7 s and 1.3 s of
+        // wall time, and the picks, production and the volunteers were carried for months
+        assert_eq!(tick_span(false, 5119.0, 5119.0), DAY);
+        assert_eq!(tick_span(false, 5119.0, 2741.0), 2 * DAY);
+        assert_eq!(tick_span(false, 5119.0, 1340.0), 4 * DAY);
+        assert_eq!(tick_span(false, 5119.0, 500.0), 5 * DAY);
+        // at war one game day, whatever the speed
+        assert_eq!(tick_span(true, 5119.0, 1340.0), DAY);
+        assert_eq!(tick_stop_at(None, 100, 2 * DAY), 100 + 2 * DAY);
+        assert_eq!(tick_stop_at(Some(110), 100, 2 * DAY), 110);
+    }
+
+    #[test]
+    fn a_pick_goes_in_a_tick_whose_budget_is_spent() {
+        // S1936 (11 Dec 2026): 108 of 231 ticks ended at their budget and the lane then turning
+        // was carried; a research slot or a facility waited for the pass to come round
+        let tools = fake(vec![(
+            "hoi4_research",
+            json!({"slots": [{"researching": "radio"}, {"researching": null}],
+                   "researched": [{"id": "construction1"}]}),
+        )]);
+        let shared = TickReads {
+            inner: &tools,
+            seen: Default::default(),
+            stop_at: Some(0),
+            clock_at: Default::default(),
+        };
+        let plan = json!({"research_priority": ["construction1", "radio", "support_weapons"]});
+        let mut state = State::default();
+        TICK_CUT.with(|c| c.set(true));
+        let out = lanes_turns(&mut state, &shared, &plan, "l", START);
+        TICK_CUT.with(|c| c.set(false));
+        let started = tools
+            .calls
+            .borrow()
+            .iter()
+            .any(|(n, a)| n == "hoi4_research_start" && a["technology"] == "support_weapons");
+        assert!(started, "{out:?}");
+    }
+
+    #[test]
+    fn the_special_project_alert_ends_the_step_s_weekly_rest() {
+        assert!(plan_manage::alert_route_kinds("special_project_available").contains(&"spcheck"));
+    }
+
+    #[test]
     fn a_lane_with_due_rows_and_no_order_for_a_month_is_named() {
         // plan 148 (29 Nov 2026): the officer corps, intelligence, generals and fleets sat a year
         // with plan rows due and no monitor issue
@@ -33842,10 +34073,13 @@ mod tests {
             calls.iter().any(|(n, _)| n == "hoi4_research_start"),
             "{first:?} {calls:?}"
         );
-        assert!(
-            !calls
+        // the research order went before any other (orders by command may follow it in the tick)
+        assert_eq!(
+            calls
                 .iter()
-                .any(|(n, a)| a.get("request_id").is_some() && n != "hoi4_research_start"),
+                .find(|(_, a)| a.get("request_id").is_some())
+                .map(|(n, _)| n.as_str()),
+            Some("hoi4_research_start"),
             "nothing else acted first: {calls:?}"
         );
     }
@@ -40347,7 +40581,9 @@ mod tests {
         tick(&mut state, &tools, &plan, "l", t0).unwrap();
         assert_eq!(focus_starts(&tools), ["C1"]);
         assert!(state.strategy.news.is_empty(), "{:?}", state.strategy.news);
-        // C1 cannot start yet: the 70-day filler still waits, nothing starts
+        // C1 cannot start yet: the 70-day filler is too long for the slack, yet the slot is never
+        // left empty (S1936, 11 Dec 2026: the focus stood empty from 1938.08.18 into 1939.03
+        // with every filler held): the shortest available focus takes it
         let reads = deadline_reads(70.0, "unavailable");
         let tools = ActionReplies {
             reads: &reads,
@@ -40356,20 +40592,7 @@ mod tests {
         };
         let mut state = State::default();
         tick(&mut state, &tools, &plan, "l", t0).unwrap();
-        assert!(
-            focus_starts(&tools).is_empty(),
-            "{:?}",
-            focus_starts(&tools)
-        );
-        assert!(
-            state
-                .stages
-                .focus_why
-                .get("F")
-                .is_some_and(|w| w.starts_with("filler held")),
-            "{:?}",
-            state.stages.focus_why
-        );
+        assert_eq!(focus_starts(&tools), ["F"]);
     }
 
     #[test]
