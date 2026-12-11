@@ -35,6 +35,8 @@ EVENT_LOGS = (
     ("escalations.jsonl", "escalations"),
     ("issue_outcomes.jsonl", "issue_outcomes"),
     ("war_value.jsonl", "war_value"),
+    ("planner/journal.jsonl", "planner"),   # the planner's and strategist's updates: triggers, models, summaries
+    ("stage/journal.jsonl", "stage"),       # the stage writer: proposed, refused, handed in, applied
 )
 
 
@@ -281,6 +283,11 @@ def event_fields(log, rec):
         return "escalation", _hour_or_none(rec.get("date")), None
     if log == "war_value":
         return "war_value.%s" % rec.get("war"), _hour_or_none(rec.get("date")), None
+    if log == "planner":
+        return ("planner.%s" % ("escalated" if rec.get("escalated") else "update"), _hour_or_none(rec.get("date")),
+                None)
+    if log == "stage":
+        return "stage.%s" % rec.get("event"), None, _num(rec.get("t"))
     if log == "issue_outcomes":
         h = rec.get("hour")
         return ("issue_outcome.%s" % rec.get("outcome"),
