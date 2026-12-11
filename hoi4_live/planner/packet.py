@@ -16,9 +16,16 @@ the calculators' numbers and a default pick, the ledger of what was tried and fa
 
 Write `{answer}`: one JSON object, the patch:
   {{"summary": "<one line>", "reason": "<why>", "escalated": {escalated}, "ops": [...]}}
-Operations: {ops}. Keys you may change: the detail keys of the menus (research_path, focus_path,
-politics_auto.order, production, production_priority, construction, construction_fallback_any_own_state,
-vp_targets, training_rules, stockpile_targets, war.<number keys>).{strategy}
+Operations: {ops}. Every op has "op" and "key" (the plan key, dotted for a sub-key) and exactly the field shown:
+  {{"op": "extend", "key": "research_path", "items": [{{"year": 1939, "techs": ["<tech>"], "why": "<why>"}}]}}
+  {{"op": "replace_tail", "key": "focus_path", "items": ["<focus id>", "<focus id>"]}}
+  {{"op": "set", "key": "politics_auto.order", "value": [<the whole new value>]}}
+  {{"op": "add", "key": "production", "item": {{"equipment": "<equipment>", "factories": 2}}}}
+  {{"op": "remove", "key": "production", "id": "<the id of a not-done item>"}}
+extend and replace_tail take "items" (a list); add takes "item" (one object; leave out "id", it is given one);
+set takes "value"; remove takes "id". Keys you may change: the detail keys of the menus (research_path,
+focus_path, politics_auto.order, production, production_priority, construction,
+construction_fallback_any_own_state, vp_targets, training_rules, stockpile_targets, war.<number keys>).{strategy}
 
 Rules:
 * choose from the menus; every number you write comes from a menu or the state, never from memory;

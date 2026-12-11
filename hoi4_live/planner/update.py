@@ -155,6 +155,33 @@ class Updater:
         trial["summary"] = "default: " + "; ".join(p["summary"] for p in kept)
         return trial, candidate, result, dropped
 
+    def _retry_refused(self, folder, plan, patch, escalated, dear, done):
+        """None when the model's patch applies; else (why the retry did not run or "", the retry's answer or None,
+        the refusal): ONE immediate retry in the same update, its prompt carrying the refusal, counted in the
+        budget (the live stream of 11 Dec: answers refused for their format reached nothing)."""
+        if not patch.get("ops") or self.proposer.name != "model":
+            return None
+        try:
+            pt.apply(plan, patch, done=done)
+            return None
+        except pt.PatchError as exc:
+            why = str(exc)
+        allowed, skip = self.budget.allow(escalated, dear)
+        if not allowed:
+            return skip, None, why
+        path = os.path.join(folder, "prompt.md")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        if os.path.exists(os.path.join(folder, "patch.json")):
+            os.replace(os.path.join(folder, "patch.json"), os.path.join(folder, "patch.refused.json"))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text + "\nYour previous patch (patch.refused.json) was refused: %s\nWrite a corrected patch: "
+                    "the same decision in the exact op shapes above.\n" % why)
+        again = self.proposer.propose(folder, escalated)
+        self.budget.record(again.get("seconds"), again.get("tokens"), escalated, again.get("role"),
+                           ok=again.get("patch") is not None, critical=dear)
+        return "", again, why
+
     def run(self, triggers, snap, h, plan_state=None):
         t0 = self.clock()
         self.count += 1
@@ -190,7 +217,29 @@ class Updater:
                 info = {k: got.get(k) for k in ("role", "model", "seconds", "tokens", "usage", "cost_usd", "exit")
                         if got.get(k) is not None}
                 if isinstance(got.get("patch"), dict):
-                    proposals.append((self.proposer.name, got["patch"], info))
+                    retry = self._retry_refused(folder, plan, got["patch"], escalated, dear, done_set(snap, plan_state))
+                    if retry is not None:
+                        # the refused answer stays in the journal; the retry is the model's proposal
+                        refused, again, why = retry
+                        entry["proposals"].append(dict(info, proposer=self.proposer.name,
+                                                       summary=got["patch"].get("summary"),
+                                                       ops=len(got["patch"].get("ops") or []),
+                                                       result="refused: %s" % why))
+                        self.ledger.add(snap.get("day"), "update", "update-%d:%s" % (self.count, self.proposer.name),
+                                        "rejected", why)
+                        if again is not None and isinstance(again.get("patch"), dict):
+                            info = dict({k: again.get(k) for k in ("role", "model", "seconds", "tokens", "usage",
+                                                                    "cost_usd", "exit") if again.get(k) is not None},
+                                        retry=1)
+                            proposals.append((self.proposer.name, again["patch"], info))
+                        elif again is not None:
+                            entry["proposals"].append({"proposer": self.proposer.name, "retry": 1,
+                                                       "result": "no patch"})
+                        else:
+                            entry["proposals"].append({"proposer": self.proposer.name, "retry": 1,
+                                                       "result": "skipped: " + refused})
+                    else:
+                        proposals.append((self.proposer.name, got["patch"], info))
                 else:
                     entry["proposals"].append(dict(info, proposer=self.proposer.name, result="no patch"))
             else:
