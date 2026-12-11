@@ -11940,7 +11940,7 @@ fn an_armys_own_front_is_drawn_on_the_border_it_stands_on_and_asked_once() {
         .count();
     assert!(
         nord.first()
-            .is_some_and(|a| a["state_id"] == json!(78) && a["from_states"] == json!([5]))
+            .is_some_and(|a| a["state_id"] == json!(78) && a["from_state"] == json!(5))
             && third == 1,
         "{fronts:?}"
     );
@@ -12880,6 +12880,8 @@ fn j3c_an_attack_no_army_can_take_is_raised_failing_at_once() {
 /// Pommern's 3 and Armee Süd's 2. The outcome rule reads that once a game day and gives each
 /// army that does not attack its own front on the hostile border and executes it, past the
 /// remembered refusals (an own-front memory and an unchanged-refusal wait on Armee Mitte here).
+/// The armies no formation names (Army 3, 8, 14, 16) are read too, and a war new to the rule
+/// has every army not attacking offered in the same call (its first day).
 #[test]
 fn j3d_every_attacking_army_that_holds_no_executing_order_gets_one() {
     let fx: Value = serde_json::from_str(include_str!(
@@ -12952,18 +12954,26 @@ fn j3d_every_attacking_army_that_holds_no_executing_order_gets_one() {
         ("Armee Mitte".into(), "hoi4_army_offensive".into()),
         ("army_has_no_front".into(), "[]/0".into(), now),
     );
-    let mut lines = Vec::new();
-    for _ in 0..6 {
-        if let Some(l) = outcome_step(&mut state, &tools, &plan, "lease", now).unwrap() {
-            lines.push(l);
-        }
-    }
+    // the war is new to the rule: every army not attacking is offered in the first call
+    let lines: Vec<String> = outcome_step(&mut state, &tools, &plan, "lease", now)
+        .unwrap()
+        .into_iter()
+        .collect();
     let sent = tools.2.borrow();
     let given = |army: &str, tool: &str| {
         sent.iter()
             .any(|(n, a)| n == tool && a.get("request_id").is_some() && a["army"] == json!(army))
     };
-    for army in ["Armee Mitte", "Armee West Süd"] {
+    // the named armies, and (coordinator 9, 16:40) the armies no formation names: Army 8 in
+    // Army Group 1, Army 3, 14 and 16 on the Dutch and Belgian border with no order at all
+    for army in [
+        "Armee Mitte",
+        "Armee West Süd",
+        "Army 8",
+        "Army 3",
+        "Army 14",
+        "Army 16",
+    ] {
         assert!(
             given(army, "hoi4_army_front") && given(army, "hoi4_army_plan"),
             "{army}: {lines:?}"
@@ -12987,6 +12997,7 @@ fn j3d_every_attacking_army_that_holds_no_executing_order_gets_one() {
                 && l.contains("hoi4_army_offensive waits")),
         "{lines:?}"
     );
+    drop(sent);
     // once a game day: nothing more today
     assert_eq!(
         outcome_step(&mut state, &tools, &plan, "lease", now + 1).unwrap(),
