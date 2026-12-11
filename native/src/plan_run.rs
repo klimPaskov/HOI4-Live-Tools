@@ -17017,12 +17017,31 @@ fn war_first_steps(
         // are the operation's armies (t1939e, 24 Nov 2026: behind the operations step and its air
         // burst the layout formed Armee Mitte on 7 September, a week into the war)
         |state, tools, plan, lease, now| {
-            if operation_roles_missing(state, plan) || owner_roles_missing(state, tools, plan, now)
+            // ROLES COST WHAT CHANGED (coordinator 9, J2o: this step ran the whole layout in every
+            // turn from 04.02 for Panzergruppe Süd's open role, which it never formed, and the
+            // tick's budget ended in it every day): a pass that ordered nothing is not run again
+            // while the armies' membership reads the same (army, divisions, group), at most a
+            // game day
+            let fp = membership_print(tools);
+            if roles_quiet(state, fp, now) {
+                return Ok(None);
+            }
+            let out = if operation_roles_missing(state, plan)
+                || owner_roles_missing(state, tools, plan, now)
             {
                 layout_step(state, tools, plan, lease, now)
             } else {
                 layout_pool_step(state, tools, plan, lease, now)
+            }?;
+            if out.is_none() {
+                if let Some(fp) = fp {
+                    state.done.insert(ROLES_PRINT.to_string(), fp);
+                    state.done.insert(ROLES_QUIET.to_string(), now);
+                }
+            } else {
+                state.done.remove(ROLES_QUIET);
             }
+            Ok(out)
         },
         // the operations: prepare, execute, advance (plan_operation.rs); the air burst follows in
         // the same tick (o1d: the operation acted in every tick of the first war days and the
@@ -17185,7 +17204,19 @@ fn war_first_steps(
         state.sched.input_yield = outer_yield || input_used || (declaring && i > 0);
         state.last_ok = None;
         let opened = journal_open(state);
+        let step_began = std::time::Instant::now();
+        let reads_before = TICK_READS.with(|c| c.get());
         let out = step(state, tools, plan, lease, now);
+        // the block's cost by step (native.stderr `[wbstep]`): wall ms, reads shared and made
+        let reads_after = TICK_READS.with(|c| c.get());
+        eprintln!(
+            "[wbstep] {}",
+            json!({"step": WAR_BLOCK_STEPS[i], "hour": now,
+                "ms": step_began.elapsed().as_millis() as u64,
+                "reads_shared": reads_after.0.saturating_sub(reads_before.0),
+                "reads_made": reads_after.1.saturating_sub(reads_before.1),
+                "cut": TICK_CUT.with(|c| c.get())})
+        );
         journal_close(state, opened, &mut pending);
         state.sched.input_yield = outer_yield;
         input_used |= input_calls() != before;
@@ -17239,6 +17270,42 @@ const WAR_BLOCK_STEPS: [&str; 14] = [
 ];
 /// `done` key prefix: the game hour the war-first block last reached a step.
 const WAR_BLOCK_RAN: &str = "wbran:";
+/// `done` keys: the membership print of the roles step's last quiet pass, and its hour.
+const ROLES_PRINT: &str = "roles:print";
+const ROLES_QUIET: &str = "roles:quiet";
+
+/// The armies' membership as one number: each army's name, division count and army group
+/// (hoi4_armies, the tick's shared read). None when unread.
+fn membership_print(tools: &dyn Tools) -> Option<GameHour> {
+    use std::hash::{Hash, Hasher};
+    let roster = tools.call("hoi4_armies", &json!({"threat": false})).ok()?;
+    let mut rows: Vec<(String, i64, String)> = list(&roster, "armies")
+        .iter()
+        .map(|r| {
+            (
+                text(&r["army"]).to_string(),
+                r["division_count"].as_i64().unwrap_or(-1),
+                text(&r["army_group"]).to_string(),
+            )
+        })
+        .collect();
+    rows.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    rows.hash(&mut h);
+    Some((h.finish() >> 1) as GameHour)
+}
+
+/// The roles step's last pass ordered nothing, the membership reads the same and less than a
+/// game day has gone by: nothing to derive again. Pure but for the read print.
+fn roles_quiet(state: &State, fp: Option<GameHour>, now: GameHour) -> bool {
+    fp.is_some()
+        && state.done.get(ROLES_PRINT).copied() == fp
+        && state
+            .done
+            .get(ROLES_QUIET)
+            .is_some_and(|t| now.saturating_sub(*t) < DAY)
+}
+
 /// `done` key: the index (WAR_BLOCK_STEPS) of the step the tick's budget cut; the block's next
 /// turn starts there.
 const WAR_BLOCK_CUT: &str = "wbcut";
