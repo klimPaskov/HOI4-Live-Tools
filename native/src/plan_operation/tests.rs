@@ -13091,3 +13091,182 @@ fn dress_an_army_the_oblige_stopped_is_not_executed_again_by_the_outcome_rule() 
     let idle = not_attacking(&state, &plan, &fx["hoi4_armies"], wars, &fighting);
     assert!(idle.iter().any(|(a, _)| a == "Armee Mitte"), "{idle:?}");
 }
+
+/// A fake server over recorded reads: answers the named reads from `reads`, records every
+/// order and verifies it; `refuse` names a tool it refuses with `inproc_refused`.
+struct Replay {
+    reads: Value,
+    sent: RefCell<Vec<(String, Value)>>,
+    refuse: Option<&'static str>,
+}
+impl Tools for Replay {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if !self.reads[name].is_null() {
+            return Ok(self.reads[name].clone());
+        }
+        if name == "hoi4_province_graph" {
+            return Ok(json!({"provinces": []}));
+        }
+        if args.get("request_id").is_some() {
+            self.sent.borrow_mut().push((name.to_string(), args.clone()));
+            if self.refuse == Some(name) {
+                return Err(crate::error::Error::new("inproc_refused", "refused in process"));
+            }
+            return Ok(json!({"receipt": {"status": "Verified"}}));
+        }
+        Ok(json!({}))
+    }
+}
+
+/// DRESS-q26 tempo cause 1 (05.10-05.28: Army Group 1's fronts on [42, 51] and [42] held no
+/// offensive at war; its arrow to 35 and Army Group 2's arrow to 7 read 0 of 1 for 18 days):
+/// from the 05.18 reads, a front of an attacking group without an offensive gets one to the
+/// state across it with the best odds (Belgium's 980: 66 own to 7), and an arrow whose line and
+/// target read the same for the days the plan's checkpoint lead gives (cp_1940_lowlands: 21
+/// days from the war over 3 items) is given a new one.
+#[test]
+fn dress_a_front_without_an_arrow_and_a_stale_arrow_are_drawn_again() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-dress/tempo_reads.json"
+    ))
+    .unwrap();
+    let tools = Replay {
+        reads: fx["arrows"].clone(),
+        sent: RefCell::new(Vec::new()),
+        refuse: None,
+    };
+    let plan = json!({"checkpoints": [{"id": "cp_1940_lowlands", "by": "1940.5.31",
+        "must": ["capitulated:HOL", "capitulated:BEL", "capitulated:LUX"]}],
+        "operations": [{"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"]},
+                       {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"]}]});
+    let war = super::super::date_hour("1940.5.10").unwrap() + 20;
+    let mut state = State {
+        war_active: true,
+        ..Default::default()
+    };
+    state.done.insert(format!("{OUTCOME_WAR}BEL,HOL,LUX"), war);
+    assert_eq!(arrow_patience(&plan, war, war + DAY).map(|p| p / DAY), Some(6));
+    let roster = fx["arrows"]["hoi4_armies"].clone();
+    let wars = fx["arrows"]["hoi4_wars"].clone();
+    // 05.11: Army Group 1's front 358 on [42, 51] has no offensive: one to 980
+    let first = war + 15;
+    state.last_hour = first;
+    let said = arrow_watch(&mut state, &tools, &plan, "l", first, &roster, &wars).unwrap();
+    assert!(
+        said.iter().any(|l| l.contains("front 358") && l.contains("offensive to 980")),
+        "{said:?}"
+    );
+    // 05.18: the arrows to 35 and 7 read the same for 7 days: each group gets a new arrow
+    let later = super::super::date_hour("1940.5.18").unwrap() + 12;
+    state.last_hour = later;
+    let said = arrow_watch(&mut state, &tools, &plan, "l", later, &roster, &wars).unwrap();
+    assert!(
+        said.iter().any(|l| l.contains("arrow to [35]")),
+        "{said:?}"
+    );
+    assert!(said.iter().any(|l| l.contains("arrow to [7]")), "{said:?}");
+    let offensives = tools
+        .sent
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_offensive" && a["state_id"] == json!(980))
+        .count();
+    assert!(offensives >= 3, "{:?}", tools.sent.borrow());
+    // the same line is not drawn twice
+    let again = later + DAY;
+    state.last_hour = again;
+    let said = arrow_watch(&mut state, &tools, &plan, "l", again, &roster, &wars).unwrap();
+    assert!(
+        !said.iter().any(|l| l.contains("front 358") || l.contains("arrow to [35]")),
+        "{said:?}"
+    );
+}
+
+/// DRESS-q26 tempo cause 2 (05.28: 14 divisions in province 3488 at 10.2 supply against 27.3
+/// demand): the stack keeps what the supply carries and the out-of-combat rest of each army
+/// steps back to a state of its army behind the line, inside the same army.
+#[test]
+fn dress_an_overdrawn_stack_keeps_what_its_supply_carries() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-dress/tempo_reads.json"
+    ))
+    .unwrap();
+    let tools = Replay {
+        reads: fx["overdraw"].clone(),
+        sent: RefCell::new(Vec::new()),
+        refuse: None,
+    };
+    let now = super::super::date_hour("1940.5.28").unwrap() + 6;
+    let mut state = State {
+        war_active: true,
+        last_hour: now,
+        ..Default::default()
+    };
+    let roster = fx["overdraw"]["hoi4_armies"].clone();
+    let wars = fx["overdraw"]["hoi4_wars"].clone();
+    let said = overdraw_watch(&mut state, &tools, "l", now, &roster, &wars).unwrap();
+    let moves: Vec<(String, Value)> = tools
+        .sent
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_move")
+        .cloned()
+        .collect();
+    assert!(
+        said.iter().any(|l| l.contains("province 3488 carries")),
+        "{said:?}"
+    );
+    let pz = moves
+        .iter()
+        .find(|(_, a)| a["army"] == json!("Panzergruppe Ost"))
+        .expect("Panzergruppe Ost steps back");
+    assert_eq!(pz.1["state_id"], json!(51));
+    let moved: usize = moves
+        .iter()
+        .map(|(_, a)| a["divisions"].as_array().map_or(0, Vec::len))
+        .sum();
+    // 14 there, 5 carried: at most 9 step back, none in combat
+    assert!(moved > 0 && moved <= 9, "{moves:?}");
+    // once a day
+    assert!(overdraw_watch(&mut state, &tools, "l", now + 1, &roster, &wars)
+        .unwrap()
+        .is_empty());
+}
+
+/// DRESS-q26 (Army Group 1's offensive through 35 waited "refused inproc_refused and nothing
+/// changed since"): at war a refusal of the input route does not hold the next order.
+#[test]
+fn dress_an_input_route_refusal_does_not_hold_an_order_at_war() {
+    let tools = Replay {
+        reads: json!({"hoi4_armies": {"armies": [{"army": "Army 1", "division_count": 3,
+            "states": {"51": 3}, "plan": [{"id": 9, "kind": "front"}]}]},
+            "hoi4_wars": {"borders": []}}),
+        sent: RefCell::new(Vec::new()),
+        refuse: Some("hoi4_army_offensive"),
+    };
+    let mut state = State {
+        war_active: true,
+        last_hour: START,
+        ..Default::default()
+    };
+    let args = json!({"army": "Army 1", "state_id": 35});
+    for _ in 0..2 {
+        let _ = order(
+            &mut state,
+            &tools,
+            "l",
+            "op",
+            "offensive of Army 1 through 35",
+            "hoi4_army_offensive",
+            args.clone(),
+        );
+        state.ledger_forget("hoi4_army_offensive", &args);
+    }
+    let sent = tools
+        .sent
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .count();
+    assert_eq!(sent, 2, "{:?}", tools.sent.borrow());
+}
