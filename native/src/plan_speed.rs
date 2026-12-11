@@ -123,7 +123,7 @@ const LOAD_SHARE: f64 = 1.0;
 const LOAD_WINDOW: GameHour = 14 * 24;
 
 /// Real milliseconds a game day lasts at game speed `speed` (1-5): measured, else the default.
-fn day_ms(state: &State, speed: i64) -> f64 {
+pub(super) fn day_ms(state: &State, speed: i64) -> f64 {
     state
         .done
         .get(&format!("spdw:dayms:{speed}"))

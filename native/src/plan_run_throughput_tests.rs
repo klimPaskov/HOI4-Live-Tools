@@ -1772,3 +1772,56 @@ fn j2f_an_order_after_the_declarations_day_came_waits_for_the_next_tick() {
     assert!(ok, "{why}");
     assert!(state.failures.is_empty(), "a deferral is no failure");
 }
+
+/// J2f (11 Dec 2026, native.stderr [order]): the obliged tick of 04.16 sent hoi4_air_wing_create
+/// (11.1 s) and hoi4_mio_trait (4.3 s, then 44.0 s: 'stage organisation detail (timed out) x4
+/// 12074'). At speed 3 (spdw:dayms:3 5446) 44 s is 194 game hours: with a dated declaration 2
+/// days ahead it waits; a 4-second order (18 game hours) waits too, a click (0.5 s) goes.
+#[test]
+fn j2f_an_order_slower_than_the_time_to_the_date_waits_for_the_date() {
+    let day = super::date_hour("1940.4.9").unwrap();
+    let game = Game::new(false);
+    let mut state = State::default();
+    state.done.insert("spdw:dayms:3".into(), 5446);
+    state.done.insert("spdw:read_speed".into(), 3);
+    state.sched.fence = Some(day);
+    note_tool_secs("hoi4_mio_trait", 43.952);
+    note_tool_secs("hoi4_politics_choose", 0.5);
+    // far from the date the slow order goes (the game's clock only moves forward)
+    game.hour.set(day - 20 * DAY);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_mio_trait",
+            json!({"mio": "x", "trait": "y"}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "{why}");
+    note_tool_secs("hoi4_mio_trait", 43.952);
+    game.hour.set(day - 48);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_mio_trait",
+            json!({"mio": "x", "trait": "y"}),
+            "t",
+        )
+        .unwrap();
+    assert!(
+        !ok && why.contains("took 44 s last time, 194 game hours at speed 3"),
+        "{why}"
+    );
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_politics_choose",
+            json!({"idea": "a"}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "{why}");
+}

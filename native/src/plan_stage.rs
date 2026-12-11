@@ -193,6 +193,12 @@ pub const WRITER_FILE: &str = "writer.json";
 pub const WRITER_STALE_SECS: u64 = 120;
 /// The state key of a re-planning readiness failure already told (cleared when it is ready).
 const UNREADY_TOLD: &str = "replan:unready";
+/// The state key of the wall second (unix) of this run's first readiness check.
+const FIRST_CHECK: &str = "replan:first_wall";
+/// Wall seconds after the first readiness check in which a writer with no heartbeat yet is
+/// starting, not missing (J2f, 11 Dec 2026: the supervisor started the executor, then the writer
+/// 0.03 s later; the check at game hour 0 found no writer.json and woke the player).
+pub const WRITER_STARTUP_GRACE: i64 = 60;
 
 /// Why re-planning cannot work in this run, if it cannot (pure but for the heartbeat's age): only
 /// a campaign is judged (a test plan re-plans by hand); then continuous planning must be on, the
@@ -242,11 +248,33 @@ pub(super) fn unready_told(
     plan: &Value,
     plan_path: Option<&Path>,
     now: GameHour,
+    starting: bool,
 ) -> Option<String> {
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let first = *state.done.entry(FIRST_CHECK.into()).or_insert(wall);
     let Some(why) = unready(plan, plan_path) else {
-        state.done.remove(UNREADY_TOLD);
+        // ready again after a told failure: said once, so the feed's row does not stand alone
+        if state.done.remove(UNREADY_TOLD).is_some() {
+            state.done.insert("replan:ready_again".into(), now);
+            crate::watch::feed().note(
+                "replanning_ready",
+                false,
+                json!({"why": "the stage writer's heartbeat is fresh: re-planning works again",
+                    "game_hour": now}),
+            );
+        }
         return None;
     };
+    // a writer with no heartbeat yet in the run's first minute is starting (the run loop's own
+    // check; a revise duty that needs the writer now is told at once)
+    if starting
+        && why.starts_with("the stage writer is not running")
+        && wall - first < WRITER_STARTUP_GRACE
+    {
+        return Some(why);
+    }
     if !state.done.contains_key(UNREADY_TOLD) {
         state.done.insert(UNREADY_TOLD.into(), now);
         crate::watch::feed().note(
@@ -764,7 +792,7 @@ mod tests {
         assert!(unready(&on, Some(&path)).unwrap().contains("dead"));
         let mut state = State::default();
         for h in 0..5 {
-            assert!(unready_told(&mut state, &off, Some(&path), h).is_some());
+            assert!(unready_told(&mut state, &off, Some(&path), h, false).is_some());
         }
         let wakes = |s: &State| {
             s.gave_up
@@ -774,9 +802,45 @@ mod tests {
         };
         assert_eq!(wakes(&state), 1);
         std::fs::write(&beat, "{}").unwrap();
-        assert_eq!(unready_told(&mut state, &on, Some(&path), 6), None);
-        assert!(unready_told(&mut state, &off, Some(&path), 7).is_some());
+        assert_eq!(unready_told(&mut state, &on, Some(&path), 6, false), None);
+        assert!(unready_told(&mut state, &off, Some(&path), 7, false).is_some());
         assert_eq!(wakes(&state), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// J2f (11 Dec 2026, R-q8): supervisor.log 'ready' 1796945832.894 (executor on), then
+    /// 'stage_writer' 1796945832.924; the feed's first row said "the stage writer is not running"
+    /// and the player was woken, though writer.json beat to the end (last 1796946123). In the
+    /// start-up grace no heartbeat is not told; a told failure that clears says so.
+    #[test]
+    fn j2f_a_starting_writer_is_not_missing_and_a_cleared_failure_is_said() {
+        let dir = run_dir("startup");
+        let path = write_plan(&dir, &json!({}));
+        let on = json!({"continuous": {"enabled": true}});
+        let mut state = State::default();
+        let wakes = |s: &State| {
+            s.gave_up
+                .iter()
+                .filter(|w| w["reason"] == json!("replanning_unready"))
+                .count()
+        };
+        assert!(unready_told(&mut state, &on, Some(&path), 0, true).is_some());
+        assert_eq!(wakes(&state), 0, "the writer is starting");
+        std::fs::create_dir_all(dir.join("stage")).unwrap();
+        std::fs::write(dir.join("stage").join(WRITER_FILE), "{}").unwrap();
+        assert_eq!(unready_told(&mut state, &on, Some(&path), 1, true), None);
+        assert!(
+            !state.done.contains_key("replan:ready_again"),
+            "nothing was told"
+        );
+        // past the grace with no heartbeat: told once, and cleared aloud when it beats
+        std::fs::remove_file(dir.join("stage").join(WRITER_FILE)).unwrap();
+        *state.done.get_mut(FIRST_CHECK).unwrap() -= WRITER_STARTUP_GRACE + 1;
+        assert!(unready_told(&mut state, &on, Some(&path), 2, true).is_some());
+        assert_eq!(wakes(&state), 1);
+        std::fs::write(dir.join("stage").join(WRITER_FILE), "{}").unwrap();
+        assert_eq!(unready_told(&mut state, &on, Some(&path), 3, true), None);
+        assert_eq!(state.done.get("replan:ready_again"), Some(&3));
         std::fs::remove_dir_all(&dir).ok();
     }
 
