@@ -757,11 +757,24 @@ impl<'a> Ctx<'a> {
     /// A read tool's reply, made at most once per context (a failed read stays failed).
     pub fn read(&mut self, name: &str, args: &Value) -> Option<&Value> {
         let tools = self.tools;
-        self.cache
-            .reads
-            .entry(format!("{name} {args}"))
-            .or_insert_with(|| tools.call(name, args).ok())
-            .as_ref()
+        let key = format!("{name} {args}");
+        if !self.cache.reads.contains_key(&key) {
+            match tools.call(name, args) {
+                Ok(v) => {
+                    self.cache.reads.insert(key.clone(), Some(v));
+                }
+                // R-q12 (J2k, 11 Dec 2026): a read the tick's budget cut is no answer: it is
+                // not remembered (the next look reads again) and the atom says so
+                Err(e) if e.code == "tick_budget" => {
+                    self.note_unknown(name, "read cut by the tick's budget (read again next tick)");
+                    return None;
+                }
+                Err(_) => {
+                    self.cache.reads.insert(key.clone(), None);
+                }
+            }
+        }
+        self.cache.reads.get(&key).and_then(Option::as_ref)
     }
     /// Atoms (as written) that evaluated unknown, with the reason.
     pub fn unknown(&self) -> &BTreeMap<String, String> {
@@ -1756,6 +1769,35 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
 
 #[cfg(test)]
 mod tests {
+
+    /// R-q12 (J2k, 11 Dec 2026): inv_weser_oslo 'waits: when unknown' from the declaration to
+    /// 05.18: a read the tick's budget cut was remembered as unreadable. A cut read is not
+    /// remembered: the next look reads again and the condition holds.
+    #[test]
+    fn r_q12_a_read_cut_by_the_tick_budget_is_read_again_not_remembered() {
+        struct CutFirst(std::cell::Cell<bool>);
+        impl Tools for CutFirst {
+            fn call(&self, name: &str, _args: &Value) -> crate::error::Result<Value> {
+                if name == "hoi4_states" && !self.0.replace(true) {
+                    return Err(crate::error::Error::new("tick_budget", "cut"));
+                }
+                Ok(match name {
+                    "hoi4_overview" => json!({"player": "GER"}),
+                    _ => json!({"states": [{"state_id": 5, "controller": "GER"}]}),
+                })
+            }
+        }
+        let tools = CutFirst(std::cell::Cell::new(false));
+        let mut ctx = Ctx::new(&tools, 0);
+        let when = json!("controls_state:5");
+        assert_eq!(check(&when, &mut ctx), Truth::Unknown);
+        assert!(ctx
+            .unknown()
+            .values()
+            .any(|w| w.contains("cut by the tick's budget")));
+        assert_eq!(check(&when, &mut ctx), Truth::True);
+    }
+
     use super::*;
     use std::cell::RefCell;
 
