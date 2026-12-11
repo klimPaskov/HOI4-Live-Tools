@@ -55,7 +55,7 @@ pub(crate) struct Table {
 }
 
 /// How a macOS build other than the key build reads one field key (JV1b, 11 Dec 2026).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum Carry {
     /// The table's value, from a function matched on the build's own binary (high or medium).
     Verified(u64),
@@ -387,13 +387,85 @@ pub(crate) fn flag_or_refuse_empty_lists(
 /// answer is refused as `read_failed` with the failing hop's record ([`refuse_failed_lists`]).
 const TRAIL_LEN: usize = 32;
 
+/// One hop of a read, kept raw and put into words only when the read fails (R-q20: formatting every hop of every
+/// read made 1.20.2 reads slower than 1.20.1 ones).
+#[derive(Clone)]
+pub(crate) enum Hop {
+    Field {
+        class: &'static str,
+        mac: u64,
+        how: Carry,
+    },
+    Read {
+        address: u64,
+        size: usize,
+        head: [u8; 24],
+        len: u8,
+    },
+    ReadError {
+        address: u64,
+        size: usize,
+        code: &'static str,
+    },
+    #[cfg(test)]
+    Text(&'static str),
+}
+
+impl Hop {
+    /// A successful read: its address, size and first bytes.
+    pub(crate) fn read(address: u64, size: usize, data: &[u8]) -> Self {
+        let mut head = [0u8; 24];
+        let len = data.len().min(24);
+        head[..len].copy_from_slice(&data[..len]);
+        Hop::Read {
+            address,
+            size,
+            head,
+            len: len as u8,
+        }
+    }
+    fn words(&self) -> String {
+        match self {
+            Hop::Field { class, mac, how } => {
+                let how = match how {
+                    Carry::Verified(v) => format!("0x{v:x} verified"),
+                    Carry::ClassUnmoved(v) => format!("0x{v:x} class unmoved"),
+                    Carry::Unverified(v, why) => format!("0x{v:x} unverified ({why})"),
+                    Carry::Refused(why) => format!("refused ({why})"),
+                };
+                format!("fld {class}+0x{mac:x} -> {how}")
+            }
+            Hop::Read {
+                address,
+                size,
+                head,
+                len,
+            } => {
+                let mut text = format!("read 0x{address:x}+{size}: ");
+                for b in &head[..usize::from(*len)] {
+                    use std::fmt::Write as _;
+                    let _ = write!(text, "{b:02x}");
+                }
+                text
+            }
+            Hop::ReadError {
+                address,
+                size,
+                code,
+            } => format!("read 0x{address:x}+{size}: {code}"),
+            #[cfg(test)]
+            Hop::Text(t) => (*t).to_string(),
+        }
+    }
+}
+
 thread_local! {
-    static TRAIL: RefCell<Option<VecDeque<String>>> = const { RefCell::new(None) };
+    static TRAIL: RefCell<Option<VecDeque<Hop>>> = const { RefCell::new(None) };
     static FAILED: RefCell<Option<Vec<serde_json::Value>>> = const { RefCell::new(None) };
 }
 
-/// One hop of the current read (built only while a call records).
-pub(crate) fn trail(event: impl FnOnce() -> String) {
+/// One hop of the current read (kept only while a call records; `event` runs only then).
+pub(crate) fn trail(event: impl FnOnce() -> Hop) {
     TRAIL.with(|t| {
         if let Some(q) = t.borrow_mut().as_mut() {
             if q.len() == TRAIL_LEN {
@@ -418,7 +490,7 @@ pub(crate) fn note_failed_read(e: &Error) {
     let hops: Vec<String> = TRAIL.with(|t| {
         t.borrow()
             .as_ref()
-            .map(|q| q.iter().cloned().collect())
+            .map(|q| q.iter().map(Hop::words).collect())
             .unwrap_or_default()
     });
     FAILED.with(|f| {
@@ -502,32 +574,72 @@ fn empty_lists(answer: &serde_json::Value) -> Vec<String> {
     }
 }
 
+/// A cheap hasher for the resolution cache's integer keys (the default SipHash cost more than the lookup saves).
+#[derive(Default)]
+struct KeyHasher(u64);
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+}
+type BuildKeyHasher = std::hash::BuildHasherDefault<KeyHasher>;
+/// Resolved keys per (build, class name, key): how the key reads and the table it came from.
+type Resolved = HashMap<(usize, usize, u64), (Carry, &'static Table), BuildKeyHasher>;
+
 /// Field offset of `class`+`mac` (a key-build offset) on macOS build `build`.
 pub(crate) fn macos_field(build: &str, class: &Class, mac: u64) -> Result<u64> {
     if build == MACOS_KEY_BUILD {
         return Ok(mac);
     }
-    let table = match macos_table(build) {
-        Ok(t) => t,
-        Err(e) => {
-            note(class, mac, true);
-            return Err(e);
+    // R-q20: a build's offsets are fixed once its table is read, so each key of a build whose fields moved is
+    // resolved once per thread; later reads of the key cost one lookup (no table search, no build-name hash).
+    // The names' addresses stand for the names (literals); a hit is kept only for the same build's table.
+    thread_local! {
+        static RESOLVED: RefCell<Resolved> =
+            RefCell::new(HashMap::with_hasher(BuildKeyHasher::default()));
+    }
+    let key = (
+        build.as_ptr() as usize ^ (build.len() << 48),
+        class.name.as_ptr() as usize ^ (class.name.len() << 48),
+        mac,
+    );
+    let hit = RESOLVED.with(|r| r.borrow().get(&key).copied());
+    let carried = match hit {
+        Some((c, t)) if t.build_id == build => c,
+        _ => {
+            let table = match macos_table(build) {
+                Ok(t) => t,
+                Err(e) => {
+                    note(class, mac, true);
+                    return Err(e);
+                }
+            };
+            // JV1f (11 Dec): a build on which no field moved against the key build (1.20.0, 1.20.1) reads every
+            // key at its own offset with nothing noted, exactly as before the key-build fix (1.20.1 ran live on
+            // these offsets)
+            if !table.moved {
+                return Ok(mac);
+            }
+            let c = table.carry(class.name, mac);
+            RESOLVED.with(|r| r.borrow_mut().insert(key, (c, table)));
+            c
         }
     };
-    // JV1f (11 Dec): a build on which no field moved against the key build (1.20.0, 1.20.1) reads every key at
-    // its own offset with nothing noted, exactly as before the key-build fix (1.20.1 ran live on these offsets)
-    if !table.moved {
-        return Ok(mac);
-    }
-    let carried = table.carry(class.name, mac);
-    trail(|| {
-        let how = match &carried {
-            Carry::Verified(v) => format!("0x{v:x} verified"),
-            Carry::ClassUnmoved(v) => format!("0x{v:x} class unmoved"),
-            Carry::Unverified(v, why) => format!("0x{v:x} unverified ({why})"),
-            Carry::Refused(why) => format!("refused ({why})"),
-        };
-        format!("fld {}+0x{mac:x} -> {how}", class.name)
+    trail(|| Hop::Field {
+        class: class.name,
+        mac,
+        how: carried,
     });
     match carried {
         Carry::Verified(v) | Carry::ClassUnmoved(v) => Ok(v),
@@ -784,7 +896,7 @@ mod tests {
         let ((), failed) = with_read_record(AA, || {
             trail_restart();
             let _ = macos_field(AA, &WING, 0x938);
-            trail(|| "read 0x10+24: 01".into());
+            trail(|| Hop::Text("read 0x10+24: 01"));
             note_failed_read(&Error::new("invalid_string", "Invalid bounded long string"));
         });
         assert_eq!(failed.len(), 1);
