@@ -91,7 +91,7 @@ pub(super) fn observe(
     if r.u64(variant)? != base + l.variant_vtable {
         return Ok(Equipment::unavailable("unsupported_variant_type"));
     }
-    let equipment_type = r.u64(variant + l.variant_type)?;
+    let equipment_type = r.u64(variant + super::variant_type(r, l)?)?;
     if equipment_type == 0 {
         return Ok(Equipment::unavailable("no_type"));
     }

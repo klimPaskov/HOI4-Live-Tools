@@ -898,7 +898,13 @@ fn read_variant(r: &Reader<'_>, image: u64, v: u64) -> Result<Variant> {
     exact(r, image, ty, l.equipment_type_vtable, "equipment type")?;
     let mut stats = BTreeMap::new();
     for (name, off) in VARIANT_STATS {
-        let off = fld(r.string_abi(), &VARIANT, *off)?;
+        // R-q20: a stat whose field this build's table cannot place is left out (noted refused in the answer),
+        // never a reason to refuse the whole read; on a build where no field moved every key resolves
+        let off = match fld(r.string_abi(), &VARIANT, *off) {
+            Ok(o) => o,
+            Err(e) if e.code == "unsupported_field" => continue,
+            Err(e) => return Err(e),
+        };
         stats.insert(*name, round(fixed(r, v + off)?, 3));
     }
     Ok(Variant {
