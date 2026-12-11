@@ -4391,8 +4391,8 @@
     "0xe8": "medium",
     "0x208": "medium",
     "0x270": "high",
-    "0x290": "filled",
-    "0x2a8": "filled",
+    "0x290": "high",
+    "0x2a8": "high",
     "0x300": "high",
     "0x3f8": "high",
     "0x408": "high",
@@ -4444,11 +4444,11 @@
     "0x630": "high",
     "0x638": "high",
     "0x268": "high",
-    "0x278": "filled",
-    "0x280": "filled",
-    "0x288": "filled",
-    "0x298": "filled",
-    "0x2a0": "filled"
+    "0x278": "high",
+    "0x280": "high",
+    "0x288": "high",
+    "0x298": "high",
+    "0x2a0": "high"
    },
    "CSubjectRelation": {
     "0x10": "high",
