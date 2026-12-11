@@ -2616,6 +2616,8 @@ struct CoverEpisode {
 
 /// An order spanning fewer game hours than this is never held for a date (a click or two).
 const SLOW_ORDER_HOURS: GameHour = 6;
+/// Game hours before a dated declaration from which an order of unknown length waits for it.
+const UNKNOWN_ORDER_FENCE: GameHour = 2 * DAY;
 
 impl State {
     /// THE DECLARATION'S DAY ENDS THE TICK (J2f, 11 Dec 2026: one tick ran from 04.03.10 to
@@ -2642,7 +2644,22 @@ impl State {
         // 2026: hoi4_mio_trait took 44 s, hoi4_air_wing_create 11 s, 8 and 2 game days at speed
         // 3): an order whose last run, at the speed the game runs, would end past the fence is
         // not sent before the dated work is done
-        let secs = tool_last_secs(name)?;
+        // AN ORDER OF UNKNOWN LENGTH DOES NOT START ON THE EVE OF THE DATE (J2n, 11 Dec 2026: the
+        // tick of 04.08.14 sent hoi4_mio_trait twice, its first calls of the run, 48.5 s; at speed
+        // 2 the game ran to 04.13 and DEN and NOR were declared in the next tick, plan 04.09):
+        // within UNKNOWN_ORDER_FENCE of a dated declaration an order never timed in this run
+        // waits for it; the war's own orders (the declaration's burst) do not
+        let Some(secs) = tool_last_secs(name) else {
+            return (!war_order(name) && fence.saturating_sub(hour) <= UNKNOWN_ORDER_FENCE).then(
+                || {
+                    format!(
+                    "deferred: {name} has no measured length in this run and the dated declaration \
+                     of {} is near; it goes once that is done",
+                    hour_ymd(fence)
+                )
+                },
+            );
+        };
         let speed = self
             .done
             .get("spdw:read_speed")
@@ -5772,7 +5789,11 @@ fn lanes_tick_inner(
         // command alone: its mouse orders go in this tick and the lanes wait. p129b (28 Nov 2026):
         // 126 and 129 game hours without an acting war turn while politics (23 s) and refused
         // event answers (33 s) took the ticks' input and 2-10 war orders waited.
-        let overdue = state.sched.war_watch.overdue(now);
+        // an operation's order owed the input half a game day takes it in this war turn (the
+        // turn is not by command alone): J2n, op_france's prepare orders waited 9 and 20 days
+        let overdue = state.sched.war_watch.overdue(now)
+            || plan_operation::input_owed_since(state)
+                .is_some_and(|t| now.saturating_sub(t) >= plan_operation::INPUT_OWED_LIMIT);
         let by_command_only = by_command_turn(op_war, owed, declaring, due, overdue);
         if let Some(line) = war_lane_turn(state, tools, plan, lease, now, by_command_only)? {
             return Ok(Tick::Acted(line));
@@ -17140,8 +17161,21 @@ fn war_first_steps(
     let outer_yield = state.sched.input_yield;
     let mut input_used = false;
     let mut pending = Vec::new();
-    for (i, step) in steps.into_iter().enumerate() {
+    // THE BLOCK RESUMES WHERE THE BUDGET CUT IT (J2o, 11 Dec 2026, plan_state.json: wbran:roles
+    // 60797707 and every other step 60796560: the tick's budget cut the block in its first step,
+    // `roles`, every day from 04.02, and each next turn began again at `roles`; operations,
+    // layout, lines, war never ran again, op_france and op_lowlands never read ready, HOL, BEL
+    // and LUX waited the 10-day default): the next turn starts at the step after the one the cut
+    // stopped (the unreached steps first, the cut step last)
+    let start = war_block_start(state, steps.len());
+    let mut steps: Vec<(usize, _)> = steps.into_iter().enumerate().collect();
+    steps.rotate_left(start);
+    for (i, step) in steps {
         if !acted.is_empty() && began.elapsed().as_secs() >= budget {
+            break;
+        }
+        if TICK_CUT.with(|c| c.get()) {
+            state.done.insert(WAR_BLOCK_CUT.to_string(), i as GameHour);
             break;
         }
         state
@@ -17158,10 +17192,17 @@ fn war_first_steps(
         let out = match out {
             Ok(o) => o,
             Err(e) => {
+                if e.code == "tick_budget" || TICK_CUT.with(|c| c.get()) {
+                    state.done.insert(WAR_BLOCK_CUT.to_string(), i as GameHour);
+                }
                 undo_deferred_skips(state, pending);
                 return Err(e);
             }
         };
+        if TICK_CUT.with(|c| c.get()) {
+            // the step swallowed the cut: it resumes next turn
+            state.done.insert(WAR_BLOCK_CUT.to_string(), i as GameHour);
+        }
         if let Some(line) = out {
             if state.last_ok == Some(false) {
                 failed.get_or_insert(line);
@@ -17198,6 +17239,18 @@ const WAR_BLOCK_STEPS: [&str; 14] = [
 ];
 /// `done` key prefix: the game hour the war-first block last reached a step.
 const WAR_BLOCK_RAN: &str = "wbran:";
+/// `done` key: the index (WAR_BLOCK_STEPS) of the step the tick's budget cut; the block's next
+/// turn starts there.
+const WAR_BLOCK_CUT: &str = "wbcut";
+
+/// The step the war block's turn starts at: the one after the step the tick's budget last cut
+/// (the steps it did not reach go first, the cut one last), else the first. Taken once.
+fn war_block_start(state: &mut State, n: usize) -> usize {
+    state
+        .done
+        .remove(WAR_BLOCK_CUT)
+        .map_or(0, |i| (i.max(0) as usize + 1) % n.max(1))
+}
 /// Game hours a declaring cut (only the operations' step with the input) may last.
 const DECLARING_CUT_MAX: GameHour = 2 * DAY;
 /// Game hours a war-block step may go unreached before the run is told it starves.

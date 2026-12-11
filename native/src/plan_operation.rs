@@ -3381,6 +3381,9 @@ fn army_order(
     } else {
         Some(text(&state.last_answer["code"]).to_string())
     };
+    if !ok && waited_for_input(&why) {
+        state.done.insert(INPUT_WAIT.to_string(), state.last_hour);
+    }
     if ok {
         state.done.insert(PEACE_STEP.to_string(), state.last_hour);
         state.done.insert(TOOK.to_string(), state.last_hour);
@@ -3632,6 +3635,7 @@ fn order(
     state.done.remove(WAR_STEP);
     state.done.remove(PEACE_STEP);
     state.done.remove(TOOK);
+    state.done.remove(INPUT_WAIT);
     let out = order_inner(state, tools, lease, id, what, tool, args)?;
     let war = state.done.remove(WAR_STEP);
     let peace = state.done.remove(PEACE_STEP);
@@ -3642,6 +3646,19 @@ fn order(
     }
     if war.is_some() || peace.is_some() {
         state.done.remove(&key(id, "awaitwar"));
+    }
+    // THE INPUT OWED (coordinator 9, 11 Dec 2026): an order of the operation that waited for the
+    // input (the war's turn by command alone) or for the tick's budget keeps its first hour until
+    // an order of it reaches the game; the operation goes first in the next turn and the war takes
+    // the input once it is owed half a game day (see `input_owed_since`)
+    let waited = state.done.remove(INPUT_WAIT).is_some();
+    if war.is_some() || peace.is_some() {
+        state.done.remove(&key(id, "inputowed"));
+    } else if waited {
+        state
+            .done
+            .entry(key(id, "inputowed"))
+            .or_insert(state.last_hour);
     }
     // A HOLD MUST BE WORTH ITS WAIT: a step the game took is progress; a peace step refused or
     // unverified opens the 'undone' clock (kept while nothing is taken), named in the notes
@@ -3659,6 +3676,31 @@ fn order(
     }
     Ok(out)
 }
+
+/// Scratch key: an army order of the operation's last order waited for the input or the budget.
+const INPUT_WAIT: &str = "opstep:inputwait";
+
+/// An order deferred for the input (the war's turn by command alone) or for the tick's budget:
+/// it never reached the game.
+fn waited_for_input(why: &str) -> bool {
+    why.starts_with("deferred: the lanes have this tick's input")
+        || why.starts_with("deferred: the tick reached its budget")
+}
+
+/// The first hour an operation's order has waited for the input, the longest waiting of all
+/// operations (None: none waits). J2n: op_france's 'clear Army Group 1' waited from 04.15 to
+/// 04.24 and 'front of Armee West Nord near state 28' from 04.26 to 05.16.
+pub(super) fn input_owed_since(state: &State) -> Option<GameHour> {
+    state
+        .done
+        .iter()
+        .filter(|(k, _)| k.starts_with("op:") && k.ends_with(":inputowed"))
+        .map(|(_, t)| *t)
+        .min()
+}
+
+/// Game hours an operation's order may wait for the input before the war's turn takes it.
+pub(super) const INPUT_OWED_LIMIT: GameHour = DAY / 2;
 
 /// Scratch key: an army order of the operation's last order was taken by the game.
 const TOOK: &str = "opstep:took";
@@ -4179,6 +4221,7 @@ fn turn_order(
         let (id, op) = &active[i];
         let last = state.done.get(&key(id, "turn")).copied();
         let starved = last.is_none_or(|t| now.saturating_sub(t) >= DAY);
+        let owed = state.done.get(&key(id, "inputowed")).copied();
         let day = strings(op, "enemies")
             .iter()
             .filter_map(|e| super::plan_affairs::declaration_day(plan, e))
@@ -4186,6 +4229,8 @@ fn turn_order(
             .min()
             .unwrap_or(GameHour::MAX);
         (
+            owed.is_none(),
+            owed.unwrap_or(0),
             !starved,
             if starved { last.unwrap_or(0) } else { 0 },
             !state.done.contains_key(&key(id, "exec")),

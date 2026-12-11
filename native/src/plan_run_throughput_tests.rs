@@ -1809,6 +1809,43 @@ fn r_q16_an_operation_held_by_a_refusal_only_the_war_lifts_holds_no_declaration(
     );
 }
 
+/// J2n (11 Dec 2026, native.stderr [step] 1542): the tick that began 04.08.14 (60796741) sent
+/// hoi4_mio_trait twice, the run's first calls of it, 48.5 s together; at speed 2 the game ran
+/// to about 04.13, and DEN and NOR were declared back to back (6.7 s apart, request ids
+/// plan-dp-...-19 and -20) in the next tick, plan 04.09. An order never timed in this run waits
+/// within two game days of a dated declaration; the war's own orders do not.
+#[test]
+fn j2n_an_order_of_unknown_length_waits_on_the_eve_of_the_date() {
+    let day = super::date_hour("1940.4.9").unwrap();
+    let game = Game::new(false);
+    game.hour.set(day - 10);
+    let mut state = State::default();
+    state.sched.fence = Some(day);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_mio_trait",
+            json!({"mio": "GER_mauser_organization", "trait": "t"}),
+            "t",
+        )
+        .unwrap();
+    assert!(
+        !ok && why.starts_with("deferred: hoi4_mio_trait has no measured length"),
+        "{why}"
+    );
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_army_plan",
+            json!({"army": "Army 3", "execute": true}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "the declaration's burst goes: {why}");
+}
+
 /// J2f (11 Dec 2026): the tick of 04.03.10 ran 46 s at speed 3 and passed Denmark's day near
 /// its 30th second; its rename (946021.4) went at about 04.10.15. Once the clock has reached
 /// the tick's fence an order is deferred; the declaration itself and an event answer are not.
@@ -1819,6 +1856,7 @@ fn j2f_an_order_after_the_declarations_day_came_waits_for_the_next_tick() {
     game.hour.set(day - 2);
     let mut state = State::default();
     state.sched.fence = Some(day);
+    note_tool_secs("hoi4_army_rename", 0.5);
     let (ok, why) = state
         .act(
             &game,
@@ -2101,4 +2139,28 @@ fn r_q12_an_order_is_never_answered_tick_budget() {
     );
     assert!(state.failures.is_empty());
     TICK_CUT.with(|c| c.set(false));
+}
+
+/// J2o (11 Dec 2026, plan_state.json at its end): wbran:roles 60797707, every other war-block
+/// step 60796560 (pass_starved for all of them from 04.03.19): the budget cut the block in
+/// `roles` every day and each turn began at `roles` again. A cut step is where the next turn
+/// starts; the steps before it follow; a turn the budget did not cut starts at the top again.
+/// Function-level.
+#[test]
+fn j2o_the_war_block_resumes_at_the_step_the_budget_cut() {
+    let n = WAR_BLOCK_STEPS.len();
+    let mut state = State::default();
+    assert_eq!(war_block_start(&mut state, n), 0);
+    // J2o: cut in `roles` (0): the next turn starts at `operations`, `roles` goes last
+    state.done.insert(WAR_BLOCK_CUT.into(), 0);
+    let start = war_block_start(&mut state, n);
+    assert_eq!(WAR_BLOCK_STEPS[start], "operations");
+    let mut order: Vec<usize> = (0..n).collect();
+    order.rotate_left(start);
+    assert_eq!(WAR_BLOCK_STEPS[*order.last().unwrap()], "roles");
+    // taken once: a turn that was not cut starts at the top
+    assert_eq!(war_block_start(&mut state, n), 0);
+    // cut in the last step: the next turn starts at the top
+    state.done.insert(WAR_BLOCK_CUT.into(), (n - 1) as i64);
+    assert_eq!(war_block_start(&mut state, n), 0);
 }
