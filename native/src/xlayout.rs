@@ -120,14 +120,17 @@ impl Table {
     /// The value a macOS build other than the key build reads for `class`+`mac` ([`Carry`]).
     pub(crate) fn carry(&self, class: &str, mac: u64) -> Carry {
         let key = (class.to_string(), mac);
+        let pairs = self.by_class.get(class).map(Vec::as_slice).unwrap_or(&[]);
         if let Some(&v) = self.fields.get(&key) {
-            return if self.unverified.contains(&key) {
-                Carry::Unverified(v, "filled table entry (no matched function reads it)")
-            } else {
+            return if !self.unverified.contains(&key) {
                 Carry::Verified(v)
+            } else if v == mac && pairs.iter().all(|(a, b)| a == b) {
+                // JV1d: a filled entry of a class none of whose mapped fields moved reads like its unmapped keys
+                Carry::ClassUnmoved(v)
+            } else {
+                Carry::Unverified(v, "filled table entry (no matched function reads it)")
             };
         }
-        let pairs = self.by_class.get(class).map(Vec::as_slice).unwrap_or(&[]);
         if pairs.is_empty() {
             return Carry::Unverified(
                 mac,
@@ -657,27 +660,36 @@ mod tests {
             (
                 macos_field(AA, &WING, 0x938),
                 macos_field(AA, &WING, 0x320),
-                macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x280),
+                macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2c0),
                 macos_field(AA, &Class::new("supply_node", 0), 0x10),
             )
         });
         assert_eq!(name.unwrap(), 0x940);
         // The wing's unit type: settled from the binaries (coverage disp_evidence), unchanged.
         assert_eq!(unit.unwrap(), 0x320);
-        // +0x280 lies between +0x270 (did not move) and the moved part: refused, never guessed.
+        // +0x2c0 lies between +0x2a8 (did not move) and +0x300 (moved): refused, never guessed.
         assert_eq!(sub.unwrap_err().code, "unsupported_field");
         // A class with no mapped field: carried, and named as unverified.
         assert_eq!(region.unwrap(), 0x10);
         assert_eq!(
             notes,
             vec![
-                "CSubUnitDefinition+0x280 (refused)".to_string(),
+                "CSubUnitDefinition+0x2c0 (refused)".to_string(),
                 "supply_node+0x10 (unverified)".to_string()
             ]
         );
         // The key build reads its keys and notes nothing.
         let (v, notes) = with_field_notes(|| macos_field(MACOS_KEY_BUILD, &WING, 0x320));
         assert_eq!((v.unwrap(), notes.len()), (0x320, 0));
+        // JV1d: weight/armor/piercing (+0x2a0/+0x280/+0x288) lie between +0x270, +0x290 and +0x2a8, none moved:
+        // carried, named, no longer refused
+        let (w, notes) =
+            with_field_notes(|| macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2a0));
+        assert_eq!(w.unwrap(), 0x2a0);
+        assert_eq!(
+            notes,
+            vec!["CSubUnitDefinition+0x2a0 (unverified)".to_string()]
+        );
     }
 
     #[test]
@@ -696,7 +708,22 @@ mod tests {
         assert!(matches!(t.carry("A", 0x18), Carry::Refused(_)));
         assert!(matches!(t.carry("A", 0x48), Carry::Refused(_)));
         assert_eq!(t.carry("B", 0x100), Carry::ClassUnmoved(0x100));
+        // a filled entry of a class with no moved field reads as the class does
+        let u = Table::parse(
+            r#"{"build_id":"x","image":{},"fields":{"B":{"0x8":"0x8","0x10":"0x10"}},
+                "confidence":{"fields":{"B":{"0x8":"high","0x10":"filled"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(u.carry("B", 0x10), Carry::ClassUnmoved(0x10));
         assert!(matches!(t.carry("C", 0x100), Carry::Unverified(0x100, _)));
+    }
+
+    #[test]
+    fn the_key_build_stays_the_key_build_in_every_runtime() {
+        // JV1d (11 Dec): the 1.20.2 runtime's generator rewrote this constant to 1.20.2's own id, and every field
+        // read at its 1.19.4.1 offset with nothing noted or recorded. Test code is not rewritten, so a generated
+        // runtime with the constant rewritten fails here.
+        assert_eq!(MACOS_KEY_BUILD, "DFA875A5-25BA-35E0-9736-627F8A5C4396");
     }
 
     #[test]

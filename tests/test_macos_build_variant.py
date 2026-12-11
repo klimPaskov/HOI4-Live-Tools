@@ -62,6 +62,18 @@ class VariantTest(unittest.TestCase):
         rc = V.main([str(mp), '--src', str(root), '--out', str(tmp / 'out'), '--report', str(tmp / 'r.json'), '--no-bindings-check'])
         return rc, tmp / 'out' / 'native', json.loads((tmp / 'r.json').read_text(encoding='utf-8'))
 
+    def test_the_key_build_constant_is_never_rewritten(self):
+        # JV1d (11 Dec): the 1.20.2 runtime had xlayout::MACOS_KEY_BUILD rewritten to its own id, so every field
+        # read at its 1.19.4.1 offset, no field was noted and no read was recorded
+        xl = (f'const T: &str = include_str!("../layouts/macos-{NEW}.json");\n'
+              f'pub(crate) const MACOS_KEY_BUILD: &str = "{OLD}";\n'
+              f'pub(crate) const MACOS_OTHER: &str = "{OLD}";\n')
+        rc, out, _ = self.generate(mapping(), {'src/xlayout.rs': xl})
+        self.assertEqual(rc, 0)
+        text = (out / 'src/xlayout.rs').read_text(encoding='utf-8')
+        self.assertIn(f'MACOS_KEY_BUILD: &str = "{OLD}"', text)
+        self.assertIn(f'MACOS_OTHER: &str = "{NEW}"', text)       # any other macOS id line still follows the build
+
     def test_rewrites_macos_literals_and_identity_only(self):
         rc, out, report = self.generate(mapping())
         self.assertEqual(rc, 0)
@@ -160,6 +172,8 @@ class FieldCheckTest(VariantTest):
         self.assertEqual(V.carry(f, c, 'C', '0x30'), ('refused', None))
         self.assertEqual(V.carry(f, c, 'D', '0x30'), ('unverified', '0x30'))
         self.assertEqual(V.carry({'E': {'0x8': '0x8'}}, {}, 'E', '0x30'), ('class_unmoved', '0x30'))
+        # a filled entry of a class none of whose fields moved reads as the class does (JV1d)
+        self.assertEqual(V.carry({'E': {'0x8': '0x8'}}, {'E': {'0x8': 'filled'}}, 'E', '0x8'), ('class_unmoved', '0x8'))
 
     def test_unverified_or_refused_fields_are_never_clean(self):
         root, _ = self.crate()

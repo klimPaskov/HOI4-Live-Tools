@@ -611,11 +611,23 @@ fn read_now(ch: &mut Channel, a: &Ask) -> Result<Option<i64>> {
 
 fn context(process: &dyn crate::platform::Process) -> Ctx {
     let mut c = Ctx::default();
-    if let (Ok(fleets), Ok(objs)) = (
-        super::navalact::own_fleets(process),
-        super::inproc_navy::objects(process),
-    ) {
-        if super::inproc_navy::same_shape(&fleets, &objs) {
+    // JV1d: a part that fails is noted (crate::xlayout::note_failed_read; ui::read notes its own), so an empty
+    // fleets / task_forces / wings list from a failure answers read_failed on a build whose fields moved
+    let objects = super::inproc_navy::objects(process);
+    if let Err(e) = &objects {
+        crate::xlayout::note_failed_read(e);
+    }
+    if let (Ok(fleets), Ok(objs)) = (super::navalact::own_fleets(process), objects) {
+        if !super::inproc_navy::same_shape(&fleets, &objs) {
+            crate::xlayout::note_failed_read(&Error::new(
+                "invalid_shape",
+                format!(
+                    "the module's fleets ({}) and the memory read's ({}) differ in shape",
+                    objs.fleets.len(),
+                    fleets.len()
+                ),
+            ));
+        } else {
             for (f, (fa, tfs)) in fleets.iter().zip(&objs.fleets) {
                 c.fleets.push((*fa, f.name.clone()));
                 c.homes.push(f.home_port.as_ref().map(|p| p.province));

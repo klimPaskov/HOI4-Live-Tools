@@ -13791,6 +13791,14 @@
    "CSubUnitDefinition+0x270": {
     "new": "0x270",
     "why": "register-proved matched functions read it unchanged (2 votes)"
+   },
+   "CSubUnitDefinition+0x290": {
+    "new": "0x290",
+    "why": "JV1d: 5 class-proven votes for 0x290 (registers that read a moved CSubUnitDefinition field at its new offset); with +0x270 unchanged it brackets the weight/armor/piercing keys +0x280/+0x288/+0x2a0 at delta 0 (now carried as unverified, noted, no longer refused); one vote 0x278->0x280 contradicts and is not taken"
+   },
+   "CSubUnitDefinition+0x2a8": {
+    "new": "0x2a8",
+    "why": "JV1d: 13 class-proven votes for 0x2a8 (registers that read a moved CSubUnitDefinition field at its new offset); with +0x270 unchanged it brackets the weight/armor/piercing keys +0x280/+0x288/+0x2a0 at delta 0 (now carried as unverified, noted, no longer refused); one vote 0x278->0x280 contradicts and is not taken"
    }
   }
  }
