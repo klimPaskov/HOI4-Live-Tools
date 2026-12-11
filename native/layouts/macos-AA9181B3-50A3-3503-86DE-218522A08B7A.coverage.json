@@ -13742,7 +13742,7 @@
    },
    "CEquipmentVariant+0x318": {
     "new": "0x320",
-    "why": "register-proved matched functions: 10 of 10 read +0x320"
+    "why": "JV1j value job (11 Dec): fuel_consumption equal on 64 of 64 designs read at +0x320"
    },
    "CShip+0x90": {
     "new": "0x90",
@@ -13802,15 +13802,123 @@
    },
    "CEquipmentVariant+0x2e8": {
     "new": "0x2f0",
-    "why": "armour: matched-function votes put the 1.19.4.1 run 0x2e8..0x2f8 at +8; JV1h design dwords of 1.20.2 ships hold the hull reliability of the game files at +0x300 (cruiser_2 0.85, submarine_1 0.6) and armour at +0x2f0; filled (noted) until the JV1i designs value job"
+    "why": "JV1j value job (11 Dec): armor_value 28 of 28 designs hold their 1.20.1 value at +0x2f0 on 1.20.2"
    },
    "CEquipmentVariant+0x2f0": {
     "new": "0x2f8",
-    "why": "piercing: matched-function votes put the 1.19.4.1 run 0x2e8..0x2f8 at +8; JV1h design dwords of 1.20.2 ships hold the hull reliability of the game files at +0x300 (cruiser_2 0.85, submarine_1 0.6) and armour at +0x2f0; filled (noted) until the JV1i designs value job"
+    "why": "JV1j value job (11 Dec): ap_attack 17 of 17 designs hold their 1.20.1 value at +0x2f8 on 1.20.2"
    },
    "CEquipmentVariant+0x2f8": {
     "new": "0x300",
-    "why": "reliability: matched-function votes put the 1.19.4.1 run 0x2e8..0x2f8 at +8; JV1h design dwords of 1.20.2 ships hold the hull reliability of the game files at +0x300 (cruiser_2 0.85, submarine_1 0.6) and armour at +0x2f0; filled (noted) until the JV1i designs value job"
+    "why": "JV1j value job (11 Dec): reliability 72 of 72 designs hold their 1.20.1 value at +0x300 on 1.20.2"
+   },
+   "CEquipmentVariant+0x2e0": {
+    "new": "0x2e8",
+    "why": "JV1j value job (11 Dec): maximum_speed 46 of 46 designs hold their 1.20.1 value at +0x2e8 on 1.20.2"
+   },
+   "CEquipmentVariant+0x358": {
+    "new": "0x360",
+    "why": "JV1j value job (11 Dec): build_cost_ic equal on 73 of 73 designs read at +0x360"
+   },
+   "CEquipmentVariant+0xf8": {
+    "new": "0xf8",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x100": {
+    "new": "0x100",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x108": {
+    "new": "0x108",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x110": {
+    "new": "0x110",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x118": {
+    "new": "0x118",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x188": {
+    "new": "0x188",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x190": {
+    "new": "0x190",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x198": {
+    "new": "0x198",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x1a0": {
+    "new": "0x1a0",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x1b8": {
+    "new": "0x1b8",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x1c0": {
+    "new": "0x1c0",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x1c8": {
+    "new": "0x1c8",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x1d0": {
+    "new": "0x1d0",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x1d8": {
+    "new": "0x1d8",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x1e0": {
+    "new": "0x1e0",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x1e8": {
+    "new": "0x1e8",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x1f8": {
+    "new": "0x1f8",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x200": {
+    "new": "0x200",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x260": {
+    "new": "0x260",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x268": {
+    "new": "0x268",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x270": {
+    "new": "0x270",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x278": {
+    "new": "0x278",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x280": {
+    "new": "0x280",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x290": {
+    "new": "0x290",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
+   },
+   "CEquipmentVariant+0x298": {
+    "new": "0x298",
+    "why": "JV1j value job (11 Dec): the design stats of 1.20.1 read at the same offset on 1.20.2 (every non-zero design stat equal by design id; air_attack differs only on 5 bombers whose 1.20.2 plane modules doubled it in common/units/equipment)"
    }
   }
  }

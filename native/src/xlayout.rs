@@ -840,19 +840,21 @@ mod tests {
         let (w, notes) =
             with_field_notes(|| macos_field(AA, &Class::new("CSubUnitDefinition", 0), 0x2a0));
         assert_eq!(w.unwrap(), 0x2a0);
-        // R-q20: the design stats bracketed by 0xe8 and 0x2d8 (both unmoved) read in place, noted; 0x2e8..0x2f8 +8
-        // (filled); maximum speed (0x2e0) has no place on 1.20.2 and is refused, which a stats reader leaves out
+        // R-q20 / JV1j value job: the design stats read in place up to +0x2d8, maximum speed, armour, piercing,
+        // reliability and fuel 8 further on (every design's 1.20.1 value found there), nothing noted
         let variant = Class::new("CEquipmentVariant", 0);
         let (got, notes3) = with_field_notes(|| {
-            [0xf8, 0x2a0, 0x2e8, 0x2f8, 0x2e0].map(|k| macos_field(AA, &variant, k).ok())
+            [0xf8, 0x298, 0x2e0, 0x2e8, 0x2f8, 0x318].map(|k| macos_field(AA, &variant, k).ok())
         });
         assert_eq!(
             got,
-            [Some(0xf8), Some(0x2a0), Some(0x2f0), Some(0x300), None]
+            [Some(0xf8), Some(0x298), Some(0x2e8), Some(0x2f0), Some(0x300), Some(0x320)]
         );
-        assert!(notes3.contains(&"CEquipmentVariant+0x2e0 (refused)".to_string()));
+        assert!(notes3.is_empty());
+        // a value a reader leaves out because its field is refused is named in the answer
+        let refused = vec!["CEquipmentVariant+0x2e0 (refused)".to_string()];
         let mut answer = serde_json::json!({"designs": [{"id": 1}]});
-        assert!(flag_or_refuse_empty_lists(&mut answer, &notes3, AA).is_none());
+        assert!(flag_or_refuse_empty_lists(&mut answer, &refused, AA).is_none());
         assert_eq!(
             answer["unverified_fields"]["fields"],
             serde_json::json!(["CEquipmentVariant+0x2e0 (refused)"])
