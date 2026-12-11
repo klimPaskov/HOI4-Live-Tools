@@ -501,13 +501,7 @@ pub(super) fn command_step(
     if let Some(done) = plan_military::army_group_step(state, tools, plan, lease, now)? {
         return Ok(Some(done));
     }
-    if let Some(done) = plan_military::group_marshal_step(state, tools, plan, lease, now)? {
-        return Ok(Some(done));
-    }
-    // THE COMMAND STRUCTURE when the plan's own command work is done (J3d item 5: 22 armies for
-    // 173 divisions, 3 without a general, 15 outside a group): under-strength armies fold into
-    // their neighbours, every army gets a general, the ungrouped ones form groups
-    super::plan_structure::structure_step(state, tools, plan, lease, now)
+    plan_military::group_marshal_step(state, tools, plan, lease, now)
 }
 
 /// The traits that suit a formation: armour leaders for an armoured formation, attackers for a

@@ -4,25 +4,26 @@
 //! many steps (layout roles, second echelons, gathers into a new army, a temporary army per
 //! lost state) and nothing folded them back.
 //!
-//! One invariant read from the game, worked out by [`plan_structure`] (pure) and carried out
-//! one order a call by [`structure_step`]:
-//! - standing armies are what the divisions need at the commanders' limits; an under-strength
-//!   army (fewer than half its limit) that no plan item names and no task holds is merged into
-//!   an army on the same front (a state in common) with room, an army in a group first, the
-//!   fuller first; never while either executes an offensive (a merge costs nothing then);
-//! - task armies stay for a named task in progress: an army holding a naval invasion or a
-//!   paradrop order, an invasion that holds its army, a volunteers force, a formation the plan
-//!   names on its own (a garrison or guard no operation or plan group takes), an operation's
-//!   second echelon, an own-soil containment's temporary army, and the armies a plan group not
-//!   yet formed waits for;
+//! The owner's rule (11 Dec, through coordinator 9): few generals, no more armies than the
+//! divisions need, a small army only for a named task in progress, every general under a field
+//! marshal. A second echelon, a garrison role or a plan group not yet formed is a role: divisions
+//! inside a line army (an order, a reserve), not an army. Worked out by [`plan_structure`] (pure)
+//! and carried out one order a call by [`structure_step`]:
+//! - line armies: while there are more than their divisions need at the limits, the smallest
+//!   goes into a line army of its theatre (a neighbour's border its states touch) with room
+//!   (on its own states first, then one in a group, then the fullest), else its divisions are
+//!   spread over the theatre's armies with room; never while either holds an offensive, drawn
+//!   or executing (a merge costs nothing then). A plan
+//!   name of the army merged away then means the army it joined (the layout binding);
+//! - task armies stay apart: an army holding a naval invasion or a paradrop order, a landing
+//!   that holds its army, a volunteers force, an own-soil containment's temporary army;
 //! - every army gets a general, chosen once (the merge frees the source's);
-//! - every other army sits in an army group: the ungrouped ones form groups filled to the
-//!   field marshal's army limit before another is made (the last keeps two armies); the field
-//!   marshal step leads the new group. An army is never moved out of a group.
+//! - every line army sits in an army group: the ungrouped ones form groups filled to the field
+//!   marshal's army limit before another is made (the last keeps two armies); the field marshal
+//!   step leads the new group. An army is never moved out of a group. One ungrouped army left
+//!   alone needs a tool the server lacks (an existing army into an existing group).
 //!
-//! The rule orders only while the roster is bloated: more armies than twice what the divisions
-//! need at their limits. Every order says why; the armies kept outside the rule are listed with
-//! their reason.
+//! Every order says why; the armies kept outside the rule are listed with their reason.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -41,6 +42,9 @@ const ARMY_LIMIT: i64 = 24;
 pub(super) struct Structure {
     /// (source, target, why)
     pub merges: Vec<(String, String, String)>,
+    /// (source, target, division ids, why): a source no single army has room for, spread
+    /// over the armies of its theatre that have room
+    pub spreads: Vec<(String, String, Vec<String>, String)>,
     /// armies without a general after the merges
     pub generals: Vec<String>,
     /// new groups, each of 2 or more armies
@@ -48,27 +52,74 @@ pub(super) struct Structure {
     /// (army, why it stays as it is)
     pub kept: Vec<(String, String)>,
     pub armies_after: usize,
+    /// line armies the line divisions need at the limits
+    pub needed: usize,
     pub no_group_after: Vec<String>,
 }
 
 struct Army {
     name: String,
     divisions: i64,
+    ids: Vec<String>,
     limit: i64,
     group: Option<String>,
     general: bool,
     states: BTreeSet<i64>,
+    /// the read shows where it stands
+    located: bool,
+    /// the theatres (the neighbours' borders) its states touch
+    theatres: BTreeSet<usize>,
     busy: bool,
 }
 
-/// The rule's orders for the roster `roster`. `named`: armies a plan item names (never merged
-/// away: the plan binds them). `tasks`: army -> the task in progress that keeps it apart. Pure.
+/// Own state -> the theatres it lies on: a theatre is a neighbour whose border the state touches
+/// (own_border_states of the wars read's border rows), the neighbours one plan operation fights
+/// together being one theatre (`joined`: each operation's `enemies`; France, Belgium, Holland and
+/// Luxembourg are the west). Never joined by the border alone: a land border is a ring, and
+/// joined it would make the Soviet and the French border one. Pure.
+fn theatres(wars: &Value, joined: &[Vec<String>]) -> HashMap<i64, Vec<usize>> {
+    let borders = if wars["borders"].is_array() {
+        list(wars, "borders")
+    } else {
+        list(&wars["wars"], "borders")
+    };
+    let tags: Vec<&str> = borders.iter().map(|b| text(&b["neighbour_tag"])).collect();
+    // the theatre of a border row: the first row whose tag shares an operation with it
+    let id = |i: usize| {
+        (0..=i)
+            .find(|j| {
+                tags[*j] == tags[i]
+                    || joined
+                        .iter()
+                        .any(|g| g.iter().any(|t| t == tags[*j]) && g.iter().any(|t| t == tags[i]))
+            })
+            .unwrap_or(i)
+    };
+    let mut out: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (i, b) in borders.iter().enumerate() {
+        for st in list(b, "own_border_states")
+            .iter()
+            .filter_map(Value::as_i64)
+        {
+            out.entry(st).or_default().push(id(i));
+        }
+    }
+    out
+}
+
+/// The rule's orders for the roster `roster` and the wars read `wars` (its borders make the
+/// theatres). `named`: armies a plan item names (merged like any other; the step then binds the
+/// plan's name to the army it joined). `tasks`: army -> the task in progress that keeps it
+/// apart. Pure.
 pub(super) fn plan_structure(
     roster: &Value,
+    wars: &Value,
+    joined: &[Vec<String>],
     named: &HashSet<String>,
     tasks: &HashMap<String, String>,
 ) -> Structure {
     let mut tasks = tasks.clone();
+    let theatre_of = theatres(wars, joined);
     let group_names: HashSet<&str> = list(roster, "army_groups")
         .iter()
         .map(|g| text(&g["army_group"]))
@@ -89,68 +140,158 @@ pub(super) fn plan_structure(
                     tasks.entry(name.clone()).or_insert_with(|| t.to_string());
                 }
             }
+            let states: BTreeSet<i64> = r["states"]
+                .as_object()
+                .map(|m| m.keys().filter_map(|k| k.parse().ok()).collect())
+                .unwrap_or_default();
             Army {
                 divisions: r["division_count"].as_i64().unwrap_or(0),
+                ids: list(r, "divisions")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
                 limit: r["division_limit"].as_i64().unwrap_or(ARMY_LIMIT),
                 group: r["army_group"].as_str().map(str::to_string),
                 general: !text(&r["commander"]).is_empty(),
-                states: r["states"]
-                    .as_object()
-                    .map(|m| m.keys().filter_map(|k| k.parse().ok()).collect())
-                    .unwrap_or_default(),
-                busy: !super::plan_operation::executing_targets(roster, r).is_empty(),
+                located: r["states"].is_object(),
+                theatres: states
+                    .iter()
+                    .filter_map(|s| theatre_of.get(s))
+                    .flatten()
+                    .copied()
+                    .collect(),
+                states,
+                // an offensive drawn (its planning paid) or executing: a merge would cost it
+                busy: !super::plan_operation::executing_targets(roster, r).is_empty()
+                    || list(r, "plan").iter().any(|o| {
+                        !list(o, "offensives").is_empty() || text(&o["kind"]) == "offensive"
+                    }),
                 name,
             }
         })
         .collect();
     let mut out = Structure::default();
-    // 1. merges: the smallest first, into a neighbour with room
+    // 1. merges (the owner's rule, 11 Dec: no more armies than the divisions need): while the
+    // line armies are more than their divisions need at the limits, the smallest line army that
+    // holds no offensive goes into a line army of its theatre with room (one on its own states
+    // first, then one in a group, then the fullest), else its divisions are spread over the
+    // armies of its theatre with room; neither side holding an offensive
+    let line = |a: &Army| !tasks.contains_key(&a.name);
+    let line_divisions: i64 = armies.iter().filter(|a| line(a)).map(|a| a.divisions).sum();
+    out.needed = ((line_divisions + ARMY_LIMIT - 1) / ARMY_LIMIT) as usize;
+    let fits = |a: &Army, b: &Army| {
+        line(b)
+            && !b.busy
+            && b.located
+            && (a.theatres.is_empty()
+                || b.theatres.is_empty()
+                || a.theatres.intersection(&b.theatres).next().is_some())
+    };
     let mut order: Vec<usize> = (0..armies.len()).collect();
     order.sort_by_key(|i| armies[*i].divisions);
     let mut gone: HashSet<usize> = HashSet::new();
     let mut took: HashSet<usize> = HashSet::new();
     for i in order {
+        let standing = (0..armies.len())
+            .filter(|j| !gone.contains(j) && line(&armies[*j]))
+            .count();
+        if standing <= out.needed {
+            break;
+        }
         let a = &armies[i];
-        if took.contains(&i) || a.divisions * 2 >= a.limit {
+        if took.contains(&i) || a.divisions == 0 {
             continue;
         }
-        let why_not = if let Some(t) = tasks.get(&a.name) {
-            Some(format!("task army: {t}"))
-        } else if named.contains(&a.name) {
-            Some("the plan names it".to_string())
-        } else if a.busy {
-            Some("executes an offensive (no merge mid-offensive)".to_string())
-        } else {
-            None
+        if let Some(t) = tasks.get(&a.name) {
+            out.kept.push((a.name.clone(), format!("task army: {t}")));
+            continue;
+        }
+        if a.busy {
+            out.kept.push((
+                a.name.clone(),
+                "holds an offensive (no merge mid-offensive)".to_string(),
+            ));
+            continue;
+        }
+        if !a.located {
+            out.kept.push((
+                a.name.clone(),
+                "the read does not show where it stands".to_string(),
+            ));
+            continue;
+        }
+        let rank = |b: &Army| {
+            (
+                b.states.intersection(&a.states).next().is_some(),
+                b.group.is_some(),
+                b.divisions,
+            )
         };
-        if let Some(w) = why_not {
-            out.kept.push((a.name.clone(), w));
-            continue;
-        }
         let target = (0..armies.len())
             .filter(|j| *j != i && !gone.contains(j))
             .filter(|j| {
-                let b = &armies[*j];
-                !tasks.contains_key(&b.name)
-                    && !b.busy
-                    && b.divisions + a.divisions <= b.limit
-                    && b.states.intersection(&a.states).next().is_some()
+                fits(a, &armies[*j]) && armies[*j].divisions + a.divisions <= armies[*j].limit
             })
-            .max_by_key(|j| (armies[*j].group.is_some(), armies[*j].divisions));
+            .max_by_key(|j| rank(&armies[*j]));
+        let (src, n, st) = (a.name.clone(), a.divisions, a.states.clone());
+        let bound = if named.contains(&src) {
+            "; the plan's name for it now means the army it joined"
+        } else {
+            ""
+        };
         let Some(j) = target else {
-            out.kept.push((
-                a.name.clone(),
-                "no army on its front has room for its divisions".to_string(),
-            ));
+            // no single army has room: spread over the theatre's armies with room
+            let mut room: Vec<usize> = (0..armies.len())
+                .filter(|j| *j != i && !gone.contains(j))
+                .filter(|j| fits(a, &armies[*j]) && armies[*j].divisions < armies[*j].limit)
+                .collect();
+            room.sort_by_key(|j| std::cmp::Reverse(rank(&armies[*j])));
+            let total: i64 = room
+                .iter()
+                .map(|j| armies[*j].limit - armies[*j].divisions)
+                .sum();
+            if total < n || a.ids.len() as i64 != n {
+                out.kept.push((
+                    a.name.clone(),
+                    "the armies of its theatre have no room for its divisions".to_string(),
+                ));
+                continue;
+            }
+            let mut ids = a.ids.clone();
+            for j in room {
+                if ids.is_empty() {
+                    break;
+                }
+                let b = &mut armies[j];
+                let k = ((b.limit - b.divisions) as usize).min(ids.len());
+                let part: Vec<String> = ids.drain(..k).collect();
+                b.divisions += k as i64;
+                out.spreads.push((
+                    src.clone(),
+                    b.name.clone(),
+                    part,
+                    format!(
+                        "{k} of its {n} division(s) into {} ({} after; no single army of its theatre has room){bound}",
+                        b.name, b.divisions
+                    ),
+                ));
+                took.insert(j);
+            }
+            gone.insert(i);
             continue;
         };
-        let (src, n, st) = (a.name.clone(), a.divisions, a.states.clone());
         let b = &mut armies[j];
+        let front = if b.states.intersection(&st).next().is_some() {
+            "on its states"
+        } else {
+            "in its theatre"
+        };
         out.merges.push((
             src,
             b.name.clone(),
             format!(
-                "{n} division(s), under half its limit, on the front of {} ({} divisions after)",
+                "{n} division(s) into {} {front} ({} divisions after){bound}",
                 b.name,
                 b.divisions + n
             ),
@@ -184,41 +325,58 @@ pub(super) fn plan_structure(
     for a in left.iter().filter(|a| a.group.is_none()) {
         match tasks.get(&a.name) {
             Some(t) => {
-                out.kept.push((a.name.clone(), format!("no group: task army ({t})")));
-                out.no_group_after.push(a.name.clone());
-            }
-            None if a.busy => {
-                out.kept.push((
-                    a.name.clone(),
-                    "no group yet: executes an offensive".to_string(),
-                ));
+                out.kept
+                    .push((a.name.clone(), format!("no group: task army ({t})")));
                 out.no_group_after.push(a.name.clone());
             }
             None => free.push(a),
         }
     }
-    // the largest first, so the first group holds the most divisions
-    free.sort_by_key(|a| std::cmp::Reverse(a.divisions));
     // a read that does not list the groups cannot say which army is outside one
     if !roster["army_groups"].is_array() {
         free.clear();
     }
-    let mut rest: &[&Army] = &free;
-    while rest.len() >= 2 {
-        let mut take = rest.len().min(limit);
-        if rest.len() - take == 1 {
-            take -= 1;
-        }
-        out.groups
-            .push(rest[..take].iter().map(|a| a.name.clone()).collect());
-        rest = &rest[take..];
+    // a group a theatre, filled to the limit (the last keeps two), the largest armies first;
+    // the armies a theatre leaves alone are grouped together, a last one alone joins the last
+    // new group with room
+    let mut by_theatre: std::collections::BTreeMap<usize, Vec<&Army>> = Default::default();
+    for a in free {
+        let t = a.theatres.iter().next().copied().unwrap_or(usize::MAX);
+        by_theatre.entry(t).or_default().push(a);
     }
-    for a in rest {
+    let chunk = |mut v: Vec<&Army>, out: &mut Structure| -> Vec<String> {
+        v.sort_by_key(|a| std::cmp::Reverse(a.divisions));
+        let mut rest: &[&Army] = &v;
+        while rest.len() >= 2 {
+            let mut take = rest.len().min(limit);
+            if rest.len() - take == 1 {
+                take -= 1;
+            }
+            out.groups
+                .push(rest[..take].iter().map(|a| a.name.clone()).collect());
+            rest = &rest[take..];
+        }
+        rest.iter().map(|a| a.name.clone()).collect()
+    };
+    let mut alone: Vec<&Army> = Vec::new();
+    for (_, v) in by_theatre {
+        for n in chunk(v, &mut out) {
+            if let Some(a) = left.iter().find(|a| a.name == n) {
+                alone.push(a);
+            }
+        }
+    }
+    let alone = chunk(alone, &mut out);
+    for a in alone {
+        if let Some(g) = out.groups.iter_mut().rev().find(|g| g.len() < limit) {
+            g.push(a);
+            continue;
+        }
         out.kept.push((
-            a.name.clone(),
-            "no group: the only ungrouped army left (a group needs two)".to_string(),
+            a.clone(),
+            "no group: alone, and no new group has room (an existing army into an existing group has no tool)".to_string(),
         ));
-        out.no_group_after.push(a.name.clone());
+        out.no_group_after.push(a);
     }
     out
 }
@@ -239,76 +397,35 @@ pub(super) fn named_and_tasks(
             .cloned()
             .unwrap_or_else(|| h.to_string())
     };
+    // roles (a second echelon, a garrison, a plan group not yet formed) are divisions inside a
+    // line army, not armies (the owner, 11 Dec): they are named, never tasks
     let mut named = HashSet::new();
     let mut tasks = HashMap::new();
-    let mut in_ops_or_groups = HashSet::new();
     for o in list(plan, "operations") {
         for f in list(o, "formations") {
-            let a = resolve(text(&f["army"]));
-            in_ops_or_groups.insert(a.clone());
-            named.insert(a);
+            named.insert(resolve(text(&f["army"])));
         }
     }
     for g in list(plan, "army_group") {
-        let id = super::item_id(g).unwrap_or_default();
-        let armies: Vec<String> = strings(g, "armies").iter().map(|h| resolve(h)).collect();
-        let groups: HashSet<Option<&str>> = armies
-            .iter()
-            .filter_map(|a| {
-                list(roster, "armies")
-                    .iter()
-                    .find(|r| text(&r["army"]) == a)
-            })
-            .map(|r| r["army_group"].as_str())
-            .collect();
-        let formed = state.done.contains_key(&format!("agrp:{id}"))
-            || (groups.len() == 1 && !groups.contains(&None));
-        for a in armies {
-            if !formed {
-                let gname = text(&g["name"]);
-                tasks.entry(a.clone()).or_insert_with(|| {
-                    format!(
-                        "waits for the plan's group {}",
-                        if gname.is_empty() { &id } else { gname }
-                    )
-                });
-            }
-            in_ops_or_groups.insert(a.clone());
-            named.insert(a);
+        for h in strings(g, "armies") {
+            named.insert(resolve(&h));
         }
     }
     for e in list(plan, "army_layout") {
-        let a = resolve(text(&e["name_hint"]));
-        if !in_ops_or_groups.contains(&a) {
-            tasks.entry(a.clone()).or_insert_with(|| {
-                format!(
-                    "the plan's own formation {} ({})",
-                    text(&e["name_hint"]),
-                    text(&e["role"])
-                )
-            });
-        }
-        named.insert(a);
+        named.insert(resolve(text(&e["name_hint"])));
     }
     for i in list(plan, "invasions") {
         for h in strings(i, "armies") {
             named.insert(resolve(&h));
         }
     }
+    let _ = roster;
+    // tasks in progress: a landing that holds its army, an own-soil containment's temporary
+    // army (its divisions go home when the state is ours), a volunteers force
     for (army, inv) in &state.inv_owned {
         tasks
             .entry(army.clone())
             .or_insert_with(|| format!("the landing {inv}"));
-    }
-    // an operation's second echelon (fed forward into its line by the operation itself) and an
-    // own-soil containment's temporary army (its divisions go home when the state is ours)
-    for (k, a) in &state.layout {
-        if let Some(rest) = k.strip_prefix("echelon:") {
-            let op = rest.split(':').next().unwrap_or_default();
-            tasks
-                .entry(a.clone())
-                .or_insert_with(|| format!("the second echelon of {op}"));
-        }
     }
     for (lost, t) in &state.oblige.temp_armies {
         tasks
@@ -329,6 +446,15 @@ pub(super) fn named_and_tasks(
     (named, tasks)
 }
 
+/// Each plan operation's enemies: the neighbours it fights together (one theatre).
+pub(super) fn joined(plan: &Value) -> Vec<Vec<String>> {
+    list(plan, "operations")
+        .iter()
+        .map(|o| strings(o, "enemies"))
+        .filter(|e| e.len() > 1)
+        .collect()
+}
+
 /// One order of the structure rule a call, at most every half game day; each order at most once
 /// a game day (a refusal waits a day), a general chosen once per army.
 pub(super) fn structure_step(
@@ -345,28 +471,18 @@ pub(super) fn structure_step(
     let Ok(roster) = tools.call("hoi4_armies", &json!({"threat": false})) else {
         return Ok(None);
     };
-    // BLOAT IS THE TRIGGER: the rule orders only while the armies are more than twice what
-    // the divisions need at their limits (J3d: 22 armies for 173 divisions, 8 needed); a lean
-    // roster is the plan's own layout, its generals and groups the command step's
-    let rows = list(&roster, "armies");
-    let divisions: i64 = rows
-        .iter()
-        .map(|r| r["division_count"].as_i64().unwrap_or(0))
-        .sum();
-    let needed = (divisions + ARMY_LIMIT - 1) / ARMY_LIMIT;
-    if (rows.len() as i64) <= 2 * needed.max(1) {
-        return Ok(None);
-    }
+    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
     let (named, tasks) = named_and_tasks(state, plan, &roster);
-    let s = plan_structure(&roster, &named, &tasks);
+    let s = plan_structure(&roster, &wars, &joined(plan), &named, &tasks);
     let kept: Vec<String> = s.kept.iter().map(|(a, w)| format!("{a}: {w}")).collect();
     super::plan_military::set_note(
         state,
         "structure",
         format!(
-            "{} armies -> {}; kept: {}",
+            "{} armies -> {} ({} line armies needed); kept: {}",
             list(&roster, "armies").len(),
             s.armies_after,
+            s.needed,
             if kept.is_empty() {
                 "none".to_string()
             } else {
@@ -387,9 +503,36 @@ pub(super) fn structure_step(
             json!({"source": src, "target": tgt}),
             "st",
         )?;
+        if ok {
+            // the plan's names of the army merged away now mean the army it joined
+            for v in state.layout.values_mut() {
+                if v == src {
+                    *v = tgt.clone();
+                }
+            }
+            state.layout.insert(src.clone(), tgt.clone());
+        }
         return Ok(Some(format!(
             "structure: {src} merged into {tgt} ({why}): {ok} {res}"
         )));
+    }
+    for (src, tgt, ids, why) in &s.spreads {
+        let k = format!("spread:{src}:{tgt}");
+        if state.skipped(now, "structure", &k) {
+            continue;
+        }
+        state.skip(now, "structure", &k, DAY);
+        let (ok, res) = state.act(
+            tools,
+            lease,
+            "hoi4_army_detach",
+            json!({"army": src, "divisions": ids, "into": tgt}),
+            "st",
+        )?;
+        if ok && !named.is_empty() && named.contains(src) {
+            state.layout.insert(src.clone(), tgt.clone());
+        }
+        return Ok(Some(format!("structure: {src} spread: {why}: {ok} {res}")));
     }
     for army in &s.generals {
         let k = format!("structure:gen:{army}");
@@ -439,10 +582,11 @@ pub(super) fn structure_step(
 mod tests {
     use super::*;
 
-    /// J3d item 5 (the owner on the 1940.05.01 screen: 22 armies for 173 divisions, 3 without a
-    /// general, 15 outside a group): from the recorded armies read, the plan's army items and
-    /// the run's layout bindings, after the rule's orders the armies are fewer, none is without
-    /// a general, and the armies outside a group are task armies only.
+    /// J3d item 5, the owner's rule (on the 1940.05.01 screen: 22 armies for 173 divisions, 3
+    /// without a general, 15 outside a group): from the recorded armies read, the plan's army
+    /// items and the run's layout bindings, after the rule's orders the armies are no more than
+    /// the line divisions need at the limits plus the task armies in progress (the landing
+    /// orders), none is without a general, and no line army is outside a group.
     #[test]
     fn j3d_the_command_structure_folds_small_armies_and_groups_the_rest() {
         let fx: Value = serde_json::from_str(include_str!(
@@ -455,23 +599,45 @@ mod tests {
             state.layout.insert(k.clone(), text(v).to_string());
         }
         let (named, tasks) = named_and_tasks(&state, &fx["plan"], roster);
-        let s = plan_structure(roster, &named, &tasks);
+        let s = plan_structure(
+            roster,
+            &fx["hoi4_wars"],
+            &joined(&fx["plan"]),
+            &named,
+            &tasks,
+        );
         let before = list(roster, "armies");
         assert_eq!(before.len(), 22);
-        let no_general_before = before
+        assert_eq!(
+            before
+                .iter()
+                .filter(|r| text(&r["commander"]).is_empty())
+                .count(),
+            3
+        );
+        let task_armies: Vec<&str> = s
+            .kept
             .iter()
-            .filter(|r| text(&r["commander"]).is_empty())
-            .count();
-        assert_eq!(no_general_before, 3);
-        // fewer armies: the six small unnamed ones fold into their neighbours (22 -> 16; the
-        // other 16 hold 12 or more divisions, or a task, or the plan names them)
-        assert_eq!(s.armies_after, 16, "{s:?}");
-        assert_eq!(s.merges.len(), 6);
-        let merged: HashSet<&str> = s.merges.iter().map(|(a, _, _)| a.as_str()).collect();
-        assert!(merged.contains("Army 15") && merged.contains("Army 12"), "{s:?}");
-        // a plan-named or task army is never merged away
-        assert!(merged.iter().all(|a| !named.contains(*a)));
-        // every army that stays and has no general gets one
+            .filter(|(_, w)| w.starts_with("task army"))
+            .map(|(a, _)| a.as_str())
+            .collect();
+        // the landing orders of the read (the Oslo landing's Army 5, Army 7) are the only tasks
+        assert!(
+            task_armies.iter().all(|a| ["Army 5", "Army 7"].contains(a)),
+            "{task_armies:?}"
+        );
+        assert_eq!(s.needed, 8, "{s:?}");
+        assert!(
+            s.armies_after <= s.needed + 2,
+            "{} armies after: {s:?}",
+            s.armies_after
+        );
+        let merged: HashSet<&str> = s
+            .merges
+            .iter()
+            .map(|(a, _, _)| a.as_str())
+            .chain(s.spreads.iter().map(|(a, _, _, _)| a.as_str()))
+            .collect();
         let stays: Vec<&Value> = before
             .iter()
             .filter(|r| !merged.contains(text(&r["army"])))
@@ -482,25 +648,24 @@ mod tests {
             .filter(|r| !s.generals.iter().any(|g| g == text(&r["army"])))
             .count();
         assert_eq!(no_general_after, 0, "{s:?}");
-        // outside a group after the new groups: task armies only
         let grouped: HashSet<&str> = s.groups.iter().flatten().map(String::as_str).collect();
-        let tasks_now: HashSet<&str> = s
-            .kept
-            .iter()
-            .filter(|(_, w)| w.starts_with("no group: task army"))
-            .map(|(a, _)| a.as_str())
-            .collect();
-        let outside: Vec<&str> = stays
+        let line_outside: Vec<&str> = stays
             .iter()
             .filter(|r| r["army_group"].is_null())
             .map(|r| text(&r["army"]))
-            .filter(|a| !grouped.contains(a))
+            .filter(|a| !grouped.contains(a) && !task_armies.contains(a))
             .collect();
-        assert!(
-            outside.iter().all(|a| tasks_now.contains(a)),
-            "{outside:?} outside a group; kept {:?}",
-            s.kept
-        );
+        // the one exception is the tool gap: Armee Nord, alone on the Soviet border, would go
+        // into an existing group (Army Group 1 or 2 keeps one army after the merges) with a
+        // tool the server does not have; it is said so, never left silently
+        let gap: Vec<&str> = s
+            .kept
+            .iter()
+            .filter(|(_, w)| w.contains("has no tool"))
+            .map(|(a, _)| a.as_str())
+            .collect();
+        assert_eq!(line_outside, gap, "{s:?}");
+        assert!(gap.len() <= 1, "{gap:?}");
         assert!(s.groups.iter().all(|g| g.len() >= 2 && g.len() <= 5));
     }
 }

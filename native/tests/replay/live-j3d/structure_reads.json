@@ -1,5 +1,5 @@
 {
- "source": "J3d-france day/1940_05_01_01_armies.json (trimmed), the plan.json items that name armies, and the run's layout bindings (plan_state.json)",
+ "source": "J3d-france day/1940_05_01_01_armies.json (trimmed), the plan.json items that name armies, and the run's layout bindings (plan_state.json); the wars read of the same hour (_wars.json, borders)",
  "hoi4_armies": {
   "armies": [
    {
@@ -1237,6 +1237,9 @@
       "army": "Army 3",
       "role": "line"
      }
+    ],
+    "enemies": [
+     "DEN"
     ]
    },
    {
@@ -1246,6 +1249,9 @@
       "army": "Army 5",
       "role": "line"
      }
+    ],
+    "enemies": [
+     "NOR"
     ]
    },
    {
@@ -1263,6 +1269,11 @@
       "army": "Armee Süd",
       "role": "line"
      }
+    ],
+    "enemies": [
+     "BEL",
+     "HOL",
+     "LUX"
     ]
    },
    {
@@ -1284,6 +1295,12 @@
       "army": "Armee Weißrussland",
       "role": "line"
      }
+    ],
+    "enemies": [
+     "FRA",
+     "LUX",
+     "BEL",
+     "HOL"
     ]
    },
    {
@@ -1321,6 +1338,9 @@
       "army": "Panzergruppe Süd",
       "role": "mobile"
      }
+    ],
+    "enemies": [
+     "SOV"
     ]
    }
   ],
@@ -1452,5 +1472,175 @@
   "Armee Garnison West": "Army 14",
   "Armee Weißrussland": "Army 8",
   "Panzergruppe Nord": "Panzergruppe Nord"
+ },
+ "hoi4_wars": {
+  "borders": [
+   {
+    "hostile": true,
+    "neighbour_tag": "FRA",
+    "neighbour_states": [
+     28
+    ],
+    "own_border_states": [
+     42,
+     978
+    ],
+    "own_divisions_in_border_states": 23,
+    "hostile_divisions_in_border_states": 24
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "BEL",
+    "neighbour_states": [
+     980
+    ],
+    "own_border_states": [
+     42,
+     51
+    ],
+    "own_divisions_in_border_states": 52,
+    "hostile_divisions_in_border_states": 0
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "DEN",
+    "neighbour_states": [
+     912
+    ],
+    "own_border_states": [
+     909
+    ],
+    "own_divisions_in_border_states": 1,
+    "hostile_divisions_in_border_states": 0
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "HOL",
+    "neighbour_states": [
+     35,
+     36
+    ],
+    "own_border_states": [
+     51,
+     56,
+     57
+    ],
+    "own_divisions_in_border_states": 69,
+    "hostile_divisions_in_border_states": 0
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "HUN",
+    "neighbour_states": [
+     73,
+     155,
+     664
+    ],
+    "own_border_states": [
+     88,
+     975
+    ],
+    "own_divisions_in_border_states": 0,
+    "hostile_divisions_in_border_states": 0
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "ITA",
+    "neighbour_states": [
+     39,
+     160,
+     736
+    ],
+    "own_border_states": [
+     153
+    ],
+    "own_divisions_in_border_states": 0,
+    "hostile_divisions_in_border_states": 0
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "LUX",
+    "neighbour_states": [
+     8
+    ],
+    "own_border_states": [
+     42
+    ],
+    "own_divisions_in_border_states": 21,
+    "hostile_divisions_in_border_states": 0
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "SLO",
+    "neighbour_states": [
+     70,
+     71
+    ],
+    "own_border_states": [
+     4,
+     72,
+     75,
+     88,
+     972,
+     975
+    ],
+    "own_divisions_in_border_states": 0,
+    "hostile_divisions_in_border_states": 0
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "SOV",
+    "neighbour_states": [
+     89,
+     91,
+     93,
+     94,
+     97,
+     189,
+     814
+    ],
+    "own_border_states": [
+     5,
+     10,
+     88,
+     92,
+     98,
+     188,
+     763
+    ],
+    "own_divisions_in_border_states": 23,
+    "hostile_divisions_in_border_states": 0
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "SWI",
+    "neighbour_states": [
+     3,
+     151,
+     845
+    ],
+    "own_border_states": [
+     153,
+     848,
+     978
+    ],
+    "own_divisions_in_border_states": 2,
+    "hostile_divisions_in_border_states": 0
+   },
+   {
+    "hostile": false,
+    "neighbour_tag": "YUG",
+    "neighbour_states": [
+     102
+    ],
+    "own_border_states": [
+     153,
+     975,
+     976
+    ],
+    "own_divisions_in_border_states": 0,
+    "hostile_divisions_in_border_states": 0
+   }
+  ]
  }
 }
