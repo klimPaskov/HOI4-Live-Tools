@@ -10983,6 +10983,7 @@ pub(super) fn day0_step(
         k != KEY
             && !k.starts_with(super::plan_omissions::TOOL_OK)
             && !k.starts_with(super::plan_omissions::DUE_SINCE)
+            && !k.starts_with(super::TOOL_MS)
     });
     let paused = || {
         tools

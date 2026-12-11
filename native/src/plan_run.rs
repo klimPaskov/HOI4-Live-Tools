@@ -959,6 +959,10 @@ thread_local! {
     /// Tool -> the real seconds its last sent order kept the executor (see `State::fence_defers`).
     static TOOL_SECS: std::cell::RefCell<HashMap<String, f64>> = std::cell::RefCell::new(HashMap::new());
 }
+/// `done` key prefix: tool -> the wall ms its last order took, kept across runs.
+const TOOL_MS: &str = "toolms:";
+/// How near a dated declaration puts the long-call class in force (game hours).
+const LONG_CALL_NEAR: GameHour = 10 * DAY;
 /// The real seconds tool `name`'s last sent order took on this thread.
 fn tool_last_secs(name: &str) -> Option<f64> {
     TOOL_SECS.with(|m| m.borrow().get(name).copied())
@@ -1004,8 +1008,20 @@ struct Metered<'a> {
 }
 impl Tools for Metered<'_> {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        // an input call outside `act` meets the dated declaration's fence and the long-call
+        // class too (see `fence_gate`), and is timed like an order of `act`
+        let input_call = args.get("lease_token").is_some() && args.get("request_id").is_some();
+        if input_call && !IN_ACT.with(|c| c.get()) {
+            if let Some(why) = fence_gate(name) {
+                return Err(Error::new("fence_deferred", why));
+            }
+        }
         let sent = crate::pause_guard::sent_on_this_thread();
+        let began = Wall::now();
         let out = self.inner.call(name, args);
+        if input_call && out.is_ok() {
+            note_tool_secs(name, began.elapsed().as_secs_f64());
+        }
         let moved = crate::pause_guard::sent_on_this_thread() != sent;
         let by_command = match &out {
             Ok(body) => reply_in_process(body),
@@ -1312,6 +1328,8 @@ struct Sched {
     /// `plan_affairs::next_dated_day`): an order the tick would send once the game's clock has
     /// passed it is deferred, so the next tick's declaration block comes first.
     fence: Option<GameHour>,
+    /// A dated declaration is due this tick (see `dated_head`): no judgement read before it.
+    dated_head: bool,
     /// Domain -> the game hour it was last offered a turn (acted or found nothing to do).
     turns: HashMap<&'static str, GameHour>,
     /// The war-first block (or the idle research/focus pass) already ran in this tick, so the
@@ -2429,6 +2447,119 @@ fn moves_divisions(tool: &str) -> bool {
     matches!(tool, "hoi4_army_detach" | "hoi4_army_merge")
 }
 
+/// THE FENCE OF A DATED DECLARATION (see `State::fence_defers`): Some(why) when `name`, sent at
+/// game hour `hour`, must wait for the dated declaration of hour `fence`: the fence passed, an
+/// order of unknown length on its eve, or one whose last run would end past it. A declaration,
+/// the clock and an event answer never wait, nor the war's own orders on the eve. Pure but for
+/// the run's measured lengths.
+fn fence_rule(
+    name: &str,
+    hour: GameHour,
+    fence: GameHour,
+    day_ms: f64,
+    speed: i64,
+) -> Option<String> {
+    if matches!(
+        name,
+        "hoi4_diplomacy_act" | "hoi4_time" | "hoi4_event_choose"
+    ) {
+        return None;
+    }
+    if hour >= fence {
+        return Some(format!(
+            "deferred: the day of a dated declaration ({}) came during the tick; the \
+             declaration goes first in the next",
+            hour_ymd(fence)
+        ));
+    }
+    // AN ORDER THAT TAKES LONGER THAN THE TIME TO THE DATE WAITS FOR THE DATE (J2f, 11 Dec
+    // 2026: hoi4_mio_trait took 44 s, hoi4_air_wing_create 11 s, 8 and 2 game days at speed
+    // 3): an order whose last run, at the speed the game runs, would end past the fence is
+    // not sent before the dated work is done
+    // AN ORDER OF UNKNOWN LENGTH DOES NOT START ON THE EVE OF THE DATE (J2n, 11 Dec 2026: the
+    // tick of 04.08.14 sent hoi4_mio_trait twice, its first calls of the run, 48.5 s; at speed
+    // 2 the game ran to 04.13 and DEN and NOR were declared in the next tick, plan 04.09):
+    // within UNKNOWN_ORDER_FENCE of a dated declaration an order never timed in this run
+    // waits for it; the war's own orders (the declaration's burst) do not
+    let Some(secs) = tool_last_secs(name) else {
+        return (!war_order(name) && fence.saturating_sub(hour) <= UNKNOWN_ORDER_FENCE).then(
+            || {
+                format!(
+                "deferred: {name} has no measured length in this run and the dated declaration \
+                 of {} is near; it goes once that is done",
+                hour_ymd(fence)
+            )
+            },
+        );
+    };
+    let span = (secs * 1000.0 / day_ms * 24.0).ceil() as GameHour;
+    (span >= SLOW_ORDER_HOURS && hour + span >= fence).then(|| {
+        format!(
+            "deferred: {name} took {secs:.0} s last time, {span} game hours at speed {speed}, \
+             past the dated declaration of {}; it goes once that is done",
+            hour_ymd(fence)
+        )
+    })
+}
+
+/// The tick's gate for every input call (see `Metered`, `fence_gate`), set at each tick's start.
+#[derive(Clone, Copy)]
+struct TickGate {
+    /// The next dated declaration's day, if any.
+    fence: Option<GameHour>,
+    /// The tick's game hour and wall second at its start.
+    at: GameHour,
+    began: f64,
+    /// The wall ms of a game day at the speed the game runs, and that speed.
+    day_ms: f64,
+    speed: i64,
+    /// At war or near a dated declaration: the longest call (s) that fits a game day at the
+    /// lowest speed the executor may take (see `long_call_rule`).
+    long_bar: Option<f64>,
+}
+
+thread_local! {
+    static TICK_GATE: std::cell::Cell<Option<TickGate>> = const { std::cell::Cell::new(None) };
+    /// An order of `State::act` is on its way (its gate was judged there).
+    static IN_ACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The gate's answer for an input call (`lease_token` and `request_id`), inside `State::act` or
+/// outside it (a listing visit, a tree read through a panel): the dated declaration's fence, the
+/// game hour estimated from the wall clock since the tick began at the measured rate, and the
+/// long-call class. R-q21 (J2p, 11 Dec 2026): the 44.3 s `hoi4_mio_trait` listing of 04.08 was
+/// sent outside `act`, and `act`'s fence never saw it.
+fn fence_gate(name: &str) -> Option<String> {
+    let g = TICK_GATE.with(|c| c.get())?;
+    let hour = g.at + ((wall_secs() - g.began) * 1000.0 / g.day_ms * 24.0) as GameHour;
+    g.fence
+        .and_then(|fence| fence_rule(name, hour, fence, g.day_ms, g.speed))
+        .or_else(|| g.long_bar.and_then(|bar| long_call_rule(name, bar)))
+}
+
+/// A CALL LONGER THAN A GAME DAY IS ITS OWN CLASS (coordinator 9, 11 Dec 2026, R-q21: J2o and J2p
+/// measured `hoi4_mio_trait` at 24-44 s, two to three game days at speed 2, and every war step
+/// waited behind it): at war or near a dated declaration, a call whose measured length exceeds a
+/// game day at the lowest speed the executor may take waits (the tool is to be made faster); a
+/// declaration, the clock, an event answer and the war's own orders never wait. Pure but for
+/// the measured lengths.
+fn long_call_rule(name: &str, bar: f64) -> Option<String> {
+    if matches!(
+        name,
+        "hoi4_diplomacy_act" | "hoi4_time" | "hoi4_event_choose"
+    ) || war_order(name)
+    {
+        return None;
+    }
+    let secs = tool_last_secs(name)?;
+    (secs > bar).then(|| {
+        format!(
+            "deferred: {name} took {secs:.0} s last time, more than a game day ({bar:.0} s) at \
+             the lowest speed; at war or near a dated declaration it waits"
+        )
+    })
+}
+
 fn war_order(tool: &str) -> bool {
     matches!(
         tool,
@@ -2697,54 +2828,14 @@ impl State {
     /// the clock's own is deferred, so the tick ends and the next one's declaration block runs.
     fn fence_defers(&mut self, tools: &dyn Tools, name: &str) -> Option<String> {
         let fence = self.sched.fence?;
-        if matches!(
-            name,
-            "hoi4_diplomacy_act" | "hoi4_time" | "hoi4_event_choose"
-        ) {
-            return None;
-        }
         let hour = game_hour(self, tools);
-        if hour >= fence {
-            return Some(format!(
-                "deferred: the day of a dated declaration ({}) came during the tick; the \
-                 declaration goes first in the next",
-                hour_ymd(fence)
-            ));
-        }
-        // AN ORDER THAT TAKES LONGER THAN THE TIME TO THE DATE WAITS FOR THE DATE (J2f, 11 Dec
-        // 2026: hoi4_mio_trait took 44 s, hoi4_air_wing_create 11 s, 8 and 2 game days at speed
-        // 3): an order whose last run, at the speed the game runs, would end past the fence is
-        // not sent before the dated work is done
-        // AN ORDER OF UNKNOWN LENGTH DOES NOT START ON THE EVE OF THE DATE (J2n, 11 Dec 2026: the
-        // tick of 04.08.14 sent hoi4_mio_trait twice, its first calls of the run, 48.5 s; at speed
-        // 2 the game ran to 04.13 and DEN and NOR were declared in the next tick, plan 04.09):
-        // within UNKNOWN_ORDER_FENCE of a dated declaration an order never timed in this run
-        // waits for it; the war's own orders (the declaration's burst) do not
-        let Some(secs) = tool_last_secs(name) else {
-            return (!war_order(name) && fence.saturating_sub(hour) <= UNKNOWN_ORDER_FENCE).then(
-                || {
-                    format!(
-                    "deferred: {name} has no measured length in this run and the dated declaration \
-                     of {} is near; it goes once that is done",
-                    hour_ymd(fence)
-                )
-                },
-            );
-        };
         let speed = self
             .done
             .get("spdw:read_speed")
             .copied()
             .unwrap_or(3)
             .clamp(1, 5);
-        let span = (secs * 1000.0 / plan_speed::day_ms(self, speed) * 24.0).ceil() as GameHour;
-        (span >= SLOW_ORDER_HOURS && hour + span >= fence).then(|| {
-            format!(
-                "deferred: {name} took {secs:.0} s last time, {span} game hours at speed {speed}, \
-                 past the dated declaration of {}; it goes once that is done",
-                hour_ymd(fence)
-            )
-        })
+        fence_rule(name, hour, fence, plan_speed::day_ms(self, speed), speed)
     }
 
     /// Some(the deferral) while a transient window covers the game and `name` needs the input
@@ -3071,8 +3162,12 @@ impl State {
             object.remove("lease_token");
         }
         let signature = format!("{name} {shown}");
-        let began = std::time::Instant::now();
-        let out = self.act_inner(tools, lease, name, args, tag)?;
+        let began = Wall::now();
+        // `act` judged the fence itself, at the game's read hour (see `Metered`)
+        IN_ACT.with(|c| c.set(true));
+        let out = self.act_inner(tools, lease, name, args, tag);
+        IN_ACT.with(|c| c.set(false));
+        let out = out?;
         if out.0 || !out.1.starts_with("deferred") {
             note_tool_secs(name, began.elapsed().as_secs_f64());
         }
@@ -3575,7 +3670,12 @@ impl State {
                 "deferred: the tick reached its budget; the order goes in the next tick".into(),
             ));
         }
-        if let Some(why) = self.fence_defers(tools, name) {
+        if let Some(why) = self.fence_defers(tools, name).or_else(|| {
+            TICK_GATE
+                .with(|c| c.get())?
+                .long_bar
+                .and_then(|b| long_call_rule(name, b))
+        }) {
             self.sched.deferred = true;
             self.last_ok = Some(false);
             return Ok((false, why));
@@ -4447,7 +4547,23 @@ pub fn tick(
                 || plan_operation::executing_any(state)
                 || plan_operation::preparing(state)),
     };
+    // the lengths measured in earlier runs are known from the first call (see `long_call_rule`)
+    for (k, ms) in &state.done {
+        if let Some(name) = k.strip_prefix(TOOL_MS) {
+            if tool_last_secs(name).is_none() {
+                note_tool_secs(name, *ms as f64 / 1000.0);
+            }
+        }
+    }
     let out = tick_inner(state, &slow, plan, lease, now);
+    TICK_GATE.with(|c| c.set(None));
+    TOOL_SECS.with(|m| {
+        for (name, secs) in m.borrow().iter() {
+            state
+                .done
+                .insert(format!("{TOOL_MS}{name}"), (secs * 1000.0) as GameHour);
+        }
+    });
     state.slow_reads = cache.into_inner();
     state.slow_failed = failed.into_inner();
     out
@@ -4650,9 +4766,17 @@ fn tick_inner(
     // contingencies' overrides are merged over the plan for the rest of this tick. One predicate
     // context per tick: every read behind a predicate happens at most once.
     state.pcache = None;
+    // A DUE DATED COMMITMENT HEADS THE TICK (coordinator 9, 11 Dec 2026, R-q21: J2p's ticks of
+    // 04.09 began with the strategy's judgement, 40-odd state reads of about 0.2 s each, 10-14 s
+    // of wall and half a game day at speed 2, before the declaration block was reached): while a
+    // dated declaration is due, the tick's judgement reads (strategy, stage, the lanes' rows) are
+    // left to the tick after it, which judges with what the declaration changed
+    state.sched.dated_head = dated_head(state, plan, now);
     let merged = strategy_step(state, tools, plan, now);
     // continuous planning (reads only): the next stage asked for when this one is finished
-    plan_stage::step(state, tools, plan, now);
+    if !state.sched.dated_head {
+        plan_stage::step(state, tools, plan, now);
+    }
     if !state.stage.summary.is_null() && state.strategy.summary.is_object() {
         state.strategy.summary["continuous"] = state.stage.summary.clone();
     }
@@ -5243,7 +5367,11 @@ fn lane_whens<'a>(plan: &'a Value, lane: &str) -> Vec<&'a Value> {
 /// 1939.10.17 to 1940.04.04 though its row's `when` held from 01.25, and the navy lane one turn in
 /// the leg: a landing orders about 50 game days before its date.
 fn due_eval(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
-    let started = std::time::Instant::now();
+    // a due dated declaration heads the tick: no row is judged before it (see `dated_head`)
+    if state.sched.dated_head {
+        return;
+    }
+    let started = Wall::now();
     let mut names: Vec<&'static str> = lanes(plan, true)
         .iter()
         .chain(lanes(plan, false).iter())
@@ -5658,6 +5786,27 @@ fn lanes_tick_inner(
     state.sched.fence = war_first
         .then(|| plan_affairs::next_dated_day(state, plan, now))
         .flatten();
+    let speed = state
+        .done
+        .get("spdw:read_speed")
+        .copied()
+        .unwrap_or(3)
+        .clamp(1, 5);
+    let near = state
+        .sched
+        .fence
+        .is_some_and(|f| f.saturating_sub(now) <= LONG_CALL_NEAR)
+        || plan_affairs::dated_due(state, plan, now);
+    let gate = TickGate {
+        fence: state.sched.fence,
+        at: now,
+        began: wall_secs(),
+        day_ms: plan_speed::day_ms(state, speed),
+        speed,
+        long_bar: (war_first && (state.war_active || near))
+            .then(|| plan_speed::day_ms(state, 1) / 1000.0),
+    };
+    TICK_GATE.with(|c| c.set(Some(gate)));
     let dated_due = war_first && plan_affairs::dated_due(state, plan, now);
     // A DATED DECLARATION ON ITS DAY GOES FIRST, ahead of the speed step and the obliged duties
     // (J2g: 35 s of the declaration tick went before its first call), whether or not its
@@ -24920,6 +25069,20 @@ fn pocket_fall_back(
 /// Game hours between two judgements of the strategy keys (a change of the keys is judged at once).
 const STRATEGY_EVERY: GameHour = 6;
 
+/// Game hours between two judgements of the strategy keys.
+fn strategy_every(_state: &State) -> GameHour {
+    STRATEGY_EVERY
+}
+
+/// Whether a dated declaration of the war-first plan is due now (its day reached, not sent): the
+/// tick then makes no judgement read before the declaration block. Pure but for the plan's rows.
+fn dated_head(state: &State, plan: &Value, now: GameHour) -> bool {
+    plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false)
+        && plan_affairs::dated_due(state, plan, now)
+}
+
 /// The strategy layer: what is kept in plan_state.json (phase, settled checkpoints, active
 /// contingencies, goal status) and what the current run reports.
 #[derive(Default)]
@@ -25118,8 +25281,10 @@ fn strategy_step(
     let signature = Value::Array(keys.iter().map(|v| (*v).clone()).collect()).to_string();
     let due = match &state.strategy.evaluated {
         None => true,
-        Some((at, seen)) => *seen != signature || now < *at || now >= at + STRATEGY_EVERY,
-    };
+        Some((at, seen)) => {
+            *seen != signature || now < *at || now >= at + strategy_every(state)
+        }
+    } && !state.sched.dated_head;
     if due {
         state.strategy.evaluated = Some((now, signature));
         // the atoms this judgement could not read stay in the `strategy` block until the next

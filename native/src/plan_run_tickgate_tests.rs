@@ -499,3 +499,33 @@ fn j2p_tick_gate_declarations_on_their_day_and_war_steps_daily() {
     );
 }
 
+/// R-q21 (J2p, 04.08): the 44.3 s `hoi4_mio_trait` listing went with the lease past `act`'s fence.
+/// An input call outside `act` meets the fence of a dated declaration: deferred on its eve while
+/// its length is unknown, never the declaration itself; a call without the lease is a read.
+#[test]
+fn an_input_call_outside_act_meets_the_dated_fence() {
+    let gate = |at: GameHour, long_bar: Option<f64>| super::TickGate {
+        fence: Some(1000),
+        at,
+        began: super::wall_secs(),
+        day_ms: 9000.0,
+        speed: 2,
+        long_bar,
+    };
+    super::TICK_GATE.with(|c| c.set(Some(gate(960, None))));
+    assert!(super::fence_gate("hoi4_mio_trait").is_some());
+    assert!(super::fence_gate("hoi4_diplomacy_act").is_none());
+    super::TICK_GATE.with(|c| c.set(Some(gate(900, None))));
+    assert!(
+        super::fence_gate("hoi4_mio_trait").is_none(),
+        "four days ahead: no eve yet"
+    );
+    // the long-call class: 44 s against a game day of 16 s at speed 1
+    super::note_tool_secs("hoi4_mio_trait", 44.3);
+    super::TICK_GATE.with(|c| c.set(Some(gate(900, Some(16.0)))));
+    assert!(super::fence_gate("hoi4_mio_trait").is_some());
+    super::note_tool_secs("hoi4_mio_trait", 4.4);
+    assert!(super::fence_gate("hoi4_mio_trait").is_none());
+    super::TICK_GATE.with(|c| c.set(None));
+    assert!(super::fence_gate("hoi4_mio_trait").is_none());
+}
