@@ -4556,6 +4556,7 @@ pub fn tick(
         }
     }
     let out = tick_inner(state, &slow, plan, lease, now);
+    let out = war_day_turn(state, &slow, plan, lease, now, out);
     TICK_GATE.with(|c| c.set(None));
     TOOL_SECS.with(|m| {
         for (name, secs) in m.borrow().iter() {
@@ -17250,6 +17251,18 @@ fn war_first_steps(
     if let Some(line) = declare_first(state, tools, plan, lease, now)? {
         return Ok(Some(line));
     }
+    war_block_run(state, tools, plan, lease, now)
+}
+
+/// The war block's fourteen steps (WAR_BLOCK_STEPS), without the declaration block ahead of
+/// them (see `war_first_steps`, `war_day_turn`).
+fn war_block_run(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
     let steps: [Step; 14] = [
         // the roles an operation names form before anything else while they are missing: they
         // are the operation's armies (t1939e, 24 Nov 2026: behind the operations step and its air
@@ -25108,6 +25121,69 @@ fn strategy_every(state: &State) -> GameHour {
 /// a dated declaration, while a war-block step last ran WAR_OWED or more ago, the judgement waits
 /// for a tick after the block has run (at most STRATEGY_EVERY_MAX after the last).
 fn war_block_owed(state: &State, plan: &Value, now: GameHour) -> bool {
+    war_steps_owed(state, plan, now, WAR_OWED)
+}
+
+/// THE WAR BLOCK'S DAY IS PER GAME DAY, NOT PER TICK (coordinator 9, 11 Dec 2026, R-q21: in the
+/// tick gate from 05.05 to 05.12 the war steps went 154 game hours without a run: ticks that did
+/// one short thing, the burst before a declaration, the speed step or the strategy's judgement,
+/// returned before the war's turn, and one whose budget the reads had spent cut the block before
+/// its first step): at war or within LONG_CALL_NEAR of a dated declaration, a tick after which a
+/// war-block step last ran WAR_DAY_DUE or more ago gives the block its turn at its end, whatever
+/// the tick did, its reads free of the tick's budget (the block keeps its own burst bound).
+fn war_day_turn(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    out: Result<Tick>,
+) -> Result<Tick> {
+    let budget_cut = matches!(&out, Err(e) if e.code == "tick_budget");
+    let line = match &out {
+        Ok(Tick::Acted(l)) => Some(l.clone()),
+        Ok(Tick::Nothing) => None,
+        _ if budget_cut => None,
+        _ => return out,
+    };
+    // an obliged duty's tick (own soil first: a preparing operation yields to it, t3) and own
+    // soil's hold keep the war's other orders out of it (see `obliged_turn`)
+    // a block that never ran in this campaign has its first turn in the lanes' own order (their
+    // duties and holds are judged before it)
+    let ran_before = WAR_BLOCK_STEPS
+        .iter()
+        .all(|s| state.done.contains_key(&format!("{WAR_BLOCK_RAN}{s}")));
+    if !ran_before
+        || !war_steps_owed(state, plan, now, WAR_DAY_DUE)
+        || state.oblige.soil_until.is_some_and(|t| now < t)
+        || line.as_deref().is_some_and(|l| l.starts_with("obliged:"))
+    {
+        return out;
+    }
+    let cut = TICK_CUT.with(|c| c.replace(false));
+    let exempt = TICK_EXEMPT.with(|c| c.replace(true));
+    let before = input_calls();
+    let ran = war_block_run(state, tools, plan, lease, now);
+    TICK_EXEMPT.with(|c| c.set(exempt));
+    TICK_CUT.with(|c| c.set(cut || c.get()));
+    trace_lanes(now, "war_day_turn");
+    let ran = ran?;
+    state.round.war_acted(now, input_calls() != before);
+    // a tick its budget cut stays cut: its lane is carried to the next one
+    if budget_cut {
+        return out;
+    }
+    Ok(match (line, ran) {
+        (Some(a), Some(b)) => Tick::Acted(format!("{a}; war day: {b}")),
+        (None, Some(b)) => Tick::Acted(format!("war day: {b}")),
+        _ => return out,
+    })
+}
+/// A war-block step not run for this long gets the block's turn at the tick's end (game hours).
+const WAR_DAY_DUE: GameHour = DAY * 3 / 4;
+
+/// Whether, at war or near a dated declaration, a war-block step last ran `age` or more ago.
+fn war_steps_owed(state: &State, plan: &Value, now: GameHour, age: GameHour) -> bool {
     let war_first = plan["war"].is_object()
         && plan["war"]["enabled"] != json!(false)
         && plan["war"]["first"] != json!(false);
@@ -25119,9 +25195,10 @@ fn war_block_owed(state: &State, plan: &Value, now: GameHour) -> bool {
             state
                 .done
                 .get(&format!("{WAR_BLOCK_RAN}{s}"))
-                .is_none_or(|t| now.saturating_sub(*t) >= WAR_OWED)
+                .is_none_or(|t| now.saturating_sub(*t) >= age)
         })
 }
+
 /// How long since a war-block step ran makes it owed before other work (game hours).
 const WAR_OWED: GameHour = DAY / 2;
 /// The wall ms the last judgement of the strategy keys took (a `done` key).
