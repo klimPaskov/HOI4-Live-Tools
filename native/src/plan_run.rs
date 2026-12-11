@@ -5381,7 +5381,12 @@ fn due_eval(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
     names.sort();
     names.dedup();
     names.sort_by_key(|n| state.sched.due.get(n).map_or(0, |&(at, _)| at + 1));
+    let mut judged = false;
+    let mut over = false;
     for name in names {
+        if over {
+            break;
+        }
         if started.elapsed() >= DUE_BUDGET {
             break;
         }
@@ -5393,10 +5398,20 @@ fn due_eval(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
         if whens.is_empty() {
             continue;
         }
-        let due = whens
-            .into_iter()
-            .filter(|w| judge(state, tools, w, now) == Truth::True)
-            .count();
+        // THE BUDGET HOLDS PER ROW, NOT PER LANE (R-q21, J2p: one lane's rows read 20-odd states,
+        // 0.2 s each, against a budget of 0.3 s checked between lanes): past the budget the lane
+        // is left unjudged for the next tick; the first lane of a tick is judged whole
+        let mut due = 0;
+        for w in whens {
+            if judged && started.elapsed() >= DUE_BUDGET {
+                over = true;
+                break;
+            }
+            if judge(state, tools, w, now) == Truth::True {
+                due += 1;
+            }
+        }
+        judged = true;
         if due > 0 && last.is_some_and(|(_, n)| n == 0) {
             state.sched.due_fresh.insert(name, now);
             trace_lanes(now, &format!("due {name}: {due} row(s) fell due"));
@@ -25069,10 +25084,52 @@ fn pocket_fall_back(
 /// Game hours between two judgements of the strategy keys (a change of the keys is judged at once).
 const STRATEGY_EVERY: GameHour = 6;
 
-/// Game hours between two judgements of the strategy keys.
-fn strategy_every(_state: &State) -> GameHour {
-    STRATEGY_EVERY
+/// THE STRATEGY'S JUDGEMENT TAKES ITS SHARE OF THE GAME DAY, NOT ALL OF IT (coordinator 9, 11 Dec
+/// 2026, R-q21: J2p judged the strategy keys every 6 game hours, 40-odd state reads at about 0.2 s
+/// each, 10 s of wall, and every tick of 04.01-05.11 at speed 2 (13.8 s a game day) was cut at
+/// its budget before the war block was reached): the game hours between two judgements are at
+/// least four times what the last one cost at the speed the game runs, so the judgement keeps at
+/// most a quarter of the game's time; at least STRATEGY_EVERY, at most STRATEGY_EVERY_MAX.
+fn strategy_every(state: &State) -> GameHour {
+    let cost_ms = state.done.get(STRATEGY_COST).copied().unwrap_or(0) as f64;
+    let speed = state
+        .done
+        .get("spdw:read_speed")
+        .copied()
+        .unwrap_or(3)
+        .clamp(1, 5);
+    let hour_ms = plan_speed::day_ms(state, speed) / 24.0;
+    let share = (cost_ms * STRATEGY_SHARE / hour_ms).ceil() as GameHour;
+    share.clamp(STRATEGY_EVERY, STRATEGY_EVERY_MAX)
 }
+/// THE WAR'S STEPS ARE DUE BEFORE THE STRATEGY'S JUDGEMENT (coordinator 9, 11 Dec 2026, R-q21: in
+/// J2p and its tick gate the judgement's ten seconds took the tick's budget, and the war block,
+/// reached after it, was cut before its first step for days): at war or within LONG_CALL_NEAR of
+/// a dated declaration, while a war-block step last ran WAR_OWED or more ago, the judgement waits
+/// for a tick after the block has run (at most STRATEGY_EVERY_MAX after the last).
+fn war_block_owed(state: &State, plan: &Value, now: GameHour) -> bool {
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    let near = plan_affairs::next_dated_day(state, plan, now)
+        .is_some_and(|d| d.saturating_sub(now) <= LONG_CALL_NEAR);
+    war_first
+        && (state.war_active || near)
+        && WAR_BLOCK_STEPS.iter().any(|s| {
+            state
+                .done
+                .get(&format!("{WAR_BLOCK_RAN}{s}"))
+                .is_none_or(|t| now.saturating_sub(*t) >= WAR_OWED)
+        })
+}
+/// How long since a war-block step ran makes it owed before other work (game hours).
+const WAR_OWED: GameHour = DAY / 2;
+/// The wall ms the last judgement of the strategy keys took (a `done` key).
+const STRATEGY_COST: &str = "strategy:cost_ms";
+/// The game time a judgement may take is at most 1 / STRATEGY_SHARE of the game's.
+const STRATEGY_SHARE: f64 = 4.0;
+/// The longest wait between two judgements of the strategy keys (game hours).
+const STRATEGY_EVERY_MAX: GameHour = 4 * DAY;
 
 /// Whether a dated declaration of the war-first plan is due now (its day reached, not sent): the
 /// tick then makes no judgement read before the declaration block. Pure but for the plan's rows.
@@ -25282,14 +25339,22 @@ fn strategy_step(
     let due = match &state.strategy.evaluated {
         None => true,
         Some((at, seen)) => {
-            *seen != signature || now < *at || now >= at + strategy_every(state)
+            *seen != signature
+                || now < *at
+                || now >= at + STRATEGY_EVERY_MAX
+                || (now >= at + strategy_every(state) && !war_block_owed(state, plan, now))
         }
     } && !state.sched.dated_head;
     if due {
         state.strategy.evaluated = Some((now, signature));
         // the atoms this judgement could not read stay in the `strategy` block until the next
         let earlier = std::mem::take(&mut state.strategy.unknown);
+        let began = Wall::now();
         judge_strategy(state, tools, plan, now);
+        state.done.insert(
+            STRATEGY_COST.to_string(),
+            began.elapsed().as_millis() as GameHour,
+        );
         let unread: Vec<&String> = state.strategy.unknown.keys().collect();
         state.strategy.summary["unknown_atoms"] = json!(unread);
         for (atom, why) in earlier {
