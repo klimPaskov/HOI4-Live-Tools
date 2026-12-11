@@ -2140,3 +2140,27 @@ fn r_q12_an_order_is_never_answered_tick_budget() {
     assert!(state.failures.is_empty());
     TICK_CUT.with(|c| c.set(false));
 }
+
+/// J2o (11 Dec 2026, plan_state.json at its end): wbran:roles 60797707, every other war-block
+/// step 60796560 (pass_starved for all of them from 04.03.19): the budget cut the block in
+/// `roles` every day and each turn began at `roles` again. A cut step is where the next turn
+/// starts; the steps before it follow; a turn the budget did not cut starts at the top again.
+/// Function-level.
+#[test]
+fn j2o_the_war_block_resumes_at_the_step_the_budget_cut() {
+    let n = WAR_BLOCK_STEPS.len();
+    let mut state = State::default();
+    assert_eq!(war_block_start(&mut state, n), 0);
+    // J2o: cut in `roles` (0): the next turn starts at `operations`, `roles` goes last
+    state.done.insert(WAR_BLOCK_CUT.into(), 0);
+    let start = war_block_start(&mut state, n);
+    assert_eq!(WAR_BLOCK_STEPS[start], "operations");
+    let mut order: Vec<usize> = (0..n).collect();
+    order.rotate_left(start);
+    assert_eq!(WAR_BLOCK_STEPS[*order.last().unwrap()], "roles");
+    // taken once: a turn that was not cut starts at the top
+    assert_eq!(war_block_start(&mut state, n), 0);
+    // cut in the last step: the next turn starts at the top
+    state.done.insert(WAR_BLOCK_CUT.into(), (n - 1) as i64);
+    assert_eq!(war_block_start(&mut state, n), 0);
+}

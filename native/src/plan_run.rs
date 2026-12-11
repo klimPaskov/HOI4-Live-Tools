@@ -17161,8 +17161,21 @@ fn war_first_steps(
     let outer_yield = state.sched.input_yield;
     let mut input_used = false;
     let mut pending = Vec::new();
-    for (i, step) in steps.into_iter().enumerate() {
+    // THE BLOCK RESUMES WHERE THE BUDGET CUT IT (J2o, 11 Dec 2026, plan_state.json: wbran:roles
+    // 60797707 and every other step 60796560: the tick's budget cut the block in its first step,
+    // `roles`, every day from 04.02, and each next turn began again at `roles`; operations,
+    // layout, lines, war never ran again, op_france and op_lowlands never read ready, HOL, BEL
+    // and LUX waited the 10-day default): the next turn starts at the step after the one the cut
+    // stopped (the unreached steps first, the cut step last)
+    let start = war_block_start(state, steps.len());
+    let mut steps: Vec<(usize, _)> = steps.into_iter().enumerate().collect();
+    steps.rotate_left(start);
+    for (i, step) in steps {
         if !acted.is_empty() && began.elapsed().as_secs() >= budget {
+            break;
+        }
+        if TICK_CUT.with(|c| c.get()) {
+            state.done.insert(WAR_BLOCK_CUT.to_string(), i as GameHour);
             break;
         }
         state
@@ -17179,10 +17192,17 @@ fn war_first_steps(
         let out = match out {
             Ok(o) => o,
             Err(e) => {
+                if e.code == "tick_budget" || TICK_CUT.with(|c| c.get()) {
+                    state.done.insert(WAR_BLOCK_CUT.to_string(), i as GameHour);
+                }
                 undo_deferred_skips(state, pending);
                 return Err(e);
             }
         };
+        if TICK_CUT.with(|c| c.get()) {
+            // the step swallowed the cut: it resumes next turn
+            state.done.insert(WAR_BLOCK_CUT.to_string(), i as GameHour);
+        }
         if let Some(line) = out {
             if state.last_ok == Some(false) {
                 failed.get_or_insert(line);
@@ -17219,6 +17239,18 @@ const WAR_BLOCK_STEPS: [&str; 14] = [
 ];
 /// `done` key prefix: the game hour the war-first block last reached a step.
 const WAR_BLOCK_RAN: &str = "wbran:";
+/// `done` key: the index (WAR_BLOCK_STEPS) of the step the tick's budget cut; the block's next
+/// turn starts there.
+const WAR_BLOCK_CUT: &str = "wbcut";
+
+/// The step the war block's turn starts at: the one after the step the tick's budget last cut
+/// (the steps it did not reach go first, the cut one last), else the first. Taken once.
+fn war_block_start(state: &mut State, n: usize) -> usize {
+    state
+        .done
+        .remove(WAR_BLOCK_CUT)
+        .map_or(0, |i| (i.max(0) as usize + 1) % n.max(1))
+}
 /// Game hours a declaring cut (only the operations' step with the input) may last.
 const DECLARING_CUT_MAX: GameHour = 2 * DAY;
 /// Game hours a war-block step may go unreached before the run is told it starves.
