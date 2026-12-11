@@ -2180,6 +2180,18 @@ fn diplomacy_items(
                 .join("; ");
             note(state, "diplomacy", line);
         }
+        // THE DECLARATION'S WAITS ARE NEVER SILENT (coordinator 9, J2o: no declaration attempt
+        // seen after 05.09 while HOL, BEL and LUX waited): every check names what each waits
+        // on, with the date it was judged
+        if !waits.is_empty() {
+            note(
+                state,
+                "declarations",
+                format!("{} (judged {})", waits.join("; "), super::hour_ymd(now)),
+            );
+        } else {
+            state.affairs.notes.remove("declarations");
+        }
     } else if !waits.is_empty() {
         note(state, "diplomacy", waits.join("; "));
         state.skip(now, "mdip", "x", DAY);

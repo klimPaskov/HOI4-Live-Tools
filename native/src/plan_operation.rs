@@ -17177,25 +17177,60 @@ fn planning_held(
         state.done.insert(rk.clone(), now);
     }
     let since = state.done.get(&rk).copied().unwrap_or(now);
-    let flat = mean > 0.0 && now - since >= 2 * DAY;
+    // A GATE MUST BE WORTH ITS WAIT (coordinator 9, J2o: 'planning 0.26 against 0.27 wanted' and
+    // op_france's plan_mean 0.296 had not risen since 04.01): the game does not store an army's
+    // planning cap (the division's cap is computed from PLANNING_MAX, generals, technology and
+    // the HQ distance, armies.rs DIVISION_PLANNING), so the wanted value is the plan's share of
+    // its cap and the gate waits only while the bonus still rises: not risen for a game day, it
+    // ends with the value it has; nor does it wait for a value it cannot reach at PLANNING_GAIN a
+    // day before its limit
+    let flat = mean > 0.0 && now - since >= DAY;
     let due_at = state.done.get(&key(id, "due")).copied();
     let forced = match wait {
         Some(w) => due_at.is_some_and(|d| now - d >= w * DAY),
         None => due_at.is_some() || pre_executing_op(state, op, now),
     };
-    if mean + 1e-9 >= share * cap || flat || forced {
+    let wanted = share * cap;
+    let unreachable = match (wait, due_at) {
+        (Some(w), Some(d)) => {
+            let left = (w * DAY - (now - d)).max(0) as f64 / DAY as f64;
+            mean + PLANNING_GAIN_A_DAY * left + 1e-9 < wanted
+        }
+        _ => false,
+    };
+    if mean + 1e-9 >= wanted || flat || forced || unreachable {
+        if mean + 1e-9 < wanted {
+            let why = if flat {
+                format!("not risen since {}", super::hour_ymd(since))
+            } else if unreachable {
+                "it cannot reach the wanted value within the wait".to_string()
+            } else {
+                "the declaration's date has come".to_string()
+            };
+            state.op_notes.insert(
+                format!("{id}:planning_went"),
+                format!(
+                    "operation {id}: the declaration goes with planning {mean:.2} ({why}; {wanted:.2} wanted; judged {})",
+                    super::hour_ymd(now)
+                ),
+            );
+        }
         return None;
     }
+    state.op_notes.remove(&format!("{id}:planning_went"));
     let wait = wait.unwrap_or(0);
     Some(format!(
-        "operation {id}: planning {mean:.2} against {:.2} wanted: the declaration waits{}",
-        share * cap,
+        "operation {id}: planning {mean:.2} against {wanted:.2} wanted, rising: the declaration waits{} (judged {})",
         due_at.map_or(String::new(), |d| format!(
             " ({} of at most {wait} days past its date)",
             (now - d) / DAY
-        ))
+        )),
+        super::hour_ymd(now)
     ))
 }
+
+/// The planning bonus a standing line gains a game day (the game's PLANNING_GAIN).
+const PLANNING_GAIN_A_DAY: f64 = 0.02;
 
 /// The ground gate's step: one hoi4_weather read a day for the states the attack goes into
 /// (the units' lines and the offensive's target), judged by `weather_gate::judge`; the hold
