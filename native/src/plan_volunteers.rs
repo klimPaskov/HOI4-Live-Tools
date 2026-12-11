@@ -116,6 +116,8 @@ fn rows_step(
     state.skip(now, "volunteers", "x", DAY);
     let rules = crate::fair_guard::Run::from_plan(plan);
     let mut notes = Vec::new();
+    // the passes' lines of rows that acted and let the rows after them run
+    let mut done: Vec<String> = Vec::new();
     let mut world: Option<Value> = None;
     for row in list(plan, "volunteers") {
         let id = text(&row["id"]).to_string();
@@ -147,7 +149,8 @@ fn rows_step(
             if let Some(step) = super::plan_air_volunteers::air_row(
                 state, tools, plan, row, &id, &base, ended, lease, now, &mut notes,
             )? {
-                return Ok(Some(step));
+                done.push(step);
+                return Ok(Some(done.join("; ")));
             }
             continue;
         }
@@ -191,7 +194,11 @@ fn rows_step(
             if let Some(step) = force_step(
                 state, tools, plan, row, &id, &tag, ended, lease, now, &mut notes,
             )? {
-                return Ok(Some(step));
+                // S1936 (11 Dec 2026: no plane reached Spain): the force's war step acts every
+                // pass, and its return ended the pass before the air row that follows it; the
+                // rows after it run in the same pass
+                done.push(step);
+                continue;
             }
             if !(sent && ended) {
                 continue;
@@ -353,7 +360,7 @@ fn rows_step(
     if !notes.is_empty() {
         super::plan_manage::note(state, "volunteers", notes.join("; "));
     }
-    Ok(None)
+    Ok((!done.is_empty()).then(|| done.join("; ")))
 }
 
 /// builder 241: whether an air row of the plan follows land row `id` (its `after`): the land send then asks for air.
@@ -3014,6 +3021,45 @@ mod tests {
         // the plan's own war rules for our war are untouched
         assert!(state.war_host.is_none());
         assert!(!state.op_acting);
+    }
+
+    #[test]
+    fn the_air_row_after_a_force_abroad_runs_in_the_same_pass() {
+        // S1936 (11 Dec 2026): the legions' war step acted every day and its return ended the
+        // pass, so the air row after it never ran: no plane reached Spain by 1936.10
+        let tools = Spain::new(Some("Condor"));
+        let mut plan = spain_plan(true);
+        plan["volunteers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "vol_spain_air",
+            "target": "SPR", "kind": "air", "after": "vol_spain_land",
+            "air": {"missions": ["air_superiority", "cas"]}}));
+        let (mut state, sent) = sent_state(true);
+        // as the live run's plan_state.json held it: the land send done, no volair key at all
+        state.skip(sent, SENT, "vol_spain_land", 1_000_000 * DAY);
+        let t0 = sent + 20 * DAY;
+        let mut lines = Vec::new();
+        for d in 0..3 {
+            let t = t0 + d * DAY + 1;
+            state.clock = t;
+            own(&mut state, &plan);
+            lines.push(volunteers_step(&mut state, &tools, &plan, "l", t).unwrap());
+        }
+        // the force still acted each pass
+        assert!(
+            lines
+                .iter()
+                .flatten()
+                .any(|l| l.contains("in SPR's war: war ")),
+            "{lines:#?}"
+        );
+        // and the air row asked for the host's air the same passes
+        assert!(
+            tools.orders().iter().any(|(n, _)| n == "hoi4_air"),
+            "{:#?}",
+            tools.orders()
+        );
     }
 
     #[test]
