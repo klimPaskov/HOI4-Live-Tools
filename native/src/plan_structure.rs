@@ -165,8 +165,13 @@ pub(super) fn plan_structure(
                 // an offensive drawn (its planning paid) or executing: a merge would cost it
                 busy: !super::plan_operation::executing_targets(roster, r).is_empty()
                     || list(r, "plan").iter().any(|o| {
-                        !list(o, "offensives").is_empty() || text(&o["kind"]) == "offensive"
-                    }),
+                        !list(o, "offensives").is_empty()
+                            || text(&o["kind"]) == "offensive"
+                            // an executing order: a merge resets the planning its divisions
+                            // built on it and pulls them off a moving line
+                            || o["executing"] == json!(true)
+                    })
+                    || r["plan_executing"] == json!(true),
                 name,
             }
         })
@@ -557,7 +562,10 @@ pub(super) fn structure_step(
             "structure: {general} leads {army} (an army without a general): {ok} {res}"
         )));
     }
-    for g in &s.groups {
+    // no regroup at war: groups are formed in peace (a quiet moment), merges at war only
+    // between armies that execute nothing
+    let groups: &[Vec<String>] = if state.war_active { &[] } else { &s.groups };
+    for g in groups {
         let k = format!("group:{}", g.join("+"));
         if state.skipped(now, "structure", &k) {
             continue;
