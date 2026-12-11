@@ -1378,6 +1378,20 @@ pub(super) fn escape_close<T: PartialEq>(
     )?;
     close_menu(process, keys)
 }
+/// After a pick that closes its own view: Escape only when the view is still open after
+/// `ESCAPE_WAIT` (see `pause_guard::closes_on_its_own`); best effort.
+pub(super) fn dismiss_after_pick(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    closed: impl Fn(&Reader<'_>, u64) -> Result<bool>,
+) {
+    let shut = crate::pause_guard::closes_on_its_own(crate::pause_guard::ESCAPE_WAIT, &mut || {
+        read(process, |r, i| closed(r, i))
+    });
+    if !matches!(shut, Ok(true)) {
+        dismiss(process, keys, closed);
+    }
+}
 /// Press Escape (at most three times) until `closed` holds; best effort, used
 /// to leave the UI tidy after the game refuses a target.
 pub(super) fn dismiss(

@@ -5315,9 +5315,12 @@ fn lanes_turns(
 /// other lane of the tick, outside the tick's budget, so a pick is never carried. Each step keeps
 /// its own timers (a quiet pick costs a shared read). `scheduler.picks_first: false` leaves them
 /// to the sweep and the pass.
-const PICKS: [(&str, Lane); 3] = [
+const PICKS: [(&str, Lane); 4] = [
     ("research", ("fast:research", research_lane_filled)),
     ("focus", ("fast:focus", focus_lane)),
+    // the plan's political picks, then politics_auto's value ranking above the plan's reserve
+    // (S1936, 11 Dec 2026: 685 power and two picks in ten game months: its turn was carried)
+    ("politics", ("fast:politics", politics_fast_lane)),
     (
         "special_projects",
         ("fast:special_projects", special_projects_step),
@@ -32630,6 +32633,42 @@ mod tests {
             .iter()
             .any(|(n, a)| n == "hoi4_research_start" && a["technology"] == "support_weapons");
         assert!(started, "{out:?}");
+    }
+
+    #[test]
+    fn political_power_is_spent_in_a_tick_whose_budget_is_spent() {
+        let tools = fake(vec![
+            (
+                "hoi4_research",
+                json!({"slots": [{"researching": "radio"}], "researched": []}),
+            ),
+            (
+                "hoi4_economy",
+                json!({"political_power": {"raw_signed": 150.0 * 100_000.0}}),
+            ),
+            (
+                "hoi4_politics_options",
+                json!({"current": null, "options": [{"idea": "GER_chief", "enabled": true}]}),
+            ),
+        ]);
+        let shared = TickReads {
+            inner: &tools,
+            seen: Default::default(),
+            stop_at: Some(0),
+            clock_at: Default::default(),
+        };
+        let plan = json!({"research_priority": ["radio"]});
+        let mut state = State::default();
+        TICK_CUT.with(|c| c.set(true));
+        let out = lanes_turns(&mut state, &shared, &plan, "l", START);
+        TICK_CUT.with(|c| c.set(false));
+        let calls = tools.calls.borrow();
+        assert!(
+            calls
+                .iter()
+                .any(|(n, a)| n.starts_with("hoi4_politics") && a.get("request_id").is_some()),
+            "{out:?} {calls:?}"
+        );
     }
 
     #[test]
