@@ -357,6 +357,35 @@ pub(crate) fn refuse_empty_lists(
     ))
 }
 
+/// JV1e: what a read answer whose empty lists went through unvalidated fields becomes. When a sibling top-level list
+/// in the same answer holds data (the chain read real objects), the data stays and the answer gains
+/// `unverified_fields` {empty, fields, build}: the empty lists are probably the truth (no unassigned divisions, no
+/// invasion prepared) but not proven. Only an answer with no proven list at all is refused (`unsupported_field`).
+pub(crate) fn flag_or_refuse_empty_lists(
+    answer: &mut serde_json::Value,
+    notes: &[String],
+    build: &str,
+) -> Option<Error> {
+    let refusal = refuse_empty_lists(answer, notes, build)?;
+    let proven = answer.as_object().is_some_and(|m| {
+        m.values()
+            .any(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    });
+    if !proven {
+        return Some(refusal);
+    }
+    let empty = empty_lists(answer);
+    if let Some(m) = answer.as_object_mut() {
+        m.insert(
+            "unverified_fields".into(),
+            serde_json::json!({"empty": empty, "fields": notes, "build": &build[..build.len().min(8)],
+                "meaning": "these lists came back empty through fields not validated on this game build; the other \
+                            lists of this answer read real data, so the empty ones are probably, not provably, empty"}),
+        );
+    }
+    None
+}
+
 /// JV1c: the hops of the last read attempt (each field resolved, each process read with its first bytes) and the
 /// reads that failed after their retries, recorded per tool call on macOS builds whose struct fields moved. A
 /// caller that swallows a failed read (an `if let Ok` that leaves a list empty) no longer hides it: the call's
@@ -756,6 +785,23 @@ mod tests {
         assert!(none.is_empty());
         assert!(!macos_fields_moved("B8BF4554-DC8D-3381-B277-9F4E6230CBA5"));
         assert!(macos_fields_moved(AA));
+    }
+
+    #[test]
+    fn an_empty_list_beside_proven_data_is_flagged_not_refused() {
+        let notes = vec!["CArmy+0x18 (unverified)".to_string()];
+        let mut a = serde_json::json!({"armies": [1, 2], "unassigned": []});
+        assert!(flag_or_refuse_empty_lists(&mut a, &notes, AA).is_none());
+        assert_eq!(a["armies"], serde_json::json!([1, 2]));
+        assert_eq!(a["unverified_fields"]["empty"], serde_json::json!(["unassigned"]));
+        let mut b = serde_json::json!({"invasions": [], "count": 0});
+        assert_eq!(
+            flag_or_refuse_empty_lists(&mut b, &notes, AA).unwrap().code,
+            "unsupported_field"
+        );
+        let mut c = serde_json::json!({"armies": []});
+        assert!(flag_or_refuse_empty_lists(&mut c, &[], AA).is_none());
+        assert!(c.get("unverified_fields").is_none());
     }
 
     #[test]
