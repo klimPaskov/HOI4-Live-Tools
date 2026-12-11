@@ -647,6 +647,8 @@ thread_local! {
     /// The running tick reached its budget (set by [`TickReads`], cleared at each tick's start):
     /// `State::act` defers every order but a declaration's.
     static TICK_CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The dated declaration block runs: the budget cuts nothing until its declarations are sent.
+    static TICK_EXEMPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// How often (wall) the tick's budget reads the clock.
@@ -810,7 +812,10 @@ fn read_survives(action: &str, read: &str) -> bool {
 }
 impl Tools for TickReads<'_> {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
-        if let Some(stop) = self.stop_at.filter(|_| !budget_exempt(name)) {
+        if let Some(stop) = self
+            .stop_at
+            .filter(|_| !budget_exempt(name) && !TICK_EXEMPT.with(|c| c.get()))
+        {
             if TICK_CUT.with(|c| c.get()) {
                 return Err(Error::new("tick_budget", "the tick's budget is spent"));
             }
@@ -3464,7 +3469,7 @@ impl State {
             self.last_ok = Some(false);
             return Ok((false, why));
         }
-        if TICK_CUT.with(|c| c.get()) && !budget_exempt(name) {
+        if TICK_CUT.with(|c| c.get()) && !budget_exempt(name) && !TICK_EXEMPT.with(|c| c.get()) {
             self.sched.deferred = true;
             self.last_ok = Some(false);
             return Ok((
@@ -5564,7 +5569,12 @@ fn lanes_tick_inner(
         state.sched.tick_turned.insert("dated");
         state.sched.war_tick = Some(state.sched.tick_no);
         let before = input_calls();
-        if let Some(line) = declare_first(state, tools, plan, lease, now)? {
+        // the block is exempt from the tick's budget until its declarations are sent (J2h: DEN
+        // went 04.10.14 and every later tick was cut before NOR's declaration came)
+        TICK_EXEMPT.with(|c| c.set(true));
+        let out = declare_first(state, tools, plan, lease, now);
+        TICK_EXEMPT.with(|c| c.set(false));
+        if let Some(line) = out? {
             state.round.war_acted(now, input_calls() != before);
             trace_lanes(now, "declare_first (dated)");
             return Ok(Tick::Acted(line));

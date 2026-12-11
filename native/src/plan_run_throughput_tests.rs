@@ -1851,7 +1851,10 @@ struct J2gClock {
     hour: Cell<f64>,
 }
 impl Tools for J2gClock {
-    fn call(&self, name: &str, _args: &Value) -> Result<Value> {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if args.get("request_id").is_some() {
+            return Ok(json!({"receipt": {"status": "Verified"}}));
+        }
         if name == "hoi4_overview" {
             return Ok(json!({"date": {"raw": self.hour.get() as GameHour}}));
         }
@@ -1938,4 +1941,35 @@ fn j2g2_the_first_pass_before_a_declaration_is_kept_so_the_hold_ends() {
     let denmark = super::date_hour("1940.4.17").unwrap() + 10;
     assert_eq!(first_pass(Some(denmark), first), first);
     assert_eq!(first_pass(None, first), first);
+}
+
+/// J2h (11 Dec 2026, native.stderr [step]): ten ticks 'ended at its budget', nine of them
+/// 'war carried to the next tick', from 04.03 to 04.21; Denmark went 04.10.14, Norway (same
+/// day, its own operation) never. The dated block is exempt from the cut while it runs.
+#[test]
+fn j2h_the_dated_block_is_not_cut_by_the_tick_budget() {
+    let day = super::date_hour("1940.4.10").unwrap() + 14;
+    let game = J2gClock {
+        hour: Cell::new((day + 30) as f64),
+    };
+    let reads = TickReads {
+        inner: &game,
+        seen: Default::default(),
+        stop_at: Some(day + 24),
+        clock_at: Default::default(),
+    };
+    TICK_CUT.with(|c| c.set(false));
+    TICK_EXEMPT.with(|c| c.set(true));
+    assert!(reads.call("hoi4_states", &json!({})).is_ok());
+    let mut state = State::default();
+    let (ok, why) = state
+        .act(&game, "l", "hoi4_army_detach", json!({"army": "x"}), "t")
+        .unwrap();
+    assert!(ok, "{why}");
+    TICK_EXEMPT.with(|c| c.set(false));
+    assert!(
+        reads.call("hoi4_supply", &json!({})).is_err(),
+        "outside the block it is cut"
+    );
+    TICK_CUT.with(|c| c.set(false));
 }

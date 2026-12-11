@@ -1931,6 +1931,10 @@ fn diplomacy_items(
     // no read between, then verified (w101c, 28 Nov 2026: Luxembourg's view read of 1.6 s and its
     // checks came between Belgium's post and its own, five game hours at speed 2)
     let mut ready: Vec<(String, String, Value)> = Vec::new();
+    // ONE DAY, ONE BLOCK (J2h, 11 Dec 2026): the dated declarations of the first one's day go
+    // with it though no operation names them together (DEN and NOR on 04.09, each its own
+    // operation: DEN went 04.10.14, NOR never)
+    let mut day_of_first: Option<GameHour> = None;
     for item in items {
         let Some(action) = dip_action(text(&item["action"])) else {
             continue;
@@ -1940,7 +1944,10 @@ fn diplomacy_items(
         }
         let target = dip_target(item);
         let gathering = !declared.is_empty() || !ready.is_empty();
-        if gathering && (action != "declare_war" || !opening.contains(&target)) {
+        if gathering
+            && (action != "declare_war"
+                || !(opening.contains(&target) || same_day(day_of_first, planned_day(item))))
+        {
             continue;
         }
         let key = dip_key(item, &action, &target);
@@ -2074,9 +2081,10 @@ fn diplomacy_items(
             if let Some(args) = declare_check(state, run, item, &key, &target, &mut waits)? {
                 if ready.is_empty() && declared.is_empty() {
                     opening = opening_members(plan, &target);
+                    day_of_first = planned_day(item);
                 }
                 ready.push((key, target, args));
-                if opening.len() > 1 {
+                if opening.len() > 1 || day_of_first.is_some() {
                     continue;
                 }
                 break;
@@ -2413,6 +2421,11 @@ const JUSTIFY_DAYS: i64 = 30;
 
 /// The war day a declaration row plans: its `war_day`, else the date atom of its `when`
 /// ("date >= 1939.9.1", also inside `all`).
+/// Two dated declarations fall on the same game day. Pure.
+fn same_day(first: Option<GameHour>, other: Option<GameHour>) -> bool {
+    matches!((first, other), (Some(a), Some(b)) if a / DAY == b / DAY)
+}
+
 fn planned_day(item: &Value) -> Option<GameHour> {
     if let Some(d) = item["war_day"].as_str().and_then(super::date_hour) {
         return Some(d);
@@ -6725,6 +6738,17 @@ mod tests {
             "production": [{"equipment": "medium_tank_chassis_1", "design": "Panzer IV"}]});
         step(&mut state, &tools, &high, "l", START).unwrap();
         assert_eq!(actions(&tools)[0].0, "hoi4_design_set_production");
+    }
+
+    /// J2h: DEN and NOR, both 'date >= 1940.4.9', go in one block; HOL on 5.10 does not.
+    #[test]
+    fn j2h_the_declarations_of_one_day_are_one_block() {
+        let when =
+            |d: &str| json!({"action": "declare", "when": {"all": [format!("date >= {d}")]}});
+        let den = planned_day(&when("1940.4.9"));
+        assert!(same_day(den, planned_day(&when("1940.4.9"))));
+        assert!(!same_day(den, planned_day(&when("1940.5.10"))));
+        assert!(!same_day(None, den));
     }
 
     fn declare_rows(enabled: bool) -> Value {
