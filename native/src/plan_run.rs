@@ -1106,6 +1106,11 @@ pub struct State {
     /// an order is not sent again until the inputs epoch moved or an order of the same tool was
     /// taken; the ledger's rests still space the tries that an input change allows.
     unchanged_fail: HashMap<String, (u32, u64)>,
+    /// Orders refused in a row for the same reason, by signature: (the game's whole answer, how
+    /// many times). From SAME_REASON_HOLD such refusals the identical order is not sent again,
+    /// whatever time passed or the inputs epoch did, until an order of its tool is taken or the
+    /// ledger forgets or releases it (`same_reason_held`).
+    same_reason: HashMap<String, (String, u32)>,
     /// LEARN-1, every order kind: refused order classes with what each depends on (see
     /// `plan_refusal`).
     refusals: plan_refusal::Refusals,
@@ -2169,6 +2174,7 @@ impl Default for State {
             inputs_epoch: 0,
             sp_refused: HashMap::new(),
             unchanged_fail: HashMap::new(),
+            same_reason: HashMap::new(),
             refusals: plan_refusal::Refusals::default(),
             judged: HashMap::new(),
             repeats_stopped: HashMap::new(),
@@ -2693,6 +2699,21 @@ fn order_class(name: &str, args: &Value) -> String {
 }
 
 /// The reason code of a refusal (`code: text` -> `code`).
+/// Refusals in a row with the same answer after which the identical order is held
+/// (`State::same_reason_held`).
+const SAME_REASON_HOLD: u32 = 3;
+
+/// Whether a refusal counts toward the same-reason hold: the route itself cannot reach what the
+/// order needs (a card, a button, a command family the tool has not here). Time does not change
+/// such an answer, so the ledger's rests only repeat it; a refusal by the game's rules (a gate,
+/// a requirement, a slot) may lapse with the date and keeps the ledger's growing rests.
+fn same_reason_counts(cause: &str) -> bool {
+    matches!(
+        refusal_code(cause).as_str(),
+        "gui_target_unavailable" | "army_abroad_no_card" | "capability_unavailable"
+    )
+}
+
 fn refusal_code(cause: &str) -> String {
     cause.split(':').next().unwrap_or("").trim().to_string()
 }
@@ -3528,6 +3549,10 @@ impl State {
                 return Ok((false, why));
             }
         }
+        if let Some(why) = self.same_reason_held(&signature) {
+            self.last_ok = Some(false);
+            return Ok((false, why));
+        }
         if let Some(why) = self.unchanged_refusal(name, &signature, &args) {
             let counts = self.repeats_stopped.entry(signature.clone()).or_default();
             counts.1 += 1;
@@ -3828,6 +3853,27 @@ impl State {
                 self.issues.refresh();
                 let lesson = self.issues.advice(name, &cause, Some(&args));
                 let means = self.waits_for_means(&cause);
+                if same_reason_counts(&cause) {
+                    let same = self
+                        .same_reason
+                        .entry(signature.clone())
+                        .or_insert_with(|| (cause.clone(), 0));
+                    if same.0 != cause {
+                        *same = (cause.clone(), 0);
+                    }
+                    same.1 += 1;
+                    if same.1 == SAME_REASON_HOLD {
+                        let mut shown = args.clone();
+                        if let Some(object) = shown.as_object_mut() {
+                            object.remove("request_id");
+                            object.remove("lease_token");
+                        }
+                        self.gave_up.push(json!({"code": "wake_player", "rule": "same_reason",
+                            "reason": format!("order_held:{signature}"),
+                            "message": format!("{name} was refused {SAME_REASON_HOLD} times in a row for the same reason ({cause}) and is held: the executor does not send it unchanged again until an order of {name} is taken; do it another way or change the plan item that asks for it"),
+                            "evidence": {"tool": name, "args": shown, "refusals": SAME_REASON_HOLD, "last_refusal": cause}}));
+                    }
+                }
                 let run = self.failed_run.entry(signature.clone()).or_default();
                 run.0 += 1;
                 run.1 = cause.clone();
@@ -3896,6 +3942,7 @@ impl State {
                 let class = format!("class:{name} ");
                 self.unchanged_fail
                     .retain(|k, _| !k.starts_with(&prefix) && !k.starts_with(&class));
+                self.same_reason.retain(|k, _| !k.starts_with(&prefix));
                 self.refusal_taken(name, &args);
                 self.refusal_hold.remove(&signature);
                 self.failures.remove(&signature);
@@ -3936,6 +3983,7 @@ impl State {
         // the step reports the game moved under this order: its unchanged hold ends too (its
         // class keeps counting, so magnitude variants of it are still bounded)
         self.unchanged_fail.remove(&signature);
+        self.same_reason.remove(&signature);
     }
     /// [`State::ledger_forget`] for every recorded order of tool `name` whose arguments `keep`
     /// selects (a design made cures every add of its equipment, whatever factory count it asked).
@@ -4153,6 +4201,7 @@ impl State {
         self.failed_run.remove(signature);
         self.unchanged_fail.remove(signature);
         self.unchanged_fail.remove(&order_class(name, args));
+        self.same_reason.remove(signature);
         self.repeats_stopped.remove(signature);
     }
     /// Wall-clock seconds (a test sets `wall`).
@@ -4162,6 +4211,31 @@ impl State {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs())
         })
+    }
+    /// NO ORDER RETRIED UNCHANGED FOR THE SAME REFUSAL (S1936, 11 Dec 2026: 'war execute Legion
+    /// Condor -> state 790' answered "gui_target_unavailable: Army card not shown" seven times
+    /// from 08.27 to 10.17, each try after the ledger's rest; the war's moving epoch lifted every
+    /// unchanged hold): Some(why) once the identical order was refused SAME_REASON_HOLD times in
+    /// a row with the same answer. No time lapses it; an order of its tool taken, or the ledger
+    /// forgetting or releasing it (the step saw the game move under it), ends it.
+    fn same_reason_held(&mut self, signature: &str) -> Option<String> {
+        // an open event's answer goes again on the event scale: an event is never left open
+        if signature.starts_with("hoi4_event_choose ") {
+            return None;
+        }
+        let (cause, n) = self.same_reason.get(signature)?.clone();
+        if n < SAME_REASON_HOLD {
+            return None;
+        }
+        let counts = self
+            .repeats_stopped
+            .entry(signature.to_string())
+            .or_default();
+        counts.1 += 1;
+        Some(format!(
+            "skipped: refused {n} times in a row for the same reason ({cause}); the identical \
+             order is not sent again until an order of its tool is taken"
+        ))
     }
     /// The failure ledger, in GAME time only: a failed order rests a span of game hours that
     /// depends on its kind, on how many times in a row it failed, and on how long the failed try
@@ -29626,6 +29700,64 @@ mod tests {
         json!({"id": id, "statement": "s", "situation": {"tool": tool, "cause": cause, "args": args},
                "scope": "run:t", "confidence": 0.5, "status": "active", "version_independent": true,
                "executor": {"treat_as": treat, "advice": "do it another way", "days": 14}})
+    }
+
+    #[test]
+    fn an_order_refused_three_times_for_the_same_reason_is_not_retried_unchanged() {
+        // S1936 (11 Dec 2026): 'war execute Legion Condor -> state 790' was refused "Army card
+        // not shown" seven times from 08.27 to 10.17; the war's alerts moved the inputs epoch and
+        // the ledger's rests lapsed, so each rest ended in the same order and the same refusal
+        let tools = fake(vec![]);
+        tools.refuse_with(
+            "hoi4_army_plan",
+            "gui_target_unavailable",
+            "Army card not shown",
+        );
+        let order = json!({"army": "Legion Condor", "execute": true});
+        let mut state = State {
+            war_active: true,
+            ..State::default()
+        };
+        let sends = |t: &Fake, n: &str| t.calls.borrow().iter().filter(|(c, _)| c == n).count();
+        let t0 = hour("1936.08.27");
+        for k in 0..12 {
+            state.clock = t0 + k * 10 * DAY;
+            state.inputs_changed();
+            let (ok, _) = state
+                .act(&tools, "l", "hoi4_army_plan", order.clone(), "wr")
+                .unwrap();
+            assert!(!ok);
+        }
+        assert_eq!(
+            sends(&tools, "hoi4_army_plan"),
+            3,
+            "three refusals, then held"
+        );
+        assert!(state.gave_up.iter().any(|g| g["rule"] == "same_reason"));
+        // another army's order of the tool is its own order
+        let other = json!({"army": "Legion Condor II", "execute": true});
+        state.clock += 10 * DAY;
+        state
+            .act(&tools, "l", "hoi4_army_plan", other, "wr")
+            .unwrap();
+        assert_eq!(sends(&tools, "hoi4_army_plan"), 4);
+        // an order of the tool the game took ends the hold
+        tools.refuse.borrow_mut().remove("hoi4_army_plan");
+        state.clock += 10 * DAY;
+        let third = json!({"army": "Armee Nord", "execute": true});
+        assert!(
+            state
+                .act(&tools, "l", "hoi4_army_plan", third, "wr")
+                .unwrap()
+                .0
+        );
+        state.clock += 10 * DAY;
+        assert!(
+            state
+                .act(&tools, "l", "hoi4_army_plan", order, "wr")
+                .unwrap()
+                .0
+        );
     }
 
     #[test]
