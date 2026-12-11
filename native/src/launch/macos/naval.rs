@@ -143,6 +143,9 @@ pub(super) struct Ship {
     pub experience_points: f64,
     pub experience_factor: f64,
     pub morale: f64,
+    /// JV1h diagnostic, only on a build whose struct fields moved (1.20.2): the design's dwords at +0x2c0..+0x320
+    /// (key offsets), so the value job finds where the design's max strength sits by comparing with 1.20.1
+    pub design_words: Option<Vec<i32>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TaskForce {
@@ -172,6 +175,15 @@ fn ship(r: &Reader<'_>, image: u64, address: u64) -> Result<Ship> {
         }
         _ => (String::new(), String::new(), 0.0),
     };
+    let design_words = match variants.first() {
+        Some(v) if *v != 0 && xlayout::macos_fields_moved(crate::builds::READER_BUILD) => Some(
+            r.read(*v + 0x2c0, 0x60)?
+                .chunks(4)
+                .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
+                .collect(),
+        ),
+        _ => None,
+    };
     Ok(Ship {
         id: r.i32(address + at(r, &SHIP, SHIP_ID)?)?,
         name: r.string_bounded(address + at(r, &SHIP, SHIP_NAME)?, 128)?,
@@ -184,6 +196,7 @@ fn ship(r: &Reader<'_>, image: u64, address: u64) -> Result<Ship> {
         experience_points: fixed_at(r, address + at(r, &SHIP, SHIP_XP)?)?,
         experience_factor: fixed_at(r, address + at(r, &SHIP, SHIP_XP_FACTOR)?)?,
         morale: fixed_at(r, address + at(r, &SHIP, SHIP_MORALE)?)?,
+        design_words,
     })
 }
 fn task_force(r: &Reader<'_>, image: u64, address: u64) -> Result<TaskForce> {
@@ -364,11 +377,15 @@ fn percent(part: f64, whole: f64) -> Option<f64> {
     (whole > 0.0).then(|| round3(100.0 * part / whole))
 }
 fn ship_json(s: &Ship) -> Value {
-    json!({"id":s.id,"name":s.name,"type":s.unit_type,"hull":s.hull,"variant":s.variant,
+    let mut v = json!({"id":s.id,"name":s.name,"type":s.unit_type,"hull":s.hull,"variant":s.variant,
         "strength":s.strength,"max_strength":s.max_strength,
         "strength_percent":percent(s.strength,s.max_strength),
         "max_organisation":s.max_organisation,"experience_factor":s.experience_factor,
-        "experience_points":s.experience_points,"morale":s.morale})
+        "experience_points":s.experience_points,"morale":s.morale});
+    if let Some(w) = &s.design_words {
+        v["design_words_0x2c0"] = json!(w);
+    }
+    v
 }
 fn task_force_json(t: &TaskForce, with_ships: bool) -> Value {
     let mut by_type: BTreeMap<&str, u32> = BTreeMap::new();

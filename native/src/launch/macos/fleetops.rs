@@ -828,6 +828,7 @@ mod tests {
             experience_points: 0.0,
             experience_factor: 0.0,
             morale: 1.0,
+            design_words: None,
         }
     }
     fn tf(name: &str, code: i32, ships: &[i32]) -> TaskForce {
