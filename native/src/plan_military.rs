@@ -3320,10 +3320,14 @@ pub(super) fn army_group_step(
             .as_str()
             .filter(|n| !n.trim().is_empty())
             .map_or_else(|| id.clone(), str::to_string);
-        let wanted: Vec<String> = strings(entry, "armies")
-            .iter()
-            .map(|h| resolve(state, h))
-            .collect();
+        // each army once: two role names bound to one army (a merge) are one army
+        let mut wanted: Vec<String> = Vec::new();
+        for h in strings(entry, "armies") {
+            let n = resolve(state, &h);
+            if !wanted.contains(&n) {
+                wanted.push(n);
+            }
+        }
         let rows: Vec<&Value> = wanted.iter().filter_map(|n| army_row(&roster, n)).collect();
         let groups: HashSet<Option<&str>> = rows.iter().map(|r| r["army_group"].as_str()).collect();
         let created = format!("agrp:{id}");
@@ -3430,7 +3434,21 @@ pub(super) fn army_group_step(
                 state.skip(now, "agrp", &id, 7 * DAY);
                 continue;
             } else {
-                let names: Vec<&str> = rows.iter().map(|r| text(&r["army"])).collect();
+                // each army once (P2-o36: two role names bound to one army after a merge sent
+                // ["Armee Mitte", "Armee Mitte", "Army 2"], refused twice); fewer than two left:
+                // no group
+                let mut names: Vec<&str> = Vec::new();
+                for r in &rows {
+                    let n = text(&r["army"]);
+                    if !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+                if names.len() < 2 {
+                    lines.push(format!("{label}: a group needs two armies or more"));
+                    state.skip(now, "agrp", &id, DAY);
+                    continue;
+                }
                 let (ok, why) = state.act(
                     tools,
                     lease,
@@ -5995,6 +6013,48 @@ mod tests {
     }
 
     // --- W2-1 army groups -------------------------------------------------------------------
+
+    /// P2-o36 (11 Dec 2026): two role names bound to one army after a merge sent
+    /// ["Armee Mitte", "Armee Mitte", "Army 2"] and the game refused it twice: each army once.
+    #[test]
+    fn an_army_group_lists_each_army_once_when_two_names_mean_one_army() {
+        let tools = fake(vec![(
+            "hoi4_armies",
+            roster(
+                &[("Armee Mitte", None, false), ("Army 2", None, false)],
+                &[],
+            ),
+        )]);
+        let plan = json!({"army_group": [{"id": "north", "name": "Heeresgruppe Nord",
+            "armies": ["Armee Mitte", "Armee Pommern", "Army 2"], "when": "date:1936.1.1"}]});
+        let t0 = date_hour("1936.1.1").unwrap();
+        let mut state = State::default();
+        state
+            .layout
+            .insert("Armee Pommern".into(), "Armee Mitte".into());
+        let _ = army_group_step(clocked(&mut state, t0), &tools, &plan, "l", t0).unwrap();
+        let sent = actions(&tools);
+        let create = sent
+            .iter()
+            .find(|(n, _)| n == "hoi4_army_group_create")
+            .expect("the group is made");
+        assert_eq!(create.1["armies"], json!(["Armee Mitte", "Army 2"]));
+        // one army left under two names: no group
+        let tools = fake(vec![(
+            "hoi4_armies",
+            roster(&[("Armee Mitte", None, false)], &[]),
+        )]);
+        let plan = json!({"army_group": [{"id": "north", "name": "Heeresgruppe Nord",
+            "armies": ["Armee Mitte", "Armee Pommern"], "when": "date:1936.1.1"}]});
+        let mut state = State::default();
+        state
+            .layout
+            .insert("Armee Pommern".into(), "Armee Mitte".into());
+        let _ = army_group_step(clocked(&mut state, t0), &tools, &plan, "l", t0).unwrap();
+        assert!(!actions(&tools)
+            .iter()
+            .any(|(n, _)| n == "hoi4_army_group_create"));
+    }
 
     #[test]
     fn an_army_group_is_made_once_its_armies_exist_and_gets_its_marshal_once() {
@@ -9620,7 +9680,8 @@ mod tests {
         tools.reply("hoi4_armies", {
             let mut r = invader(59, false);
             r["armies"][0]["battle_plan_orders"] = json!(1);
-            r["armies"][0]["plan"] = json!([{"id": 350, "kind": "kind_3", "line": {"states": [120]}}]);
+            r["armies"][0]["plan"] =
+                json!([{"id": 350, "kind": "kind_3", "line": {"states": [120]}}]);
             r
         });
         tools.refusing("hoi4_army_plan", "plan_not_executable");
@@ -9632,9 +9693,15 @@ mod tests {
             .iter()
             .filter(|(n, a)| n == "hoi4_army_plan" && a["execute"] == json!(true))
             .count();
-        assert!((2..=5).contains(&executes), "{executes} execute clicks in 12 days");
+        assert!(
+            (2..=5).contains(&executes),
+            "{executes} execute clicks in 12 days"
+        );
         assert!(state.done.contains_key("inv:weser:notsailing"));
-        assert_eq!(land_routes(&plan, Some(120)), vec!["op_norway_land".to_string()]);
+        assert_eq!(
+            land_routes(&plan, Some(120)),
+            vec!["op_norway_land".to_string()]
+        );
     }
 }
 

@@ -395,16 +395,16 @@ mod plan_command;
 /// Concentrated command: formations and their tasks, a general for every army, the army group.
 #[path = "plan_formations.rs"]
 mod plan_formations;
-/// The command structure: armies at the commanders' limits, task armies apart, a general for
-/// every army, every other army in a group (coordinator 9, J3d item 5).
-#[path = "plan_structure.rs"]
-mod plan_structure;
 /// Continuous management (alerts, templates, occupation, peace, resources, air plan, `manage`).
 #[path = "plan_manage.rs"]
 mod plan_manage;
 /// Military domains (army groups, navy, naval invasions, casualty ratio, air superiority).
 #[path = "plan_military.rs"]
 mod plan_military;
+/// The command structure: armies at the commanders' limits, task armies apart, a general for
+/// every army, every other army in a group (coordinator 9, J3d item 5).
+#[path = "plan_structure.rs"]
+mod plan_structure;
 /// Volunteers and the attaché as a standing opportunity rule (`volunteers`): the game's own legality answers.
 #[path = "plan_volunteers.rs"]
 mod plan_volunteers;
@@ -20017,10 +20017,20 @@ fn layout_names_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // ONE NAME PER ARMY (P2-o36, 11 Dec 2026: a merge bound "Armee Mitte" and "Armee Pommern"
+    // to one army and it was renamed back and forth 40 times in four minutes): an army two
+    // role names are bound to keeps its current name
+    let mut bound: HashMap<&str, usize> = HashMap::new();
+    for (hint, army) in &state.layout {
+        if !army.is_empty() && !hint.starts_with("echelon:") {
+            *bound.entry(army.as_str()).or_insert(0) += 1;
+        }
+    }
     let mut renames: Vec<(String, String)> = state
         .layout
         .iter()
         .filter(|(hint, army)| !army.is_empty() && hint != army)
+        .filter(|(_, army)| bound.get(army.as_str()).copied().unwrap_or(0) == 1)
         // an operation's second echelon is kept in the same memory under `echelon:<op>:<army>`:
         // that key is no role name (w163b, 29 Nov 2026: "layout: Army 2 renamed
         // echelon:op_lowlands:Armee Pommern: false owned_by_operation")
@@ -37137,6 +37147,47 @@ mod tests {
             None
         );
         assert_eq!(state.layout["Refuse"], "Army 7");
+    }
+
+    /// P2-o36 (11 Dec 2026): after a merge two role names were bound to one army and the names
+    /// step renamed it to each in turn, 40 times in four minutes. An army two names are bound to
+    /// keeps its current name: at most one rename over many ticks.
+    #[test]
+    fn two_role_names_bound_to_one_army_do_not_rename_it_back_and_forth() {
+        struct R(RefCell<Vec<String>>, RefCell<usize>);
+        impl Tools for R {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                match name {
+                    "hoi4_armies" => Ok(json!({"armies": self
+                        .0
+                        .borrow()
+                        .iter()
+                        .map(|n| json!({"army": n}))
+                        .collect::<Vec<_>>()})),
+                    "hoi4_army_rename" => {
+                        *self.1.borrow_mut() += 1;
+                        let mut names = self.0.borrow_mut();
+                        let at = names.iter().position(|n| n == text(&args["army"])).unwrap();
+                        names[at] = text(&args["name"]).to_string();
+                        Ok(json!({"receipt": {"status": "Verified"}}))
+                    }
+                    _ => Ok(json!({})),
+                }
+            }
+        }
+        let tools = R(RefCell::new(vec!["Armee Mitte".into()]), RefCell::new(0));
+        let mut state = State::default();
+        // the merge's rebinding: Armee Pommern joined Armee Mitte
+        state
+            .layout
+            .insert("Armee Mitte".into(), "Armee Mitte".into());
+        state
+            .layout
+            .insert("Armee Pommern".into(), "Armee Mitte".into());
+        for t in 0..20 {
+            let _ = layout_names_step(&mut state, &tools, "l", START + t).unwrap();
+        }
+        assert!(*tools.1.borrow() <= 1, "{} renames", tools.1.borrow());
     }
 
     /// The war fake with a validated war list at peace.
