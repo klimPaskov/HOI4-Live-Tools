@@ -213,6 +213,16 @@ pub(super) fn stats(r: &Reader<'_>, variant: u64) -> Result<Map<String, Value>> 
             out.insert(name.to_string(), json!(value));
         }
     }
+    // JV1j diagnostic (temporary): on a build whose fields moved, the design's raw dwords +0x2d8..+0x318 (this
+    // build's offsets), so maximum speed, armour and reliability can be found by value against 1.20.1
+    if crate::xlayout::macos_fields_moved(crate::builds::READER_BUILD) {
+        let words: Vec<i32> = r
+            .read(variant + 0x2d8, 0x40)?
+            .chunks_exact(4)
+            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        out.insert("design_words_0x2d8".into(), json!(words));
+    }
     Ok(out)
 }
 /// (slot name, module key) pairs of a variant's chosen modules.
