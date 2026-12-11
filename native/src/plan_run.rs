@@ -395,6 +395,10 @@ mod plan_command;
 /// Concentrated command: formations and their tasks, a general for every army, the army group.
 #[path = "plan_formations.rs"]
 mod plan_formations;
+/// The command structure: armies at the commanders' limits, task armies apart, a general for
+/// every army, every other army in a group (coordinator 9, J3d item 5).
+#[path = "plan_structure.rs"]
+mod plan_structure;
 /// Continuous management (alerts, templates, occupation, peace, resources, air plan, `manage`).
 #[path = "plan_manage.rs"]
 mod plan_manage;

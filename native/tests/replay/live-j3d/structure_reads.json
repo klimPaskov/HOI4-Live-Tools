@@ -1,0 +1,1456 @@
+{
+ "source": "J3d-france day/1940_05_01_01_armies.json (trimmed), the plan.json items that name armies, and the run's layout bindings (plan_state.json)",
+ "hoi4_armies": {
+  "armies": [
+   {
+    "army": "Army 14",
+    "army_group": null,
+    "commander": null,
+    "division_count": 3,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000017",
+     "00001269:000030b7",
+     "00001269:00003963"
+    ],
+    "plan": [],
+    "plan_executing": false,
+    "states": {
+     "58": 3
+    }
+   },
+   {
+    "army": "Army 8",
+    "army_group": "Army Group 1",
+    "commander": null,
+    "division_count": 8,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000003",
+     "00000033:0000000c",
+     "00000033:0000000e",
+     "00000033:0000000f",
+     "00000033:00000010",
+     "00000033:00000012",
+     "00000033:00000013",
+     "00000033:00000018"
+    ],
+    "plan": [],
+    "plan_executing": false,
+    "states": {
+     "56": 7,
+     "58": 1
+    }
+   },
+   {
+    "army": "Armee Nord",
+    "army_group": null,
+    "commander": "Georg von Küchler",
+    "division_count": 23,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00001678",
+     "00001269:00001679",
+     "00001269:000016bb",
+     "00001269:000018ff",
+     "00001269:00001902",
+     "00001269:00001903",
+     "00001269:00001904",
+     "00001269:00001905",
+     "00001269:00001906",
+     "00001269:00001908",
+     "00001269:000021ed",
+     "00001269:000021ee",
+     "00001269:000024b5",
+     "00001269:000024c0",
+     "00001269:0000275d",
+     "00001269:000027f9",
+     "00001269:00002867",
+     "00001269:00002868",
+     "00001269:00003026",
+     "00001269:000030b6",
+     "00001269:0000337e",
+     "00001269:00003387",
+     "00001269:00003388"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:000016bb",
+       "00001269:000030b6",
+       "00001269:00001903",
+       "00001269:0000337e",
+       "00001269:000021ed",
+       "00001269:00003387",
+       "00001269:00003388",
+       "00001269:00001679",
+       "00001269:00001905",
+       "00001269:00001678",
+       "00001269:000021ee",
+       "00001269:00002868",
+       "00001269:00003026",
+       "00001269:000024c0",
+       "00001269:0000275d",
+       "00001269:000027f9",
+       "00001269:00001906",
+       "00001269:00001908",
+       "00001269:00001902",
+       "00001269:00002867",
+       "00001269:000018ff",
+       "00001269:00001904",
+       "00001269:000024b5"
+      ],
+      "divisions": 23,
+      "executing": true,
+      "id": 26,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 23,
+       "ends": [
+        3384,
+        3288
+       ],
+       "ids": [
+        3384,
+        281,
+        3288
+       ],
+       "most_in_one_province": 8,
+       "provinces": 3,
+       "states": [
+        763,
+        188
+       ]
+      },
+      "offensives": null
+     }
+    ],
+    "plan_executing": true,
+    "states": {
+     "188": 8,
+     "763": 15
+    }
+   },
+   {
+    "army": "Armee West Nord",
+    "army_group": null,
+    "commander": "Gotthard Heinrici",
+    "division_count": 6,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000004",
+     "00000033:00000009",
+     "00000033:0000000a",
+     "00000033:0000000b",
+     "00000033:0000000d",
+     "00001269:0000395f"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:0000395f",
+       "00000033:00000004",
+       "00000033:00000009",
+       "00000033:0000000a",
+       "00000033:0000000b",
+       "00000033:0000000d"
+      ],
+      "divisions": 6,
+      "executing": false,
+      "id": 2,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       56,
+       57,
+       58,
+       909
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "57": 5,
+     "909": 1
+    }
+   },
+   {
+    "army": "Army 2",
+    "army_group": null,
+    "commander": "Erwin Rommel",
+    "division_count": 12,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000001",
+     "00000033:00000002",
+     "00001269:000012b6",
+     "00001269:000012ba",
+     "00001269:000012bb",
+     "00001269:000012bc",
+     "00001269:000012be",
+     "00001269:000012ca",
+     "00001269:0000158c",
+     "00001269:00003944",
+     "00001269:0000395d",
+     "00001269:0000395e"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:000012b6",
+       "00001269:000012bb",
+       "00001269:000012be",
+       "00001269:0000395d",
+       "00001269:0000158c",
+       "00001269:00003944",
+       "00001269:0000395e",
+       "00001269:000012ca",
+       "00001269:000012ba",
+       "00001269:000012bc",
+       "00000033:00000001",
+       "00000033:00000002"
+      ],
+      "divisions": 12,
+      "executing": false,
+      "id": 312,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 12,
+       "ends": [
+        9522,
+        11360
+       ],
+       "ids": [
+        9522,
+        3444,
+        3512,
+        6622,
+        11346,
+        9281,
+        11264,
+        11360
+       ],
+       "most_in_one_province": 2,
+       "provinces": 8,
+       "states": [
+        51,
+        57,
+        56
+       ]
+      },
+      "offensives": [
+       {
+        "division_ids": [
+         "00001269:000012b6",
+         "00001269:000012bb",
+         "00001269:000012be",
+         "00001269:0000395d",
+         "00001269:0000158c",
+         "00001269:00003944",
+         "00001269:0000395e",
+         "00001269:000012ca",
+         "00001269:000012ba",
+         "00001269:000012bc",
+         "00000033:00000001",
+         "00000033:00000002"
+        ],
+        "divisions": 12,
+        "executing": false,
+        "id": 315,
+        "path_ids": [
+         11264,
+         11318,
+         9335,
+         6336
+        ],
+        "path_provinces": 4,
+        "path_states": [
+         56,
+         36
+        ],
+        "progress": {
+         "controlled": 0,
+         "total": 4
+        },
+        "target": {
+         "ends": [
+          9309,
+          3314
+         ],
+         "provinces": 4,
+         "states": [
+          36,
+          7
+         ]
+        }
+       }
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "51": 4,
+     "56": 4,
+     "57": 4
+    }
+   },
+   {
+    "army": "Army 1",
+    "army_group": "Army Group 1",
+    "commander": "Hasso von Manteuffel",
+    "division_count": 2,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00002481",
+     "00001269:00002490"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00002481",
+       "00001269:00002490"
+      ],
+      "divisions": 2,
+      "executing": false,
+      "id": 327,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 2,
+       "ends": [
+        11435,
+        9522
+       ],
+       "ids": [
+        11435,
+        11470,
+        3547,
+        9522
+       ],
+       "most_in_one_province": 1,
+       "provinces": 4,
+       "states": [
+        42,
+        51
+       ]
+      },
+      "offensives": null
+     },
+     {
+      "division_ids": [],
+      "divisions": 0,
+      "executing": false,
+      "id": 331,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 2,
+       "ends": [
+        11435,
+        9522
+       ],
+       "ids": [
+        11435,
+        11470,
+        3547,
+        9522
+       ],
+       "most_in_one_province": 1,
+       "provinces": 4,
+       "states": [
+        42,
+        51
+       ]
+      },
+      "offensives": null
+     },
+     {
+      "division_ids": [],
+      "divisions": 0,
+      "executing": false,
+      "id": 334,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 2,
+       "ends": [
+        11435,
+        9522
+       ],
+       "ids": [
+        11435,
+        11470,
+        3547,
+        9522
+       ],
+       "most_in_one_province": 1,
+       "provinces": 4,
+       "states": [
+        42,
+        51
+       ]
+      },
+      "offensives": null
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "42": 2
+    }
+   },
+   {
+    "army": "Panzergruppe Ost",
+    "army_group": null,
+    "commander": "Heinz Guderian",
+    "division_count": 22,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000005",
+     "00000033:00000006",
+     "00000033:00000007",
+     "00000033:00000008",
+     "00001269:00002b65",
+     "00001269:00002fd0",
+     "00001269:000031c3",
+     "00001269:00003389",
+     "00001269:00003515",
+     "00001269:00003633",
+     "00001269:0000370f",
+     "00001269:000037d3",
+     "00001269:000038e2",
+     "00001269:000039a2",
+     "00001269:00003c6d",
+     "00001269:00003f8d",
+     "00001269:0000423c",
+     "00001269:00004699",
+     "00001269:000046b0",
+     "00001269:000046b1",
+     "00001269:000047af",
+     "00001269:00004a12"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00000033:00000005",
+       "00000033:00000007",
+       "00001269:000031c3",
+       "00001269:00003515",
+       "00001269:000037d3",
+       "00001269:00003633",
+       "00001269:00003389",
+       "00001269:00002fd0",
+       "00001269:0000423c",
+       "00001269:00004699",
+       "00001269:000046b0",
+       "00001269:000046b1",
+       "00001269:000047af",
+       "00000033:00000006",
+       "00001269:00004a12"
+      ],
+      "divisions": 15,
+      "executing": false,
+      "id": 320,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 15,
+       "ends": [
+        11435,
+        9522
+       ],
+       "ids": [
+        11435,
+        11470,
+        3547,
+        9522
+       ],
+       "most_in_one_province": 4,
+       "provinces": 4,
+       "states": [
+        42,
+        51
+       ]
+      },
+      "offensives": [
+       {
+        "division_ids": [
+         "00000033:00000005",
+         "00000033:00000007",
+         "00001269:000031c3",
+         "00001269:00003515",
+         "00001269:000037d3",
+         "00001269:00003633",
+         "00001269:00003389",
+         "00001269:00002fd0",
+         "00001269:0000423c",
+         "00001269:00004699",
+         "00001269:000046b0",
+         "00001269:000046b1",
+         "00001269:000047af",
+         "00000033:00000006",
+         "00001269:00004a12"
+        ],
+        "divisions": 15,
+        "executing": false,
+        "id": 323,
+        "path_ids": [
+         11470,
+         3488
+        ],
+        "path_provinces": 2,
+        "path_states": [
+         42,
+         980
+        ],
+        "progress": {
+         "controlled": 0,
+         "total": 6
+        },
+        "target": {
+         "ends": [
+          3488,
+          11518
+         ],
+         "provinces": 6,
+         "states": [
+          980,
+          18,
+          785,
+          16
+         ]
+        }
+       }
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "42": 8,
+     "51": 14
+    }
+   },
+   {
+    "army": "Armee Pommern",
+    "army_group": "Army Group 2",
+    "commander": "Erich von Manstein",
+    "division_count": 3,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:0000001b",
+     "00001269:00002f84",
+     "00001269:0000301c"
+    ],
+    "plan": [],
+    "plan_executing": false,
+    "states": {
+     "51": 1,
+     "56": 2
+    }
+   },
+   {
+    "army": "Armee Mitte",
+    "army_group": "Army Group 2",
+    "commander": "Günther von Kluge",
+    "division_count": 12,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000014",
+     "00000033:00000015",
+     "00000033:0000001a",
+     "00001269:000012c2",
+     "00001269:000012d9",
+     "00001269:00001670",
+     "00001269:00001674",
+     "00001269:00001675",
+     "00001269:00001bf3",
+     "00001269:00001c3c",
+     "00001269:00003962",
+     "00001269:00004ef2"
+    ],
+    "plan": [],
+    "plan_executing": false,
+    "states": {
+     "42": 5,
+     "51": 4,
+     "57": 1,
+     "58": 1,
+     "66": 1
+    }
+   },
+   {
+    "army": "Armee West Süd",
+    "army_group": "Army Group 1",
+    "commander": "Erwin von Witzleben",
+    "division_count": 2,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:0000248c",
+     "00001269:00002491"
+    ],
+    "plan": [],
+    "plan_executing": false,
+    "states": {
+     "42": 2
+    }
+   },
+   {
+    "army": "Armee Süd",
+    "army_group": "Army Group 2",
+    "commander": "Wilhelm List",
+    "division_count": 2,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00001901",
+     "00001269:00004e1b"
+    ],
+    "plan": [],
+    "plan_executing": false,
+    "states": {
+     "56": 1,
+     "57": 1
+    }
+   },
+   {
+    "army": "Army 3",
+    "army_group": null,
+    "commander": "Walter Model",
+    "division_count": 20,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:000012bd",
+     "00001269:0000167a",
+     "00001269:00001900",
+     "00001269:00001907",
+     "00001269:00001bf4",
+     "00001269:00001bf5",
+     "00001269:00001bf6",
+     "00001269:00001bf7",
+     "00001269:00001bfa",
+     "00001269:00002197",
+     "00001269:0000219a",
+     "00001269:0000219b",
+     "00001269:0000219d",
+     "00001269:00002819",
+     "00001269:0000281d",
+     "00001269:0000281f",
+     "00001269:00002981",
+     "00001269:00002982",
+     "00001269:00002edb",
+     "00001269:00002f80"
+    ],
+    "plan": [],
+    "plan_executing": false,
+    "states": {
+     "51": 7,
+     "56": 8,
+     "57": 5
+    }
+   },
+   {
+    "army": "Army 5",
+    "army_group": null,
+    "commander": "Albert Kesselring",
+    "division_count": 1,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00002f83"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00002f83"
+      ],
+      "divisions": 1,
+      "executing": false,
+      "id": 338,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 1,
+       "ends": [
+        11435,
+        11435
+       ],
+       "ids": [
+        11435
+       ],
+       "most_in_one_province": 1,
+       "provinces": 1,
+       "states": [
+        42
+       ]
+      },
+      "offensives": [
+       {
+        "division_ids": [
+         "00001269:00002f83"
+        ],
+        "divisions": 1,
+        "executing": false,
+        "id": 341,
+        "path_ids": [
+         11435,
+         6583
+        ],
+        "path_provinces": 2,
+        "path_states": [
+         42,
+         8
+        ],
+        "progress": {
+         "controlled": 0,
+         "total": 1
+        },
+        "target": {
+         "ends": [
+          6583,
+          6583
+         ],
+         "provinces": 1,
+         "states": [
+          8
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "division_ids": [],
+      "divisions": 0,
+      "executing": false,
+      "id": 350,
+      "kind": "kind_3",
+      "line": {
+       "divisions_on_line": 0,
+       "ends": [
+        14,
+        14
+       ],
+       "ids": [
+        14
+       ],
+       "most_in_one_province": 0,
+       "provinces": 1,
+       "states": [
+        110
+       ]
+      },
+      "offensives": null
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "42": 1
+    }
+   },
+   {
+    "army": "Army 6",
+    "army_group": null,
+    "commander": "Maximilian von Weichs",
+    "division_count": 8,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:000046fb",
+     "00001269:0000470d",
+     "00001269:0000470e",
+     "00001269:0000470f",
+     "00001269:00004710",
+     "00001269:00004711",
+     "00001269:00004712",
+     "00001269:00004713"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:000046fb",
+       "00001269:0000470d",
+       "00001269:0000470e",
+       "00001269:0000470f",
+       "00001269:00004710",
+       "00001269:00004711",
+       "00001269:00004712",
+       "00001269:00004713"
+      ],
+      "divisions": 8,
+      "executing": false,
+      "id": 329,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       66
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "66": 8
+    }
+   },
+   {
+    "army": "Army 7",
+    "army_group": null,
+    "commander": null,
+    "division_count": 2,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00001ebb",
+     "00001269:00002f82"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00001ebb",
+       "00001269:00002f82"
+      ],
+      "divisions": 2,
+      "executing": false,
+      "id": 347,
+      "kind": "kind_3",
+      "line": {
+       "divisions_on_line": 0,
+       "ends": [
+        14,
+        14
+       ],
+       "ids": [
+        14
+       ],
+       "most_in_one_province": 0,
+       "provinces": 1,
+       "states": [
+        110
+       ]
+      },
+      "offensives": null
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "58": 2
+    }
+   },
+   {
+    "army": "Army 4",
+    "army_group": "Army Group 1",
+    "commander": "Johannes Blaskowitz",
+    "division_count": 2,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00001bf8",
+     "00001269:00001bf9"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00001bf8",
+       "00001269:00001bf9"
+      ],
+      "divisions": 2,
+      "executing": false,
+      "id": 328,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 2,
+       "ends": [
+        11435,
+        9522
+       ],
+       "ids": [
+        11435,
+        11470,
+        3547,
+        9522
+       ],
+       "most_in_one_province": 1,
+       "provinces": 4,
+       "states": [
+        42,
+        51
+       ]
+      },
+      "offensives": null
+     },
+     {
+      "division_ids": [],
+      "divisions": 0,
+      "executing": false,
+      "id": 332,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 2,
+       "ends": [
+        11435,
+        9522
+       ],
+       "ids": [
+        11435,
+        11470,
+        3547,
+        9522
+       ],
+       "most_in_one_province": 1,
+       "provinces": 4,
+       "states": [
+        42,
+        51
+       ]
+      },
+      "offensives": null
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "42": 2
+    }
+   },
+   {
+    "army": "Army 9",
+    "army_group": null,
+    "commander": "Walther Nehring",
+    "division_count": 12,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000011",
+     "00000033:0000001e",
+     "00001269:0000158d",
+     "00001269:00001c3d",
+     "00001269:0000281b",
+     "00001269:0000281c",
+     "00001269:0000281e",
+     "00001269:000034ce",
+     "00001269:000034d0",
+     "00001269:000034d2",
+     "00001269:000034d3",
+     "00001269:000035e1"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:0000158d",
+       "00001269:00001c3d",
+       "00001269:0000281c",
+       "00000033:00000011",
+       "00001269:000034ce",
+       "00000033:0000001e",
+       "00001269:000034d0",
+       "00001269:000034d2",
+       "00001269:0000281e",
+       "00001269:0000281b",
+       "00001269:000034d3",
+       "00001269:000035e1"
+      ],
+      "divisions": 12,
+      "executing": false,
+      "id": 335,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       55,
+       978
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "51": 1,
+     "55": 10,
+     "978": 1
+    }
+   },
+   {
+    "army": "Army 10",
+    "army_group": null,
+    "commander": "Alfred Jodl",
+    "division_count": 8,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000019",
+     "00000033:0000001c",
+     "00000033:0000001d",
+     "00001269:00002f85",
+     "00001269:00002f86",
+     "00001269:00002fcb",
+     "00001269:00002fcc",
+     "00001269:00004c1d"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00002f85",
+       "00000033:0000001c",
+       "00001269:00002fcc",
+       "00001269:00002f86",
+       "00001269:00002fcb",
+       "00000033:0000001d",
+       "00000033:00000019",
+       "00001269:00004c1d"
+      ],
+      "divisions": 8,
+      "executing": false,
+      "id": 337,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       55,
+       978
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "55": 7,
+     "978": 1
+    }
+   },
+   {
+    "army": "Army 11",
+    "army_group": null,
+    "commander": "Ewald von Kleist",
+    "division_count": 7,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00002193",
+     "00001269:00002198",
+     "00001269:00002199",
+     "00001269:0000219c",
+     "00001269:00002f64",
+     "00001269:00002f81",
+     "00001269:00004b40"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00002f81",
+       "00001269:00002198",
+       "00001269:00002f64",
+       "00001269:0000219c",
+       "00001269:00004b40",
+       "00001269:00002199",
+       "00001269:00002193"
+      ],
+      "divisions": 7,
+      "executing": false,
+      "id": 342,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       55
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "55": 7
+    }
+   },
+   {
+    "army": "Army 12",
+    "army_group": null,
+    "commander": "Friedrich Paulus",
+    "division_count": 6,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:0000281a",
+     "00001269:000034cc",
+     "00001269:000034cd",
+     "00001269:000034cf",
+     "00001269:000034d1",
+     "00001269:000035d7"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:000034cc",
+       "00001269:000034cd",
+       "00001269:0000281a",
+       "00001269:000034cf",
+       "00001269:000035d7",
+       "00001269:000034d1"
+      ],
+      "divisions": 6,
+      "executing": false,
+      "id": 343,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       55
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "55": 6
+    }
+   },
+   {
+    "army": "Army 13",
+    "army_group": null,
+    "commander": "Georg-Hans Reinhardt",
+    "division_count": 8,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000016",
+     "00001269:000012c0",
+     "00001269:00001676",
+     "00001269:00002435",
+     "00001269:0000248d",
+     "00001269:000034c3",
+     "00001269:000034c9",
+     "00001269:000034ca"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00000033:00000016",
+       "00001269:00001676",
+       "00001269:000012c0",
+       "00001269:0000248d",
+       "00001269:000034c3",
+       "00001269:000034c9",
+       "00001269:000034ca",
+       "00001269:00002435"
+      ],
+      "divisions": 8,
+      "executing": false,
+      "id": 344,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       55
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "42": 1,
+     "55": 7
+    }
+   },
+   {
+    "army": "Army 15",
+    "army_group": null,
+    "commander": "Hermann Hoth",
+    "division_count": 4,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:0000248e",
+     "00001269:0000248f",
+     "00001269:00002492",
+     "00001269:000034cb"
+    ],
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:0000248f",
+       "00001269:000034cb",
+       "00001269:0000248e",
+       "00001269:00002492"
+      ],
+      "divisions": 4,
+      "executing": false,
+      "id": 345,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       55
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "states": {
+     "55": 4
+    }
+   }
+  ],
+  "army_groups": [
+   {
+    "army_group": "Army Group 1",
+    "field_marshal": "Gerd von Rundstedt",
+    "army_limit": 5,
+    "plan": []
+   },
+   {
+    "army_group": "Army Group 2",
+    "field_marshal": "Fedor von Bock",
+    "army_limit": 5,
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:0000301c",
+       "00001269:00002f84",
+       "00000033:0000001b",
+       "00001269:00001c3c",
+       "00001269:00001bf3",
+       "00001269:00001901",
+       "00001269:00004e1b",
+       "00001269:00004ef2",
+       "00001269:00001675",
+       "00001269:00001674",
+       "00001269:00003962",
+       "00000033:00000014",
+       "00000033:00000015",
+       "00000033:0000001a",
+       "00001269:000012c2",
+       "00001269:000012d9",
+       "00001269:00001670"
+      ],
+      "divisions": 17,
+      "executing": false,
+      "id": 325,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 8,
+       "ends": [
+        9522,
+        11360
+       ],
+       "ids": [
+        9522,
+        3444,
+        3512,
+        6622,
+        11346,
+        9281,
+        11264,
+        11360
+       ],
+       "most_in_one_province": 2,
+       "provinces": 8,
+       "states": [
+        51,
+        57,
+        56
+       ]
+      },
+      "offensives": null,
+      "split_by_army": false
+     }
+    ]
+   }
+  ]
+ },
+ "plan": {
+  "operations": [
+   {
+    "id": "op_weser_den",
+    "formations": [
+     {
+      "army": "Armee Dänemark",
+      "role": "line"
+     },
+     {
+      "army": "Army 3",
+      "role": "line"
+     }
+    ]
+   },
+   {
+    "id": "op_weser_nor",
+    "formations": [
+     {
+      "army": "Army 5",
+      "role": "line"
+     }
+    ]
+   },
+   {
+    "id": "op_lowlands",
+    "formations": [
+     {
+      "army": "Armee Pommern",
+      "role": "line"
+     },
+     {
+      "army": "Armee Mitte",
+      "role": "line"
+     },
+     {
+      "army": "Armee Süd",
+      "role": "line"
+     }
+    ]
+   },
+   {
+    "id": "op_france",
+    "formations": [
+     {
+      "army": "Panzergruppe Ost",
+      "role": "mobile"
+     },
+     {
+      "army": "Armee West Süd",
+      "role": "line"
+     },
+     {
+      "army": "Armee Rhein",
+      "role": "wing"
+     },
+     {
+      "army": "Armee Weißrussland",
+      "role": "line"
+     }
+    ]
+   },
+   {
+    "id": "op_sov",
+    "formations": [
+     {
+      "army": "Armee Pommern",
+      "role": "line"
+     },
+     {
+      "army": "Armee Mitte",
+      "role": "line"
+     },
+     {
+      "army": "Armee Süd",
+      "role": "line"
+     },
+     {
+      "army": "Armee West Nord",
+      "role": "line"
+     },
+     {
+      "army": "Armee Weißrussland",
+      "role": "line"
+     },
+     {
+      "army": "Armee Nord",
+      "role": "line"
+     },
+     {
+      "army": "Panzergruppe Ost",
+      "role": "mobile"
+     },
+     {
+      "army": "Panzergruppe Süd",
+      "role": "mobile"
+     }
+    ]
+   }
+  ],
+  "army_group": [
+   {
+    "armies": [
+     "Armee Pommern",
+     "Armee Mitte",
+     "Armee Süd"
+    ],
+    "id": "ag_ost",
+    "marshal": [
+     "Fedor von Bock",
+     "Gerd von Rundstedt",
+     "Wilhelm Ritter von Leeb"
+    ],
+    "name": "Heeresgruppe Ost"
+   },
+   {
+    "armies": [
+     "Armee West Süd",
+     "Armee Rhein",
+     "Armee Weißrussland"
+    ],
+    "id": "ag_west",
+    "marshal": [
+     "Gerd von Rundstedt"
+    ],
+    "name": "Heeresgruppe A",
+    "when": "capitulated:POL"
+   },
+   {
+    "armies": [
+     "Army 5",
+     "Army 4"
+    ],
+    "id": "ag_weser",
+    "name": "Gruppe XXI",
+    "when": {
+     "any": [
+      "controls_state:110",
+      "controls_state:142"
+     ]
+    }
+   },
+   {
+    "armies": [
+     "Armee Dänemark",
+     "Army 3"
+    ],
+    "id": "ag_weser_den",
+    "name": "Gruppe XXXI"
+   }
+  ],
+  "army_layout": [
+   {
+    "name_hint": "Panzergruppe Nord",
+    "role": "strike"
+   },
+   {
+    "name_hint": "Armee Garnison West",
+    "role": "guard"
+   },
+   {
+    "name_hint": "Armee Weißrussland",
+    "role": "guard"
+   },
+   {
+    "name_hint": "Armee Rhein",
+    "role": "guard"
+   },
+   {
+    "name_hint": "Panzergruppe Süd",
+    "role": "strike"
+   },
+   {
+    "name_hint": "Fliegerdivision 7",
+    "role": "guard"
+   }
+  ],
+  "invasions": [
+   {
+    "id": "inv_sl_b_w1",
+    "armies": [
+     "Armee West Nord"
+    ]
+   },
+   {
+    "id": "inv_sl_b_w2",
+    "armies": [
+     "Panzergruppe Ost"
+    ]
+   },
+   {
+    "id": "inv_sl_portsmouth",
+    "armies": [
+     "Armee West Nord"
+    ]
+   },
+   {
+    "id": "inv_weser_oslo",
+    "armies": [
+     "Army 5"
+    ]
+   },
+   {
+    "id": "inv_weser_oslo_retry",
+    "armies": [
+     "Armee Dänemark"
+    ]
+   }
+  ],
+  "volunteers": [
+   {
+    "form": {
+     "armies": [
+      {
+       "army": "Legion Condor"
+      },
+      {
+       "army": "Legion Condor II"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "layout": {
+  "Armee Garnison West": "Army 14",
+  "Armee Weißrussland": "Army 8",
+  "Panzergruppe Nord": "Panzergruppe Nord"
+ }
+}
