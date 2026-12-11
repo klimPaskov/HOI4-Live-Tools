@@ -10985,6 +10985,7 @@ pub(super) fn day0_step(
             && !k.starts_with(super::plan_omissions::DUE_SINCE)
             && !k.starts_with(super::TOOL_MS)
             && k != super::STRATEGY_COST
+            && k != super::STRATEGY_LIGHT
     });
     let paused = || {
         tools
