@@ -283,9 +283,8 @@ pub fn score(pred: &Value, b: &Value) -> Option<Vec<Scored>> {
                 var += extra * last[m + 4].as_f64().unwrap_or(0.0);
             }
         }
-        // the dice band plus the MEASURED input error (c10/model/VALIDATION-1: statistics,
-        // tactics, air and the rest vary a side's hourly loss by sd 0.74 in ln on recorded
-        // battles); without it every honest prediction scored outside and the health went SUSPECT
+        // the dice band plus the measured input error ([`super::odds::FIT`].sd_rate: statistics,
+        // tactics, air and the rest vary a side's hourly loss on recorded battles); without it every honest prediction scored outside and the health went SUSPECT
         let dice = 1.96 * var.sqrt();
         let spread = (1.96 * super::odds::FIT.sd_rate).exp();
         let (lo, hi) = (mean / spread - dice, mean * spread + dice);
@@ -474,8 +473,7 @@ pub fn records(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
 mod band_tests {
     use super::*;
 
-    /// OBSERVATION (VALIDATION-1 section 6): recorded intervals lose x0.39..x2.6 of the prediction
-    /// at 80%; a side losing twice the prediction is inside the 95% band, six times is outside.
+    /// Observation: recorded intervals spread around the prediction by FIT.sd_rate; a side losing twice the prediction is inside the 95% band, six times is outside.
     #[test]
     fn the_band_carries_the_measured_input_error() {
         let pred = json!({"hours0": 10, "taken0": [0.0, 0.0, 0.0, 0.0],

@@ -1,6 +1,6 @@
-//! Observations: the battle model against battles the game fought (seat M, c10, 13 Dec).
+//! Observations: the battle model against battles the game fought.
 //!
-//! Two pure helpers the offline validation drives (c10/model/validate.py through the ignored test
+//! Two pure helpers an offline validation script drives (through the ignored test
 //! `observe_files` below), plus the record writer:
 //! - [`history_table`]: every history template of the named countries at their history start
 //!   (technologies, doctrines, designs of the files), with the division statistics the model uses;
@@ -35,7 +35,7 @@ pub fn unit_of(v: &Value) -> Unit {
 }
 
 /// Every history template of each tag, resolved at the tag's history start plus `extra` technologies
-/// (an estimate of what the country has researched since: VALIDATION-1 section 4), with its statistics.
+/// (an estimate of what the country has researched since), with its statistics.
 pub fn history_table(g: &Game, tags: &[String], extra: &[String]) -> Value {
     let mut out = Map::new();
     for tag in tags {

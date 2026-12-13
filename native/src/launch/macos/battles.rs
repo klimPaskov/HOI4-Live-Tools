@@ -59,7 +59,7 @@ const SIDE_ENGAGED: u64 = 0xe0;
 const SIDE_RESERVE: u64 = 0xf8;
 const SIDE_TACTIC: u64 = 0x128;
 // The two side damage counters: 0x170 is STRENGTH taken and 0x178 ORGANISATION taken. Measured
-// by seat M (c10/model/VALIDATION-1.md) on recorded battles of 1.20.1/1.20.2: the division
+// on recorded battles of 1.20.1/1.20.2: the division
 // strength drop / the 0x170 counter = 1.000 (7,670 intervals, p25 1.000, p75 1.067) and the
 // engaged organisation drop / the 0x178 counter = 1.005 (8,545); the earlier labels were swapped.
 const SIDE_ORG_TAKEN: u64 = 0x178;
@@ -597,6 +597,77 @@ fn map_facts(process: &dyn Process, battles: &[Battle]) -> MapFacts {
     out
 }
 
+/// The counter identity: between two reads of one battle, the strength the side's divisions lost
+/// equals what the strength counter added, and the organisation its engaged divisions lost equals
+/// what the organisation counter added. `Some(true)` when the counters as read fit better than the
+/// same counters swapped, `Some(false)` when the swapped reading fits better (the offsets moved or
+/// trade places), `None` when too little was lost between the reads to judge.
+pub(super) fn counters_hold(prev: &Side, now: &Side) -> Option<bool> {
+    let before: BTreeMap<&str, (&Division, bool)> = prev
+        .engaged
+        .iter()
+        .map(|d| (d.id.as_str(), (d, true)))
+        .chain(prev.reserve.iter().map(|d| (d.id.as_str(), (d, false))))
+        .collect();
+    let (mut str_drop, mut org_drop) = (0.0, 0.0);
+    for d in now.engaged.iter().chain(&now.reserve) {
+        let (b, engaged) = before.get(d.id.as_str())?;
+        str_drop += b.strength - d.strength;
+        if *engaged {
+            org_drop += b.org - d.org;
+        }
+    }
+    let (d_org, d_str) = (
+        now.org_taken - prev.org_taken,
+        now.strength_taken - prev.strength_taken,
+    );
+    if d_org < 1.0 || d_str < 1.0 || org_drop <= 0.0 || str_drop <= 0.0 {
+        return None;
+    }
+    let miss = |drop: f64, counter: f64| (drop / counter).ln().abs();
+    let as_read = miss(str_drop, d_str) + miss(org_drop, d_org);
+    let swapped = miss(str_drop, d_org) + miss(org_drop, d_str);
+    Some(as_read < swapped)
+}
+
+/// The previous read of each battle (by id), for the counter identity across reads.
+static LAST_READ: std::sync::Mutex<BTreeMap<i32, (i32, [Side; 2])>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The counter identity over every battle read twice in a row with the same divisions:
+/// `{pairs, hold, verdict}`; verdict `broken` (the damage counters do not mean what their names
+/// say: a game update moved SIDE_ORG_TAKEN / SIDE_STRENGTH_TAKEN) when most judged pairs fail.
+fn counter_check(list: &[Battle]) -> Value {
+    let Ok(mut last) = LAST_READ.lock() else {
+        return json!({"verdict": "unproven"});
+    };
+    let (mut pairs, mut hold) = (0, 0);
+    for b in list {
+        if let Some((hours, sides)) = last.get(&b.id) {
+            if b.hours > *hours {
+                for i in 0..2 {
+                    if let Some(ok) = counters_hold(&sides[i], &b.sides[i]) {
+                        pairs += 1;
+                        hold += usize::from(ok);
+                    }
+                }
+            }
+        }
+    }
+    *last = list
+        .iter()
+        .map(|b| (b.id, (b.hours, b.sides.clone())))
+        .collect();
+    let verdict = if pairs < 3 {
+        "unproven"
+    } else if 2 * hold > pairs {
+        "holds"
+    } else {
+        "broken"
+    };
+    json!({"pairs": pairs, "hold": hold, "verdict": verdict})
+}
+
 pub(super) fn tool() -> Value {
     json!({"name":"hoi4_battles","description":"Read-only (memory, no input, no pause): every land battle a country fights (default the player's; country:TAG for another one, all:true for every battle in the world). Per battle: province, state, terrain, hours since it began; attacker and defender with their countries, tactic, divisions in the combat line and in reserve waiting for width (template, width, strength, organisation, planning, supply, the province they attack from, cas_planes_max: the close air support planes the game lets that side bring into the battle, NMilitary.LAND_AIR_COMBAT_MAX_PLANES_PER_ENEMY_WIDTH x the other side's engaged width), width used against the attacker's maximum (terrain width + support width per extra direction), the organisation and strength damage each side has taken and its rate, and who is winning (organisation left against the rate it is lost). Lines named: terrain attack (common/terrain), river crossings (map rivers), forts of the state history, planning and supply; the game's other modifier lines (air, night, entrenchment, leader, stacking) are listed under not_read. Sorted by the number of own divisions in the battle.","inputSchema":{"type":"object","properties":{"country":{"type":"string","pattern":"^[A-Z0-9]{3}$"},"all":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200},"divisions":{"type":"boolean","description":"list the divisions of each side (default true)"}},"additionalProperties":false}})
 }
@@ -623,7 +694,7 @@ pub(super) fn battles(process: &dyn Process, args: &Map<String, Value>) -> Resul
     let country = wanted.unwrap_or(me.clone());
     let picked = choose(&list, &country, all, limit);
     let map = map_facts(process, &picked.1);
-    Ok(answer(
+    let mut out = answer(
         &list,
         skipped,
         date,
@@ -632,7 +703,9 @@ pub(super) fn battles(process: &dyn Process, args: &Map<String, Value>) -> Resul
         (&picked.0, picked.2),
         &map,
         rows,
-    ))
+    );
+    out["counter_check"] = counter_check(&list);
+    Ok(out)
 }
 
 /// The battles of `country` (all battles with `all`), most divisions first, at most `limit`: (side index, count)
@@ -1003,5 +1076,109 @@ mod tests {
         mem.u64(mem.u64_at(combat + COMBAT_DEFENDER), 0x1234);
         let (list, skipped) = combats(&r, IMAGE, gs).unwrap();
         assert_eq!((list.len(), skipped), (0, 1));
+    }
+
+    /// Two successive reads of one recorded battle (an attacker side, 1.20.2): the divisions'
+    /// strength and organisation and the raw values at +0x170 and +0x178. The identity holds with
+    /// +0x170 as STRENGTH taken and +0x178 as ORGANISATION taken; a layout that moves or swaps them
+    /// fails here and in the live `counter_check` verdict.
+    #[test]
+    fn the_damage_counters_are_pinned_by_the_identity() {
+        let div = |id: &str, strength: f64, org: f64| Division {
+            id: id.into(),
+            strength,
+            org,
+            ..Default::default()
+        };
+        let raw = |at_170: f64, at_178: f64, d: Vec<Division>| {
+            let mem = Mem::new();
+            let side = mem.alloc(0x240);
+            mem.u64(side + 0x170, fx_bits(at_170));
+            mem.u64(side + 0x178, fx_bits(at_178));
+            let r = Reader::new(&mem);
+            Side {
+                engaged: d,
+                org_taken: fx(&r, side + SIDE_ORG_TAKEN).unwrap(),
+                strength_taken: fx(&r, side + SIDE_STRENGTH_TAKEN).unwrap(),
+                ..Default::default()
+            }
+        };
+        // recorded (stream run, an attacker side, battle hours 153 and 181): the three engaged
+        // divisions' strength and organisation and the raw counters at +0x170 / +0x178
+        let prev = raw(
+            31.8,
+            63.2,
+            vec![
+                div("a", 239.6, 36.2),
+                div("b", 50.5, 10.1),
+                div("c", 70.0, 44.8),
+            ],
+        );
+        let now = raw(
+            39.0,
+            76.8,
+            vec![
+                div("a", 238.3, 33.9),
+                div("b", 46.1, 1.1),
+                div("c", 68.5, 42.1),
+            ],
+        );
+        // strength lost 7.2 = 39.0 - 31.8 (+0x170); organisation lost 14.0 ~ 76.8 - 63.2 (+0x178)
+        assert_eq!(counters_hold(&prev, &now), Some(true));
+        let swap = |s: &Side| Side {
+            org_taken: s.strength_taken,
+            strength_taken: s.org_taken,
+            ..s.clone()
+        };
+        assert_eq!(counters_hold(&swap(&prev), &swap(&now)), Some(false));
+        // nothing lost: no judgement
+        assert_eq!(counters_hold(&prev, &prev), None);
+    }
+
+    #[test]
+    fn counter_check_turns_broken_when_most_pairs_fail() {
+        let side = |org_taken: f64, strength_taken: f64, s: f64, o: f64| Side {
+            engaged: vec![Division {
+                id: "x".into(),
+                strength: s,
+                org: o,
+                ..Default::default()
+            }],
+            org_taken,
+            strength_taken,
+            ..Default::default()
+        };
+        let battle = |id: i32, hours: i32, sides: [Side; 2]| Battle {
+            id,
+            hours,
+            sides,
+            ..Default::default()
+        };
+        // ids far from any other test's battles (the check keeps the last read process-wide)
+        let ids = [910_001, 910_002, 910_003];
+        let first: Vec<Battle> = ids
+            .iter()
+            .map(|&i| {
+                battle(
+                    i,
+                    10,
+                    [side(10.0, 5.0, 200.0, 40.0), side(10.0, 5.0, 200.0, 40.0)],
+                )
+            })
+            .collect();
+        counter_check(&first);
+        // organisation counter +5 while strength fell 5 and organisation 10: the names are swapped
+        let second: Vec<Battle> = ids
+            .iter()
+            .map(|&i| {
+                battle(
+                    i,
+                    14,
+                    [side(15.0, 15.0, 195.0, 30.0), side(15.0, 15.0, 195.0, 30.0)],
+                )
+            })
+            .collect();
+        let v = counter_check(&second);
+        assert_eq!(v["verdict"], "broken", "{v}");
     }
 }

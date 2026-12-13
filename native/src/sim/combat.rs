@@ -338,7 +338,7 @@ pub fn run(rules: &Rules, setup: &Setup, attacker: &Side, defender: &Side) -> Ou
 
 /// [`run`] with the first hour each unit may enter the line (per side, index = unit; missing = 0,
 /// at once). Observed battles: the game's reserves join by NMilitary.REINFORCE_CHANCE per hour,
-/// not at once (c10/model VALIDATION-1).
+/// not at once.
 #[allow(clippy::needless_range_loop)]
 pub fn run_joined(
     rules: &Rules,

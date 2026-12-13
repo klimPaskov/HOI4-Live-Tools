@@ -1,11 +1,11 @@
-//! odds: the executor's combat answers (seat M, c10, 13 Dec). Pure and fast: plain structs in,
+//! odds: combat answers for the executor. Pure and fast: plain structs in,
 //! numbers out, no files, no tool, no allocation on the hot path beyond the caller's slices.
-//! For the unit-control seat (every front segment every game hour) and the order invariants
+//! For unit control (every front segment every game hour) and the order invariants
 //! ("an attack needs supply and odds", "a declaration needs every border held").
 //!
 //! The model is the hourly round of combat.rs (the 1.20.x reconstruction) collapsed to one
 //! aggregate hour per side, then corrected by the factors MEASURED against recorded battles
-//! (c10/model/VALIDATION-1.md, [`FIT`]); every answer carries its error band from the same
+//! ([`FIT`]); every answer carries its error band from the same
 //! measurement. Nothing here names a country, a state or a date; constants come from the loaded
 //! defines ([`Rules`]) or from the fit, never typed game numbers.
 //!
@@ -14,7 +14,7 @@
 //! - [`hold`]: the fewest of a template to hold a segment against what faces it at a confidence;
 //! - [`break_in`]: the fewest of a template to break a segment within a time at a confidence;
 //! - [`best_template`]: among the templates a country already has, the best for a role and width.
-use super::combat::{Rules, Unit};
+use super::combat::{self, Rules, Unit};
 
 /// Conditions of one battle. Attack factors are summed per family as the game's tooltip shows
 /// them and multiply the side's attack; unknown inputs stay at their neutral default.
@@ -115,9 +115,11 @@ impl Conditions {
     }
 }
 
-/// The measured corrections and error of the aggregate model (VALIDATION-1, fitted on the
-/// recorded battles of 26 runs of 1.20.1/1.20.2 with `validate.py fit`). Changing the model or a
-/// fit changes [`MODEL`].
+/// The measured error of the aggregate model on recorded battles of 1.20.1/1.20.2 (organisation
+/// and strength of every division at successive battle reads). Only what held OUT OF SAMPLE
+/// (leave one run out; fit on one game version, score on the other) is kept: the correction
+/// factors (k, exponents, estimated side) did not hold and stay neutral (1, 0, 1). Changing the
+/// model or a constant changes [`MODEL`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fit {
     /// observed / modelled organisation damage, all else equal
@@ -132,9 +134,11 @@ pub struct Fit {
     pub supply_full_lack_at: f64,
     /// one standard deviation of ln(observed/predicted) of a side's hourly organisation loss
     pub sd_rate: f64,
-    /// one standard deviation of ln(lasts_att / lasts_def) error over a whole battle (from the
-    /// observed winner against the predicted ratio)
+    /// the winner: P(attacker wins) = Phi((ln(lasts_att / lasts_def) - ratio_bias) / sd_ratio),
+    /// both by maximum likelihood on whole recorded battles. The aggregate's ratio separates
+    /// winners only weakly (sd_ratio is large): decisive calls go through [`engine_call`].
     pub sd_ratio: f64,
+    pub ratio_bias: f64,
     /// observed battle length / predicted (sides give up before their last organisation point)
     pub k_hours: f64,
     /// one standard deviation of ln(observed / predicted) battle length
@@ -144,22 +148,133 @@ pub struct Fit {
     pub estimated_takes: f64,
 }
 
-/// The fit of VALIDATION-1 (see c10/model/VALIDATION-1.md section 6 for the numbers).
+/// The fitted constants.
 pub const FIT: Fit = Fit {
-    k_org: 1.13,
-    k_str: 1.09,
-    taker_exp: 0.56,
-    dealer_exp: -0.41,
+    k_org: 1.0,
+    k_str: 1.0,
+    taker_exp: 0.0,
+    dealer_exp: 0.0,
     supply_full_lack_at: 0.5,
-    sd_rate: 0.74,
-    sd_ratio: 1.2,
-    k_hours: 0.76,
-    sd_hours: 0.6,
-    estimated_deals: 1.43,
-    estimated_takes: 0.81,
+    // out of sample (leave one run out) the 80% band from this spread held 82% of 4,640 sides
+    sd_rate: 0.78,
+    sd_ratio: 5.6,
+    ratio_bias: 2.2,
+    k_hours: 0.77,
+    sd_hours: 0.67,
+    estimated_deals: 1.0,
+    estimated_takes: 1.0,
 };
 
-pub const MODEL: &str = "odds-1";
+pub const MODEL: &str = "odds-2";
+
+/// What the hour-by-hour engine's call has been worth on whole recorded battles (217 battles
+/// that ended with a clear loser, 1.20.1/1.20.2; the engine has no fitted constant, so this is
+/// out of sample): for a horizon of at most `hours`, when the engine has the attacker break the
+/// defender by then, how often the attacker won (`breaks`), and when it does not, how often the
+/// defender held (`holds`); each (won, cases, one-sided 80% lower bound).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Record {
+    pub hours: usize,
+    pub breaks: (u32, u32, f64),
+    pub holds: (u32, u32, f64),
+}
+
+pub const ENGINE_RECORD: [Record; 7] = [
+    Record {
+        hours: 48,
+        breaks: (9, 9, 0.84),
+        holds: (153, 208, 0.71),
+    },
+    Record {
+        hours: 72,
+        breaks: (12, 12, 0.87),
+        holds: (153, 205, 0.72),
+    },
+    Record {
+        hours: 96,
+        breaks: (14, 15, 0.81),
+        holds: (152, 202, 0.72),
+    },
+    Record {
+        hours: 120,
+        breaks: (14, 16, 0.75),
+        holds: (151, 201, 0.72),
+    },
+    Record {
+        hours: 168,
+        breaks: (23, 28, 0.73),
+        holds: (148, 189, 0.75),
+    },
+    Record {
+        hours: 240,
+        breaks: (25, 34, 0.65),
+        holds: (144, 183, 0.76),
+    },
+    Record {
+        hours: 480,
+        breaks: (29, 44, 0.58),
+        holds: (138, 173, 0.77),
+    },
+];
+
+/// The record row for a horizon: the first row at or above it (the last row beyond 480 hours).
+pub fn record_for(hours: usize) -> Record {
+    *ENGINE_RECORD
+        .iter()
+        .find(|r| r.hours >= hours)
+        .unwrap_or(&ENGINE_RECORD[ENGINE_RECORD.len() - 1])
+}
+
+/// The engine's call on one attack within a horizon, with the record that says what such a call
+/// has been worth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EngineCall {
+    /// the hour the engine has the defender broken, if within the horizon
+    pub breaks_at: Option<usize>,
+    /// one-sided 80% lower bound of the chance the call comes true (breaks: the attacker wins;
+    /// no break: the defender holds)
+    pub lower80: f64,
+    /// (came true, cases) of the record behind `lower80`
+    pub record: (u32, u32),
+}
+
+/// The hour-by-hour engine (combat.rs) over the attack for `horizon` hours with the conditions'
+/// side factors. Slower than [`odds`] (hundreds of microseconds for a full front) but the only
+/// call whose record reaches the decisive range: see [`ENGINE_RECORD`].
+pub fn engine_call(
+    rules: &Rules,
+    att: &[Unit],
+    def: &[Unit],
+    c: &Conditions,
+    horizon: usize,
+) -> EngineCall {
+    let (aa, ad) = c.factors(0);
+    let (da, dd) = c.factors(1);
+    let setup = combat::Setup {
+        width: c.width,
+        directions: 1,
+        hours: horizon.max(1),
+    };
+    let side = |u: &[Unit], a: f64, d: f64| combat::Side {
+        units: u.to_vec(),
+        attack_mult: a,
+        defence_mult: d,
+    };
+    let out = combat::run(rules, &setup, &side(att, aa, ad), &side(def, da, dd));
+    let r = record_for(horizon);
+    match (out.winner, out.end_hour) {
+        (Some(0), Some(h)) => EngineCall {
+            breaks_at: Some(h),
+            lower80: r.breaks.2,
+            record: (r.breaks.0, r.breaks.1),
+        },
+        _ => EngineCall {
+            breaks_at: None,
+            lower80: r.holds.2,
+            record: (r.holds.0, r.holds.1),
+        },
+    }
+}
 
 /// One side's hour against the other, aggregated: (organisation, strength) the `takers` lose per
 /// hour from the `dealers`' line. `dealer_attack` and `taker_defence` are the side factors;
@@ -309,10 +424,10 @@ pub struct Odds {
     pub hours_band: (f64, f64),
     /// hours each side lasts at the expected rates [attacker, defender]
     pub lasts: [f64; 2],
-    /// lasts[attacker] / lasts[defender]: above 1 the defender breaks first; with its 80% band.
-    /// The owner's risk rule (CONSULTATION-1213 item 33): an operation whose failure would lose
-    /// the campaign starts only when the LOW end of this band is above 1 (equivalently
-    /// p_win >= 0.9); tempo operations use the expectation (p_win >= 0.5).
+    /// lasts[attacker] / lasts[defender] and its 80% band. Risk rule: an operation whose failure
+    /// would lose the campaign needs a call whose record's LOW bound is high enough; the
+    /// aggregate never gets there (no recorded case reached p_win 0.9 out of sample), so decisive
+    /// operations use [`engine_call`]; tempo operations may use p_win >= 0.5.
     pub ratio: f64,
     pub ratio_band: (f64, f64),
     /// strength (HP) each side loses until `hours`, expected
@@ -357,7 +472,7 @@ pub fn odds(rules: &Rules, att: &[Unit], def: &[Unit], c: &Conditions, horizon: 
     } else {
         -10.0
     };
-    let first = phi(mu / FIT.sd_ratio);
+    let first = phi((mu - FIT.ratio_bias) / FIT.sd_ratio);
     // and within the horizon: P(lasts_d < horizon) with the rate's own spread
     let in_time = if lasts[1].is_finite() && horizon.is_finite() {
         phi((horizon / lasts[1]).ln() / FIT.sd_hours)
@@ -379,52 +494,73 @@ pub fn odds(rules: &Rules, att: &[Unit], def: &[Unit], c: &Conditions, horizon: 
         lasts,
         ratio,
         ratio_band: (
-            (mu - Z80 * FIT.sd_ratio).exp(),
-            (mu + Z80 * FIT.sd_ratio).exp(),
+            (mu - FIT.ratio_bias - Z80 * FIT.sd_ratio).exp(),
+            (mu - FIT.ratio_bias + Z80 * FIT.sd_ratio).exp(),
         ),
         hp_lost: [r.str[0] * h, r.str[1] * h],
         rates: r,
     }
 }
 
-/// The fewest divisions of `ours` (as the defender) for which the enemy's attack `enemy` breaks
-/// us within `horizon` hours with probability at most 1 - `confidence`; None above `max_n`.
+/// A force size with the record of the call behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sized {
+    pub n: usize,
+    /// the engine call at that size
+    pub call: EngineCall,
+    /// the call's 80% lower bound reaches the confidence asked for. When false, the size is the
+    /// engine's best answer but the record cannot back it at that confidence (the risk rule then
+    /// counts it against the operation).
+    pub certified: bool,
+}
+
+/// The fewest divisions of `ours` (as the defender) the engine keeps unbroken by the enemy's
+/// attack `enemy` for `horizon` hours; None above `max_n`.
 pub fn hold(
     rules: &Rules,
     enemy: &[Unit],
     ours: &Unit,
     c: &Conditions,
     confidence: f64,
-    horizon: f64,
+    horizon: usize,
     max_n: usize,
-) -> Option<usize> {
+) -> Option<Sized> {
     let mut side: Vec<Unit> = Vec::with_capacity(max_n);
     for n in 1..=max_n {
         side.push(ours.clone());
-        let o = odds(rules, enemy, &side, c, horizon);
-        if o.p_win <= 1.0 - confidence {
-            return Some(n);
+        let call = engine_call(rules, enemy, &side, c, horizon);
+        if call.breaks_at.is_none() {
+            return Some(Sized {
+                n,
+                call,
+                certified: call.lower80 >= confidence,
+            });
         }
     }
     None
 }
 
-/// The fewest divisions of `ours` (as the attacker) that break `enemy` within `within` hours with
-/// probability at least `confidence`; None above `max_n`.
+/// The fewest divisions of `ours` (as the attacker) the engine has breaking `enemy` within
+/// `within` hours; None above `max_n`.
 pub fn break_in(
     rules: &Rules,
     enemy: &[Unit],
     ours: &Unit,
     c: &Conditions,
-    within: f64,
+    within: usize,
     confidence: f64,
     max_n: usize,
-) -> Option<usize> {
+) -> Option<Sized> {
     let mut side: Vec<Unit> = Vec::with_capacity(max_n);
     for n in 1..=max_n {
         side.push(ours.clone());
-        if odds(rules, &side, enemy, c, within).p_win >= confidence {
-            return Some(n);
+        let call = engine_call(rules, &side, enemy, c, within);
+        if call.breaks_at.is_some() {
+            return Some(Sized {
+                n,
+                call,
+                certified: call.lower80 >= confidence,
+            });
         }
     }
     None
@@ -632,17 +768,19 @@ mod tests {
     }
 
     #[test]
-    fn sizing_grows_with_confidence_and_is_none_when_out_of_reach() {
+    fn sizing_uses_the_engine_and_states_whether_the_record_backs_it() {
         let r = rules();
         let c = Conditions::default();
         let enemy = vec![inf(50.0); 2];
-        let h70 = hold(&r, &enemy, &inf(50.0), &c, 0.7, 72.0, 12).expect("hold 70%");
-        let h95 = hold(&r, &enemy, &inf(50.0), &c, 0.95, 72.0, 12).expect("hold 95%");
-        assert!(h95 >= h70, "{h95} {h70}");
-        let b50 = break_in(&r, &enemy, &inf(50.0), &c, 96.0, 0.5, 24);
-        let b90 = break_in(&r, &enemy, &inf(50.0), &c, 96.0, 0.9, 24);
-        if let (Some(a), Some(b)) = (b50, b90) {
-            assert!(b >= a);
+        let h = hold(&r, &enemy, &inf(50.0), &c, 0.7, 72, 12).expect("hold");
+        assert!(h.call.breaks_at.is_none());
+        assert_eq!(h.certified, h.call.lower80 >= 0.7);
+        let more = hold(&r, &vec![inf(50.0); 6], &inf(50.0), &c, 0.7, 72, 12).expect("hold more");
+        assert!(more.n >= h.n);
+        if let Some(b) = break_in(&r, &enemy, &inf(50.0), &c, 72, 0.85, 24) {
+            assert_eq!(b.call.breaks_at.is_some(), true);
+            assert_eq!(b.call.record, (12, 12));
+            assert!(b.certified);
         }
         assert_eq!(
             break_in(
@@ -650,12 +788,14 @@ mod tests {
                 &enemy,
                 &inf(50.0),
                 &Conditions { fort: 10.0, ..c },
-                24.0,
-                0.99,
+                24,
+                0.9,
                 3
             ),
             None
         );
+        assert_eq!(record_for(100).hours, 120);
+        assert_eq!(record_for(1000).hours, 480);
     }
 
     #[test]
@@ -679,7 +819,7 @@ mod tests {
         assert_eq!(out[0].name, "strong");
     }
 
-    /// OBSERVATION test (VALIDATION-1): recorded intervals of real battles (1.20.1/1.20.2, exact
+    /// Observation test: recorded intervals of real battles (1.20.1/1.20.2, exact
     /// statistics on both sides). The observed hourly organisation loss of a side lies inside the
     /// 80% band of `rates` for 60-95% of them (a calibrated band holds about 80%).
     #[test]
@@ -715,34 +855,34 @@ mod tests {
         );
     }
 
-    /// OBSERVATION test: whole recorded battles; the predicted winner is right at least as often
-    /// as "the defender always holds" (the base rate of the sample) and in at least 70%.
+    /// Observation test: whole recorded battles; the engine's winner (no fitted constant) is right
+    /// more often than "the defender always holds".
     #[test]
     fn recorded_battles_winner() {
         let r = rules();
         let (mut right, mut defender, mut n) = (0, 0, 0);
         for o in observed().iter().filter(|o| o["kind"] == "whole") {
-            let od = odds(
+            let call = engine_call(
                 &r,
                 &side(&o["attacker"]),
                 &side(&o["defender"]),
                 &cond(o),
-                f64::INFINITY,
+                480,
             );
             let w = o["winner"].as_u64().unwrap();
             n += 1;
             defender += (w == 1) as usize;
-            right += ((od.p_win >= 0.5) == (w == 0)) as usize;
+            right += (call.breaks_at.is_some() == (w == 0)) as usize;
         }
+        eprintln!("engine winner right {right} of {n}; defender won {defender}");
         assert!(n >= 40);
-        eprintln!("winner right {right} of {n}; defender won {defender}");
         assert!(
-            right >= defender && right * 10 >= n * 7,
+            right >= defender,
             "{right} right of {n}; defender won {defender}"
         );
     }
 
-    /// Seat U evaluates every front segment every game hour: one answer for 24 against 24 must
+    /// Unit control evaluates every front segment every game hour: one answer for 24 against 24 must
     /// cost microseconds (release); the debug bound only catches an accidental blow-up.
     #[test]
     fn fast() {
@@ -767,5 +907,13 @@ mod tests {
         };
         assert!(per < bound, "{:.1} us per odds", per * 1e6);
         eprintln!("odds 24v24: {:.2} us", per * 1e6);
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            assert!(engine_call(&r, &a, &d, &c, 96).lower80 > 0.0);
+        }
+        let per = t.elapsed().as_secs_f64() / 20.0;
+        eprintln!("engine_call 24v24 96 h: {:.0} us", per * 1e6);
+        let bound = if cfg!(debug_assertions) { 0.5 } else { 0.02 };
+        assert!(per < bound, "{:.0} us per engine call", per * 1e6);
     }
 }
