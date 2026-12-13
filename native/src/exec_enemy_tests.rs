@@ -1,6 +1,6 @@
-//! Tests of the enemy reader: synthetic pictures for every piece, the stream 2 replay (a trimmed fixture
+//! Tests of the enemy reader: synthetic pictures for every piece, a recorded campaign's replay (a trimmed fixture
 //! here; the whole run with `--ignored` and HOI4_ENEMY_REPLAY_DIR), and the cost at 300 and 1,200 divisions.
-//! Test data uses made-up tags (AAA = the player); the stream 2 fixture's names are data, not code.
+//! Test data uses made-up tags (AAA = the player); the replay fixture's names are data, not code.
 
 use super::intent::{IntentKind, JoinAnswer};
 use super::learn::{events, Calib, Event, Learner, ScriptPriors, Store};
@@ -138,6 +138,24 @@ fn a_sighting_is_remembered_and_fades_and_an_empty_read_wipes_it() {
     assert_eq!(s.remembered, 0.0);
 }
 
+#[test]
+fn a_probability_steers_the_shortfall_only_once_its_calibration_ranks_outcomes() {
+    let mut store = Store::default();
+    let mut c = Calib::default();
+    for i in 0..200 {
+        let p = (i % 10) as f64 / 10.0 + 0.05;
+        c.add(p, (i * 7919 % 100) as f64 / 100.0 < p);
+    }
+    c.fit();
+    assert!(c.platt.unwrap().0 >= learn::MIN_INFORMATIVE_SLOPE);
+    store.calibration.insert("attack".into(), c);
+    let mut r = EnemyReader::new(Params::default(), Learner::new(store, ScriptPriors::default()));
+    let est = r.hour(&front_pic(0, 0.0, 15.0));
+    let t = est.threats.iter().find(|t| t.key == "1:BBB").unwrap();
+    assert!(t.p_trusted && t.p_attack >= 0.5);
+    assert!((t.shortfall - t.worst).abs() < 1e-9, "trusted and likely: the shortfall is against the worst case");
+}
+
 // ---------------------------------------------------------------- 2. intents
 
 #[test]
@@ -158,8 +176,9 @@ fn massing_opposite_an_empty_state_is_an_attack_before_it_happens() {
     assert_eq!(i.since, Some(72));
     let t = massed.threats.iter().find(|t| t.key == "1:BBB").unwrap();
     assert!(t.worst >= t.expected && t.expected >= 15.0);
-    assert!(t.shortfall >= 15.0, "hold against the worst case when an attack is likely");
-    // the estimate as seat U reads it
+    assert!(!t.p_trusted, "no stored calibration: the probability steers nothing");
+    assert!((t.shortfall - t.expected).abs() < 1e-9, "untrusted: the shortfall is against the expected force");
+    // the estimate as the unit allocator reads it
     let mut pic = front_pic(72, 0.0, 15.0);
     attach(&mut pic, &massed);
     let e = pic.extra(EXTRA_TOOL, &json!({})).unwrap();
@@ -479,7 +498,7 @@ fn the_install_scripts_parse_when_present() {
     assert!(s.digest.is_some());
 }
 
-// ---------------------------------------------------------------- stream 2 replay (fixture)
+// ---------------------------------------------------------------- recorded campaign replay (fixture)
 
 fn fixture_pictures(fx: &Value) -> Vec<Picture> {
     fx["pictures"]
@@ -575,11 +594,11 @@ fn replay_with(mut r: EnemyReader, pics: &[Picture], evs: &[Value]) -> (Value, E
 }
 
 #[test]
-fn stream2_west_the_empty_border_is_flagged_before_the_states_fall() {
-    let fx: Value = serde_json::from_str(include_str!("testdata/exec_enemy_s2_west_1940.json")).unwrap();
+fn replay_west_the_empty_border_is_flagged_before_the_states_fall() {
+    let fx: Value = serde_json::from_str(include_str!("testdata/exec_enemy_replay_west.json")).unwrap();
     let pics = fixture_pictures(&fx);
     let score = replay_score(&pics, fx["events"].as_array().unwrap());
-    eprintln!("stream 2 west replay: {}", serde_json::to_string(&score).unwrap());
+    eprintln!("west replay: {}", serde_json::to_string(&score).unwrap());
     let losses = score["losses"].as_u64().unwrap();
     let warned = score["warned_before_loss"].as_u64().unwrap();
     assert!(losses >= 5);
@@ -590,13 +609,13 @@ fn stream2_west_the_empty_border_is_flagged_before_the_states_fall() {
 
 #[test]
 #[ignore]
-fn stream2_full_replay_score() {
+fn full_replay_score() {
     let dir = std::env::var("HOI4_ENEMY_REPLAY_DIR").expect("HOI4_ENEMY_REPLAY_DIR");
     let dir = std::path::PathBuf::from(dir);
-    let text = std::fs::read_to_string(dir.join("s2_pictures.jsonl")).unwrap();
+    let text = std::fs::read_to_string(dir.join("pictures.jsonl")).unwrap();
     let rows: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let pics = fixture_pictures(&json!({"pictures": rows}));
-    let evs: Vec<Value> = std::fs::read_to_string(dir.join("s2_events.jsonl"))
+    let evs: Vec<Value> = std::fs::read_to_string(dir.join("events.jsonl"))
         .unwrap()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())

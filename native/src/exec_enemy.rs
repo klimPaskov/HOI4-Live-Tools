@@ -1,4 +1,4 @@
-//! Reading the enemy (seat E, 13 Dec 2026; interface in W/c10/enemy/API.md).
+//! Reading the enemy (13 Dec 2026).
 //!
 //! A strong player reads what the opponent is about to do from what is visible and is in place before it
 //! happens. This module turns the hour's picture (already the player's view in a campaign: visibility.rs)
@@ -8,12 +8,12 @@
 //!    intelligence ledger's total when read, the unseen remainder, an uncertainty band);
 //! 2. INTENTS with a probability, a horizon and the evidence each rests on ([`intent`]);
 //! 3. THREAT per segment and per coast over the horizon (expected and worst plausible) and OPPORTUNITY per
-//!    segment, in the shape seat U's allocator and seat C's declaration rule read;
+//!    segment, in the shape the unit allocator and the declaration rule read;
 //! 4. an ASSUMPTION watch ([`watch`]);
 //! 5. LEARNING the opponent: calibration, per-opponent tendencies, the store, the AI script priors ([`learn`]).
 //!
 //! Pure: no tool calls, no clocks, no country, state id or date in code. Everything the picture lacks is
-//! named in `Estimate::unread` (never silent) and listed for the bridge in W/c10/enemy/NEEDS-FROM-BRIDGE.md.
+//! named in `Estimate::unread` (never silent).
 //! In tests the full picture exists; it is used to score the estimates, never as an input in a campaign.
 
 use crate::exec_core::{extra_key, Picture};
@@ -37,7 +37,7 @@ pub type StateId = u32;
 pub type Tag = String;
 pub type Hour = i64;
 
-/// The extra key the estimate is attached under (seat U's World reads `enemy_estimate`).
+/// The extra key the estimate is attached under (the unit layer's World reads `enemy_estimate`).
 pub const EXTRA_TOOL: &str = "enemy_estimate";
 
 // ------------------------------------------------------------------------------------------------
@@ -1094,7 +1094,7 @@ pub fn forces(v: &View, m: &Memory, p: &Params, prior: &dyn ForcePrior) -> Vec<E
     out
 }
 
-/// Segments: every contact of an own state with a foreign country's state, grouped as seat U groups them
+/// Segments: every contact of an own state with a foreign country's state, grouped as the front model groups them
 /// (own state x tag), hostile or not (the declaration rule asks about peaceful neighbours too).
 pub fn segments(v: &View, m: &Memory, p: &Params, forces: &[EnemyForce]) -> Vec<SegmentForce> {
     let rem = remembered(v, m, p);
@@ -1185,6 +1185,8 @@ pub struct Threat {
     pub expected: f64,
     pub worst: f64,
     pub p_attack: f64,
+    /// whether `p_attack` may steer a decision (its kind's calibration ranks outcomes); false: read force only
+    pub p_trusted: bool,
     pub own: f64,
     pub shortfall: f64,
     pub evidence: Vec<String>,
@@ -1193,7 +1195,7 @@ pub struct Threat {
 impl Threat {
     pub fn json(&self) -> Value {
         json!({"key": self.key, "own_state": self.own_state, "tags": self.tags, "horizon_h": self.horizon_h,
-               "expected": r1(self.expected), "worst": r1(self.worst), "p_attack": r3(self.p_attack),
+               "expected": r1(self.expected), "worst": r1(self.worst), "p_attack": r3(self.p_attack), "p_trusted": self.p_trusted,
                "own": self.own, "shortfall": r1(self.shortfall), "evidence": self.evidence})
     }
 }
@@ -1219,10 +1221,17 @@ impl Opportunity {
     }
 }
 
+/// Which intent probabilities may steer a decision: only a kind whose stored calibration shows the score
+/// ranks outcomes (`learn::Learner::trusted`). Until then consumers read `expected` and `worst` force, and
+/// the shortfall is computed from force alone.
+pub type Trust<'a> = &'a dyn Fn(IntentKind) -> bool;
+
 /// Threat per land segment over the horizon: `expected` = what can stand against it (seen + remembered +
-/// its share of the reserve); `worst` = the band's top (the reserve concentrated); `shortfall` = what the
-/// own state lacks against `worst` when an attack is likely (p >= 0.5), against `expected` otherwise.
-pub fn land_threats(segs: &[SegmentForce], intents: &[Intent], p: &Params) -> Vec<Threat> {
+/// its share of the reserve); `worst` = the band's top (the reserve concentrated). `shortfall` = what the
+/// own state lacks: against `expected`, or against `worst` when a TRUSTED attack probability is >= 0.5.
+pub fn land_threats(segs: &[SegmentForce], intents: &[Intent], p: &Params, trust: Trust) -> Vec<Threat> {
+    let attack_trusted = trust(IntentKind::Attack);
+    let neutral_trusted = trust(IntentKind::ThroughNeutral);
     let pa: BTreeMap<&str, &Intent> = intents
         .iter()
         .filter(|i| i.kind == IntentKind::Attack)
@@ -1230,16 +1239,16 @@ pub fn land_threats(segs: &[SegmentForce], intents: &[Intent], p: &Params) -> Ve
         .collect();
     let neutral: BTreeMap<&str, &Intent> = intents
         .iter()
-        .filter(|i| i.kind == IntentKind::ThroughNeutral && i.p >= 0.3)
+        .filter(|i| i.kind == IntentKind::ThroughNeutral && (!neutral_trusted || i.p >= 0.3))
         .filter_map(|i| Some((i.target.strip_prefix("country:")?, i)))
         .collect();
     let mut out: Vec<Threat> = segs
         .iter()
-        .filter(|s| !s.relation_war)
+        .filter(|s| !s.relation_war && s.foreign > 0.0)
         .filter_map(|s| {
             let i = neutral.get(s.tag.as_str())?;
             let worst = s.foreign * (1.0 + p.concentration);
-            let against = if i.p >= 0.5 { worst } else { s.foreign };
+            let against = if neutral_trusted && i.p >= 0.5 { worst } else { s.foreign };
             Some(Threat {
                 key: s.key.clone(),
                 own_state: s.own_state,
@@ -1248,39 +1257,41 @@ pub fn land_threats(segs: &[SegmentForce], intents: &[Intent], p: &Params) -> Ve
                 expected: s.foreign,
                 worst,
                 p_attack: i.p,
+                p_trusted: neutral_trusted,
                 own: s.own,
                 shortfall: (against - s.own * p.own_class).max(0.0),
                 evidence: vec![format!("enemy_in_neutral={}", r1(s.foreign)), format!("through_neutral_p={}", r3(i.p))],
             })
         })
         .collect();
-    out.extend(segs.iter()
-        .filter(|s| s.relation_war)
-        .map(|s| {
-            let (p_attack, horizon, mut ev) = match pa.get(s.key.as_str()) {
-                Some(i) => (i.p, i.horizon_h, i.evidence.iter().map(|e| format!("{}={}", e.fact, r3(e.value))).collect()),
-                None => (0.0, p.horizon_h, Vec::new()),
-            };
-            ev.insert(0, format!("seen={} remembered={} reserve={}", r1(s.seen), r1(s.remembered), r1(s.reserve_share)));
-            let against = if p_attack >= 0.5 { s.band.hi } else { s.band.mean };
-            Threat {
-                key: s.key.clone(),
-                own_state: s.own_state,
-                tags: vec![s.tag.clone()],
-                horizon_h: horizon,
-                expected: s.band.mean,
-                worst: s.band.hi,
-                p_attack,
-                own: s.own,
-                shortfall: (against - s.own * p.own_class).max(0.0),
-                evidence: ev,
-            }
-        }));
+    out.extend(segs.iter().filter(|s| s.relation_war).map(|s| {
+        let (p_attack, horizon, mut ev) = match pa.get(s.key.as_str()) {
+            Some(i) => (i.p, i.horizon_h, i.evidence.iter().map(|e| format!("{}={}", e.fact, r3(e.value))).collect()),
+            None => (0.0, p.horizon_h, Vec::new()),
+        };
+        ev.insert(0, format!("seen={} remembered={} reserve={}", r1(s.seen), r1(s.remembered), r1(s.reserve_share)));
+        let against = if attack_trusted && p_attack >= 0.5 { s.band.hi } else { s.band.mean };
+        Threat {
+            key: s.key.clone(),
+            own_state: s.own_state,
+            tags: vec![s.tag.clone()],
+            horizon_h: horizon,
+            expected: s.band.mean,
+            worst: s.band.hi,
+            p_attack,
+            p_trusted: attack_trusted,
+            own: s.own,
+            shortfall: (against - s.own * p.own_class).max(0.0),
+            evidence: ev,
+        }
+    }));
     out
 }
 
-/// Threat per own coast from the naval-invasion intents.
-pub fn coast_threats(v: &View, intents: &[Intent], p: &Params, landing: (f64, f64)) -> Vec<Threat> {
+/// Threat per own coast where enemy sea power or ships are seen. Untrusted: `expected` = one landing scaled
+/// by the enemy's dominance share of the adjacent sea (force, not the score); trusted: by the probability.
+pub fn coast_threats(v: &View, intents: &[Intent], p: &Params, landing: (f64, f64), trust: Trust) -> Vec<Threat> {
+    let trusted = trust(IntentKind::NavalInvasion);
     intents
         .iter()
         .filter(|i| i.kind == IntentKind::NavalInvasion)
@@ -1288,16 +1299,21 @@ pub fn coast_threats(v: &View, intents: &[Intent], p: &Params, landing: (f64, f6
             let s: StateId = i.target.strip_prefix("coast:")?.parse().ok()?;
             let own = v.own(s);
             let worst = landing.1;
+            let dom = i.evidence.iter().find(|e| e.fact == "enemy_sea_dominance_share").map(|e| e.value).unwrap_or(0.0);
+            let fleets = i.evidence.iter().any(|e| e.fact == "transports_seen" || e.fact == "enemy_fleet_seen");
+            let expected = if trusted { i.p * landing.0 } else { landing.0 * dom.max(if fleets { 1.0 } else { 0.0 }) };
+            let against = if trusted && i.p >= 0.5 { worst } else { expected };
             Some(Threat {
                 key: i.target.clone(),
                 own_state: s,
                 tags: vec![i.actor.clone()],
                 horizon_h: i.horizon_h,
-                expected: i.p * landing.0,
+                expected,
                 worst,
                 p_attack: i.p,
+                p_trusted: trusted,
                 own,
-                shortfall: ((if i.p >= 0.5 { worst } else { i.p * landing.0 }) - own * p.own_class).max(0.0),
+                shortfall: (against - own * p.own_class).max(0.0),
                 evidence: i.evidence.iter().map(|e| format!("{}={}", e.fact, r3(e.value))).collect(),
             })
         })
@@ -1384,7 +1400,7 @@ pub struct Estimate {
 }
 
 impl Estimate {
-    /// The threat of every segment of an own state facing any of `tags` (seat C's border rule).
+    /// The threat of every segment of an own state facing any of `tags` (the border rule).
     pub fn border_threat(&self, tags: &[&str]) -> Vec<&Threat> {
         self.threats
             .iter()
@@ -1499,9 +1515,10 @@ impl EnemyReader {
         intents.sort_by(|a, b| b.p.partial_cmp(&a.p).unwrap_or(std::cmp::Ordering::Equal));
         mic.insert("intents", micros(t2));
         let t3 = std::time::Instant::now();
-        let threats = land_threats(&segs, &intents, &p);
+        let trust = |k: IntentKind| self.learn.trusted(k);
+        let threats = land_threats(&segs, &intents, &p, &trust);
         let landing = self.learn.landing_size(&p);
-        let coasts = coast_threats(&view, &intents, &p, landing);
+        let coasts = coast_threats(&view, &intents, &p, landing, &trust);
         mic.insert("threat", micros(t3));
         let t4 = std::time::Instant::now();
         self.learn.observe(view.hour, &events, &intents, &segs, new_day);
@@ -1523,7 +1540,7 @@ impl EnemyReader {
         est
     }
 
-    /// Who joins the war if the player declares on `target` (seat C's declaration rule).
+    /// Who joins the war if the player declares on `target` (the declaration rule).
     pub fn joins_if_declared(&self, pic: &Picture, target: &str) -> intent::JoinAnswer {
         let view = View::from_picture(pic);
         intent::joins_if_declared(&view, &self.params, &self.learn, target)

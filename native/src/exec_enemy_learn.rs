@@ -15,7 +15,7 @@
 //!   that bear on us (invade, conquer, declare_war, prepare_for_war, antagonize, protect, alliance, ...). An
 //!   unknown mod opponent starts from its own files and from `default.txt`'s generic rules.
 //!
-//! Store: `W/c10/knowledge/opponents/<ruleset>.json` (API.md "Store format"); the per-run prediction log is
+//! Store: `<knowledge dir>/opponents/<ruleset>.json` (format below in `Store`); the per-run prediction log is
 //! `RUN/enemy_predictions.jsonl`.
 
 use super::intent::{logit, sigmoid, Intent, IntentKind, KINDS};
@@ -276,6 +276,8 @@ impl Calib {
 /// The `ai_strategy` types that say something about an opponent's moves toward others.
 /// the Platt slope below which a calibration carries no ranking information and is not applied
 pub const MIN_INFORMATIVE_SLOPE: f64 = 0.2;
+/// resolved predictions a kind needs before its probability may steer a decision
+pub const MIN_TRUST_N: u32 = 100;
 
 pub const SCRIPT_TYPES: [&str; 16] = [
     "invade", "conquer", "declare_war", "prepare_for_war", "antagonize", "protect", "alliance", "befriend",
@@ -464,13 +466,22 @@ impl Learner {
     }
 
     pub fn calibrate(&self, kind: IntentKind, p_raw: f64) -> f64 {
-        // a fit whose slope is near zero says the score does not rank outcomes (stream 2, attack: slope 0):
+        // a fit whose slope is near zero says the score does not rank outcomes (a recorded campaign, attack: slope 0):
         // applying it would flatten every warning to the base rate, so the raw score stands and the
         // calibration table reports the defect instead
         match self.store.calibration.get(kind.name()).and_then(|c| c.platt) {
             Some((a, b)) if a >= MIN_INFORMATIVE_SLOPE => sigmoid(a * logit(p_raw) + b),
             _ => p_raw,
         }
+    }
+
+    /// Whether a kind's probability may steer decisions: its stored calibration has enough resolved
+    /// predictions and a slope that ranks outcomes. Until then the estimate's consumers read force only.
+    pub fn trusted(&self, kind: IntentKind) -> bool {
+        self.store
+            .calibration
+            .get(kind.name())
+            .map_or(false, |c| c.n >= MIN_TRUST_N && c.platt.map_or(false, |(a, _)| a >= MIN_INFORMATIVE_SLOPE))
     }
 
     pub fn join_rate(&self, bond: &str) -> Option<f64> {
