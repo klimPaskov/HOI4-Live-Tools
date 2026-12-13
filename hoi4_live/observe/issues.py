@@ -22,7 +22,7 @@ echo rows (`issue:<key>`, a lane wait on one) fold into their parent issue.
 Files (in the output directory, normally the run directory):
   issues.jsonl       append-only: one line per transition (open, acted, overdue, resolved, failed,
                      ended_unknown, recurred, escalated, lesson); a close carries its `cause`
-  ISSUES.md          the open issues, overdue first, one line each
+  ISSUES.md          the short list: what is wrong now, worst first, one row per class or idle sink
   issues_open.json   the open issues for the executor (lanes to act on, rows for the player)
   issues_counts.json counters per game year and class
 """
@@ -35,6 +35,7 @@ import time
 from collections import defaultdict, deque
 
 from . import closure
+from . import relevance
 from . import findings as findings_mod
 from . import idle_days as idle_mod
 from . import sinks as sinks_mod
@@ -44,6 +45,7 @@ from .runlogs import date_of_days, game_days
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
 CLOSED_ROWS = 200   # issues_open.json `closed`: the latest closes the executor judges its steps by
 OPEN_ROWS = 60   # issues_open.json rows beyond the top severity class (that class is never cut)
+NOW_ROWS = 12    # the short list a model or a person reads (issues_open.json `now`, ISSUES.md)
 QUIET_DAYS = 14          # a log issue not seen again for two game weeks is taken as gone
 DUP_WINDOW = 7           # identical verified orders within a game week are duplicates
 FAIL_STREAK = 2          # failures of one (tool, code) before it is an issue
@@ -131,6 +133,10 @@ class Detector:
         # own states the game read as ours again (state -> date): their own_state_enemy_held issue and
         # the executor's duty row for it are a condition gone, whatever the duty list still says
         self.ours_again = {}
+        # the regime (country name, at war) of the last full snapshot; keys closed as moot under it are not
+        # raised again while it lasts (relevance.py)
+        self.regime = None
+        self.moot = {}
 
     # --- issue lifecycle ---------------------------------------------------------------------
 
@@ -304,6 +310,18 @@ class Detector:
         if fs is None:
             fs = findings_mod.findings(snap, list(prev))
         self._wars_read(*closure.wars_occupancy(snap))
+        reg_changed = False
+        if not light:
+            reg = relevance.regime(snap)
+            if reg is not None and self.regime is not None and reg != self.regime:
+                reg_changed = True
+                self.moot = {}
+                self.pending.append({"t": round(time.time(), 1), "date": self.date, "event": "regime_changed",
+                                     "from": list(self.regime), "to": list(reg)})
+            if reg is not None:
+                self.regime = reg
+            self._recheck(snap, reg_changed)
+        stale = []
         if not light:
             # the sinks and slots (sinks.py): computed here too, so a replay of a run recorded
             # before them shows what they would have caught
@@ -328,6 +346,16 @@ class Detector:
             key = f"{code}:{f.get('subject')}" if f.get("subject") else code
             if held_state(key) in self.ours_again:
                 continue  # the executor's duty row (or a stale finding) for a state the game reads as ours
+            why = self.moot.get(key)
+            if why is None and not light:
+                why = relevance.moot(code, f.get("subject"), snap, self.at_war, reg_changed)
+                if why in ("war_ended", "regime_changed", "country_gone"):
+                    self.moot[key] = why  # not raised again while this regime lasts
+            if why is not None:
+                # the subject is gone: not raised (a row still arriving is counted as stale); an open issue
+                # is left to the disappearance below, where its class's reader names the cause
+                stale.append((key, why, origin))
+                continue
             sev = f.get("severity") or "medium"
             esc = True
             if code.startswith("frame_") or code.startswith("game_alert"):
@@ -339,8 +367,11 @@ class Detector:
             lane = R.executor_owner_lane(f.get("numbers") or {})
             if lane is None and code in ("lane_wait_outlived", "lane_silent"):
                 lane = R.lane_of(f.get("subject") or "")
+            subject = f.get("subject")
+            if subject is None and code.startswith("duty:"):
+                subject = relevance.split(code)[1]  # the duty row's subject, for the closure reader
             it = self.raise_issue(key, code, f.get("text") or code, sev, f.get("numbers"), origin=origin,
-                                  subject=f.get("subject"), escalate=esc, lane=lane)
+                                  subject=subject, escalate=esc, lane=lane)
             note = (f.get("numbers") or {}).get("owner_note") or (f.get("numbers") or {}).get("note")
             if note:
                 # the owning rule's own stated reason: what the lane answered when it had its turn
@@ -352,6 +383,7 @@ class Detector:
         else:
             for key in self._trends(snap, prev):
                 present.add(key)
+            self._stale_rows(stale, present)
             for k, v in (snap.get("read_errors") or {}).items():
                 key = f"read_errors:{k}"
                 self.raise_issue(key, "read_errors", f"the snapshot's {k} read failed: {str(v)[:120]}",
@@ -376,6 +408,38 @@ class Detector:
                 self.close(it, outcome, cause, "no longer in the " + ("wake read" if light else "snapshot"))
         if not light:
             self.overhead_ms.append(round((time.perf_counter() - t0) * 1000, 2))
+
+    def _recheck(self, snap, reg_changed):
+        """When the regime changes (country name or war state) or the country is gone, every open issue is
+        re-judged: the old regime's dated checkpoints close as regime_changed, everything as country_gone,
+        whatever its origin. War-only classes and gone subjects stop being raised in the loop below and close
+        by the disappearance rule, whose reader names the cause (relevance.py)."""
+        if not reg_changed and not relevance.country_gone(snap):
+            return
+        for it in list(self.issues.values()):
+            if closure.is_closed(it):
+                continue
+            why = relevance.moot(it.get("code"), it.get("subject"), snap, self.at_war, reg_changed)
+            if why in ("regime_changed", "country_gone"):
+                self.moot[it["key"]] = why
+                self.close(it, closure.ENDED_UNKNOWN, why, "its subject is gone: " + why)
+
+    def _stale_rows(self, stale, present):
+        """One technical issue for the rows that keep arriving after their subject is gone (the executor's
+        omission list carrying a finished war): their count and a few keys, never one row each."""
+        rows = [k for k, why, origin in stale if origin == "omission"]
+        if not rows:
+            return
+        whys = {}
+        for k, why, origin in stale:
+            if origin == "omission":
+                whys[why] = whys.get(why, 0) + 1
+        self.raise_issue("stale_rows", "stale_rows",
+                         f"the executor still lists {len(rows)} row(s) whose subject is gone "
+                         f"({', '.join(f'{w} {n}' for w, n in sorted(whys.items()))}), e.g. {', '.join(rows[:3])}",
+                         "medium", {"rows": len(rows), "by_cause": whys, "keys": rows[:12]},
+                         lane="executor", origin="snapshot")
+        present.add("stale_rows")
 
     def _note_reorg(self, kind, action):
         """A verified order of ours that merges, renames or disbands units, whoever sent it (the
@@ -907,7 +971,9 @@ class Detector:
                        for i in rows],
             # the executor judges a step whose issue left the open rows by the monitor's word (plan_oblige.rs
             # closes); without `numbers` above its gauges read nothing (every Source::Issue measure was unknown)
-            "closed": list(self.recent_closed)}, ensure_ascii=False, indent=1))
+            "closed": list(self.recent_closed),
+            # the short list (worst first, one row per class or idle sink): what a model or a person reads
+            "now": self.now_rows()[0]}, ensure_ascii=False, indent=1))
         _atomic(os.path.join(self.out, "issues_counts.json"), json.dumps(self.count_table(), indent=1))
         _atomic(os.path.join(self.out, "ISSUES.md"), self.render())
 
@@ -915,23 +981,58 @@ class Detector:
         return {y: {c: {k: round(v, 1) for k, v in d.items()} for c, d in cl.items()}
                 for y, cl in sorted(self.counts.items())}
 
-    def render(self, limit=40):
+    def now_rows(self, limit=NOW_ROWS):
+        """The short list of what matters now, worst first: one row per class of problem (a finding and the
+        executor's duty row for it, and all its subjects, are one row; the issues of one idle sink are one
+        row), ordered by severity, overdue, then days open. Each row says how many open issues it stands for."""
+        groups = {}
+        for i in self.issues.values():
+            if closure.is_closed(i):
+                continue
+            sink = idle_mod.sink_of(i)
+            name, sub = relevance.split(i.get("code"), i.get("subject"))
+            # one row per idle sink, else per class (its subjects are counted in stands_for)
+            g = ("sink", sink) if sink else ("class", name)
+            groups.setdefault(g, []).append(i)
+
+        def rank(i):
+            days = (self.days - i["first_days"]) if self.days is not None and i.get("first_days") is not None else 0
+            return (SEV_ORDER.get(i["severity"], 3), not i["overdue"], -days, i["id"])
+        out = []
+        for g, members in groups.items():
+            members.sort(key=rank)
+            i = members[0]
+            days = (self.days - i["first_days"]) if self.days is not None and i.get("first_days") is not None else None
+            out.append({"id": i["id"], "key": i["key"], "class": i["class"], "severity": i["severity"],
+                        "overdue": i["overdue"], "days_open": round(days, 1) if days is not None else None,
+                        "lane": i.get("lane"), "sink": g[1] if g[0] == "sink" else None,
+                        "text": str(i.get("text") or "")[:220], "stands_for": len(members)})
+        out.sort(key=lambda r: (SEV_ORDER.get(r["severity"], 3), not r["overdue"], -(r["days_open"] or 0), r["id"]))
+        return out[:limit], len(out)
+
+    def render(self, limit=NOW_ROWS):
         rows = self.open_issues()
         by = defaultdict(int)
         for i in rows:
             by[i["class"]] += 1
         head = ", ".join(f"{c} {by[c]}" for c in R.CLASSES if by[c]) or "none"
-        lines = [f"# Open issues at {self.date} ({len(rows)}: {head})", "",
-                 "overdue first; id class severity first-seen deadline lane: text", ""]
-        for i in rows[:limit]:
-            mark = "OVERDUE " if i["overdue"] else ""
+        now, groups = self.now_rows(limit)
+        lines = [f"# Now at {self.date}: {len(now)} of {groups} things wrong ({len(rows)} open issues: {head})", "",
+                 "worst first (severity, overdue, days open); one row per class or idle sink; the full list is "
+                 "issues_open.json", ""]
+        by_id = {i["id"]: i for i in rows}
+        for r in now:
+            i = by_id[r["id"]]
+            mark = "OVERDUE " if r["overdue"] else ""
             st = "" if i["state"] == "open" else f" [{i['state']}]"
             if i.get("no_effect") and i["state"] == "open":
                 st = f" [acted {i['no_effect']}x, no effect]"
-            lines.append(f"- {mark}{i['id']} {i['class']} {i['severity']} {i['first_seen']} -> {i['deadline']} "
-                         f"{i.get('lane') or i.get('tool') or '-'}{st}: {i['text'][:180]}")
-        if len(rows) > limit:
-            lines.append(f"- ... {len(rows) - limit} more in issues_open.json")
+            more = f" (+{r['stands_for'] - 1} more of it)" if r["stands_for"] > 1 else ""
+            lines.append(f"- {mark}{r['severity']} {r['days_open']:g} d {r['id']} {r.get('lane') or i.get('tool') or '-'}"
+                         f"{st}: {r['text'][:180]}{more}" if r["days_open"] is not None else
+                         f"- {mark}{r['severity']} {r['id']} {r.get('lane') or '-'}{st}: {r['text'][:180]}{more}")
+        if groups > len(now):
+            lines.append(f"- ... {groups - len(now)} more classes in issues_open.json")
         return "\n".join(lines) + "\n"
 
 

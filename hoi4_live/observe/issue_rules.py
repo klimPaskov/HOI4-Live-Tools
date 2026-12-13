@@ -236,6 +236,9 @@ RULES = {
     "save_failing": ("technical", "saves", 0, 0,
                      "a campaign without a working save cannot be segmented or recovered"),
     "read_errors": ("technical", None, 1, 1, "a read that fails leaves the snapshot blind to its part"),
+    "stale_rows": ("technical", "executor", 3, 7,
+                   "rows the executor still lists whose subject is gone (a battle, a war, an army) hide what is "
+                   "wrong now and wake lanes for nothing"),
     "game_not_advancing": ("technical", None, 0, 0, "the game runs unpaused but its date stands still"),
     "input_menu_tracking": ("technical", None, 0, 0,
                             "a key the system took put the game into menu tracking and stopped its clock"),
@@ -304,6 +307,9 @@ def subject_kind(code):
     name = alert_name(code)
     if name:
         return SUBJECT_KIND.get(name) or SUBJECT_KIND.get(family(name))
+    if code.startswith("duty:"):
+        # the executor's own row for a class (duty:<class>:<subject>): the class's kind
+        code = code[5:]
     return SUBJECT_KIND.get(code) or SUBJECT_KIND.get(code.split(":", 1)[0])
 
 
