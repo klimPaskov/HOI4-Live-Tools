@@ -42,6 +42,13 @@ static int post2(const char *op, const char *objs, const char *vals, const char 
              posted ? "queued" : refused ? "constructed" : "none", g_posts2);
     return refused == 0;
 }
+/* c10 seat H: post_many over the stage-2 mock, order by order (the real module runs them in one main-thread job) */
+static int post_many(int n, const ipc_order *ord, char *frags, size_t fc, int *oks, int *unx, long id, char *o, size_t on) {
+    for (int k = 0; k < n; k++)
+        oks[k] = post2(ord[k].op, ord[k].objs, ord[k].vals, ord[k].obj2, ord[k].provs, ord[k].divs, ord[k].flag, id, frags + (size_t)k * fc, fc, &unx[k]);
+    snprintf(o, on, "\"main_ms\":0.5");
+    return 1;
+}
 /* engineer 73: the order-tree read (mock: one front with one arrow) */
 static int fronts(const char *group, char *o, size_t n) {
     snprintf(o, n, "\"theatre\":\"0x9\",\"fronts\":[{\"front\":\"0x10\",\"sections\":[{\"id\":1,\"provinces\":[11,12]}]}],\"truncated\":false");
@@ -82,5 +89,6 @@ int main(int argc, char **argv) {
     snprintf(p.fam_reason[1], sizeof p.fam_reason[1], "on"); snprintf(p.fam_reason[2], sizeof p.fam_reason[2], "not opted in"); snprintf(p.fam_reason[3], sizeof p.fam_reason[3], "not opted in"); snprintf(p.fam_reason[4], sizeof p.fam_reason[4], "not opted in"); snprintf(p.fam_reason[5], sizeof p.fam_reason[5], "not opted in");
     p.stage2_jobs_per_minute = 600; p.stage2_cmds_per_minute = 2400; p.stage2_min_gap_ms = 50;
     ipc_backend b = {hello, rd, probe, post, post2, orders, fronts, mios, dacts, killed, lg};
+    b.post_many = post_many;
     return ipc_serve(g_sock, &b, &p) ? 0 : 1;
 }
