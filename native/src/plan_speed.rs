@@ -637,6 +637,59 @@ fn last_read(state: &State) -> Option<(i64, bool)> {
     })
 }
 
+/// done key: the wall second the rule first saw the game paused (cleared when it runs).
+const PAUSED_SINCE: &str = "spdw:paused_since";
+/// done key: the wall second of the last try to resume a pause.
+const RESUME_TRIED: &str = "spdw:resume_tried";
+/// Wall seconds a pause nobody marked stands before the rule resumes it (FT row 4: the
+/// passing criterion is no pause longer than 60 s without an owner or host marker).
+const PAUSE_GRACE: i64 = 45;
+
+/// FT row 4 (S1936, 13 Dec 2026: the game paused itself at its monthly autosave, 1945.09.01.03,
+/// and stood paused 6 h 30 min; `decide` keeps any pause): a pause with no owner or host marker
+/// (the plan's `speed.hold_pause`, a HOLD file in the run folder) is resumed after PAUSE_GRACE
+/// wall seconds and the resume is logged with how long the game stood. The executor never
+/// pauses in a campaign, so a pause it sees is the game's, a host's or a human's; a human who
+/// wants the game to stand writes the marker. Some(line) when it acted.
+fn resume_unmade_pause(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+) -> Result<Option<String>> {
+    let real = real_secs();
+    let since = *state.done.entry(PAUSED_SINCE.into()).or_insert(real);
+    let marked = plan["speed"]["hold_pause"] == json!(true)
+        || state
+            .issues
+            .run_dir()
+            .is_some_and(|d| d.join("HOLD").exists());
+    let stood = real.saturating_sub(since);
+    if marked || stood < PAUSE_GRACE {
+        return Ok(None);
+    }
+    if state
+        .done
+        .get(RESUME_TRIED)
+        .is_some_and(|at| real.saturating_sub(*at) < PAUSE_GRACE)
+    {
+        return Ok(None);
+    }
+    state.done.insert(RESUME_TRIED.into(), real);
+    let (ok, why) = state.act(tools, lease, "hoi4_time", json!({"paused": false}), "spd")?;
+    let _ = state.round.worked();
+    if ok {
+        state.done.remove(PAUSED_SINCE);
+    }
+    let line = format!(
+        "the game stood paused {stood} s with no owner or host marker (speed.hold_pause, a HOLD \
+         file): resumed: {ok} {why}"
+    );
+    eprintln!("[speed_resume] {line}");
+    super::plan_manage::note(state, RULE, line.clone());
+    Ok(Some(line))
+}
+
 /// The fast lane: at most one `hoi4_time` a phase (and again after a launcher's unpause).
 pub(super) fn step(
     state: &mut State,
@@ -661,6 +714,13 @@ pub(super) fn step(
     ) else {
         return Ok(None);
     };
+    if paused {
+        if let Some(line) = resume_unmade_pause(state, tools, plan, lease)? {
+            return Ok(Some(line));
+        }
+    } else {
+        state.done.remove(PAUSED_SINCE);
+    }
     let Ok(wars) = tools.call("hoi4_wars", &json!({})) else {
         return Ok(None);
     };
@@ -1146,6 +1206,37 @@ mod tests {
             .insert("hoi4_wars", wars(&["FRA", "POL", "HOL"], &["FRA", "HOL"]));
         let out = step(&mut st, &tools, &plan, "l", 1024).unwrap().unwrap();
         assert!(out.contains("speed 3 -> 2") && out.contains("HOL"), "{out}");
+    }
+
+    /// FT row 4 (c9q-S1936: paused at the 1945.09.01 autosave, 6 h 30 min, nothing resumed):
+    /// a pause nobody marked is resumed after its grace; a marked one stands.
+    #[test]
+    fn s1936_a_pause_nobody_marked_is_resumed_after_its_grace() {
+        let plan = json!({"operations": [{"id": "op_low", "enemies": ["HOL"]}]});
+        let tools = Game::new(2, true, wars(&[], &[]));
+        let mut st = State::default();
+        set_real(5_000_000);
+        assert!(step(&mut st, &tools, &plan, "l", 1000).unwrap().is_none());
+        set_real(5_000_000 + PAUSE_GRACE - 1);
+        st.unskip("spd", "x");
+        assert!(step(&mut st, &tools, &plan, "l", 1000).unwrap().is_none());
+        assert!(tools.sent.borrow().is_empty());
+        set_real(5_000_000 + PAUSE_GRACE + 1);
+        st.unskip("spd", "x");
+        let out = step(&mut st, &tools, &plan, "l", 1000).unwrap().unwrap();
+        assert!(out.contains("resumed: true"), "{out}");
+        assert_eq!(tools.sent.borrow()[0]["paused"], json!(false));
+        // the owner's marker: it stands
+        let held = json!({"speed": {"hold_pause": true}});
+        let tools = Game::new(2, true, wars(&[], &[]));
+        let mut st = State::default();
+        set_real(6_000_000);
+        assert!(step(&mut st, &tools, &held, "l", 1000).unwrap().is_none());
+        set_real(6_000_000 + 10 * PAUSE_GRACE);
+        st.unskip("spd", "x");
+        assert!(step(&mut st, &tools, &held, "l", 1000).unwrap().is_none());
+        assert!(tools.sent.borrow().is_empty());
+        set_real(1_000_000);
     }
 
     #[test]

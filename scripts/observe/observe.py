@@ -101,13 +101,9 @@ def game_pid(run):
 
 
 def alive(pid):
-    try:
-        os.kill(pid, 0)  # signal 0: existence check only
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    """Through the platform layer: os.kill(pid, 0) would end the process on Windows."""
+    from hoi4_live.observe.postmortem import _pid_alive
+    return _pid_alive(pid)
 
 
 def cmd_record(a):

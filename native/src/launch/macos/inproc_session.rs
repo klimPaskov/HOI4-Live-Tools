@@ -182,7 +182,9 @@ impl Session {
     pub(super) fn lease(&'static self, path: &str) -> Result<Lease> {
         let me = std::thread::current().id();
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.holder == Some(me) {
+        // c10: a read never waits behind an order's lease (the 3 s waits were the p95 of wars, armies,
+        // fleets and mios on stream 2): a read on the image takes a one-off connection at once
+        if st.holder == Some(me) || (st.holder.is_some() && crate::image::on_image()) {
             drop(st);
             self.stats.one_off.fetch_add(1, Ordering::Relaxed);
             let conn = Conn::open(path, &self.stats)?;

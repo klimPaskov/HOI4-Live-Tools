@@ -141,7 +141,7 @@ class GateT8(unittest.TestCase):
             self.assertEqual(event, "failed", (key, event, cause, date))
             worked = [le for le in self.lessons if le[0] == key and le[1] == date and le[3] == "worked"]
             self.assertEqual(worked, [], (key, date))
-        print("\nT8 first closes of the 33 threatened-state issues:", json.dumps(counts, sort_keys=True),
+        print("\nFirst closes of the 33 threatened-state issues:", json.dumps(counts, sort_keys=True),
               "losses:", json.dumps({str(k): v for k, v in losses.items()}, sort_keys=True))
         # REPORT.md (c8 b-evidence): 15 of 33 were closed by losing an own state; 6 more were occupied
         # states the enemy took back (on its side of a hostile border at the close)

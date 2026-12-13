@@ -286,10 +286,18 @@ fn space_posts() {
     let Ok(mut last) = LAST_POST.lock() else {
         return;
     };
+    // c10: HOI4_INPROC_FAST=1 (the module launched with the same switch: policy_fast, 2 ms) spaces
+    // requests 3 ms apart instead of 60
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let gap = if *FAST.get_or_init(|| std::env::var("HOI4_INPROC_FAST").is_ok_and(|v| v == "1")) {
+        Duration::from_millis(3)
+    } else {
+        POST_GAP
+    };
     if let Some(t) = *last {
         let since = t.elapsed();
-        if since < POST_GAP {
-            std::thread::sleep(POST_GAP - since);
+        if since < gap {
+            std::thread::sleep(gap - since);
         }
     }
     *last = Some(std::time::Instant::now());

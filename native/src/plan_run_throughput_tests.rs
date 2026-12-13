@@ -250,6 +250,9 @@ fn the_snapshot_is_shared_and_an_order_forgets_only_what_its_family_moves() {
     let reads = TickReads {
         inner: &game,
         seen: Default::default(),
+        forgotten: Default::default(),
+        dirty: Default::default(),
+        made: Default::default(),
         stop_at: None,
         clock_at: Default::default(),
     };
@@ -292,7 +295,7 @@ fn the_snapshot_is_shared_and_an_order_forgets_only_what_its_family_moves() {
     assert!(!read_survives("hoi4_research_start", "hoi4_research"));
     assert!(read_survives("hoi4_army_move", "hoi4_province_graph"));
     // builder 286c, p10a: an army's order keeps the economy, research and air reads (13 supply
-    // reads in one tick of 10-19 army orders), never the armies, wars, battles or events
+    // reads in one tick of 10-19 army orders)
     for read in [
         "hoi4_supply",
         "hoi4_states",
@@ -309,19 +312,14 @@ fn the_snapshot_is_shared_and_an_order_forgets_only_what_its_family_moves() {
         "hoi4_events",
         "hoi4_alerts",
     ] {
-        assert!(!read_survives("hoi4_army_offensive", read), "{read}");
+        // F2 (13 Dec 2026): an army's order keeps the tick's land reads; the next tick's read
+        // verifies it, and `claim_keys` keeps a second lane off the ordered army
+        assert!(read_survives("hoi4_army_offensive", read), "{read}");
     }
-    // the economy and research reads are shared longer in a tick than the armies' and events'
-    assert_eq!(tick_read_fresh("hoi4_supply"), TICK_SLOW_FRESH);
-    assert_eq!(tick_read_fresh("hoi4_research"), TICK_SLOW_FRESH);
-    assert_eq!(tick_read_fresh("hoi4_armies"), TICK_READ_FRESH);
-    // J2c: the wars read, 375 ms and about 9 times a tick, is shared as long (a land order still
-    // forgets it)
-    assert_eq!(tick_read_fresh("hoi4_wars"), TICK_SLOW_FRESH);
-    // J2e: hoi4_supply x35 and hoi4_states x54 in one tick
-    assert_eq!(tick_read_fresh("hoi4_supply"), TICK_SLOW_FRESH);
-    assert_eq!(tick_read_fresh("hoi4_states"), TICK_SLOW_FRESH);
-    assert_eq!(tick_read_fresh("hoi4_events"), TICK_READ_FRESH);
+    // F2: a read is shared for the tick while the game is within READ_SHARE_HOURS of it
+    assert!(read_shared(Some(10), Some(10 + READ_SHARE_HOURS - 1)));
+    assert!(!read_shared(Some(10), Some(10 + READ_SHARE_HOURS)));
+    assert!(read_shared(None, Some(99)));
 }
 
 #[test]
@@ -2004,6 +2002,9 @@ fn j2g_replayed_a_tick_ends_at_its_budget_and_the_declarations_day_begins_a_tick
         let reads = TickReads {
             inner: &game,
             seen: Default::default(),
+            forgotten: Default::default(),
+            dirty: Default::default(),
+            made: Default::default(),
             stop_at: Some(tick_stop_at(Some(day), now, DAY)),
             clock_at: Default::default(),
         };
@@ -2074,6 +2075,9 @@ fn j2h_the_dated_block_is_not_cut_by_the_tick_budget() {
     let reads = TickReads {
         inner: &game,
         seen: Default::default(),
+        forgotten: Default::default(),
+        dirty: Default::default(),
+        made: Default::default(),
         stop_at: Some(day + 24),
         clock_at: Default::default(),
     };
@@ -2121,6 +2125,9 @@ fn r_q12_an_order_is_never_answered_tick_budget() {
     let reads = TickReads {
         inner: &game,
         seen: Default::default(),
+        forgotten: Default::default(),
+        dirty: Default::default(),
+        made: Default::default(),
         stop_at: Some(10),
         clock_at: Default::default(),
     };
