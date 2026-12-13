@@ -5534,7 +5534,9 @@ fn picks_first(
         return Ok(());
     }
     for (name, (key, step)) in PICKS {
-        if state.sched.tick_turned.contains(key) {
+        if state.sched.tick_turned.contains(key)
+            || crate::exec_owner_lanes::owned_by_core(plan, name)
+        {
             continue;
         }
         state.last_ok = None;
@@ -5583,6 +5585,8 @@ fn sweep(
     let fast_lanes = FAST_LANES;
     let fast = fast_lanes
         .iter()
+        // a pool a core lane owns has one writer (crate::exec_owner_lanes)
+        .filter(|(name, _)| !crate::exec_owner_lanes::owned_by_core(plan, name))
         .map(|&(name, step)| (name, fast_key(name), step));
     let rest = pass.iter().map(|&(name, step)| (name, name, step));
     for (name, key, step) in fast.chain(rest) {
@@ -14636,7 +14640,10 @@ fn fast_lanes_turn(
     // (g17j 1936.4). They act before the pass resumes.
     for (name, step) in FAST_LANES {
         let key = fast_key(name);
-        if state.sched.tick_turned.contains(key) || opening_holds(state, tools, plan, name, now) {
+        if state.sched.tick_turned.contains(key)
+            || crate::exec_owner_lanes::owned_by_core(plan, name)
+            || opening_holds(state, tools, plan, name, now)
+        {
             continue;
         }
         state.last_ok = None;
@@ -14902,6 +14909,8 @@ fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
             out.push(("disband", disband_step));
         }
     }
+    // a pool a core lane owns has one writer (crate::exec_owner_lanes)
+    out.retain(|(name, _)| !crate::exec_owner_lanes::owned_by_core(plan, name));
     out
 }
 
@@ -17629,6 +17638,10 @@ fn new_core(plan_path: &Path) -> crate::exec_loop::Core {
     // the unit layer: every division every hour, operations, the border guard intents (the
     // core's stop-gap stands down once it is registered)
     core.add_lane(Box::new(crate::exec_units::core_lane::UnitsCoreLane::default()));
+    // the pool owners (one writer per pool: their tick lanes stay off while the core is on)
+    for lane in crate::exec_owner_lanes::lanes() {
+        core.add_lane(lane);
+    }
     core
 }
 
