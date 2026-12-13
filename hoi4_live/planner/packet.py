@@ -3,6 +3,7 @@ and the prompt a planning model (or the user's agent) answers with a patch.
 """
 
 import json
+import os
 
 from . import horizon as hz
 from .patch import OPS
@@ -16,15 +17,30 @@ the calculators' numbers and a default pick, the ledger of what was tried and fa
 
 Write `{answer}`: one JSON object, the patch:
   {{"summary": "<one line>", "reason": "<why>", "escalated": {escalated}, "ops": [...]}}
-Operations: {ops}. Keys you may change: the detail keys of the menus (research_path, focus_path,
-politics_auto.order, production, production_priority, construction, construction_fallback_any_own_state,
-vp_targets, training_rules, stockpile_targets, war.<number keys>).{strategy}
+Operations: {ops}. Every op has "op" and "key" (the plan key, dotted for a sub-key) and exactly the field shown:
+  {{"op": "extend", "key": "research_path", "items": [{{"year": 1939, "techs": ["<tech>"], "why": "<why>"}}]}}
+  {{"op": "replace_tail", "key": "focus_path", "items": ["<focus id>", "<focus id>"]}}
+  {{"op": "set", "key": "politics_auto.order", "value": [<the whole new value>]}}
+  {{"op": "add", "key": "production", "item": {{"equipment": "<equipment>", "factories": 2}}}}
+  {{"op": "remove", "key": "production", "id": "<the id of a not-done item>"}}
+extend and replace_tail take "items" (a list); add takes "item" (one object; leave out "id", it is given one);
+set takes "value"; remove takes "id". Keys you may change: the detail keys of the menus (research_path,
+focus_path, politics_auto.order, production, production_priority, construction,
+construction_fallback_any_own_state, vp_targets, training_rules, stockpile_targets, war.<number keys>).{strategy}
 
 Rules:
 * choose from the menus; every number you write comes from a menu or the state, never from memory;
 * fix what the triggers name first; keep the default pick unless you can say why another option is better;
 * never list again what the state shows done; keep the ids of items you do not change;
 * never re-propose what the ledger shows failed;
+* political power idle above the cap (packet "politics": over_cap) is a failure, never "no change": answer with
+  computed additions from "politics" (a law, an adviser, a decision rule, a seat's entry whose `when` the state
+  can meet), the best value per power first by the value notes in the entries' why, each with its cost;
+* answer every decision in "politics".decisions_unplanned (enabled, no plan entry) with a decision_rules entry
+  ({{"op": "add", "key": "decision_rules", "item": {{"decision": "<name>", "max": 1, "when": "<condition or
+  date >= today>", "why": "<value against its cost>"}}}}; never: "when": "never" with the reason); with power
+  idle above the cap, the ones that add building slots, resources or trade are taken unless you show from their
+  effect and cost that they are worth less than the alternatives;
 * no other output file. If nothing should change, write {{"summary": "no change", "ops": []}}.
 """
 STRATEGY_ALLOWED = """
@@ -64,7 +80,80 @@ def state_view(snap):
     return out
 
 
-def build(plan, snap, h, triggers, menus, ledger, escalated):
+def decision_rows(names, game_dir):
+    """[{decision, cost, effect}] of the named decisions from common/decisions (cost and complete_effect, else
+    remove_effect (a timed decision), as the game files write them, the effect cut to 400 characters); a name not found keeps cost and effect None."""
+    import glob
+    import re
+    want = {n: {"decision": n, "cost": None, "effect": None} for n in names or []}
+    if game_dir and want:
+        for f in sorted(glob.glob(os.path.join(game_dir, "common", "decisions", "*.txt"))):
+            try:
+                with open(f, encoding="utf-8-sig", errors="replace") as fh:
+                    text = re.sub(r"#[^\n]*", "", fh.read())
+            except OSError:
+                continue
+            for n, row in want.items():
+                if row["cost"] is not None or row["effect"] is not None:
+                    continue
+                m = re.search(r"(?m)^\s*%s\s*=\s*\{" % re.escape(n), text)
+                if not m:
+                    continue
+                depth, i = 1, m.end()
+                while depth and i < len(text):
+                    depth += {"{": 1, "}": -1}.get(text[i], 0)
+                    i += 1
+                body = text[m.end():i - 1]
+                c = re.search(r"(?m)^\s*cost\s*=\s*([^\s{}]+)", body)
+                row["cost"] = c.group(1) if c else None
+                e = re.search(r"complete_effect\s*=\s*\{", body) or re.search(r"remove_effect\s*=\s*\{", body)
+                if e:
+                    d2, j = 1, e.end()
+                    while d2 and j < len(body):
+                        d2 += {"{": 1, "}": -1}.get(body[j], 0)
+                        j += 1
+                    row["effect"] = " ".join(body[e.end():j - 1].split())[:400]
+    return list(want.values())
+
+
+def politics_view(plan, snap, game_dir=None):
+    """What political power can buy and why nothing is bought: the pool, the gain, the cap, the executor's report
+    (offers, each seat's line, the picks not held with their failing condition), the seats that hold nothing, and
+    the plan's priced entries not held with their `when`, cost and value note (the why cites the evaluator's rank:
+    evaluators/focus.py pp_sinks). Stream 11 Dec, update 89: 653 PP over a cap of 400 and an empty menu."""
+    auto = plan.get("politics_auto") if isinstance(plan.get("politics_auto"), dict) else {}
+    rep = snap.get("politics_report") or {}
+    pool = snap.get("pp")
+    cap = auto.get("cap")
+    lines = [str(x) for x in rep.get("order") or []]
+    picks = [str(x) for x in rep.get("picks") or []]
+    waiting = {x.split(" ", 1)[0] for x in lines if " waits" in x}
+    not_held = []
+    for e in plan.get("politics") or []:
+        if isinstance(e, dict) and any(str(e.get("idea")) in x and "not held" in x for x in picks):
+            not_held.append({k: e.get(k) for k in ("id", "idea", "category", "slot", "cost", "when")})
+            not_held[-1]["why"] = str(e.get("why") or "")[:240]
+    for e in auto.get("order") or []:
+        if isinstance(e, dict) and "%s:%s" % (e.get("category"), e.get("slot")) in waiting:
+            not_held.append({"id": "politics_auto.order %s:%s" % (e.get("category"), e.get("slot")),
+                             "ideas": e.get("ideas"), "cost": e.get("cost"), "when": e.get("when"),
+                             "why": str(e.get("why") or "")[:240]})
+    return {"pool": pool, "gain": snap.get("pp_gain"), "cap": cap, "threshold": auto.get("threshold"),
+            "over_cap": isinstance(pool, (int, float)) and isinstance(cap, (int, float)) and pool > cap,
+            "offers": rep.get("offers"), "seats": lines[:20], "held": picks,
+            "empty_seats": [x for x in lines if "holds nothing" in x], "not_held": not_held,
+            "decisions_unplanned": decision_rows(snap.get("decisions_unplanned"), game_dir)}
+
+
+def build(plan, snap, h, triggers, menus, ledger, escalated, game_dir=None):
+    out = _build(plan, snap, h, triggers, menus, ledger, escalated)
+    view = politics_view(plan, snap, game_dir)
+    if view["over_cap"] or view["decisions_unplanned"] or any(t.get("domain") == "politics" or "politics" in str(t.get("id")) for t in triggers):
+        out["politics"] = view
+    return out
+
+
+def _build(plan, snap, h, triggers, menus, ledger, escalated):
     return {
         "date": snap.get("date") or (date_text(snap["day"]) if snap.get("day") is not None else None),
         "escalated": escalated,

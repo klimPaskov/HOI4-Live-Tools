@@ -700,6 +700,18 @@ impl Process for LinuxProcess {
     }
 }
 impl ReadMemory for LinuxProcess {
+    /// The image capture (crate::image): process_vm_readv batches of up to 1024 chunks; a batch that
+    /// fails as a whole is read chunk by chunk so one freed chunk drops alone.
+    fn read_chunks(&self, requests: &[(u64, usize)]) -> Vec<Option<Vec<u8>>> {
+        let mut out = Vec::with_capacity(requests.len());
+        for batch in requests.chunks(1024) {
+            match self.read_many(batch) {
+                Ok(v) => out.extend(v.into_iter().map(Some)),
+                Err(_) => out.extend(batch.iter().map(|&(a, n)| self.read(a, n).ok())),
+            }
+        }
+        out
+    }
     fn read_many(&self, requests: &[(u64, usize)]) -> Result<Vec<Vec<u8>>> {
         crate::memory::validate_read_batch(requests)?;
         // No public selectable PID, build relaxation or stale map cache reuse.

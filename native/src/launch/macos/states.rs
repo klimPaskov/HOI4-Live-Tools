@@ -67,8 +67,26 @@ fn parse_names(text: &str) -> Vec<(i32, String)> {
 
 /// State names as the screen shows them: the loaded language's state_names file (the Find box,
 /// the peace conference and the state lists show these), English when that language has none.
+/// Kept per (folder, language): the file walk and parse ran on every hoi4_wars / hoi4_states call
+/// (c10 profile: 25 calls per executor step). Game files do not change while the game runs.
 pub(super) fn names(dir: &Path) -> Result<Vec<(i32, String)>> {
+    type Kept = std::collections::HashMap<(std::path::PathBuf, String), Vec<(i32, String)>>;
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Kept>> = std::sync::OnceLock::new();
     let lang = super::loc::language();
+    let key = (dir.to_path_buf(), lang.clone());
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some(v) = kept.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+        return Ok(v.clone());
+    }
+    let v = names_uncached(dir, &lang)?;
+    kept.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, v.clone());
+    Ok(v)
+}
+
+fn names_uncached(dir: &Path, lang: &str) -> Result<Vec<(i32, String)>> {
+    let lang = lang.to_string();
     let own = super::loc::language_files(dir, &lang)
         .into_iter()
         .find(|p| {

@@ -39,9 +39,25 @@ SEAT_FAMILIES += ['typed']
 SEAT_FAMILIES += ['typed_land']
 # ---- seat T2
 SEAT_FAMILIES += ['typed_navair']
+# ---- command rows: the families of the present row files, in core/gcmd_all.inc order
+import os as _os, re as _re
+_core = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'core')
+for _f in _re.findall(r'#include "(g_[a-z0-9_]+\.inc)"', open(_os.path.join(_core, 'gcmd_all.inc')).read()):
+    if _os.path.exists(_os.path.join(_core, _f)):
+        SEAT_FAMILIES += _re.findall(r'^G_FAMILY\("([a-z0-9_]+)"\)', open(_os.path.join(_core, _f)).read(), _re.M)
 # ---- end of the seat families
 ALLOW += SEAT_FAMILIES
 check('hello lists the allow-list (speed + families) and per-family state', ch.hello['post']['allow'] == ALLOW and all(not ch.hello['families'][f]['on'] and not ch.hello['families'][f]['live_passed'] for f in SEAT_FAMILIES) and not ch.hello['families']['railway']['on'] and ch.hello['families']['railway']['live_passed'] and not ch.hello['families']['promote']['on'] and ch.hello['families']['promote']['live_passed'] and not ch.hello['families']['ability']['on'] and not ch.hello['families']['ability']['live_passed'] and not ch.hello['families']['occupation']['on'] and not ch.hello['families']['occupation']['live_passed'] and not ch.hello['families']['exercise']['on'] and ch.hello['families']['exercise']['live_passed'] and not ch.hello['families']['faction2']['on'] and not ch.hello['families']['faction2']['live_passed'] and not ch.hello['families']['cfocus']['on'] and ch.hello['families']['cfocus']['live_passed'] and not ch.hello['families']['decrypt']['on'] and ch.hello['families']['decrypt']['live_passed'] and not ch.hello['families']['faction']['on'] and not ch.hello['families']['faction']['live_passed'] and not ch.hello['families']['leader']['on'] and not ch.hello['families']['leader']['live_passed'] and not ch.hello['families']['diplomacy2']['on'] and not ch.hello['families']['diplomacy2']['live_passed'] and not ch.hello['families']['raids']['on'] and not ch.hello['families']['raids']['live_passed'] and not ch.hello['families']['move']['on'] and ch.hello['families']['move']['live_passed'] and not ch.hello['families']['mio']['on'] and ch.hello['families']['mio']['live_passed'] and not ch.hello['families']['training']['on'] and not ch.hello['families']['training']['live_passed'] and not ch.hello['families']['construction']['on'] and ch.hello['families']['construction']['live_passed'] and not ch.hello['families']['politics']['on'] and not ch.hello['families']['research']['on'] and ch.hello['families']['research']['live_passed'] and not ch.hello['families']['holds']['on'] and ch.hello['families']['holds']['live_passed'] and ch.hello['families']['politics']['live_passed'] and not ch.hello['families']['navy']['on'] and ch.hello['families']['navy']['live_passed'] and not ch.hello['families']['doctrine']['on'] and ch.hello['families']['doctrine']['live_passed'] and not ch.hello['families']['projects']['on'] and not ch.hello['families']['projects']['live_passed'] and not ch.hello['families']['diplomacy']['on'] and ch.hello['families']['diplomacy']['live_passed'] and not ch.hello['families']['decisions']['on'] and not ch.hello['families']['events']['on'] and not ch.hello['families']['events']['live_passed'] and not ch.hello['families']['picks']['on'] and ch.hello['families']['picks']['live_passed'] and not ch.hello['families']['units']['on'] and ch.hello['families']['units']['live_passed'] and ch.hello['families']['decisions']['live_passed'] and ch.hello['families']['orders2']['live_passed'] and not ch.hello['families']['orders2']['on'] and ch.hello['families']['orders']['live_passed'] and ch.hello['post']['enabled'] and ch.hello['families']['production']['on'] and not ch.hello['families']['air']['on'] and ch.hello['families']['production']['live_passed'] and ch.hello['families']['air']['live_passed'] and not ch.hello['families']['airwing']['on'] and ch.hello['families']['airwing']['live_passed'] and ch.hello['families']['production2']['live_passed'])
+# ---- order readiness: arguments checked by the channel
+r = ch.call('order_ready', order_id=1); check('order_ready: no group refused by the channel', 'order_ready: group' in r.get('error', ''))
+r = ch.call('order_ready', group='0x1'); check('order_ready: no order id refused by the channel', 'order_ready: order_id' in r.get('error', ''))
+r = ch.call('order_ready', group='0x1', order_id=0); check('order_ready: order id 0 refused by the channel', 'order_ready: order_id' in r.get('error', ''))
+# ---- test-bed save load (TESTS ONLY): arguments checked by the channel; a valid request is not ok without the test-bed lock
+r = ch.call('load_save'); check('load_save: no name refused by the channel', 'load_save: name' in r.get('error', ''))
+r = ch.call('load_save', name=5); check('load_save: a number for a name refused by the channel', 'load_save: name' in r.get('error', ''))
+r = ch.call('load_save', name='bed.hoi4', tag=5000); check('load_save: a tag above 4095 refused by the channel', 'load_save: tag' in r.get('error', ''))
+r = ch.call('load_save', name='bed.hoi4', tag='GER'); check('load_save: a tag that is not a number refused by the channel', 'load_save: tag' in r.get('error', ''))
+r = ch.call('load_save', name='bed.hoi4'); check('load_save: a valid request without the test-bed lock is not ok', r.get('ok') is False)
 r = ch.call('post', cmd='air.transfer', objs='0x1', obj2='0x2'); check('stage 2: a family that is off is refused', 'family air off' in r.get('error', ''))
 r = ch.call('post', cmd='console.move', objs='0x1'); check('stage 2: a family not on the allow-list is refused', r.get('error') == 'command not on the allow-list')
 r = ch.call('post', cmd='production.add_factories', objs=''); check('stage 2: empty object list refused', 'objs' in r.get('error', ''))
@@ -67,6 +83,37 @@ r = ch.call('post', cmd='production.add_factories', objs='0x777', vals='1', rid=
 r = ch.call('post', cmd='air.transfer', objs='0x1', obj2='0x2', rid='req-C.1'); check('rid: a policy refusal says stage none and echoes the rid', r['ok'] is False and r['stage'] == 'none' and r['rid'] == 'req-C.1')
 time.sleep(0.06)
 r2 = ch.call('post', cmd='production.add_factories', objs='0x7', vals='1', rid='req-D.1'); check('rid: a new id posts once more', r2['ok'] and r2['game_posts'] == r1['game_posts'] + 1)
+# c10 seat H: post_many, the orders of a batch in one request through an owner-only shared-memory segment
+def many_segment(name, lines, out_cap=65536):
+    import _posixshmem, mmap, struct
+    text = ''.join(l + '\n' for l in lines).encode()
+    req_cap = (len(text) + 7) & ~7
+    fd = _posixshmem.shm_open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR, mode=0o600)
+    size = 40 + req_cap + out_cap
+    os.ftruncate(fd, size)
+    mm = mmap.mmap(fd, size); os.close(fd)
+    mm[0:40] = struct.pack('<6I2Q', 0x31425048, 1, len(lines), len(text), req_cap, 0, out_cap, 0)
+    mm[40:40 + len(text)] = text
+    return mm, 40 + req_cap
+def many_answers(mm, at):
+    import struct
+    n = struct.unpack('<Q', mm[32:40])[0]
+    return [json.loads(l) for l in mm[at:at + n].decode().splitlines()]
+time.sleep(0.06)
+mm, at = many_segment('/hoi4b-test-%d' % os.getpid(), ['production.add_factories\t0x8\t1\t\t\t\t0', 'production.add_factories\t0x9,0xdead\t1,1\t\t\t\t0', 'production.add_factories\t0xa\t1\t\t\t\t0'])
+r = ch.call('post_many', segment='/hoi4b-test-%d' % os.getpid())
+ans = many_answers(mm, at)
+check('post_many: three orders in one request, one answer each in order, a game refusal per order', r['ok'] is False and r['orders'] == 3 and r['objects'] == 4 and [a['i'] for a in ans] == [0, 1, 2] and [a['ok'] for a in ans] == [True, False, True] and ans[1]['refused'] == 1)
+r = ch.call('post_many', segment='/hoi4b-test-%d' % os.getpid()); check('post_many: counted as one stage-2 request (the next inside 50 ms is rate-limited)', 'rate limit' in r.get('error', ''))
+import _posixshmem; _posixshmem.shm_unlink('/hoi4b-test-%d' % os.getpid())
+time.sleep(0.06)
+mm2, _ = many_segment('/hoi4b-test2-%d' % os.getpid(), ['air.transfer\t0x1\t\t0x2\t\t\t0'])
+r = ch.call('post_many', segment='/hoi4b-test2-%d' % os.getpid()); check('post_many: an order of a family that is off refuses the whole batch before anything is posted', r['ok'] is False and 'family' in r.get('error', ''))
+_posixshmem.shm_unlink('/hoi4b-test2-%d' % os.getpid())
+mm3, _ = many_segment('/hoi4b-test3-%d' % os.getpid(), ['production.add_factories\t0x8\t1\t\t\t\t2'])
+r = ch.call('post_many', segment='/hoi4b-test3-%d' % os.getpid()); check('post_many: a check flag is not posted in a batch', r['ok'] is False and 'check' in r.get('error', ''))
+_posixshmem.shm_unlink('/hoi4b-test3-%d' % os.getpid())
+r = ch.call('post_many', segment='/notours'); check('post_many: a segment name outside /hoi4b- refused', r['ok'] is False and 'segment' in r.get('error', ''))
 ch2 = None
 ch.s.close(); ch = Channel(sock)
 r = ch.call('post', cmd='production.add_factories', objs='0x5', vals='2', rid='req-A.1'); check('rid: receipts outlive the connection (a re-hello replays, posts nothing)', r.get('replayed') is True and r['game_posts'] == r1['game_posts'])
