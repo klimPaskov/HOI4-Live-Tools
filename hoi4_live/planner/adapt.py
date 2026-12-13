@@ -31,6 +31,8 @@ DATE_ATOM = re.compile(r"(date\s*(?:>=|>|==|<=|<)?\s*:?\s*|^)(\d{4}\.\d{1,2}\.\d
 DATED_LISTS = {"checkpoints": ("by",), "goals": ("by",), "vp_targets": ("by",)}
 COND_LISTS = {"diplomacy": ("when",), "phases": ("enter", "exit"), "contingencies": ("when",),
               "decision_rules": ("when",), "operations": ("execute_on",)}
+# the lists that carry the date as a prior in their own fields (FORMAT-NEEDS F1: expect, latest, prior_source)
+PRIOR_LISTS = ("diplomacy", "operations", "invasions", "goals", "checkpoints")
 MIN_DRIFT = 30
 RECOVERY_DAYS = 365
 
@@ -239,6 +241,12 @@ def shift(plan, snap, days, why, missed=()):
                 out.append(r)
                 continue
             r2 = copy.deepcopy(r)
+            if key in PRIOR_LISTS:
+                # F1: the date is a prior in `expect` / `latest`; the row fires on its condition
+                for f in ("expect", "latest"):
+                    d = day_of(r2.get(f))
+                    if d is not None and d >= start:   # as a date inside a condition: ahead of the progress
+                        r2[f] = date_text(d + days)
             for f in fields:
                 if f not in r2:
                     continue
@@ -250,11 +258,17 @@ def shift(plan, snap, days, why, missed=()):
                 if d is not None and (d >= today or (d >= start and r.get("id") in missed)):
                     r2[f] = date_text(d + days)
             if r2 != r:
-                # the researched date stays in the row's why (the plan schema has no field for it) and, first seen,
-                # in RUN/planner/expectations.json (update.Updater._expectations)
+                # the researched date stays: in prior_source (F1 lists; the moved date in `expect`) or the row's
+                # why, and first seen in RUN/planner/expectations.json (update.Updater._expectations)
                 first = _expected(r, fields)
-                r2["why"] = "%s [expected %s, moved %d days: %s]" % (
-                    re.sub(r" \[expected [^\]]*\]$", "", str(r.get("why") or "")), first, days, why[:160])
+                if key in PRIOR_LISTS:
+                    moved = r2.get("expect") if r.get("expect") else _first_date(r2, fields) or r2.get("by")
+                    if moved:
+                        r2["expect"] = moved
+                    r2["prior_source"] = "researched %s, moved %d days: %s" % (first, days, why[:160])
+                else:
+                    r2["why"] = "%s [expected %s, moved %d days: %s]" % (
+                        re.sub(r" \[expected [^\]]*\]$", "", str(r.get("why") or "")), first, days, why[:160])
                 changed = True
             out.append(r2)
         if changed:
@@ -271,9 +285,11 @@ def shift(plan, snap, days, why, missed=()):
 
 
 def _expected(row, fields):
-    """The researched date of a row: the one its why names from an earlier move, else its first date."""
-    m = re.search(r"\[expected (\d{4}\.\d{1,2}\.\d{1,2})", str(row.get("why") or ""))
-    return m.group(1) if m else _first_date(row, fields)
+    """The researched date of a row: the one its prior_source or why names from an earlier move, else its expect,
+    else its first date."""
+    m = re.search(r"(?:\[expected|^researched) (\d{4}\.\d{1,2}\.\d{1,2})", str(row.get("prior_source") or "")) or \
+        re.search(r"\[expected (\d{4}\.\d{1,2}\.\d{1,2})", str(row.get("why") or ""))
+    return m.group(1) if m else (row.get("expect") or _first_date(row, fields) or row.get("by"))
 
 
 def _first_date(row, fields):

@@ -65,6 +65,18 @@
         ],
         "additionalProperties": false,
         "properties": {
+          "expect": {
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
           "id": {
             "type": "string"
           },
@@ -81,6 +93,13 @@
               "stage"
             ],
             "description": "who set it: a roleplay goal outranks FAIR"
+          },
+          "assumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/predicate"
+            },
+            "description": "the conditions this row rests on (force ratio, who is at war, a state held, a date expected); the planner re-checks them from every picture and a broken one asks the campaign layer for a new goal and operation set (hoi4_live/planner/assumptions.py)"
           },
           "aim": {
             "type": "string",
@@ -2688,6 +2707,18 @@
       "items": {
         "type": "object",
         "properties": {
+          "expect": {
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
           "id": {
             "$ref": "#/definitions/id"
           },
@@ -3183,6 +3214,18 @@
       "items": {
         "type": "object",
         "properties": {
+          "expect": {
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
           "abort": {
             "description": "M3: true or a predicate; when it holds the operation ends at once: orders cleared, echelons merged back, armies released (no redeploy, no next)"
           },
@@ -4102,6 +4145,13 @@
               "capitulated_by"
             ]
           },
+          "assumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/predicate"
+            },
+            "description": "the conditions this row rests on (force ratio, who is at war, a state held, a date expected); the planner re-checks them from every picture and a broken one asks the campaign layer for a new goal and operation set (hoi4_live/planner/assumptions.py)"
+          },
           "why": {
             "type": "string",
             "description": "Free text for people and the player; never read by the executor."
@@ -4464,6 +4514,18 @@
       "items": {
         "type": "object",
         "properties": {
+          "expect": {
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
           "operation": {
             "type": "string",
             "description": "M3: the id of the operation this row belongs to; the row goes only while that operation runs (prepared, not ended or aborted)"
@@ -6637,6 +6699,18 @@
       "items": {
         "type": "object",
         "properties": {
+          "expect": {
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
           "id": {
             "$ref": "#/definitions/id"
           },

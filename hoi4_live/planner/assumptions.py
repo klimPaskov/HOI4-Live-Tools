@@ -63,6 +63,8 @@ def holds(cond, snap):
     head, _, arg = c.partition(":")
     if head == "at_war_with" and snap.get("wars_known", True):
         return arg in set(snap.get("wars") or [])
+    if head == "not_at_war" and snap.get("wars_known", True):
+        return arg not in set(snap.get("wars") or []) if arg else not snap.get("wars")
     if head == "at_war" and snap.get("wars_known", True):
         return bool(snap.get("wars"))
     if head == "controls_state":
@@ -77,9 +79,42 @@ def holds(cond, snap):
         name, tag, op, num = m.group(1), m.group(2), m.group(3), float(m.group(4))
         if name == "factories" and (tag in (None, snap.get("player"))) and snap.get("factories_total") is not None:
             return _cmp(float(snap["factories_total"]), op, num)
-        if name == "divisions" and snap.get("armies") is not None:
+        if name == "divisions" and tag is None and snap.get("armies") is not None:
             return _cmp(float(_divisions(snap)), op, num)
     return None
+
+
+_TABLE = []
+
+
+def syntax_errors(cond):
+    """The plan predicate grammar's problems with `cond` (hoi4facts/validate.py parse_predicate with the schema's
+    atom table, as the validator and the executor read it); [] when it parses. Without the planning tools: a
+    plain shape check."""
+    if not _TABLE:
+        try:
+            import json as _json
+            import os as _os
+            import sys as _sys
+            from .facts import REPO, tools_dir
+            d = tools_dir()
+            if d and d not in _sys.path:
+                _sys.path.insert(0, d)
+            from hoi4facts.validate import parse_predicate
+            with open(_os.path.join(REPO, "skills", "hoi4-campaign-playbook", "plan.schema.json"),
+                      encoding="utf-8") as f:
+                table = _json.load(f)["definitions"]["predicate"]["x-atoms"]
+            _TABLE.append((parse_predicate, table))
+        except Exception:  # no planning tools here: the shape check below
+            _TABLE.append(None)
+    if _TABLE[0] is None:
+        ok = isinstance(cond, (str, dict, list)) and bool(cond)
+        return [] if ok else ["%r is not a condition" % (cond,)]
+    fn, table = _TABLE[0]
+    try:
+        return [p for _, p in fn(cond, table)[1]]
+    except Exception as e:
+        return ["%r: %s" % (cond, e)]
 
 
 def rows(plan):

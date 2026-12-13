@@ -316,6 +316,33 @@ class Updater:
             return got
         return None
 
+    on_directive = None   # callback(id, result, version): the directive desk reports what it changed
+
+    def _directive(self, entry, ev, snap, triggers, menus, done):
+        plan, sha = self.store.read()
+        patch = ev["patch"]
+        record = {"proposer": "directive", "id": ev.get("id"), "summary": patch.get("summary"),
+                  "ops": len(patch["ops"])}
+        entry["proposals"].append(record)
+        candidate, results, report = gt.run_each(plan, patch, snap, triggers, menus, self.costs or _flat(),
+                                                 self.ledger, None, incumbent_key=sha, done=done,
+                                                 game_judged=gt.GAME_JUDGED)
+        record["op_results"] = results
+        ok = [r for r in results if r["ok"]]
+        if ok:
+            record["_suffix"] = " (%d of %d ops)" % (len(ok), len(results))
+            self._store(entry, record, "directive-%s" % ev.get("id"), pt.accepted(patch, results), candidate, sha,
+                        report["partial"], snap)
+        else:
+            record["result"] = "refused: every op (%s)" % "; ".join(str(r["why"]) for r in results)[:400]
+        record.pop("_suffix", None)
+        if self.on_directive is not None:
+            try:
+                self.on_directive(ev.get("id"), record.get("result"))
+            except Exception:  # the desk's record never stops an update
+                pass
+        return record
+
     def _adapt(self, entry, snap, triggers, menus, plan_state, done):
         """The deterministic adaptation (adapt.py) goes in before the default and the model: refused keys re-planned
         from the offers, dates moved by the drift, next goals when the old ones are met or impossible."""
@@ -562,7 +589,11 @@ class Updater:
         if seen:
             entry["latency"]["waited_s"] = round(t0 - min(seen), 2)
         done = done_set(snap, plan_state)
-        # 0. the plan adapts to the game as it is (refused keys, dates, goals), no model
+        # 0. a person's directives go in first (typed and assessed by directives.py), then the plan adapts to the
+        # game as it is (refused keys, dates, goals), no model
+        for t in triggers:
+            if t.get("kind") == "directive" and (t.get("evidence") or {}).get("patch"):
+                self._directive(entry, t["evidence"], snap, triggers, menus, done)
         self._adapt(entry, snap, triggers, menus, plan_state, done)
         # 1. the computed default goes in now; nothing waits for a model
         if default["ops"]:

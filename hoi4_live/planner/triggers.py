@@ -25,23 +25,23 @@ COOLDOWN = {"horizon_low": 20, "horizon_low:production": 15, "checkpoint_due": 0
 # to blocked construction and trait orders): the rank of a trigger kind, lower first. A critical
 # kind (CRITICAL) is never refused the model for the ceiling while cheaper updates took it
 # (budget.Budget.allow), and blocked small orders wait to go together (worker.BLOCKED_BATCH_DAYS).
-RANK = {"operation_failing": 0, "regime_changed": 0, "assumption_broken": 0, "goal_met": 3, "war_changed": 1, "state_lost": 1, "goal_impossible": 1,
+RANK = {"directive": 0, "operation_failing": 0, "regime_changed": 0, "assumption_broken": 0, "goal_met": 3, "war_changed": 1, "state_lost": 1, "goal_impossible": 1,
         "key_refused": 2, "slot_idle": 2, "expectation_missed": 2, "goals_met": 2, "checkpoint_due": 1, "contingency": 2, "goal_at_risk": 2,
         "player_request": 3, "deviation": 3, "horizon_end": 4, "horizon_low": 4, "schedule": 5, "blocked": 6}
 CRITICAL = ("operation_failing", "war_changed", "checkpoint_due", "state_lost", "regime_changed", "key_refused",
-            "goal_impossible", "assumption_broken")
+            "goal_impossible", "assumption_broken", "directive")
 SMALL = ("blocked",)
 # URGENT facts always get their update (budget.decide); the owner, 13 Dec: an urgent fact (war, lost state,
 # regime change, a plan key refused by the game, a broken assumption) always gets its update. An idle slot is the
 # executor's owners' work (architecture plan 13 Dec, 3.6: the plan is a prior, owners fill slots): it still gets the
 # computed re-plan at once (adapt, no model) but no model call of its own.
 URGENT = ("operation_failing", "war_changed", "state_lost", "regime_changed", "key_refused", "goal_impossible",
-          "assumption_broken")
+          "assumption_broken", "directive")
 # The kinds that ask the campaign layer for a NEW goal and operation set (a `new_goals` request with a deadline and
 # a default), not a patch of dates.
-NEW_GOALS = ("assumption_broken", "regime_changed", "goals_met", "goal_impossible", "war_changed")
+NEW_GOALS = ("directive", "assumption_broken", "regime_changed", "goals_met", "goal_impossible", "war_changed")
 # What an update is worth, by its most valuable trigger (budget.decide spends the hour by it).
-VALUE = {"regime_changed": 10, "operation_failing": 10, "assumption_broken": 10, "goal_met": 4, "war_changed": 9, "state_lost": 9, "goal_impossible": 9,
+VALUE = {"directive": 10, "regime_changed": 10, "operation_failing": 10, "assumption_broken": 10, "goal_met": 4, "war_changed": 9, "state_lost": 9, "goal_impossible": 9,
          "key_refused": 8, "slot_idle": 3, "checkpoint_due": 6, "goal_at_risk": 6, "player_request": 6,
          "expectation_missed": 6, "goals_met": 6, "contingency": 5, "deviation": 4, "horizon_end": 4,
          "horizon_low": 4, "schedule": 2, "blocked": 2}
@@ -225,6 +225,10 @@ class Triggers:
                      "the game refuses the plan's %s key %s (%s)" % (detail.get("domain"), detail.get("key"),
                                                                     detail.get("why") or "refused"),
                      detail.get("domain"), evidence=detail)
+            elif kind == "directive" and detail.get("patch"):
+                # a person's instruction, typed and assessed (directives.py): applied at once, re-planned around
+                fire("directive:%s" % detail.get("id"), "directive", "directive %s: %s" % (
+                    detail.get("id"), detail.get("what")), cls="strategy", evidence=detail, check_cool=False)
             elif kind == "assumption_broken":
                 fire("assumption_broken:%s:%s" % (detail.get("id"), detail.get("assumption")), "assumption_broken",
                      detail.get("why") or "an assumption of %s no longer holds" % detail.get("id"),

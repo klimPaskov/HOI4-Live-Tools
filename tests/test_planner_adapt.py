@@ -110,10 +110,12 @@ class Dates(unittest.TestCase):
         out = gates.run_each(plan, patch, snap, [], {}, hz.Costs())[0]
         dip = {r["id"]: r for r in out["diplomacy"]}
         self.assertEqual(dip["dip_declare_bbb"]["when"]["all"][0], "date >= 1940.10.02")
-        self.assertIn("[expected 1940.4.1, moved 184 days", dip["dip_declare_bbb"]["why"])
+        self.assertEqual(dip["dip_declare_bbb"]["expect"], "1940.10.02")               # F1: the prior in its field
+        self.assertTrue(dip["dip_declare_bbb"]["prior_source"].startswith("researched 1940.4.1, moved 184 days"))
         again = adapt.shift(out, dict(snap, day=snap["day"] + 30), 10, "again")["ops"]
         dip2 = {r["id"]: r for op in again if op["key"] == "diplomacy" for r in op["value"]}
-        self.assertIn("[expected 1940.4.1, moved 10 days", dip2["dip_declare_bbb"]["why"])  # the first date kept
+        self.assertTrue(dip2["dip_declare_bbb"]["prior_source"].startswith("researched 1940.4.1, moved 10"))
+        self.assertEqual(dip2["dip_declare_bbb"]["expect"], "1940.10.12")
         self.assertEqual(dip["dip_attache"]["when"], "date >= 1938.1.1")   # long past the plan's progress: stays
         cps = {c["id"]: c["by"] for c in out["checkpoints"]}
         self.assertEqual(cps["cp_army"], "1939.9.1")                       # met: stays
@@ -121,6 +123,16 @@ class Dates(unittest.TestCase):
         self.assertEqual(cps["cp_win"], "1941.07.04")                      # ahead: moved
         self.assertEqual(out["focus_deadlines"]["AAA_iron_war"], "1941.03.04")
         self.assertEqual(out["goals"][0]["by"], "1941.12.02")
+
+    def test_a_condition_row_with_its_date_as_a_prior_moves_only_the_prior(self):
+        plan = {"diplomacy": [{"id": "dip_x", "action": "declare_war", "target": "BBB",
+                               "when": "focus_completed:AAA_iron_march", "expect": "1940.4.1", "latest": "1940.6.1"}]}
+        snap = {"day": day_of("1940.06.01"), "date": "1940.06.01"}
+        p = adapt.shift(plan, snap, 100, "late")
+        row = p["ops"][0]["value"][0]
+        self.assertEqual(row["when"], "focus_completed:AAA_iron_march")     # the gate is the condition alone
+        self.assertEqual((row["expect"], row["latest"]), ("1940.07.10", "1940.09.09"))
+        self.assertTrue(row["prior_source"].startswith("researched 1940.4.1, moved 100 days"))
 
     def test_on_time_nothing_moves(self):
         plan = load("plan.json")

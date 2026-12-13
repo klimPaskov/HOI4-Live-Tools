@@ -34,7 +34,7 @@ DETAIL_KEYS = {
 }
 STRATEGY_KEYS = {"goal", "goals", "operations", "phases", "checkpoints", "focus_deadlines", "horizons", "contingencies", "force_posture", "army_layout",
                  "army_group", "armies", "war_by_phase", "peace", "diplomacy", "faction", "invasions",
-                 "war.enemies", "war.axes", "war.theatre", "war.guard_states"}
+                 "war.enemies", "war.axes", "war.theatre", "war.guard_states", "constraints"}
 OPS = ("extend", "replace_tail", "set", "add", "remove")
 # Lists whose items carry an `id` in the schema (the executor keys its memory on it); an added item gets one.
 ID_KEYS = {"construction_plan", "politics", "templates", "designs", "diplomacy", "army_group", "hold_targets",

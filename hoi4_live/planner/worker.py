@@ -100,6 +100,19 @@ class PlannerWorker:
 
     # ------------------------------------------------------------------ tick
     canary_thread = None
+    _desk = None
+
+    def directive_desk(self):
+        if self._desk is None:
+            from .directives import Directives
+            prop = self.updater.proposer
+            model = None
+            if prop is not None and getattr(prop, "name", None) == "model":
+                def model(folder):
+                    return prop.propose(folder, False).get("patch")
+            self._desk = Directives(self.run_dir, model=model, note=self.note, background=self.background)
+            self.updater.on_directive = lambda did, result: self._desk.applied(did, result)
+        return self._desk
 
     def start_canary(self):
         """Once per run, in a stream run with a model proposer: the fallback's format check (fallback.canary) in a
@@ -153,6 +166,8 @@ class PlannerWorker:
         # the plan's keys the game refuses (the executor's memory): urgent, the planner must re-plan them
         events = events + [{"kind": "plan_key_refused", "day": snap["day"], "detail": k}
                            for k in pk_refused(plan, pstate, done=up.done_set(snap, pstate))]
+        # a person's directives (inbox and the runtime's request_revision "direct: ..."), typed and assessed
+        events = events + self.directive_desk().step(plan, snap, events)
         # the plan's own assumptions, re-checked from every picture (goals met, a ground that no longer holds)
         events = events + assume.watch(plan, snap, self.triggers.m.setdefault("assume", assume.fresh_memory()))
         self.events_log = (self.events_log + events)[-400:]

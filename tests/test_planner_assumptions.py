@@ -14,14 +14,14 @@ from hoi4_live.planner.state import day_of
 
 PLAN = {"_meta": {"version": 1},
         "goals": [{"id": "g_take_bbb", "aim": "BBB capitulates", "done": "controls_state:7", "by": "1940.6.1",
-                   "assumes": ["not:at_war_with:CCC", "divisions >= 40"], "why": "the eastern war first"}],
+                   "assumes": ["not_at_war:CCC", "controls_state:9"], "why": "the eastern war first"}],
         "operations": [{"id": "op_bbb", "enemies": ["BBB"], "assumes": ["at_war_with:BBB"], "why": "the push"}],
         "focus_path": ["AAA_a"], "war": {"enemies": ["BBB"]}}
 
 
 def snap(date, wars=(), divisions=50, controllers=None):
     return {"day": day_of(date), "date": date, "player": "AAA", "wars": list(wars), "wars_known": True,
-            "armies": {"North": {"divisions": divisions}}, "controllers": controllers or {"7": "BBB"},
+            "armies": {"North": {"divisions": divisions}}, "controllers": controllers or {"7": "BBB", "9": "AAA"},
             "factories_total": 60}
 
 
@@ -29,9 +29,11 @@ class Holds(unittest.TestCase):
     def test_conditions_the_snapshot_decides_and_the_rest_unknown(self):
         s = snap("1939.9.10", wars=["BBB"])
         self.assertTrue(asm.holds("at_war_with:BBB", s))
-        self.assertTrue(asm.holds("not:at_war_with:CCC", s))
+        self.assertTrue(asm.holds("not_at_war:CCC", s))
+        self.assertTrue(asm.holds({"not": "at_war_with:CCC"}, s))
+        self.assertEqual(asm.syntax_errors("not_at_war:CCC"), [])
+        self.assertTrue(asm.syntax_errors("divisions >= 3"))           # the grammar wants a template
         self.assertFalse(asm.holds("controls_state:7", s))
-        self.assertTrue(asm.holds("divisions >= 40", s))
         self.assertTrue(asm.holds("factories:AAA >= 50", s))
         self.assertTrue(asm.holds({"all": ["date >= 1939.9.1", "at_war"]}, s))
         self.assertIsNone(asm.holds("is_in_faction_with:DDD", s))        # left to the executor
@@ -44,18 +46,18 @@ class Watch(unittest.TestCase):
         self.assertEqual(asm.watch(PLAN, snap("1939.9.10", wars=["BBB"]), mem), [])
         ev = asm.watch(PLAN, snap("1939.9.20", wars=["BBB", "CCC"]), mem)
         self.assertEqual([(e["kind"], e["detail"]["id"], e["detail"]["assumption"]) for e in ev],
-                         [("assumption_broken", "g_take_bbb", "not:at_war_with:CCC")])
+                         [("assumption_broken", "g_take_bbb", "not_at_war:CCC")])
         self.assertEqual(asm.watch(PLAN, snap("1939.9.21", wars=["BBB", "CCC"]), mem), [])   # told once
 
     def test_a_front_collapse_breaks_the_operation_and_the_goal(self):
         mem = asm.fresh_memory()
         asm.watch(PLAN, snap("1939.9.10", wars=["BBB"]), mem)
-        ev = asm.watch(PLAN, snap("1939.10.1", wars=[], divisions=12), mem)
+        ev = asm.watch(PLAN, snap("1939.10.1", wars=[], controllers={"7": "BBB", "9": "BBB"}), mem)
         self.assertEqual(sorted(e["detail"]["id"] for e in ev), ["g_take_bbb", "op_bbb"])
 
     def test_a_goal_met_early_and_all_goals_met(self):
         mem = asm.fresh_memory()
-        ev = asm.watch(PLAN, snap("1939.10.1", wars=["BBB"], controllers={"7": "AAA"}), mem)
+        ev = asm.watch(PLAN, snap("1939.10.1", wars=["BBB"], controllers={"7": "AAA", "9": "AAA"}), mem)
         kinds = {e["kind"]: e["detail"] for e in ev}
         self.assertGreater(kinds["goal_met"]["early_days"], 200)
         self.assertIn("goals_met", kinds)
@@ -87,7 +89,7 @@ class NewGoalsRequest(unittest.TestCase):
         with open(os.path.join(folder, "prompt.md")) as f:
             self.assertIn("NEW-GOALS request", f.read())
         new, _ = store.PlanStore(work).read()
-        self.assertIn("[assumption broken 1939.9.20: not:at_war_with:CCC]", new["goals"][0]["why"])
+        self.assertIn("[assumption broken 1939.9.20: not_at_war:CCC]", new["goals"][0]["why"])
 
     def test_an_idle_slot_gets_the_re_plan_but_no_model_call_of_its_own(self):
         t = {"id": "slot_idle:focus", "kind": "slot_idle", "class": "detail", "why": "x", "evidence": {}}
