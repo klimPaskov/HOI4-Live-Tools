@@ -405,24 +405,16 @@ class Updater:
                 "default": "the computed default stands (adapt: recovery or next goals, broken rows marked); the "
                            "executor's owners keep every slot filled"}
 
-    # optional knowledge sources for the packet: [(name, callable(packet, snap) -> JSON-able, max_chars)]
-    knowledge_sources = ()
+    # knowledge sources for the packet: [(name, callable(packet, snap) -> JSON-able, max_chars)]; None loads them
+    # from HOI4_KNOWLEDGE_DIR (knowledge.py: seat N's packet_sources.py)
+    knowledge_sources = None
 
     def _knowledge(self, packet, snap):
-        """Parts from the claims register, the combat model and the analytics of past runs (seat N's FOR-SEAT-K
-        sources), each capped, a failing source left out with its reason."""
-        out = {}
-        for name, fn, cap in self.knowledge_sources:
-            try:
-                got = fn(packet, snap)
-            except Exception as e:  # a source never stops the update
-                out[name] = {"unavailable": "%s: %s" % (type(e).__name__, str(e)[:120])}
-                continue
-            if got is None:
-                continue
-            text = json.dumps(got, ensure_ascii=False)
-            out[name] = got if len(text) <= cap else {"truncated": text[:cap]}
-        return out
+        """Parts from the claims register, the 1.20 re-check list, the combat model and past runs, each capped, a
+        failing source left out with its reason; {"absent": why} without sources."""
+        from . import knowledge as kn
+        s = dict(snap, run_dir=self.run_dir, date=snap.get("date"))
+        return kn.parts(packet, s, None if self.knowledge_sources is None else list(self.knowledge_sources))
 
     def _expectations(self, plan):
         """RUN/planner/expectations.json: the researched date of every dated row, written once (first seen) and

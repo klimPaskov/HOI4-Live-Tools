@@ -117,5 +117,48 @@ class NewGoalsRequest(unittest.TestCase):
         self.assertIn("truncated", k["model"])
 
 
+class KnowledgeDir(unittest.TestCase):
+    """The knowledge parts load from HOI4_KNOWLEDGE_DIR; without it the packet still builds and says they are
+    absent."""
+
+    def run_once(self):
+        work = tempfile.mkdtemp()
+        with open(os.path.join(work, "plan.json"), "w") as f:
+            json.dump(PLAN, f)
+        u = update.Updater(work, store.PlanStore(work), ledger.Ledger(os.path.join(work, "planner", "l.jsonl")),
+                           budget.Budget())
+        entry = u.run([{"id": "schedule", "kind": "schedule", "class": "detail", "why": "x", "evidence": {}}],
+                      snap("1939.9.20"), {}, {}, model=False)
+        with open(os.path.join(work, "planner", entry["folder"], "packet.json")) as f:
+            return json.load(f)["knowledge"]
+
+    def test_without_the_directory_the_packet_says_the_knowledge_is_absent(self):
+        old = os.environ.pop("HOI4_KNOWLEDGE_DIR", None)
+        try:
+            k = self.run_once()
+        finally:
+            if old is not None:
+                os.environ["HOI4_KNOWLEDGE_DIR"] = old
+        self.assertIn("HOI4_KNOWLEDGE_DIR is not set", k["absent"])
+
+    def test_the_directory_s_sources_fill_the_packet(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "packet_sources.py"), "w") as f:
+            f.write("def claims(packet, snap):\n    return [{'id': 'C-1', 'text': 'x', 'date': packet.get('date')}]\n"
+                    "def boom(packet, snap):\n    raise ValueError('no store')\n"
+                    "SOURCES = [('claims', claims, 400), ('past_runs', boom, 400)]\n")
+        old = os.environ.get("HOI4_KNOWLEDGE_DIR")
+        os.environ["HOI4_KNOWLEDGE_DIR"] = d
+        try:
+            k = self.run_once()
+        finally:
+            if old is None:
+                os.environ.pop("HOI4_KNOWLEDGE_DIR")
+            else:
+                os.environ["HOI4_KNOWLEDGE_DIR"] = old
+        self.assertEqual(k["claims"][0]["id"], "C-1")
+        self.assertIn("no store", k["past_runs"]["unavailable"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -66,14 +66,17 @@
         "additionalProperties": false,
         "properties": {
           "expect": {
+            "x-owner": "planner",
             "type": "string",
             "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
           },
           "latest": {
+            "x-owner": "planner",
             "type": "string",
             "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
           },
           "prior_source": {
+            "x-owner": "planner",
             "type": "string",
             "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
           },
@@ -95,6 +98,7 @@
             "description": "who set it: a roleplay goal outranks FAIR"
           },
           "assumes": {
+            "x-owner": "planner",
             "type": "array",
             "items": {
               "$ref": "#/definitions/predicate"
@@ -1879,6 +1883,11 @@
     "scheduler": {
       "type": "object",
       "properties": {
+        "picks_first": {
+          "type": "boolean",
+          "default": true,
+          "description": "the picks (focus, research, politics) run first in each tick, outside the shared budget, each on its own timers; false leaves them to the budgeted pass (native/src/plan_run.rs picks_first)"
+        },
         "max_wait_days": {
           "type": "number",
           "default": 1,
@@ -2708,14 +2717,17 @@
         "type": "object",
         "properties": {
           "expect": {
+            "x-owner": "planner",
             "type": "string",
             "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
           },
           "latest": {
+            "x-owner": "planner",
             "type": "string",
             "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
           },
           "prior_source": {
+            "x-owner": "planner",
             "type": "string",
             "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
           },
@@ -3215,14 +3227,17 @@
         "type": "object",
         "properties": {
           "expect": {
+            "x-owner": "planner",
             "type": "string",
             "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
           },
           "latest": {
+            "x-owner": "planner",
             "type": "string",
             "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
           },
           "prior_source": {
+            "x-owner": "planner",
             "type": "string",
             "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
           },
@@ -4146,6 +4161,7 @@
             ]
           },
           "assumes": {
+            "x-owner": "planner",
             "type": "array",
             "items": {
               "$ref": "#/definitions/predicate"
@@ -4515,14 +4531,17 @@
         "type": "object",
         "properties": {
           "expect": {
+            "x-owner": "planner",
             "type": "string",
             "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
           },
           "latest": {
+            "x-owner": "planner",
             "type": "string",
             "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
           },
           "prior_source": {
+            "x-owner": "planner",
             "type": "string",
             "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
           },
@@ -6700,14 +6719,17 @@
         "type": "object",
         "properties": {
           "expect": {
+            "x-owner": "planner",
             "type": "string",
             "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
           },
           "latest": {
+            "x-owner": "planner",
             "type": "string",
             "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
           },
           "prior_source": {
+            "x-owner": "planner",
             "type": "string",
             "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
           },

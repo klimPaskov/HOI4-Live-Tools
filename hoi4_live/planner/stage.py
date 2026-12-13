@@ -282,6 +282,13 @@ def lookback_lines(run, tag, facts):
                 war, r.get("date"), r.get("value"), r.get("trend"), comp or "no component read",
                 "; not read: " + ", ".join(r.get("missing") or []) if r.get("missing") else ""))
     out += series_lines(run)
+    try:
+        from . import knowledge as kn
+        out += kn.lines({"date": (facts or {}).get("date"), "state": {"player": tag, "wars": sorted(vals)},
+                         "triggers": [{"kind": "stage", "class": "strategy"}], "menus": {}},
+                        {"run_dir": run, "player": tag, "wars": sorted(vals)})
+    except Exception as exc:  # the packet goes out without the knowledge part
+        print("stage: knowledge not read: %r" % exc, file=sys.stderr)
     if not tag:
         return out
     try:
