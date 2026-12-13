@@ -126,7 +126,7 @@ class PlannerWorker:
         plan, _ = self.store.read()
         # the plan's keys the game refuses (the executor's memory): urgent, the planner must re-plan them
         events = events + [{"kind": "plan_key_refused", "day": snap["day"], "detail": k}
-                           for k in pk_refused(plan, pstate)]
+                           for k in pk_refused(plan, pstate, done=up.done_set(snap, pstate))]
         self.events_log = (self.events_log + events)[-400:]
         self.check_rollback(snap)
         plan, _ = self.store.read()
@@ -136,6 +136,7 @@ class PlannerWorker:
         now = self.clock()
         for t in fired:
             t.setdefault("seen_at", now)
+        self.read_offers(plan, snap, fired)
         if self.busy():
             urgent = [t for t in fired if t["kind"] in tg.URGENT]
             if urgent and not self.fast_busy():
@@ -174,6 +175,23 @@ class PlannerWorker:
             self.thread.start()
             return fired
         return self._update(fired, snap, h, pstate)
+
+    OFFER_KINDS = ("regime_changed", "key_refused", "slot_idle", "goal_impossible", "goals_met", "state_lost")
+
+    def read_offers(self, plan, snap, fired):
+        """What the game offers now, read once a game day when an update must re-plan keys (offers.py); read-only
+        tools only, no input, never a pause."""
+        if not any(t.get("kind") in self.OFFER_KINDS for t in fired):
+            return None
+        got = self.updater.offers
+        if isinstance(got, dict) and str(got.get("read_at"))[:10] == str(snap.get("date"))[:10]:
+            return got
+        from . import offers as of
+        try:
+            self.updater.offers = of.read(self.call, plan, snap, self.updater.facts)
+        except Exception as exc:  # noqa: BLE001 - without offers the re-plan uses the refusals alone
+            self.updater.offers = {"read_at": snap.get("date"), "why": {"all": str(exc)[:200]}}
+        return self.updater.offers
 
     def fast_busy(self):
         return self.fast is not None and self.fast.is_alive()

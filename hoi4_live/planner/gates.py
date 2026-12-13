@@ -277,7 +277,7 @@ def _worse(before, after, exempt=()):
 
 
 def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=None, incumbent_key=None, done=(),
-             allowed=None):
+             allowed=None, offers=None):
     """(candidate, results, report): the patch applied op by op. results as patch.apply_each (each refused op with
     its reason); report {"ok": any op went in, "partial", "steps", "advice"}: advice lists what the anchored gate
     still finds (a low queue, a short family) for the repair round; it refuses no op."""
@@ -285,7 +285,7 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
     t0 = time.time()
 
     def check(before, after, sub):
-        return invariants(before, after, sub, snap, ledger)
+        return not_offered(before, sub, offers) + invariants(before, after, sub, snap, ledger)
 
     candidate, results = pt.apply_each(incumbent, patch, done, allowed=allowed, check=check)
     steps.append({"gate": "shape+invariants", "ok": all(r["ok"] for r in results),
@@ -378,3 +378,30 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
     steps.append({"gate": "anchored", "ok": not advice, "detail": advice[:8], "seconds": 0, "advisory": True})
     return candidate, results, {"ok": any(r["ok"] for r in results), "partial": tools is None, "steps": steps,
                                 "advice": advice}
+
+
+def not_offered(plan, sub, offers):
+    """When the game's offers were read for this update, a new focus key or production line must be one the game
+    offers now (stream 2: patches kept naming focuses of a tree branch the new government had closed)."""
+    if not offers:
+        return []
+    from .offers import family
+    errs = []
+    for op in sub.get("ops") or []:
+        root = pt._root(str(op.get("key") or ""))
+        items = op.get("items") if isinstance(op.get("items"), list) else []
+        if root in ("focus_path", "focus_fallback") and offers.get("focus") is not None:
+            ok = set(offers.get("focus") or []) | set(offers.get("focus_unknown") or []) | \
+                {k for k in plan.get(root) or [] if isinstance(k, str)}
+            bad = [k for k in items if isinstance(k, str) and k not in ok]
+            if bad:
+                errs.append("%s not offered by the game now (offers.focus: %s)" % (
+                    ", ".join(bad[:5]), ", ".join((offers.get("focus") or [])[:12]) or "none"))
+        if root == "production" and offers.get("production") is not None:
+            item = op.get("item") if isinstance(op.get("item"), dict) else {}
+            eq = item.get("equipment")
+            fams = {family(e) for e in offers["production"]}
+            if isinstance(eq, str) and eq not in offers["production"] and family(eq) not in fams:
+                errs.append("%s: no producible design of it (offers.production: %s)" % (
+                    eq, ", ".join(offers["production"][:12])))
+    return errs

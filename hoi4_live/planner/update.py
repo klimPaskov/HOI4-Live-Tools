@@ -160,6 +160,7 @@ class Updater:
         self.journal = os.path.join(self.dir, "journal.jsonl")
         self.count = sum(1 for n in os.listdir(self.dir) if n.startswith("update-"))
         self.deferred = []      # triggers of updates the budget skipped: they go with the next model update
+        self.offers = None      # what the game offers now (offers.read), set by the worker for urgent updates
         import threading
         self._count_lock = threading.Lock()
 
@@ -256,7 +257,65 @@ class Updater:
     # ------------------------------------------------------------------ the model's answer, per operation
     def _judge(self, plan, sha, patch, snap, triggers, menus, done):
         return gt.run_each(plan, patch, snap, triggers, menus, self.costs or _flat(), self.ledger, self.tools,
-                           incumbent_key=sha, done=done)
+                           incumbent_key=sha, done=done, offers=self._offers_now(snap))
+
+    def _offers_now(self, snap):
+        """The offers the worker read for this game day (offers.read), else None."""
+        got = self.offers
+        if isinstance(got, dict) and got.get("read_at") and snap.get("date") and \
+                str(got["read_at"])[:10] == str(snap["date"])[:10]:
+            return got
+        return None
+
+    def _adapt(self, entry, snap, triggers, menus, plan_state, done):
+        """The deterministic adaptation (adapt.py) goes in before the default and the model: refused keys re-planned
+        from the offers, dates moved by the drift, next goals when the old ones are met or impossible."""
+        from . import adapt as ad
+        from .keys import refused as refused_keys
+        t0 = self.clock()
+        plan, sha = self.store.read()
+        self._expectations(plan)
+        refused = refused_keys(plan, plan_state, done=done)
+        offers = self._offers_now(snap)
+        patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers})
+        entry["adapt"] = {"notes": notes, "refused_keys": [r["domain"] + ":" + r["key"] for r in refused][:20],
+                          "offers": bool(offers), "defeated": ad.defeated(snap)}
+        if not patch:
+            return None
+        record = {"proposer": "adapt", "summary": patch.get("summary"), "ops": len(patch["ops"])}
+        entry["proposals"].append(record)
+        candidate, results, report = gt.run_each(plan, patch, snap, triggers, menus, self.costs or _flat(),
+                                                 self.ledger, self.tools, incumbent_key=sha, done=done)
+        record["op_results"] = results
+        record["gates"] = {k: report[k] for k in ("ok", "partial", "steps")}
+        ok = [r for r in results if r["ok"]]
+        if ok:
+            record["_suffix"] = " (%d of %d ops)" % (len(ok), len(results))
+            self._store(entry, record, "adapt", pt.accepted(patch, results), candidate, sha, report["partial"], snap)
+        else:
+            record["result"] = "refused: every op (%s)" % "; ".join(str(r["why"]) for r in results)[:400]
+        record.pop("_suffix", None)
+        entry["latency"]["adapt_s"] = round(self.clock() - t0, 2)
+        return record
+
+    def _expectations(self, plan):
+        """RUN/planner/expectations.json: the researched date of every dated row, written once (first seen) and
+        added to, never overwritten, so a moved date keeps its expectation."""
+        from . import adapt as ad
+        path = os.path.join(self.dir, "expectations.json")
+        have = read_json(path) or {}
+        new = dict(have)
+        for key, fields in list(ad.DATED_LISTS.items()) + list(ad.COND_LISTS.items()):
+            for r in plan.get(key) or []:
+                if isinstance(r, dict) and r.get("id"):
+                    date = (r.get("expect") or {}).get("date") if isinstance(r.get("expect"), dict) else None
+                    date = date or ad._first_date(r, fields)
+                    if date:
+                        new.setdefault("%s:%s" % (key, r["id"]), date)
+        for k, v in (plan.get("focus_deadlines") or {}).items():
+            new.setdefault("focus_deadlines:%s" % k, v)
+        if new != have:
+            write_json(path, new)
 
     def _repair_prompt(self, results, report, patch):
         norm = pt.normalize(patch)
@@ -379,6 +438,11 @@ class Updater:
         # admitted principles in the lookback digest, none in any packet)
         from .lookback import store_for
         packet["principles"] = pr.for_packet(store_for(self.run_dir), list(menus))
+        offers = self._offers_now(snap)
+        if offers:
+            # choose from these: the game offers them now (a key the game refuses is never kept)
+            packet["offers"] = {k: (v[:60] if isinstance(v, list) else v) for k, v in offers.items()
+                                if k != "focus_unavailable"}
         write_json(os.path.join(folder, "packet.json"), packet)
         with open(os.path.join(folder, "prompt.md"), "w", encoding="utf-8") as f:
             f.write(pk.prompt(os.path.join(folder, "packet.json"), os.path.join(folder, "patch.json"), escalated))
@@ -391,6 +455,8 @@ class Updater:
         if seen:
             entry["latency"]["waited_s"] = round(t0 - min(seen), 2)
         done = done_set(snap, plan_state)
+        # 0. the plan adapts to the game as it is (refused keys, dates, goals), no model
+        self._adapt(entry, snap, triggers, menus, plan_state, done)
         # 1. the computed default goes in now; nothing waits for a model
         if default["ops"]:
             self._apply_default(entry, default, menus, snap, triggers, done)

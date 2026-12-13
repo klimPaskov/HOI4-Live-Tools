@@ -1,0 +1,329 @@
+"""The plan adapts to the game as it is: keys the game refuses are re-planned from what it offers now, dates are
+expectations that move with the state, and a plan whose goals are met or impossible gets the next goals.
+
+Stream 2 (11-12 Dec): Germany capitulated on 1941.09.21 and became a democratic republic with 0 divisions. Every
+focus, design and adviser key of the plan was refused, every dated rule expired, and nothing re-planned: the
+country idled four game years. The owner (11 Dec): "the whole point is to make everything adaptable".
+
+    replan(plan, snap, offers, refused, why)      -> patch: the refused or unoffered keys out, offered keys in
+    drift(plan, snap, plan_state)                 -> (days, evidence): how late the state runs against the plan
+    shift(plan, snap, days, why)                  -> patch: the dated rules not yet due move by the drift
+    defeated(snap)                                -> True after a capitulation / change of government at peace
+    next_goals(plan, snap, why, defeated)         -> patch: goals from the position (recovery when defeated)
+    adapt(plan, snap, offers, refused, plan_state, events) -> (patch or None, notes)
+
+Every patch is escalated with its reason, so the gates and the journal carry why. Dates are kept: a moved row keeps
+its researched date in `expect` ({"date": the researched date, "moved_by": days, "why": ...}) and
+RUN/planner/expectations.json (update.py) keeps the first-seen researched date of every row. No tag, state id, key
+or date is written in here: everything comes from the plan, the reads and the offers.
+"""
+
+import copy
+import math
+import re
+
+from .offers import family
+from .state import date_text, day_of
+
+DATE_ATOM = re.compile(r"(date\s*(?:>=|>|==|<=|<)?\s*:?\s*|^)(\d{4}\.\d{1,2}\.\d{1,2})")
+# the dated fields of the plan format that carry a war or strategy expectation (moved with the drift); economy
+# rows (production.from, construction_plan.when, research_path.not_before) are "not before" floors and stay
+DATED_LISTS = {"checkpoints": ("by",), "goals": ("by",), "vp_targets": ("by",)}
+COND_LISTS = {"diplomacy": ("when",), "phases": ("enter", "exit"), "contingencies": ("when",),
+              "decision_rules": ("when",), "operations": ("execute_on",)}
+MIN_DRIFT = 30
+RECOVERY_DAYS = 365
+
+
+# ---------------------------------------------------------------------------------------------- re-plan keys
+def replan(plan, snap, offers, refused, why):
+    """A patch that takes the refused keys (and the plan keys the offers show unavailable) out of the plan and puts
+    what the game offers now in their place. `refused`: [{"domain", "key"}] (keys.refused)."""
+    offers = offers or {}
+    bad = {}
+    for r in refused or []:
+        bad.setdefault(r.get("domain"), set()).add(r.get("key"))
+    ops = []
+    done = set(snap.get("focuses_done") or []) | ({snap["focus"]} if snap.get("focus") else set())
+    # focus: the plan's open keys the game can start first, then the open tree's offers, then the unknown ones
+    path = [k for k in plan.get("focus_path") or [] if isinstance(k, str)]
+    unav = set((offers.get("focus_unavailable") or {})) | bad.get("focus", set())
+    offered = [k for k in offers.get("focus") or [] if k not in done]
+    if unav & set(path) or (offers.get("focus") is not None and not any(k in offered for k in path if k not in done)):
+        left = [k for k in path if k not in done and k not in unav]
+        now = [k for k in left if k in offered] + [k for k in offered if k not in left]
+        tail = now + [k for k in left if k not in now]
+        if tail != [k for k in path if k not in done]:
+            ops.append({"op": "replace_tail", "key": "focus_path", "items": tail})
+            dl = plan.get("focus_deadlines")
+            if isinstance(dl, dict) and set(dl) & unav:
+                ops.append({"op": "set", "key": "focus_deadlines",
+                            "value": {k: v for k, v in dl.items() if k not in unav}})
+        fb = [k for k in plan.get("focus_fallback") or [] if isinstance(k, str)]
+        if set(fb) & unav:
+            ops.append({"op": "set", "key": "focus_fallback", "value": [k for k in fb if k not in unav]})
+    # research: refused techs out of the path
+    if bad.get("research"):
+        items, changed = [], False
+        for item in plan.get("research_path") or []:
+            if isinstance(item, dict) and isinstance(item.get("techs"), list):
+                techs = [t for t in item["techs"] if t not in bad["research"]]
+                changed |= len(techs) != len(item["techs"])
+                if techs:
+                    items.append(dict(item, techs=techs))
+            elif isinstance(item, str):
+                changed |= item in bad["research"]
+                if item not in bad["research"]:
+                    items.append(item)
+            else:
+                items.append(item)
+        if changed:
+            ops.append({"op": "set", "key": "research_path", "value": items})
+    # production: lines on a design the game does not offer are re-pointed to the family's producible design
+    producible = offers.get("production")
+    rows = [r for r in plan.get("production") or [] if isinstance(r, dict)]
+    if rows and (bad.get("production") or producible is not None):
+        fams = {}
+        for eq in producible or []:
+            fams.setdefault(family(eq), []).append(eq)
+        new_rows, moved = [], []
+        for r in rows:
+            eq = r.get("equipment")
+            if not isinstance(eq, str) or r.get("remove"):
+                new_rows.append(r)
+                continue
+            gone = eq in bad.get("production", set()) or (producible is not None and eq not in producible
+                                                         and family(eq) not in fams)
+            if not gone:
+                new_rows.append(r)
+                continue
+            alt = sorted(fams.get(family(eq)) or [], key=_version)
+            if alt and alt[-1] != eq:
+                new_rows.append(dict(r, equipment=alt[-1], why="%s [re-pointed from %s: %s]" % (
+                    r.get("why", ""), eq, "not offered now")))
+            moved.append(eq)
+        if moved:
+            ops.append({"op": "set", "key": "production", "value": new_rows})
+    # politics: refused ideas out of the auto order (an emptied entry takes the first idea the game offers)
+    if bad.get("politics"):
+        auto = plan.get("politics_auto") if isinstance(plan.get("politics_auto"), dict) else {}
+        order, changed = [], False
+        for e in auto.get("order") or []:
+            if isinstance(e, dict) and isinstance(e.get("ideas"), list) and set(e["ideas"]) & bad["politics"]:
+                ideas = [i for i in e["ideas"] if i not in bad["politics"]]
+                e = dict(e, ideas=ideas) if ideas else {k: v for k, v in e.items() if k != "ideas"}
+                changed = True
+            order.append(e)
+        if changed:
+            ops.append({"op": "set", "key": "politics_auto.order", "value": order})
+        for p in plan.get("politics") or []:
+            if isinstance(p, dict) and p.get("id") and (p.get("idea") in bad["politics"] or
+                                                        set(p.get("ideas") or []) & bad["politics"]):
+                ops.append({"op": "remove", "key": "politics", "id": p["id"]})
+    # designs whose base the game refused
+    for d in plan.get("designs") or []:
+        if isinstance(d, dict) and d.get("id") and bad.get("designs") and \
+                set(str(v) for v in d.values() if isinstance(v, str)) & bad["designs"]:
+            ops.append({"op": "remove", "key": "designs", "id": d["id"]})
+    # decisions the game enables with no plan entry get a rule (taken by value by the executor)
+    have = {r.get("decision") for r in plan.get("decision_rules") or [] if isinstance(r, dict)}
+    for dec in offers.get("decisions") or []:
+        if dec not in have and snap.get("date"):
+            ops.append({"op": "add", "key": "decision_rules", "item": {
+                "decision": dec, "max": 1, "when": "date >= %s" % str(snap["date"])[:10],
+                "why": "re-plan %s: enabled by the game with no plan entry (%s)" % (snap["date"], why)}})
+    if not ops:
+        return None
+    return {"summary": "re-plan from what the game offers now (%s)" % why, "reason": why, "escalated": True,
+            "ops": ops}
+
+
+def _version(eq):
+    tail = str(eq).rpartition("_")[2]
+    return int(tail) if tail.isdigit() else 0
+
+
+# ---------------------------------------------------------------------------------------------- dates
+def _missed_checkpoints(plan, plan_state):
+    unmet = ((plan_state or {}).get("strategy") or {}).get("checkpoint_unmet") or {}
+    return {k for k, v in unmet.items() if v}
+
+
+def drift(plan, snap, plan_state=None, window=400):
+    """(days, evidence): how many days the game runs behind the plan's researched expectations, the median lateness
+    of the expectations due in the last `window` days that are not met (focus deadlines not done, checkpoints the
+    executor judged unmet). 0 when on time or unknown."""
+    today = snap.get("day")
+    if today is None:
+        return 0, []
+    done = set(snap.get("focuses_done") or [])
+    late = []
+    for key, date in (plan.get("focus_deadlines") or {}).items():
+        d = day_of(date)
+        if d is not None and today - window <= d < today and key not in done:
+            late.append((today - d, "focus %s expected by %s" % (key, date)))
+    missed = _missed_checkpoints(plan, plan_state)
+    for ck in plan.get("checkpoints") or []:
+        if isinstance(ck, dict) and ck.get("id") in missed:
+            d = day_of(ck.get("by"))
+            if d is not None and today - window <= d < today:
+                late.append((today - d, "checkpoint %s expected by %s" % (ck["id"], ck.get("by"))))
+    if not late:
+        return 0, []
+    late.sort()
+    return late[len(late) // 2][0], [w for _, w in late]
+
+
+def _shift_text(text, start, days):
+    def sub(m):
+        d = day_of(m.group(2))
+        if d is None or d < start:
+            return m.group(0)
+        return m.group(1) + date_text(d + days)
+    return DATE_ATOM.sub(sub, text)
+
+
+def _shift_cond(cond, start, days):
+    if isinstance(cond, str):
+        return _shift_text(cond, start, days)
+    if isinstance(cond, list):
+        return [_shift_cond(c, start, days) for c in cond]
+    if isinstance(cond, dict):
+        return {k: _shift_cond(v, start, days) for k, v in cond.items()}
+    return cond
+
+
+def shift(plan, snap, days, why, missed=()):
+    """The dated war and strategy rules whose researched date is still ahead of the plan's progress (after today -
+    days) move by `days`; each moved row keeps its researched date in expect.date."""
+    today = snap.get("day")
+    if not days or today is None:
+        return None
+    start = today - days
+    missed = set(missed or ())
+    ops = []
+    for key, fields in list(DATED_LISTS.items()) + list(COND_LISTS.items()):
+        rows = plan.get(key)
+        if not isinstance(rows, list):
+            continue
+        out, changed = [], False
+        for r in rows:
+            if not isinstance(r, dict):
+                out.append(r)
+                continue
+            r2 = copy.deepcopy(r)
+            for f in fields:
+                if f not in r2:
+                    continue
+                if f != "by":
+                    r2[f] = _shift_cond(r2[f], start, days)
+                    continue
+                d = day_of(r2[f])
+                # a dated target moves when it is still ahead, or when it came due unmet (a met one stays)
+                if d is not None and (d >= today or (d >= start and r.get("id") in missed)):
+                    r2[f] = date_text(d + days)
+            if r2 != r:
+                exp = r.get("expect") if isinstance(r.get("expect"), dict) else {}
+                r2["expect"] = {"date": exp.get("date") or _first_date(r, fields),
+                                "moved_by": int(exp.get("moved_by") or 0) + days, "why": why}
+                changed = True
+            out.append(r2)
+        if changed:
+            ops.append({"op": "set", "key": key, "value": out})
+    dl = plan.get("focus_deadlines")
+    if isinstance(dl, dict):
+        moved = {k: (date_text(day_of(v) + days) if day_of(v) is not None and day_of(v) >= start else v)
+                 for k, v in dl.items()}
+        if moved != dl:
+            ops.append({"op": "set", "key": "focus_deadlines", "value": moved})
+    if not ops:
+        return None
+    return {"summary": "dates moved %d days: %s" % (days, why), "reason": why, "escalated": True, "ops": ops}
+
+
+def _first_date(row, fields):
+    for f in fields:
+        m = DATE_ATOM.search(str(row.get(f) or ""))
+        if m:
+            return m.group(2)
+    return None
+
+
+# ---------------------------------------------------------------------------------------------- goals
+def defeated(snap):
+    """A capitulated country: its government changed, it is at peace and it has no army left."""
+    divs = sum(int(a.get("divisions") or 0) for a in (snap.get("armies") or {}).values() if isinstance(a, dict))
+    return bool(snap.get("government_changed")) and not snap.get("wars") and divs == 0
+
+
+def next_goals(plan, snap, why, is_defeated=False):
+    """The next goals from the position. A defeated country's goal becomes recovery (industry, a field army, the
+    stability and war support to fight again); otherwise expansion towards the owner's standing goal (world
+    conquest): a build-up goal now and a request for the next target in the reason (the model or the stage
+    writer names it from the reads)."""
+    today = snap.get("day")
+    if today is None:
+        return None
+    by = date_text(today + RECOVERY_DAYS)
+    tag = snap.get("player") or ""
+    fac = snap.get("factories_total")
+    ids = {g.get("id") for g in plan.get("goals") or [] if isinstance(g, dict)}
+    stamp = str(snap.get("date") or "")[:10].replace(".", "_")
+    rows = []
+    if is_defeated:
+        if fac:
+            rows.append({"id": "g_recover_industry_%s" % stamp, "aim": "rebuild industry after the defeat",
+                         "done": "factories:%s >= %d" % (tag, math.ceil(round(fac * 1.25, 6))), "by": by})
+        rows += [{"id": "g_recover_stability_%s" % stamp, "aim": "a stable country that can rearm",
+                  "done": "stability >= 0.6", "by": by},
+                 {"id": "g_recover_war_support_%s" % stamp, "aim": "the war support to fight again",
+                  "done": "war_support >= 0.5", "by": by}]
+        aim = "recovery: rebuild industry, stability and war support, then a field army; then expand again"
+    else:
+        if fac:
+            rows.append({"id": "g_buildup_%s" % stamp, "aim": "build up for the next war",
+                         "done": "factories:%s >= %d" % (tag, math.ceil(round(fac * 1.15, 6))), "by": by})
+        aim = "the next conquest towards world conquest: the weakest reachable enemy next"
+    rows = [dict(r, source="computed", why="%s (%s)" % (aim, why)) for r in rows if r["id"] not in ids]
+    if not rows:
+        return None
+    return {"summary": "next goals: %s" % aim, "reason": why, "escalated": True,
+            "ops": [{"op": "add", "key": "goals", "item": r} for r in rows]}
+
+
+# ---------------------------------------------------------------------------------------------- all of it
+def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=()):
+    """(patch or None, notes): what the plan needs now that the state differs from it. `kinds`: the trigger kinds
+    of this update (regime_changed, key_refused, slot_idle, expectation_missed, goal_impossible, goals_met)."""
+    notes, patches = [], []
+    kinds = set(kinds or ())
+    is_def = defeated(snap)
+    if refused or offers or kinds & {"regime_changed", "key_refused", "slot_idle"}:
+        why = "the game refuses %s" % ", ".join(sorted({"%s %s" % (r["domain"], r["key"]) for r in refused or []}))[:200] \
+            if refused else "the plan's keys do not fit what the game offers now"
+        if "regime_changed" in kinds:
+            why = "the government changed; " + why
+        p = replan(plan, snap, offers, refused, why)
+        if p:
+            patches.append(p)
+            notes.append(p["summary"])
+    if not is_def:
+        days, evidence = drift(plan, snap, plan_state)
+        if days >= MIN_DRIFT:
+            p = shift(plan, snap, days, "the state runs %d days behind the researched expectations (%s)"
+                      % (days, "; ".join(evidence[:3])), _missed_checkpoints(plan, plan_state))
+            if p:
+                patches.append(p)
+                notes.append(p["summary"])
+    if is_def or kinds & {"goals_met", "goal_impossible"}:
+        p = next_goals(plan, snap, "defeated: capitulation and a new government at peace" if is_def else
+                       "the plan's goals are met or impossible", is_def)
+        if p:
+            patches.append(p)
+            notes.append(p["summary"])
+    if not patches:
+        return None, notes
+    from .patch import merge
+    out = merge(patches, summary="; ".join(notes)[:300])
+    out["escalated"] = True
+    return out, notes

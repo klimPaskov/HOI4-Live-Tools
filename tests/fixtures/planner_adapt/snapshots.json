@@ -1,0 +1,75 @@
+{
+ "before": {
+  "reads": {
+   "overview": {
+    "date": {
+     "text": "1941.05.10.01"
+    },
+    "paused": false,
+    "player": "AAA",
+    "country": "Kingdom of Aland",
+    "research": [
+     {
+      "slot": 0,
+      "researching": null
+     }
+    ],
+    "focus": {
+     "key": null
+    }
+   },
+   "intelligence": {
+    "ruling_ideology": "fascism"
+   },
+   "economy": {
+    "factory_trigger_count": {
+     "civilian": 30,
+     "military": 40,
+     "naval": 2
+    }
+   },
+   "armies": {
+    "armies": [
+     {
+      "army": "North",
+      "division_count": 24
+     }
+    ]
+   }
+  }
+ },
+ "after": {
+  "reads": {
+   "overview": {
+    "date": {
+     "text": "1941.05.10.05"
+    },
+    "paused": false,
+    "player": "AAA",
+    "country": "Aland Republic",
+    "research": [
+     {
+      "slot": 0,
+      "researching": null
+     }
+    ],
+    "focus": {
+     "key": null
+    }
+   },
+   "intelligence": {
+    "ruling_ideology": "democratic"
+   },
+   "economy": {
+    "factory_trigger_count": {
+     "civilian": 20,
+     "military": 25,
+     "naval": 1
+    }
+   },
+   "armies": {
+    "armies": []
+   }
+  }
+ }
+}

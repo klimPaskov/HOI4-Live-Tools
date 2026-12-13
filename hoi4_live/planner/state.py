@@ -67,6 +67,8 @@ class StateBuilder:
         self.player = None
         self.country = None      # the country's name (a new government renames it: "German Reich" -> "Republic")
         self.ideology = None     # the ruling ideology when a read gives it
+        self.government_changed = None   # the day of the last change of government
+        self.factories = None    # own civilian + military + naval factories (hoi4_economy)
         self.date = None
         self.day = None
         self.paused = None
@@ -141,6 +143,7 @@ class StateBuilder:
         changed = (country and self.country and country != self.country) or \
             (ideology and self.ideology and ideology != self.ideology)
         if changed:
+            self.government_changed = self.day
             self._events.append({"kind": "government_changed", "day": self.day, "detail": {
                 "from": "%s (%s)" % (self.country, self.ideology or "?"),
                 "to": "%s (%s)" % (country or self.country, ideology or self.ideology or "?"),
@@ -197,6 +200,9 @@ class StateBuilder:
                     self.pp_gain = round(gain, 3)
             self._pp_sample = (self.day, pp)
             self.pp = round(pp, 1)
+        counts = body.get("factory_trigger_count")
+        if isinstance(counts, dict) and all(isinstance(counts.get(k), (int, float)) for k in ("civilian", "military")):
+            self.factories = int(counts["civilian"]) + int(counts["military"]) + int(counts.get("naval") or 0)
         if isinstance(body.get("civilian_factories_idle"), (int, float)):
             self.civ_idle = body["civilian_factories_idle"]
 
@@ -317,7 +323,8 @@ class StateBuilder:
 
     def snapshot(self):
         return {
-            "player": self.player, "country": self.country, "ideology": self.ideology, "date": self.date, "day": self.day, "paused": self.paused,
+            "player": self.player, "country": self.country, "ideology": self.ideology,
+            "government_changed": self.government_changed, "factories_total": self.factories, "date": self.date, "day": self.day, "paused": self.paused,
             "slots": len(self.researching), "researching": list(self.researching),
             "research_done": sorted(self.research_done), "available_techs": dict(self.available_techs),
             "focus": self.focus, "focuses_done": sorted(self.focuses_done), "focus_states": dict(self.focus_states),

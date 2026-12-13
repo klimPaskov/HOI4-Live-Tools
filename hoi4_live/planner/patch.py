@@ -32,7 +32,7 @@ DETAIL_KEYS = {
     "air_plan", "navy", "manage", "alarms", "occupation", "vp_targets", "hold_targets", "intelligence",
     "war",  # its sub-keys other than the strategy ones below
 }
-STRATEGY_KEYS = {"goal", "phases", "checkpoints", "focus_deadlines", "horizons", "contingencies", "force_posture", "army_layout",
+STRATEGY_KEYS = {"goal", "goals", "operations", "phases", "checkpoints", "focus_deadlines", "horizons", "contingencies", "force_posture", "army_layout",
                  "army_group", "armies", "war_by_phase", "peace", "diplomacy", "faction", "invasions",
                  "war.enemies", "war.axes", "war.theatre", "war.guard_states"}
 OPS = ("extend", "replace_tail", "set", "add", "remove")

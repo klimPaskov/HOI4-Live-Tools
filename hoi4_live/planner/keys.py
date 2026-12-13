@@ -35,15 +35,23 @@ def parse_order(order):
     return tool, args if isinstance(args, dict) else {}
 
 
-def _plan_text(plan):
-    return json.dumps({k: v for k, v in (plan or {}).items() if not str(k).startswith("_")}, ensure_ascii=False)
+# the plan keys that drive each slot: a refused key counts only while one of these still names it
+DRIVING = {"focus": ("focus_path", "focus_fallback"), "research": ("research_path", "research_priority"),
+           "production": ("production",), "politics": ("politics", "politics_auto"),
+           "decisions": ("decision_rules", "decisions"), "designs": ("designs",), "training": ("training", "templates")}
 
 
-def refused(plan, plan_state, min_failures=2):
+def _plan_text(plan, domain):
+    return json.dumps({k: (plan or {}).get(k) for k in DRIVING.get(domain, ())}, ensure_ascii=False)
+
+
+def refused(plan, plan_state, min_failures=2, done=()):
+    """`done`: keys done or running (they stay in the plan's history and drive nothing)."""
     out, seen = [], set()
+    done = set(done or ())
     if not isinstance(plan_state, dict):
         return out
-    text = _plan_text(plan)
+    texts = {}
     sources = [(o, len(h) if isinstance(h, list) else 0, "failed") for o, h in (plan_state.get("failures") or {}).items()]
     sources += [(o, max(min_failures, int((v or {}).get("by_ledger", 0) or 0) + int((v or {}).get("by_lesson", 0) or 0)),
                  "stopped as a repeat") for o, v in (plan_state.get("repeats_stopped") or {}).items()
@@ -57,9 +65,11 @@ def refused(plan, plan_state, min_failures=2):
         for name in names:
             vals = args.get(name)
             for key in (vals if isinstance(vals, list) else [vals]):
-                if not isinstance(key, str) or not key or (domain, key) in seen:
+                if not isinstance(key, str) or not key or (domain, key) in seen or key in done:
                     continue
-                if '"%s"' % key not in text:
+                if domain not in texts:
+                    texts[domain] = _plan_text(plan, domain)
+                if '"%s"' % key not in texts[domain]:
                     continue      # not a plan key: the executor chose it, its own refusal handles it
                 seen.add((domain, key))
                 out.append({"domain": domain, "key": key, "order": order[:200], "failures": count,
