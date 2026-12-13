@@ -23,6 +23,7 @@ from . import ledger as ld
 from . import store as st
 from . import triggers as tg
 from . import update as up
+from .keys import refused as pk_refused
 from .state import StateBuilder
 
 READ_EVERY = 15
@@ -67,6 +68,7 @@ class PlannerWorker:
         self.seq = 0
         self.last_read = None
         self.thread = None
+        self.fast = None        # the default-only lane beside a model update in flight
         self.watch = None
         self.events_log = []
         self.counts = {"ticks": 0, "updates": 0, "applied": 0, "rejected": 0, "no_change": 0, "rollbacks": 0, "triggers": {},
@@ -109,21 +111,44 @@ class PlannerWorker:
         return self.step()
 
     def step(self, wait=False):
-        """Evaluate the triggers on the state read so far and start an update when one fires."""
+        """Evaluate the triggers on the state read so far and start an update when one fires. The update runs in the
+        background (the game and the executor never wait for it); while a model update is in flight, an urgent
+        trigger gets its computed default at once in a second, default-only lane and goes to the model with the
+        next update (F4, 13 Dec: nothing in the run waits for the planner)."""
         snap = self.state.snapshot()
         events = self.state.take_events()
-        self.events_log = (self.events_log + events)[-400:]
         if snap.get("day") is None:
+            self.events_log = (self.events_log + events)[-400:]
             return None
         pstate = self.plan_state()
         if pstate and isinstance(pstate.get("game_hour"), int):
             self.ledger.from_executor(pstate, ld.hour_to_day_from(pstate["game_hour"], snap["day"]))
+        plan, _ = self.store.read()
+        # the plan's keys the game refuses (the executor's memory): urgent, the planner must re-plan them
+        events = events + [{"kind": "plan_key_refused", "day": snap["day"], "detail": k}
+                           for k in pk_refused(plan, pstate)]
+        self.events_log = (self.events_log + events)[-400:]
         self.check_rollback(snap)
         plan, _ = self.store.read()
         h = hz.estimate(plan, snap, self.costs, pstate)
         fired = self.triggers.evaluate(plan, snap, h, events)
         self._save_memory()
+        now = self.clock()
+        for t in fired:
+            t.setdefault("seen_at", now)
         if self.busy():
+            urgent = [t for t in fired if t["kind"] in tg.URGENT]
+            if urgent and not self.fast_busy():
+                self.triggers.fired(urgent, snap["day"])
+                self._save_memory()
+                self.updater.deferred += [t for t in urgent if t["id"] not in {d["id"] for d in self.updater.deferred}]
+                self.counts["fast"] = self.counts.get("fast", 0) + 1
+                if self.background and not wait:
+                    self.fast = threading.Thread(target=self._update, args=(urgent, snap, h, pstate, False),
+                                                 daemon=True)
+                    self.fast.start()
+                    return urgent
+                return self._update(urgent, snap, h, pstate, False)
             return None
         if fired:
             self.triggers.fired(fired, snap["day"])
@@ -141,7 +166,7 @@ class PlannerWorker:
             self.counts["batched"] += len(small)
         weighty = [t for t in fired if t["kind"] not in tg.SMALL]
         due = self.held and snap["day"] - min(t["held_day"] for t in self.held) >= BLOCKED_BATCH_DAYS
-        if not (weighty or due):
+        if not (weighty or due or self.updater.deferred and fired):
             return None
         fired, self.held = tg.ranked(weighty + self.held), []
         if self.background and not wait:
@@ -150,15 +175,19 @@ class PlannerWorker:
             return fired
         return self._update(fired, snap, h, pstate)
 
-    def _update(self, fired, snap, h, pstate):
+    def fast_busy(self):
+        return self.fast is not None and self.fast.is_alive()
+
+    def _update(self, fired, snap, h, pstate, model=True):
         try:
-            entry = self.updater.run(fired, snap, h, pstate)
+            entry = self.updater.run(fired, snap, h, pstate, model=model)
         except Exception as exc:  # noqa: BLE001 - a failed update leaves the plan in force untouched
             entry = {"error": str(exc)[:300], "triggers": [t["id"] for t in fired], "date": snap.get("date")}
             with open(os.path.join(self.dir, "journal.jsonl"), "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
         self.counts["updates"] += 1
-        self.triggers.updated(snap["day"])          # the schedule counts from the last update, applied or not
+        if model:
+            self.triggers.updated(snap["day"])          # the schedule counts from the last update, applied or not
         if entry.get("version"):
             self.counts["applied"] += 1
             self.watch = {"version": entry["version"], "day": snap["day"],

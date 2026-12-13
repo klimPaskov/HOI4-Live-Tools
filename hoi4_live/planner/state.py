@@ -65,6 +65,8 @@ FEED_TOOLS = ("hoi4_observe", "hoi4_wait_change")
 class StateBuilder:
     def __init__(self):
         self.player = None
+        self.country = None      # the country's name (a new government renames it: "German Reich" -> "Republic")
+        self.ideology = None     # the ruling ideology when a read gives it
         self.date = None
         self.day = None
         self.paused = None
@@ -116,6 +118,7 @@ class StateBuilder:
             self.paused = body.get("paused")
         if body.get("player"):
             self.player = body["player"]
+        self._government(body.get("country"), body.get("ruling_ideology"))
         slots = body.get("research")
         if isinstance(slots, list):
             now = [s.get("researching") if isinstance(s, dict) else None for s in slots]
@@ -131,6 +134,33 @@ class StateBuilder:
             self.focuses_done.add(self.focus)
         if "focus" in body:
             self.focus = key
+
+    def _government(self, country, ideology):
+        """A change of the country's name or ruling ideology is a change of government (stream 2, 1941.09.21:
+        capitulation, "German Reich" became "German Republic", democratic): one government_changed event."""
+        changed = (country and self.country and country != self.country) or \
+            (ideology and self.ideology and ideology != self.ideology)
+        if changed:
+            self._events.append({"kind": "government_changed", "day": self.day, "detail": {
+                "from": "%s (%s)" % (self.country, self.ideology or "?"),
+                "to": "%s (%s)" % (country or self.country, ideology or self.ideology or "?"),
+                "country": country or self.country, "ideology": ideology or self.ideology}})
+        if country:
+            self.country = country
+        if ideology:
+            self.ideology = ideology
+
+    def _state_snapshot(self, body, args):
+        """The runtime's one-read snapshot (hoi4_state_snapshot): its sections fed like the single reads."""
+        reads = body.get("reads") if isinstance(body.get("reads"), dict) else body
+        for name in ("overview", "economy", "production_lines", "war_stats", "armies"):
+            if isinstance(reads.get(name), dict):
+                self.feed("hoi4_" + name, reads[name])
+        intel = reads.get("intelligence") if isinstance(reads.get("intelligence"), dict) else {}
+        if intel.get("ruling_ideology"):
+            self._government(None, intel["ruling_ideology"])
+        if isinstance(reads.get("observe"), dict):
+            self._changes(reads["observe"])
 
     def _research(self, body, args):
         for tech in body.get("researched") or []:
@@ -287,7 +317,7 @@ class StateBuilder:
 
     def snapshot(self):
         return {
-            "player": self.player, "date": self.date, "day": self.day, "paused": self.paused,
+            "player": self.player, "country": self.country, "ideology": self.ideology, "date": self.date, "day": self.day, "paused": self.paused,
             "slots": len(self.researching), "researching": list(self.researching),
             "research_done": sorted(self.research_done), "available_techs": dict(self.available_techs),
             "focus": self.focus, "focuses_done": sorted(self.focuses_done), "focus_states": dict(self.focus_states),
