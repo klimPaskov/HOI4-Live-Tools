@@ -1,6 +1,5 @@
-//! c10 step 4: the snapshot's `divisions` section: one row per own division with what the unit-control layer (seat U)
-//! and the executor (seat C) decide on every game hour, composed from reads that already exist, so it costs no new
-//! memory layout:
+//! The snapshot's `divisions` section: one row per own division with what unit control and the executor decide on
+//! every game hour, composed from reads that already exist, so it costs no new memory layout:
 //! - hoi4_supply (rows): army, province, state, strength (hp_percent), organisation and its ratio to the template's
 //!   maximum, supply percent and band;
 //! - hoi4_battles: the battle a division fights in (id, side, engaged or reserve, the battle's province);

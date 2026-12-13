@@ -1,4 +1,4 @@
-//! c10 step 5: typed happenings derived from the hourly sections (until hooks in the game are found, each one is the
+//! Typed happenings derived from the hourly sections (until hooks in the game are found, each one is the
 //! difference between a section's body in two consecutive images):
 //! - divisions: arrival (a division that was heading somewhere stands there and heads nowhere), combat_start and
 //!   combat_end (the division's battle appears or goes), controller_changed (a province next to an own division

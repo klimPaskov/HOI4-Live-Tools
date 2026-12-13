@@ -840,8 +840,11 @@ pub(super) fn focus_lane_inner(
                         .iter()
                         .find(|k| ready.contains(k) && !state.skipped(now, "focus", k))
                         .or_else(|| {
+                            // a key the game refused since the last completion is not sent
+                            // again unchanged: the focus owner fills the slot instead
                             open.iter().find(|k| {
                                 ready.contains(k)
+                                    && !state.stages.focus_refused.contains_key(*k)
                                     && state
                                         .stages
                                         .focus_gui_fails
@@ -924,9 +927,138 @@ pub(super) fn focus_lane_inner(
                 ),
                 false,
             ));
+        } else {
+            // the plan's keys started nothing: the focus owner takes the best focus the tree
+            // lets start, so the slot is never left empty (the plan is a prior, not a list)
+            let mut path_keys = strings(plan, "focus_path");
+            path_keys.extend(strings(plan, "focus_fallback"));
+            let resting: Vec<String> = path_keys
+                .iter()
+                .filter(|k| state.skipped(now, "focus", k))
+                .cloned()
+                .collect();
+            let filler = |key: &str, days: Option<f64>| -> Option<String> {
+                if let Some(why) = window.get(key) {
+                    return Some(format!("{key} is kept for its window ({why})"));
+                }
+                if resting.iter().any(|k| k == key) {
+                    return Some(format!("{key} rests after its last refusal"));
+                }
+                filler_refusal(key, plan, &slacks, days)
+            };
+            if let Some(out) =
+                focus_owner_fill(state, tools, plan, lease, now, &completed, &path_keys, &filler)?
+            {
+                return Ok(Some(out));
+            }
         }
     }
     Ok(None)
+}
+
+/// Every focus of the loaded tree not yet completed, with the files' (or the game's) verdict:
+/// `hoi4_focus_list` pages, then `hoi4_focus_available` in the chunks it takes. None when the
+/// tree cannot be read.
+pub(super) fn focus_tree_rows(tools: &dyn Tools, completed: &[String]) -> Option<Value> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = tools
+            .call("hoi4_focus_list", &json!({"offset": offset, "limit": 100}))
+            .ok()?;
+        for row in list(&page, "focuses") {
+            let key = text(&row["key"]);
+            if !key.is_empty() && !completed.iter().any(|c| c == key) {
+                keys.push(key.to_string());
+            }
+        }
+        match page["next_offset"].as_i64() {
+            Some(next) if next > offset && next <= 4096 => offset = next,
+            _ => break,
+        }
+    }
+    let mut rows: Vec<Value> = Vec::new();
+    for chunk in keys.chunks(32) {
+        if let Ok(reply) = tools.call("hoi4_focus_available", &json!({"focuses": chunk})) {
+            rows.extend(list(&reply, "focuses").iter().cloned());
+        }
+    }
+    Some(json!({"focuses": rows}))
+}
+
+/// The focus owner (`crate::owners::Focus`): with the slot empty and none of the plan's keys
+/// started, start the best focus the game lets start now (plan keys first, then the plan's
+/// harmless keys, then the shortest certain one). A refused focus is held until a focus
+/// completes; the next is taken at once. Nothing to start: the owner looks again the next day.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn focus_owner_fill(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    completed: &[String],
+    path_keys: &[String],
+    filler: &dyn Fn(&str, Option<f64>) -> Option<String>,
+) -> Result<Option<String>> {
+    if state.skipped(now, "ownfocus", "x") {
+        return Ok(None);
+    }
+    let Some(rows) = focus_tree_rows(tools, completed) else {
+        state.skip(now, "ownfocus", "x", DAY);
+        return Ok(None);
+    };
+    let done: std::collections::BTreeSet<String> = completed.iter().cloned().collect();
+    let held = state.owner_held.clone();
+    let owner = crate::owners::Focus {
+        held: &held,
+        completed: &done,
+        rows: path_keys.iter().cloned().collect(),
+        filler,
+    };
+    // what leads to each focus the plan's targets name: the value of a focus is what it unlocks
+    // toward them
+    let wanted = crate::owners::target_focuses(plan, &done);
+    let target_rows = if wanted.is_empty() {
+        json!({"focuses": []})
+    } else {
+        tools
+            .call("hoi4_focus_available", &json!({"focuses": wanted}))
+            .unwrap_or_else(|_| json!({"focuses": []}))
+    };
+    let pic = crate::owners::picture_with(
+        now,
+        &[
+            (crate::owners::focus_rows_key(), rows),
+            (crate::owners::focus_target_rows_key(), target_rows),
+        ],
+    );
+    let Some(sv) = owner.verdict(&pic, plan) else {
+        state.skip(now, "ownfocus", "x", DAY);
+        return Ok(None);
+    };
+    let record = crate::owners::record("focus", now, &sv, "hoi4_focus_start", json!({}));
+    crate::owners::append_records(state.issues.run_dir(), &[record]);
+    let crate::owners::Verdict::Take { choice, why: chose, .. } = &sv.verdict else {
+        if let crate::owners::Verdict::Hold { why } = &sv.verdict {
+            state.stages.focus = Some((format!("focus: none active, owner holds: {why}"), false));
+        }
+        state.skip(now, "ownfocus", "x", DAY);
+        return Ok(None);
+    };
+    let key = choice.id.clone();
+    let (ok, why) = state.act(tools, lease, "hoi4_focus_start", json!({"focus": key}), "fo")?;
+    if ok {
+        state.stages.focus = Some((format!("focus: started {key} (owner: {chose})"), false));
+    } else {
+        // held until a focus completes: the same refused start is never sent again
+        state.owner_held.insert(
+            crate::owners::held_key("focus", &key),
+            crate::owners::Focus::dependency(&done),
+        );
+        state.stages.focus_why.insert(key.clone(), why.clone());
+    }
+    Ok(Some(format!("focus {key} (owner: {chose}): {ok} {why}")))
 }
 
 
@@ -1017,3 +1149,93 @@ pub(super) fn focus_blocked(state: &State, plan: &Value, now: GameHour) -> Vec<S
         .collect()
 }
 
+
+#[cfg(test)]
+mod owner_lane_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A game: read replies by tool, and the order tools it refuses.
+    pub(crate) struct Game {
+        pub calls: RefCell<Vec<(String, Value)>>,
+        pub replies: HashMap<&'static str, Value>,
+        pub refuse: RefCell<Vec<String>>,
+        /// the focus the game runs after a verified start
+        pub active: RefCell<Option<String>>,
+    }
+    impl Tools for Game {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls.borrow_mut().push((name.into(), args.clone()));
+            if args.get("request_id").is_some() {
+                let key = format!("{name} {}", args["focus"].as_str().or(args["doctrine"].as_str()).unwrap_or(""));
+                if self.refuse.borrow().contains(&key) {
+                    return Err(crate::error::Error::new("invalid_target", "the game refuses it"));
+                }
+                if name == "hoi4_focus_start" {
+                    *self.active.borrow_mut() = args["focus"].as_str().map(str::to_string);
+                }
+                return Ok(json!({"receipt": {"status": "Verified"}}));
+            }
+            let mut reply = self.replies.get(name).cloned().unwrap_or_else(|| json!({}));
+            if name == "hoi4_focus_completed" {
+                reply["active_key"] = json!(*self.active.borrow());
+            }
+            Ok(reply)
+        }
+    }
+    pub(crate) fn sent(g: &Game, tool: &str, field: &str) -> Vec<String> {
+        g.calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == tool && a.get("request_id").is_some())
+            .map(|(_, a)| a[field].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+
+    fn game() -> Game {
+        Game {
+            calls: RefCell::new(Vec::new()),
+            replies: [
+                ("hoi4_focus_completed", json!({"completed": ["root"], "active_key": null, "next_offset": null})),
+                ("hoi4_focus_list", json!({"focuses": [{"key": "root"}, {"key": "long"}, {"key": "short"}, {"key": "shut"}], "next_offset": null})),
+                ("hoi4_focus_available", json!({"focuses": [
+                    {"focus": "long", "state": "available", "days": 70},
+                    {"focus": "short", "state": "available", "days": 35},
+                    {"focus": "shut", "state": "unavailable", "days": 7}]})),
+            ]
+            .into_iter()
+            .collect(),
+            refuse: RefCell::new(Vec::new()),
+            active: RefCell::new(None),
+        }
+    }
+
+    const NOW: GameHour = 60_787_800;
+
+    #[test]
+    fn with_no_plan_row_the_focus_lane_starts_a_focus_the_tree_offers() {
+        let g = game();
+        let mut state = State::default();
+        let out = focus_lane_inner(&mut state, &g, &json!({}), "l", NOW).unwrap().unwrap();
+        assert!(out.contains("owner"), "{out}");
+        assert_eq!(sent(&g, "hoi4_focus_start", "focus"), vec!["short"]);
+    }
+
+    #[test]
+    fn a_refused_plan_focus_gets_a_substitute_and_is_never_sent_unchanged_again() {
+        let g = game();
+        g.refuse.borrow_mut().push("hoi4_focus_start long".into());
+        let plan = json!({"focus_path": ["long"]});
+        let mut state = State::default();
+        // the plan's own key first (the lane's path), refused by the game
+        focus_lane_inner(&mut state, &g, &plan, "l", NOW).unwrap();
+        // the following days: the owner starts a substitute; the refused key waits for a
+        // completion (the lane rests it, the owner holds it on the completed set)
+        for day in 1..=12 {
+            focus_lane_inner(&mut state, &g, &plan, "l", NOW + day * DAY).unwrap();
+        }
+        let starts = sent(&g, "hoi4_focus_start", "focus");
+        assert!(starts.contains(&"short".to_string()), "{starts:?}");
+        assert_eq!(starts.iter().filter(|k| *k == "long").count(), 1, "{starts:?}");
+    }
+}

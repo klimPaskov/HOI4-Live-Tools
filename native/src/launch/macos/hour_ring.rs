@@ -1,4 +1,4 @@
-//! c10 step 3, runtime side: the reader of the module's event ring (inproc/core/capture.h, op produce), as the
+//! The reader of the module's event ring (inproc/core/capture.h, op produce), as the
 //! executor loop's `HourSignal`. The runtime creates an owner-only /hoi4e- ring; the module's producer appends an
 //! EV_HOUR event at its safe point when the game hour moves on (and day, pause, resume, speed events). `wait` returns
 //! the new hour as soon as the event is in the ring.

@@ -581,9 +581,19 @@ pub(super) fn construction_step(
     now: GameHour,
     economy: &Value,
 ) -> Result<Option<String>> {
-    let jobs = list(plan, "construction");
+    // the construction owner: with no row the queue still gets the best default the targets
+    // call for (civilian or military factories, any own state with room)
+    let defaults: Vec<Value>;
+    let mut jobs = list(plan, "construction");
     if jobs.is_empty() {
-        return Ok(None);
+        if plan["construction"] == json!(false) {
+            return Ok(None);
+        }
+        let dropped = plan_manage::war_drops_civs(state, tools, plan, now);
+        let (made, why) = crate::owners::construction_default(plan, now, dropped);
+        plan_manage::note(state, "construction_owner", why);
+        defaults = made;
+        jobs = &defaults;
     }
     // Spare capacity: the pool minus what queued projects already use (older servers
     // report only the pool).

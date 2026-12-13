@@ -34,14 +34,19 @@ pub(super) fn doctrine_price(read: &Value, id: &str) -> Option<f64> {
     })
 }
 
-/// Experience never idles on an empty doctrine track. Every 14 days: for each folder that holds
-/// a grand doctrine, an empty track takes a subdoctrine once the folder's experience covers its
-/// price above the reserve. The plan's own `doctrines` entries for a folder go first (a pending
-/// one holds that folder's experience); then `doctrine_defaults.<folder>` (subdoctrine ids in
-/// preference order), else the first subdoctrine the game offers on the track. Experience kept
-/// back: `manage.xp_reserve.<army|navy|air>` (none by default: the plan's `xp_budget` holds what
-/// templates and designs need, and no amount is kept in code).
-/// Grand doctrines are the plan's decision and never chosen here. `manage.off` "doctrines" stops it.
+/// Experience never idles on an empty doctrine slot (the experience owner, `crate::owners`).
+/// Once a game day: every folder without a grand doctrine takes one and every empty track takes a
+/// subdoctrine once the folder's experience covers its price above the reserve. Ranks: the
+/// plan's `doctrine_defaults.<folder>` then the evaluators' ranking (`idle_sinks.<pool>.rank`)
+/// first (the best named one the experience pays for, else the folder waits for it); with
+/// neither, valued by the unmet targets the folder's experience serves (plan targets, CONTRACT
+/// "targets and weights"); the doctrines read carries no effects per option, so inside a folder
+/// the price breaks the tie and the record says so ("no valuation: cheapest"). A pending plan
+/// `doctrines` entry for a folder holds that folder's experience; a dated saving
+/// (`idle_sinks.<pool>.saving_for`) holds its pool. Experience kept back:
+/// `manage.xp_reserve.<army|navy|air>` plus every spend the plan's `xp_budget` lists ahead. A
+/// refused option is held until its folder's grand doctrine, its slot's offers or its price
+/// change, and the slot takes the next option at once. `manage.off` "doctrines" stops it.
 pub(super) fn doctrine_fill(
     state: &mut State,
     tools: &dyn Tools,
@@ -56,7 +61,8 @@ pub(super) fn doctrine_fill(
     {
         return Ok(None);
     }
-    state.skip(now, "docfill", "x", 14 * DAY);
+    // once a game day: experience that arrives is spent the day it pays for an option
+    state.skip(now, "docfill", "x", DAY);
     let read = tools.call("hoi4_doctrines", &json!({"include_catalog": true}))?;
     // one line per folder or track for the doctrines note (the omission row's reason)
     let mut lines: Vec<String> = Vec::new();
@@ -74,29 +80,34 @@ pub(super) fn doctrine_fill(
             f => f.to_string(),
         })
         .collect();
+    let mut reserve: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    let mut preferred: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut ranked_of: HashMap<String, Vec<plan_sinks::Ranked>> = HashMap::new();
+    let mut open: Vec<Value> = Vec::new();
     for folder in list(&read, "folders") {
         let key = text(&folder["folder"]);
         if key.is_empty() || pending.contains(key) {
             continue;
         }
-        let kind = match key {
-            "air" => "air",
-            "naval" | "navy" => "navy",
-            _ => "army",
-        };
-        // every spend the plan's xp_budget lists comes before a default fill (plan_xp.rs)
-        let reserve = plan["manage"]["xp_reserve"][kind].as_f64().unwrap_or(0.0)
-            + plan_xp::ahead(state, tools, plan, kind, &plan_xp::Spender::Unlisted, now).0;
-        let xp = folder["experience"]
-            .as_f64()
-            .or_else(|| read["experience"][kind]["value"].as_f64())
-            .unwrap_or(0.0);
-        // what this folder's experience buys with no plan row due: the plan's own defaults,
-        // then the evaluators' ranking (idle_sinks.<pool>.rank.<folder>, best value first); a
-        // dated saving holds it; with neither a default nor a ranking it is held with that
-        // reason (owner, 29 Nov 2026: no invented ranking, so no "first the game offers")
+        let kind = crate::owners::xp_kind(key);
+        if !reserve.contains_key(kind) {
+            // every spend the plan's xp_budget lists comes before a default fill (plan_xp.rs)
+            // the plan's budget for template and design changes is kept back only while a
+            // target those changes serve is unmet (with no targets at all the budget stands)
+            let targets = crate::owners::targets(plan);
+            let called = targets.is_empty()
+                || targets.iter().any(|t| crate::owners::folder_serves(key, &t.kind));
+            let ahead = if called {
+                plan_xp::ahead(state, tools, plan, kind, &plan_xp::Spender::Unlisted, now).0
+            } else {
+                0.0
+            };
+            let r = plan["manage"]["xp_reserve"][kind].as_f64().unwrap_or(0.0) + ahead;
+            reserve.insert(kind.to_string(), r);
+        }
         let pool = plan_sinks::xp_pool(kind);
         if let Some(why) = plan_sinks::saving(plan, pool, now) {
+            let xp = crate::owners::Doctrines::experience(&read, folder);
             lines.push(format!(
                 "{key}: {xp:.0} experience held, {}: {why}",
                 plan_manage::LEFT_BY_PLAN
@@ -104,181 +115,108 @@ pub(super) fn doctrine_fill(
             continue;
         }
         let ranked = plan_sinks::rank(plan, pool, key);
-        let mut preferred: Vec<String> = strings(&plan["doctrine_defaults"], key);
+        let mut named: Vec<String> = strings(&plan["doctrine_defaults"], key);
         for r in &ranked {
-            if !preferred.contains(&r.id) {
-                preferred.push(r.id.clone());
+            if !named.contains(&r.id) {
+                named.push(r.id.clone());
             }
         }
-        let by_value = |id: &str| -> String {
-            ranked.iter().position(|r| r.id == id).map_or_else(
-                || "the plan's doctrine_defaults".to_string(),
-                |at| {
-                    let r = &ranked[at];
-                    format!(
-                        "by value {:.4}, rank {} of {} ({}){}",
-                        r.value,
-                        at + 1,
-                        ranked.len(),
-                        text(&plan["idle_sinks"][pool]["evaluator"]),
-                        if r.why.is_empty() {
-                            String::new()
-                        } else {
-                            format!(": {}", r.why)
-                        }
-                    )
-                },
-            )
-        };
-        if preferred.is_empty() {
-            lines.push(format!(
-                "{key}: {xp:.0} experience held, {}: {}",
-                plan_manage::LEFT_BY_PLAN,
-                plan_sinks::held_reason(plan, pool)
-            ));
-            continue;
-        }
-        if folder["grand_doctrine"].is_null() {
-            // A folder no plan entry names and with no grand doctrine (pr2: naval and air sat
-            // empty all run and the doctrines alert stayed 467 days): the plan's default for the
-            // folder, else the first the game offers, once its experience covers the cost.
-            if state.skipped(now, "docfilltrack", &format!("{key}:grand")) {
-                continue;
-            }
-            let options = list(folder, "available_grand_doctrines");
-            let price = |o: &Value| {
-                o["estimated_cost_after_reduction"]
-                    .as_f64()
-                    .or_else(|| o["xp_cost"].as_f64())
-                    .unwrap_or(f64::MAX)
-            };
-            // the best named option the experience pays for, else the best named (its wait)
-            let named: Vec<&Value> = preferred
-                .iter()
-                .filter_map(|p| options.iter().find(|o| text(&o["id"]) == p.as_str()))
-                .collect();
-            let choice = named
-                .iter()
-                .find(|o| xp - reserve >= price(o))
-                .or(named.first())
-                .copied();
-            let Some(choice) = choice else {
-                lines.push(format!(
-                        "{key}: no grand doctrine, {}: none the plan or the evaluators name is offered ({})",
-                        plan_manage::LEFT_BY_PLAN,
-                        preferred.join(", ")
-                    ));
-                continue;
-            };
-            let cost = price(choice);
-            let id = text(&choice["id"]).to_string();
-            if xp - reserve < cost {
-                lines.push(format!("{key}: no grand doctrine yet; {id} costs {cost:.0}, {xp:.0} held ({reserve:.0} kept back)"));
-                continue;
-            }
-            let (ok, why) = state.act(
-                tools,
-                lease,
-                "hoi4_doctrine_adopt",
-                json!({"doctrine": id}),
-                "df",
-            )?;
-            if !ok {
-                state.skip(now, "docfilltrack", &format!("{key}:grand"), 60 * DAY);
-            }
-            let reason = by_value(&id);
-            plan_manage::note(
-                state,
-                "doctrines_by_value",
-                format!("{key}: grand doctrine {id} for {cost:.0} of {xp:.0} xp, no plan row due, {reason}: {ok}"),
-            );
-            if !lines.is_empty() {
-                plan_manage::note(state, "doctrines", lines.join("; "));
-            }
-            return Ok(Some(format!(
-                "doctrine fill {key}: grand doctrine {id} ({cost:.0} of {xp:.0} xp; {reason}): {ok} {why}"
-            )));
-        }
-        for track in list(folder, "tracks") {
-            if !track["subdoctrine"].is_null() {
-                continue;
-            }
-            let name = text(&track["track"]).to_string();
-            if name.is_empty() || state.skipped(now, "docfilltrack", &format!("{key}:{name}")) {
-                continue;
-            }
-            let options: Vec<&Value> = list(track, "available_subdoctrines")
-                .iter()
-                .filter(|o| o["already_chosen_elsewhere"] != json!(true))
-                .collect();
-            let price = |o: &Value| {
-                o["estimated_cost_after_reduction"]
-                    .as_f64()
-                    .or_else(|| o["xp_cost"].as_f64())
-                    .unwrap_or(f64::MAX)
-            };
-            let named: Vec<&Value> = preferred
-                .iter()
-                .filter_map(|p| {
-                    options
-                        .iter()
-                        .find(|o| text(&o["id"]) == p.as_str())
-                        .copied()
-                })
-                .collect();
-            // the best named subdoctrine the experience pays for, else the best named (its wait)
-            let choice = named
-                .iter()
-                .find(|o| xp - reserve >= price(o))
-                .or(named.first())
-                .copied();
-            let Some(choice) = choice else {
-                if !options.is_empty() {
-                    lines.push(format!(
-                            "{key} track {name} empty, {}: none of the {} subdoctrines the plan or the evaluators name is offered here",
-                            plan_manage::LEFT_BY_PLAN,
-                            preferred.len()
-                        ));
-                }
-                continue;
-            };
-            let cost = price(choice);
-            if xp - reserve < cost {
-                lines.push(format!(
-                        "{key} track {name} empty: {} costs {cost:.0}, {xp:.0} held ({reserve:.0} kept back)",
-                        text(&choice["id"])
-                    ));
-                continue;
-            }
-            let id = text(&choice["id"]).to_string();
-            let (ok, why) = state.act(
-                tools,
-                lease,
-                "hoi4_doctrine_adopt",
-                json!({"doctrine": id, "track": name}),
-                "df",
-            )?;
-            if !ok {
-                state.skip(now, "docfilltrack", &format!("{key}:{name}"), 60 * DAY);
-            }
-            let reason = by_value(&id);
-            plan_manage::note(
-                state,
-                "doctrines_by_value",
-                format!("{key}/{name}: {id} for {cost:.0} of {xp:.0} xp, no plan row due, {reason}: {ok}"),
-            );
-            if !lines.is_empty() {
-                plan_manage::note(state, "doctrines", lines.join("; "));
-            }
-            return Ok(Some(format!(
-                "doctrine fill {key}/{name}: {id} ({cost:.0} of {xp:.0} xp; {reason}): {ok} {why}"
-            )));
-        }
+        preferred.insert(key.to_string(), named);
+        ranked_of.insert(key.to_string(), ranked);
+        open.push(folder.clone());
     }
+    let mut seen = read.clone();
+    seen["folders"] = json!(open);
+    let pic = crate::owners::picture_with(now, &[(crate::owners::doctrines_read(), seen.clone())]);
+    let held = state.owner_held.clone();
+    let owner = crate::owners::Doctrines {
+        held: &held,
+        reserve,
+        rows: std::collections::BTreeSet::new(),
+        preferred,
+    };
+    let mut records: Vec<Value> = Vec::new();
+    let mut done: Vec<String> = Vec::new();
+    for sv in owner.verdicts(&pic, plan) {
+        let crate::owners::Verdict::Take {
+            choice, rank, why: owner_why, ..
+        } = &sv.verdict
+        else {
+            if let crate::owners::Verdict::Hold { why } = &sv.verdict {
+                lines.push(why.clone());
+            }
+            records.push(crate::owners::record("doctrines", now, &sv, "hoi4_doctrine_adopt", json!({})));
+            continue;
+        };
+        let key = text(&choice.data["folder"]).to_string();
+        let id = choice.id.clone();
+        let cost = choice.data["cost"].as_f64().unwrap_or(0.0);
+        let xp = list(&seen, "folders")
+            .iter()
+            .find(|f| text(&f["folder"]) == key)
+            .map_or(0.0, |f| crate::owners::Doctrines::experience(&seen, f));
+        let c = crate::exec_pool::Choice {
+            id: id.clone(),
+            cause: choice.cause.clone(),
+            data: choice.data.clone(),
+        };
+        let order = crate::exec_pool::Pool::order(&owner, &c, &pic);
+        records.push(crate::owners::record(
+            "doctrines",
+            now,
+            &sv,
+            "hoi4_doctrine_adopt",
+            json!({"cause": c.cause}),
+        ));
+        let (ok, why) = state.act(tools, lease, "hoi4_doctrine_adopt", order.args.clone(), "df")?;
+        if !ok {
+            // held until its dependency changes: never the same refused order again
+            state.owner_held.insert(
+                crate::owners::held_key("doctrines", &id),
+                crate::owners::Doctrines::dependency(&c),
+            );
+        }
+        let reason = match *rank {
+            2 => ranked_of
+                .get(&key)
+                .and_then(|ranked| {
+                    ranked.iter().position(|r| r.id == id).map(|at| {
+                        let r = &ranked[at];
+                        format!(
+                            "by value {:.4}, rank {} of {} ({}){}",
+                            r.value,
+                            at + 1,
+                            ranked.len(),
+                            text(&plan["idle_sinks"][plan_sinks::xp_pool(crate::owners::xp_kind(&key))]["evaluator"]),
+                            if r.why.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {}", r.why)
+                            }
+                        )
+                    })
+                })
+                .unwrap_or_else(|| "the plan's doctrine_defaults".to_string()),
+            _ => owner_why.clone(),
+        };
+        let slot = match choice.data["track"].as_str() {
+            Some(track) => format!("{key}/{track}: {id}"),
+            None => format!("{key}: grand doctrine {id}"),
+        };
+        plan_manage::note(
+            state,
+            "doctrines_by_value",
+            format!("{slot} for {cost:.0} of {xp:.0} xp, no plan row due, {reason}: {ok}"),
+        );
+        done.push(format!(
+            "doctrine fill {slot} ({cost:.0} of {xp:.0} xp; {reason}): {ok} {why}"
+        ));
+    }
+    crate::owners::append_records(state.issues.run_dir(), &records);
     if !lines.is_empty() {
         plan_manage::note(state, "doctrines", lines.join("; "));
     }
-    Ok(None)
+    Ok((!done.is_empty()).then(|| done.join("; ")))
 }
 
 /// Routine domains the player tends to forget, one action per tick:
@@ -545,3 +483,65 @@ pub(super) fn extras_step(
     air_war_missions(state, tools, plan, lease, now)
 }
 
+
+#[cfg(test)]
+mod owner_lane_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct Game {
+        calls: RefCell<Vec<(String, Value)>>,
+        read: Value,
+        refuse: Vec<String>,
+    }
+    impl Tools for Game {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls.borrow_mut().push((name.into(), args.clone()));
+            if args.get("request_id").is_some() {
+                if self.refuse.iter().any(|r| args["doctrine"].as_str() == Some(r.as_str())) {
+                    return Err(crate::error::Error::new("invalid_target", "the game refuses it"));
+                }
+                return Ok(json!({"receipt": {"status": "Verified"}}));
+            }
+            Ok(if name == "hoi4_doctrines" { self.read.clone() } else { json!({}) })
+        }
+    }
+    fn adopted(g: &Game) -> Vec<String> {
+        g.calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_doctrine_adopt" && a.get("request_id").is_some())
+            .map(|(_, a)| a["doctrine"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+    fn read() -> Value {
+        json!({"experience": {"army": {"value": 150.0}},
+            "folders": [{"folder": "land", "grand_doctrine": {"id": "g"}, "experience": 150.0, "tracks": [
+                {"track": "t", "subdoctrine": null, "available_subdoctrines": [
+                    {"id": "a", "estimated_cost_after_reduction": 100.0},
+                    {"id": "b", "estimated_cost_after_reduction": 60.0}]}]}]})
+    }
+    const NOW: GameHour = 60_787_800;
+
+    #[test]
+    fn with_no_plan_row_experience_buys_the_cheapest_doctrine_the_game_offers() {
+        let g = Game { calls: RefCell::new(Vec::new()), read: read(), refuse: vec![] };
+        let out = doctrine_fill(&mut State::default(), &g, &json!({}), "l", NOW).unwrap().unwrap();
+        assert!(out.starts_with("doctrine fill land/t: b"), "{out}");
+        assert_eq!(adopted(&g), vec!["b"]);
+    }
+
+    #[test]
+    fn a_refused_doctrine_row_gets_a_substitute_and_is_never_sent_unchanged_again() {
+        let g = Game { calls: RefCell::new(Vec::new()), read: read(), refuse: vec!["b".into()] };
+        let plan = json!({"doctrine_defaults": {"land": ["b"]}});
+        let mut state = State::default();
+        doctrine_fill(&mut state, &g, &plan, "l", NOW).unwrap();
+        // the next look: the named b is held (refused, its slot unchanged), the next offer a goes
+        doctrine_fill(&mut state, &g, &plan, "l", NOW + DAY).unwrap();
+        doctrine_fill(&mut state, &g, &plan, "l", NOW + 2 * DAY).unwrap();
+        let sent = adopted(&g);
+        assert_eq!(sent[..2], ["b".to_string(), "a".to_string()], "{sent:?}");
+        assert_eq!(sent.iter().filter(|d| *d == "b").count(), 1, "{sent:?}");
+    }
+}
