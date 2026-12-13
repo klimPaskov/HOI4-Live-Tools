@@ -218,6 +218,40 @@ pub fn urgency(t: &Target, now: i64) -> f64 {
     }
 }
 
+/// How a doctrine's modifiers are summed (said in every record that uses it).
+pub const DOCTRINE_SCALE: &str = "every modifier point weighs the same unless the plan's value.doctrine_weights names it; rewards count half, a cost or penalty counts negative";
+
+/// A doctrine option's strength from the modifiers the doctrines read gives (its script): the
+/// sum of its modifiers, a key the plan weighs (`value.doctrine_weights`, key or key prefix ->
+/// weight) by that weight, a cost, penalty, attrition, loss or consumption key with its sign
+/// turned (lower is better), and its mastery rewards at half (they come later). None when the
+/// read carries no modifiers (an older server).
+pub fn doctrine_strength(data: &Value, plan: &Value) -> Option<f64> {
+    let (m, r) = (data["modifiers"].as_object(), data["reward_modifiers"].as_object());
+    if m.is_none() && r.is_none() {
+        return None;
+    }
+    let weights = plan["value"]["doctrine_weights"].as_object();
+    let point = |k: &str, v: f64| -> f64 {
+        let lower_better = ["cost", "penalty", "attrition", "loss", "consumption"]
+            .iter()
+            .any(|w| k.contains(w));
+        let w = weights
+            .and_then(|ws| {
+                ws.iter()
+                    .filter(|(p, _)| k.starts_with(p.as_str()))
+                    .max_by_key(|(p, _)| p.len())
+                    .and_then(|(_, w)| w.as_f64())
+            })
+            .unwrap_or(1.0);
+        w * if lower_better { -v } else { v }
+    };
+    let sum = |o: Option<&serde_json::Map<String, Value>>| -> f64 {
+        o.map_or(0.0, |o| o.iter().filter_map(|(k, v)| v.as_f64().map(|v| point(k, v))).sum())
+    };
+    Some(sum(m) + 0.5 * sum(r))
+}
+
 /// The target kinds a doctrine folder's experience serves.
 pub fn folder_serves(folder: &str, kind: &str) -> bool {
     match xp_kind(folder) {
@@ -310,11 +344,14 @@ impl Doctrines<'_> {
                 .filter(|t| folder_serves(name, &t.kind))
                 .map(|t| format!("{} (weight {:.3}, urgency {:.2})", t.id, t.weight, urgency(t, pic.hour)))
                 .collect();
-            let source = match top {
-                3 => "a plan row".to_string(),
-                2 => "the plan's preference for the folder".to_string(),
-                _ if served.is_empty() => "no plan row, no target this experience serves; no valuation: cheapest".to_string(),
-                _ => format!("no plan row; serves {}; no valuation per option: cheapest", served.join(", ")),
+            let strength = doctrine_strength(&scored[0].1.data, plan);
+            let source = match (top, strength) {
+                (3, _) => "a plan row".to_string(),
+                (2, _) => "the plan's preference for the folder".to_string(),
+                (_, Some(st)) if served.is_empty() => format!("no plan row, no target this experience serves; valued by its own modifiers (strength {st:.3}, {DOCTRINE_SCALE})"),
+                (_, Some(st)) => format!("no plan row; serves {}; valued by its modifiers (strength {st:.3}, {DOCTRINE_SCALE})", served.join(", ")),
+                (_, None) if served.is_empty() => "no plan row, no target this experience serves; no valuation: cheapest".to_string(),
+                (_, None) => format!("no plan row; serves {}; no valuation per option: cheapest", served.join(", ")),
             };
             let pays = |c: &Choice| xp - reserve >= c.data["cost"].as_f64().unwrap_or(f64::INFINITY);
             let taken = scored.iter().find(|((r, _), c)| *r == top && pays(c));
@@ -408,6 +445,7 @@ impl Pool for Doctrines<'_> {
                     cause: format!("{slot}:{id}"),
                     data: json!({"folder": name, "track": track, "slot": slot,
                                  "cost": Self::price(o), "tie": Self::price(o), "grand": grand_id,
+                                 "modifiers": o["modifiers"], "reward_modifiers": o["reward_modifiers"],
                                  "offered": offered}),
                 };
                 if !is_held(self.held, "doctrines", id, Self::dependency(&c)) {
@@ -462,7 +500,11 @@ impl Pool for Doctrines<'_> {
             .filter(|t| folder_serves(folder, &t.kind))
             .map(|t| t.weight * urgency(t, pic.hour))
             .sum();
-        (1, v)
+        match doctrine_strength(&c.data, plan) {
+            Some(strength) if v > 0.0 => (1, v * strength),
+            Some(strength) => (1, strength),
+            None => (1, v),
+        }
     }
     fn order(&self, c: &Choice, _pic: &Picture) -> Order {
         let args = match c.data["track"].as_str() {
@@ -673,6 +715,49 @@ impl Pool for Focus<'_> {
         o.objects = vec!["slot:focus".into()];
         o.cause = c.cause.clone();
         o
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Construction
+
+/// The construction queue's default jobs when the plan lists none (the queue is never left
+/// idle): civilian factories while the nearest unmet force or stock target (the weightiest of
+/// the earliest) lies further away than a civilian factory takes to pay for itself in military
+/// factories (build it, then build with it: 2 x its build days plus a military factory's), else
+/// military factories. At war with civilian factories dropped, military factories. Build days =
+/// cost / (factories a project takes x output per factory), with the game's base values unless
+/// the plan names them (`construction_costs`: industrial_complex, arms_factory, per_factory,
+/// max_factories). Returns (jobs in the plan's `construction` shape, why).
+pub fn construction_default(plan: &Value, now: i64, civs_dropped: bool) -> (Vec<Value>, String) {
+    let c = &plan["construction_costs"];
+    let n = |k: &str, d: f64| c[k].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
+    let rate = n("per_factory", 5.0) * n("max_factories", 15.0);
+    let civ_days = n("industrial_complex", 10800.0) / rate;
+    let mil_days = n("arms_factory", 7200.0) / rate;
+    let pays_after = 2.0 * civ_days + mil_days;
+    let nearest = targets(plan)
+        .into_iter()
+        .filter(|t| t.kind.starts_with("force.") || t.kind.starts_with("stock."))
+        .filter_map(|t| t.expect.map(|at| ((at - now) as f64 / 24.0, t)))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.weight.total_cmp(&a.1.weight)));
+    let job = |b: &str| json!({"building": b, "count": 2, "states": [], "fallback_any_own_state": true});
+    if civs_dropped {
+        return (vec![job("arms_factory")], "no construction row; at war civilian factories are dropped: military factories".into());
+    }
+    match nearest {
+        Some((days, t)) if days <= pays_after => (
+            vec![job("arms_factory")],
+            format!("no construction row; {} is due in {days:.0} days, under the {pays_after:.0} days a civilian factory needs to pay back: military factories", t.id),
+        ),
+        Some((days, t)) => (
+            vec![job("industrial_complex")],
+            format!("no construction row; {} is due in {days:.0} days, past the {pays_after:.0} days a civilian factory needs to pay back: civilian factories", t.id),
+        ),
+        None => (
+            vec![job("industrial_complex")],
+            "no construction row and no dated force target: civilian factories (they compound)".into(),
+        ),
     }
 }
 

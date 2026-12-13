@@ -92,8 +92,17 @@ pub(super) fn doctrine_fill(
         let kind = crate::owners::xp_kind(key);
         if !reserve.contains_key(kind) {
             // every spend the plan's xp_budget lists comes before a default fill (plan_xp.rs)
-            let r = plan["manage"]["xp_reserve"][kind].as_f64().unwrap_or(0.0)
-                + plan_xp::ahead(state, tools, plan, kind, &plan_xp::Spender::Unlisted, now).0;
+            // the plan's budget for template and design changes is kept back only while a
+            // target those changes serve is unmet (with no targets at all the budget stands)
+            let targets = crate::owners::targets(plan);
+            let called = targets.is_empty()
+                || targets.iter().any(|t| crate::owners::folder_serves(key, &t.kind));
+            let ahead = if called {
+                plan_xp::ahead(state, tools, plan, kind, &plan_xp::Spender::Unlisted, now).0
+            } else {
+                0.0
+            };
+            let r = plan["manage"]["xp_reserve"][kind].as_f64().unwrap_or(0.0) + ahead;
             reserve.insert(kind.to_string(), r);
         }
         let pool = plan_sinks::xp_pool(kind);

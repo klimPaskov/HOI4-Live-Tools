@@ -295,3 +295,44 @@ fn doctrine_experience_is_valued_by_the_targets_its_folder_serves() {
     assert!(why("land").contains("no target this experience serves; no valuation: cheapest"), "{}", why("land"));
     assert_eq!(taken(&v), vec!["b", "gb"]);
 }
+
+#[test]
+fn with_no_construction_row_the_queue_builds_what_the_nearest_target_calls_for() {
+    let now = crate::plan_predicate::date_hour("1937.1.1").unwrap();
+    let plan = |expect: &str| json!({"_targets": [{"id": "t_land", "kind": "force.land", "weight": 0.2, "expect": expect}]});
+    // far away: civilian factories pay back first
+    let (jobs, why) = construction_default(&plan("1939.1.1"), now, false);
+    assert_eq!(jobs[0]["building"], "industrial_complex", "{why}");
+    assert_eq!(jobs[0]["fallback_any_own_state"], true);
+    // close: military factories
+    let (jobs, why) = construction_default(&plan("1937.6.1"), now, false);
+    assert_eq!(jobs[0]["building"], "arms_factory", "{why}");
+    assert!(why.contains("t_land"));
+    // no target: civilian; at war with civilians dropped: military
+    assert_eq!(construction_default(&json!({}), now, false).0[0]["building"], "industrial_complex");
+    assert_eq!(construction_default(&json!({}), now, true).0[0]["building"], "arms_factory");
+}
+
+#[test]
+fn doctrines_with_modifiers_are_valued_by_them_against_the_targets() {
+    let held = HashMap::new();
+    let mut read = doctrines();
+    let t2 = &mut read["folders"][0]["tracks"][1]["available_subdoctrines"];
+    // b is cheaper, a grants more (and a penalty that falls counts for it)
+    t2[0]["modifiers"] = json!({"army_org_factor": 0.1, "category_infantry": 0.0, "category_infantry.attack": 0.1});
+    t2[0]["reward_modifiers"] = json!({"land_reinforce_rate": 0.02, "attrition": -0.1});
+    t2[1]["modifiers"] = json!({"army_org_factor": 0.05});
+    read["folders"][0]["tracks"][2]["available_subdoctrines"][0]["modifiers"] = json!({});
+    let plan = json!({"_targets": [{"id": "t_land", "kind": "force.land", "weight": 0.3, "expect": "1939.7.1"}]});
+    let v = doctrine_owner(&held).verdicts(&pic_of(read.clone()), &plan);
+    assert_eq!(taken(&v)[0], "a");
+    let land = v.iter().find(|sv| sv.slot.contains("land")).unwrap();
+    let Verdict::Take { why, .. } = &land.verdict else { panic!() };
+    assert!(why.contains("serves t_land") && why.contains("valued by its modifiers"), "{why}");
+    // the plan's weights: only organisation counts (x3); a's 0.1 still beats b's 0.05
+    let plan = json!({"_targets": plan["_targets"], "value": {"doctrine_weights": {"category_infantry": 0.0, "army_org_factor": 3.0, "land_reinforce_rate": 0.0, "attrition": 0.0}}});
+    let v = doctrine_owner(&held).verdicts(&pic_of(read), &plan);
+    assert_eq!(taken(&v)[0], "a");
+    assert!(doctrine_strength(&json!({"modifiers": {"army_org_factor": 0.05}}), &plan).unwrap() > 0.14);
+    assert_eq!(doctrine_strength(&json!({}), &plan), None);
+}
