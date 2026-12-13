@@ -581,7 +581,9 @@ def theatre(mp, me_states, enemy_tags, owner, capital_of, war_year, world, other
            "surrender": {"core_worth": worth, "need_0_8": need, "per_enemy": {t: x["need_0_8"] for t, x in per_enemy.items()},
                          "d": "core province worth: 0.1 a province + VP; x0.8; each enemy capitulates on its own"}}
     if front:
-        caps = [capital_of.get(t) for t in enemy_tags if capital_of.get(t) in enemy]
+        # the default axis (index 0) runs to the capital of the enemy worth most; the rest follow by worth
+        caps = [capital_of.get(t) for t in sorted(enemy_tags, key=lambda t: -(per_enemy.get(t, {}).get("core_worth") or 0))
+                if capital_of.get(t) in enemy]
         top = sorted(enemy, key=lambda s: -sum(mp.states[s]["vps"].values()))[:4]
         axes = []
         for goal in list(dict.fromkeys(caps + top)):
@@ -617,6 +619,9 @@ def theatre(mp, me_states, enemy_tags, owner, capital_of, war_year, world, other
             pa, _ = mp.border_provinces(hs, ts)
             holds.append({"facing": t, "states": sorted(hs), "border_provinces": len(pa),
                           "divisions": math.ceil(len(pa) * HOLD_PER_PROVINCE)})
+    sh, sh_total = sea_holds(world, mp, owner, me_states, set(enemy_tags) | set(other_hostile), day or 0)
+    holds += [dict(h, divisions=h["need_divisions"], border_provinces=0) for h in sh]
+    out["coast_hold_total"] = sh_total
     out["holds"] = holds
     if not front:
         ports = sorted((s for s in enemy if mp.states[s]["buildings"].get("naval_base") or
@@ -815,6 +820,10 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
                     "to_us": sorted(st for st, o in moved.items() if o == tag), "to_others": {o: sorted(v) for o, v in others.items()},
                     "rule": "W3: states a third party's treaty claims pass to it at conquest; the rest is ours"}
                 fold_minor_tails(t, d)
+            # the coast after this war's conquests, against every enemy still at war (the period until the next war)
+            me_after = {s_ for s_, o in cp.owner.items() if o in ({tag} | cp.subjects.get(tag, set()))}
+            sh, sh_total = sea_holds(world, mp, cp.owner, me_after, set(cp.at_war), d)
+            entry["coast_after"] = {"holds": sh, "total": sh_total, "from": fmt_day(d)}
             for t in entry["theatre"].get("sea_targets") or []:
                 for f in war_focuses(world, tag, t, cp):
                     if f not in have() and f not in extra:
@@ -891,7 +900,7 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
             if exile:
                 entry.setdefault("capitulation", {})[t] = {"kept_in_exile": exile, "fights_on_with": sorted(side_on)}
             cp.assumptions.append({"id": f"fall_{t.lower()}", "expected": fmt_day(d), "kind": "conquest",
-                                      "watch": f"state_fully_controlled:{cap_t}" if cap_t else None,
+                                      "watch": f"capitulated:{t}",
                                       "why": "the frame has no war lengths: the conquest is assumed on the war's day; "
                                              "re-plan when the next war needs this front free and the watch is false"})
             return
@@ -901,7 +910,8 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
                "condition": cond}
         entry.setdefault("capitulation", {})[t] = rec
         cp.assumptions.append({"id": f"fall_{t.lower()}", "expected": fmt_day(d), "kind": "capitulation chain",
-                                  "watch": [f"state_fully_controlled:{cap_t}"] + [f"has_global_flag:{f}" for f in flags[:3]],
+                                  "watch": [f"capitulated:{t}"] + ([f"state_fully_controlled:{cap_t}"] if cap_t else []),
+                                  "flags_set": flags,
                                   "chain": chain, "successor_states": sorted(given),
                                   "why": "files: on_capitulation and its events; the conquest day is assumed (no war "
                                          "lengths in the frame)" + (f"; holds only if {', '.join(cond['members'])} joined "
@@ -940,7 +950,9 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
         front_enemies = set(land_targets) | set(joined_here)
         hostile_others = sorted(set(cp.at_war) - front_enemies - set(targets))
         th = theatre(mp, me_states, front_enemies or set(targets), cp.owner, capital_of, year, world, hostile_others, d)
-        th["sea_targets"] = sorted(set(targets) - set(land_targets))
+        # a sea target that is a subject of a land target falls with its overlord: no landing of its own
+        th["sea_targets"] = sorted(t for t in set(targets) - set(land_targets)
+                                   if not any(t in cp.subjects.get(o, set()) for o in land_targets))
         if th["sea_targets"]:
             th["sea_landing_states"] = landing_states(mp, cp.owner, th["sea_targets"])
         refused = [r for r in w0.get("via", [])]
@@ -1040,6 +1052,210 @@ def landing_states(mp, owner, targets):
         "naval_base" in json.dumps(v) for v in mp.states[s_].get("province_buildings", {}).values())),
         key=lambda s_: -mp.worth(s_))
     return ports[:5] or sorted(sea, key=lambda s_: -mp.worth(s_))[:3]
+
+
+# ---------------------------------------------------------------- invasion capacity (both caps) and sea holds
+def _cap_techs(world):
+    """{tech: (division cap +, plan cap +)} of the technologies the game allows with the DLCs played."""
+    def load():
+        from hoi4facts import research as RS
+        allowed = RS.techs(world)
+        out = {}
+        for path in world.game.files("common/technologies"):
+            for k, blk in parse_file(path):
+                if k != "technologies" or not isinstance(blk, list):
+                    continue
+                for name, t in blk:
+                    if name in allowed and isinstance(t, list):
+                        dv, pl = get1(t, "naval_invasion_division_cap"), get1(t, "naval_invasion_plan_cap")
+                        if dv is not None or pl is not None:
+                            out[name] = (float(dv or 0), float(pl or 0))
+        return out
+    return world.cached("cap_techs", load)
+
+
+def invasion_caps(world, tag, done, by_day, from_day=None, schedule=True):
+    """Both invasion caps (NAVAL_INVASION_PLAN_CAP and BASE_NAVAL_INVASION_DIVISION_CAP plus the
+    naval_invasion_*_cap modifiers of researched technologies). With `schedule`, every cap technology whose
+    chain can be researched on one slot between `from_day` and `by_day` (minus the preparation days) is planned:
+    its chain, days (research.days: cost x BASE_TECH_COST x ahead-of-time penalty) and latest start. Without it,
+    an enemy is credited with the cap technologies whose start_year is reached by `by_day` (the AI's pace)."""
+    from hoi4facts import research as RS
+    base_div = float(world.define("BASE_NAVAL_INVASION_DIVISION_CAP", 4)[0])
+    base_plan = float(world.define("NAVAL_INVASION_PLAN_CAP", 1)[0])
+    prep = int(float(world.define("NAVAL_INVASION_PREPARE_DAYS", 60)[0]))
+    caps = _cap_techs(world)
+    ts = RS.techs(world)
+    have = set(done)
+    year = derive.date_of(by_day)[0]
+    rows = []
+    end = by_day - (prep if schedule else 0)
+    for tech in sorted(caps, key=lambda x: (ts.get(x, {}).get("year") or 0, x)):
+        if tech in have:
+            continue
+        if not schedule:
+            if (ts.get(tech, {}).get("year") or 9999) <= year and all(p in have for p in ts[tech]["parents"][:1]):
+                have.add(tech)
+            continue
+        need = [x for x in RS.chain(world, tech, have) if x not in have] + [tech]
+        start = end
+        for _ in range(4):   # the ahead-of-time penalty counts from the year the research starts
+            sy = derive.date_of(start)[0]
+            days = [RS.days(world, x, f"{sy}.1.1") or 0 for x in need]
+            start = end - int(sum(days))
+        if from_day is not None and start < from_day:
+            rows.append({"tech": tech, "chain": need, "days": round(sum(days)), "fits": False,
+                         "d": f"needs {round(sum(days))} days on one slot before {fmt_day(end)}; does not fit"})
+            continue
+        have |= set(need)
+        rows.append({"tech": tech, "chain": need, "days": round(sum(days)), "fits": True,
+                     "latest_start": fmt_day(start), "done_by": fmt_day(end),
+                     "adds": {"division_cap": caps[tech][0], "plan_cap": caps[tech][1]}})
+        end = start   # one slot: the next chain finishes before this one starts
+    div = base_div + sum(caps[t][0] for t in caps if t in have)
+    plan = base_plan + sum(caps[t][1] for t in caps if t in have)
+    return {"division_cap": int(div), "plan_cap": int(plan), "first_wave_max": int(div * plan), "prepare_days": prep,
+            "techs": sorted(t for t in caps if t in have), "research": rows,
+            "d": "defines BASE_NAVAL_INVASION_DIVISION_CAP, NAVAL_INVASION_PLAN_CAP + technologies' "
+                 "naval_invasion_division_cap / naval_invasion_plan_cap (the game drops divisions past the cap "
+                 "and refuses a plan past the plan cap)"}
+
+
+def invasion_waves(world, tag, th, mp, done, start_day):
+    """A landing sized to the caps the game will allow on the day: the cap technologies scheduled before the
+    window (when they fit), the first wave = plan cap orders x division cap, the best port among the landing
+    states as the first objective (the rest crosses port to port once it is held), and the crossing's needs: naval
+    dominance over the crossing sea regions at the game's control ratio, air superiority over them and the landing
+    region."""
+    d = derive.day(th["execute"])
+    cap = invasion_caps(world, tag, done, d, from_day=start_day)
+    attack = sum(g.get("attack_divisions") or 0 for g in th["groups"]) if th["kind"] == "sea" else \
+        max(len(th["landing_states"]), sum(g.get("attack_divisions") or 0 for g in th["groups"]))
+    ls = list(th["landing_states"])
+    ports = sorted((s_ for s_ in ls if s_ in mp.states and _is_port(mp, s_)), key=lambda x: -state_value(mp, x))
+    order_states = (ports[:1] + [s_ for s_ in sorted(ls, key=lambda x: -state_value(mp, x)) if s_ not in ports[:1]])[:cap["plan_cap"]]
+    first = min(attack, cap["first_wave_max"]) if attack else cap["first_wave_max"]
+    per = [min(cap["division_cap"], first - cap["division_cap"] * i) for i in range(len(order_states))]
+    per = [x for x in per if x > 0]
+    orders = [{"target_state": s_, "divisions": n, "port": s_ in ports} for s_, n in zip(order_states, per)]
+    ctrl = float(world.define("DOMINANCE_CONTROLLED_THRESHOLD_RATIO", 0.6)[0])
+    sea_r = sorted(set(_sea_regions_of(mp, ls)))
+    return {"caps": cap, "attack_divisions": attack,
+            "first_wave": {"orders": len(orders), "divisions": sum(o["divisions"] for o in orders), "by_order": orders},
+            "port_first": ports[0] if ports else None,
+            "follow_on": {"divisions": max(0, attack - sum(o["divisions"] for o in orders)),
+                          "by": (f"port-to-port transfer once state {ports[0]}'s port is held" if ports else
+                                 "further invasion orders (no port among the landing states)")},
+            "needs": {"naval_dominance": {"sea_regions": sea_r, "controlled_ratio": ctrl,
+                                          "d": "DOMINANCE_CONTROLLED_THRESHOLD_RATIO of the region's dominance, held for the "
+                                               "preparation and the crossing"},
+                      "air": {"regions": th.get("air_regions") or [], "superiority": True,
+                              "d": "superiority over the crossing and the landing region"}}}
+
+
+def state_value(mp, sid):
+    """What a state is worth holding: victory points, factories, resources, ports and supply hubs."""
+    r = mp.states[sid]
+    b = r.get("buildings") or {}
+    pb = json.dumps(r.get("province_buildings") or {})
+    fac = sum(int(b.get(k) or 0) for k in ("industrial_complex", "arms_factory", "dockyard"))
+    res = sum(float(v or 0) for v in (r.get("resources") or {}).values())
+    return round(sum((r.get("vps") or {}).values()) + fac + res / 10.0 + 2 * ("naval_base" in pb or bool(b.get("naval_base")))
+                 + 2 * ("supply_node" in pb), 1)
+
+
+def _is_port(mp, sid):
+    r = mp.states[sid]
+    return bool((r.get("buildings") or {}).get("naval_base")) or "naval_base" in json.dumps(r.get("province_buildings") or {})
+
+
+def _sea_regions_of(mp, sids):
+    g = mp.graph
+    if not g:
+        return set()
+    out = set()
+    for s_ in sids:
+        for p in mp.states.get(s_, {}).get("provinces", []):
+            for q in g["adj"].get(p, {}):
+                gp = g["provinces"].get(q, {})
+                if gp.get("type") == "sea" and gp.get("region"):
+                    out.add(gp["region"])
+    return out
+
+
+def _region_neighbours(mp, regions):
+    g = mp.graph
+    out = set(regions)
+    if not g:
+        return out
+    for p, gp in g["provinces"].items():
+        if gp.get("type") == "sea" and gp.get("region") in regions:
+            for q in g["adj"].get(p, {}):
+                gq = g["provinces"].get(q, {})
+                if gq.get("type") == "sea" and gq.get("region"):
+                    out.add(gq["region"])
+    return out
+
+
+def sea_holds(world, mp, owner, me_states, hostile, day):
+    """Coast holds: for every enemy at war with us that has a fleet, our own and occupied coast states on the sea
+    regions its coast touches or borders, weighted by what each is worth; the enemy's first-wave capacity
+    (both caps, technologies by its start years) is the division count a hold must meet, ports garrisoned first."""
+    out = []
+    per_state = {}
+    for e in sorted(hostile):
+        try:
+            ships = sum(sum(f.get("ships", {}).values()) for f in world.oob(e).get("fleets", []))
+        except Exception:  # noqa: BLE001
+            ships = 0
+        if not ships:
+            continue
+        try:
+            e_done = set(world.country(e)["techs"])
+        except Exception:  # noqa: BLE001
+            e_done = set()
+        cap = invasion_caps(world, e, e_done, day, schedule=False)
+        # a landing needs the sea: the enemy's share of the fleets that meet on its crossing (ours against its)
+        try:
+            ours_ships = sum(sum(f.get("ships", {}).values()) for t_ in {owner.get(x) for x in me_states} if t_
+                             for f in world.oob(t_).get("fleets", []))
+        except Exception:  # noqa: BLE001
+            ours_ships = 0
+        share = ships / float(ships + ours_ships) if ships + ours_ships else 1.0
+        theirs = {s_ for s_, o in owner.items() if o == e}
+        reach = _region_neighbours(mp, _sea_regions_of(mp, theirs))
+        coast = sorted(s_ for s_ in me_states if s_ in mp.states and _sea_regions_of(mp, [s_]) & reach)
+        if not coast:
+            continue
+        vals = {s_: state_value(mp, s_) for s_ in coast}
+        ports = [s_ for s_ in coast if _is_port(mp, s_)]
+        total_v = sum(vals.values()) or 1.0
+        # and an army to land: the divisions its start OOB places in the states it still owns
+        try:
+            dl = world.oob(e).get("divisions", [])
+            kept = sum(1 for dv in dl if dv.get("state") in theirs) / float(len(dl) or 1)
+            fielded = int(round((divisions_at(world, e, day).get("est") or len(dl)) * kept))
+        except Exception:  # noqa: BLE001
+            fielded = cap["first_wave_max"]
+        need = int(math.ceil(min(cap["first_wave_max"], fielded) * share))
+        if need <= 0:
+            continue
+        alloc = {s_: 1 for s_ in ports}                     # every port garrisoned first
+        rest = max(0, need - len(ports))
+        for s_ in sorted(coast, key=lambda x: -vals[x]):
+            alloc[s_] = alloc.get(s_, 0) + int(round(rest * vals[s_] / total_v))
+        alloc = {s_: n for s_, n in alloc.items() if n > 0}
+        for s_, n in alloc.items():
+            per_state[s_] = max(per_state.get(s_, 0), n)
+        out.append({"facing": e, "kind": "coast", "ships": ships, "our_ships": ours_ships, "sea_share": round(share, 2),
+                    "enemy_first_wave": need, "enemy_first_wave_max": cap["first_wave_max"], "enemy_fielded": fielded,
+                    "enemy_caps": {"division_cap": cap["division_cap"], "plan_cap": cap["plan_cap"], "techs": cap["techs"]},
+                    "states": sorted(alloc), "ports": sorted(ports), "need_divisions": sum(alloc.values()),
+                    "by_state": {str(k): v for k, v in sorted(alloc.items())},
+                    "d": "enemy first wave = min(both caps (its technologies by start year), its divisions grown to the day x "
+                         "the share its start OOB keeps in the states it still owns) x its share of the ships that meet "
+                         "(its fleet against ours); ports 1 each first, the rest spread by state value"})
+    return out, sum(per_state.values())
 
 
 # ---------------------------------------------------------------- D5b closing wars, sea steps, great powers
@@ -1472,8 +1688,12 @@ def army_layout(wars, targets, mp):
             "forces_go_to": f"th_{'_'.join(t.lower() for t in nxt['targets'])}" if nxt else None,
             "front_states": th.get("front_states") or [], "landing_states": th.get("sea_landing_states") or [],
             "groups": gl,
-            "holds": [{"id": f"hold_{key}_{h['facing'].lower()}", "facing": [h["facing"]], "states": h["states"],
-                       "need_divisions": h["divisions"], "border_provinces": h["border_provinces"]} for h in th.get("holds") or []],
+            "holds": [{"id": f"hold_{key}_{h['facing'].lower()}" + ("_coast" if h.get("kind") == "coast" else ""),
+                       "kind": h.get("kind", "border"), "facing": [h["facing"]], "states": h["states"],
+                       "need_divisions": h["divisions"], "border_provinces": h["border_provinces"],
+                       **({k: h[k] for k in ("ports", "by_state", "enemy_first_wave", "enemy_caps", "d") if k in h}
+                          if h.get("kind") == "coast" else {})} for h in th.get("holds") or []],
+            "coast_hold_total": th.get("coast_hold_total", 0),
             "air_regions": sorted(set(_regions_of(mp, line)) | set((w.get("window_choice") or {}).get("sea_regions") or [])),
             "targets": tby.get(w.get("focus") or w["kind"], []),
             "why": f"{w['kind']} expected {w['expected']}; {len(gl)} group(s) from the force target"})
@@ -1735,7 +1955,13 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
         rows["_route_expect"].append({"row": f"dip_declare_{lv['target'].lower()}", "expect": lv["expected"],
                                       "condition": lv["condition"], "latest": "the sea step's window"})
     layout = army_layout(wars, tw["targets"], sim["mp"])
+    done0 = set(world.country(tag)["techs"])
+    for th in layout:
+        if th.get("landing_states"):
+            th["waves"] = invasion_waves(world, tag, th, sim["mp"], done0, start)
     rows = layout_rows(rows, layout)
+    rows["_research_needs"] = [dict(r, theatre=th["id"]) for th in layout for r in (th.get("waves") or {}).get("caps", {}).get("research", [])
+                              if r.get("fits")]
     res = {"tag": tag, "date": date, "frame": frame, "frame_source": source, "path": sim["path"], "blocked": sim["blocked"],
            "wars": wars, "factions": sim["factions"], "assumptions": assumptions, "great_powers": gp, "levers": levers,
            "targets": tw["targets"], "weights": tw["weights"], "layout": layout,

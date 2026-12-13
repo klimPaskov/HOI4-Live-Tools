@@ -207,6 +207,97 @@ pub fn without_ui<T>(f: impl FnOnce() -> T) -> T {
     NO_UI.with(|c| c.set(was));
     out
 }
+/// How an order's verdict is reached on this thread (CONTRACT v2 item 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerdictMode {
+    /// The tool's own settlement window (every single order call).
+    Wait,
+    /// Posted by command, verdict later: one read right after the post; only a reached target is
+    /// final, anything else leaves the receipt `Posted` (blocks nothing, never re-sent).
+    Defer,
+    /// A later look at a `Posted` order on a newer image of the same game hour: one read, only a
+    /// reached target is final (the game may not have run the command's frame yet).
+    Early,
+    /// A later look on an image at least one game hour after the post: one read, any settled
+    /// outcome is final, an unknown one stays `Posted`.
+    Judge,
+    /// The last look (two game hours after the post): an unknown outcome closes the receipt as
+    /// unconfirmed ("never ran").
+    Final,
+}
+thread_local! {
+    static VERDICT: std::cell::Cell<VerdictMode> = const { std::cell::Cell::new(VerdictMode::Wait) };
+    static EXPECT: RefCell<Option<Value>> = const { RefCell::new(None) };
+}
+pub fn verdict_mode() -> VerdictMode {
+    VERDICT.with(|c| c.get())
+}
+pub fn with_verdict_mode<T>(m: VerdictMode, f: impl FnOnce() -> T) -> T {
+    let was = VERDICT.with(|c| c.replace(m));
+    let out = f();
+    VERDICT.with(|c| c.set(was));
+    out
+}
+/// A deferred order's own judge input, noted by the tool while it posts (what it sent and what it
+/// saw before), kept in its `Posted` receipt so a later look needs no baseline of its own.
+pub fn note_expect(v: Value) {
+    EXPECT.with(|e| *e.borrow_mut() = Some(v));
+}
+pub fn take_expect() -> Option<Value> {
+    EXPECT.with(|e| e.borrow_mut().take())
+}
+
+thread_local! {
+    static COLLECT: RefCell<Option<Vec<Value>>> = const { RefCell::new(None) };
+}
+/// Whether this thread collects its module posts for one batched request (hoi4_orders).
+pub fn collecting() -> bool {
+    COLLECT.with(|c| c.borrow().is_some())
+}
+/// Keep a module post for the batch; its index in the batch.
+pub fn collect_post(req: Value) -> Option<usize> {
+    COLLECT.with(|c| {
+        c.borrow_mut().as_mut().map(|v| {
+            v.push(req);
+            v.len() - 1
+        })
+    })
+}
+/// How many posts were collected so far.
+pub fn collected() -> usize {
+    COLLECT.with(|c| c.borrow().as_ref().map_or(0, Vec::len))
+}
+/// Run `f` collecting the posts of the module routes that allow it; returns them with f's value.
+pub fn with_collect<T>(f: impl FnOnce() -> T, on: bool) -> (T, Vec<Value>) {
+    if !on {
+        return (f(), Vec::new());
+    }
+    let was = COLLECT.with(|c| c.replace(Some(Vec::new())));
+    let out = f();
+    let got = COLLECT.with(|c| c.replace(was)).unwrap_or_default();
+    (out, got)
+}
+/// The platform's lockstep step (module op accel, TESTS ONLY): the op's arguments in, its reply out.
+pub type Stepper = fn(&Value) -> Result<Value>;
+static STEPPER: std::sync::OnceLock<Stepper> = std::sync::OnceLock::new();
+pub fn set_stepper(f: Stepper) {
+    let _ = STEPPER.set(f);
+}
+pub fn stepper() -> Option<Stepper> {
+    STEPPER.get().copied()
+}
+
+/// The platform's batched post (the module's post_many): the requests in, one answer per request
+/// out (same order), all posted in one main-thread job. None = no such route here.
+pub type Flusher = fn(&[Value]) -> Result<Vec<Value>>;
+static FLUSHER: std::sync::OnceLock<Flusher> = std::sync::OnceLock::new();
+pub fn set_flusher(f: Flusher) {
+    let _ = FLUSHER.set(f);
+}
+pub fn flusher() -> Option<Flusher> {
+    FLUSHER.get().copied()
+}
+
 /// A game file's text, read once per process (the game's files do not change while it runs; c10
 /// profile: hoi4_fleets read three of them on every call).
 pub fn game_file(path: &std::path::Path) -> Option<String> {
@@ -508,6 +599,19 @@ impl Store {
     fn lock(&self) -> std::sync::MutexGuard<'_, StoreState> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
+    /// After a save was loaded into the running session (lockstep addendum): every address the store holds is stale.
+    /// Drops the image, its range set (kept reads), the memo and every section with its counter; the generation keeps
+    /// rising (a consumer's `since` counters then never match an old body).
+    pub fn forget_all(&self) {
+        let mut g = self.lock();
+        g.image = None;
+        g.kept.clear();
+        g.memo.clear();
+        g.sections.clear();
+        g.hour_captures = (0, 0);
+        drop(g);
+        self.invalid.store(true, Ordering::SeqCst);
+    }
     /// After any order (or a reader's structural failure): the next read takes a fresh image.
     pub fn invalidate(&self) {
         self.invalid.store(true, Ordering::SeqCst);
@@ -621,6 +725,14 @@ impl Store {
     }
     pub fn put_section(&self, name: &str, kept: SectionKept) {
         self.lock().sections.insert(name.to_string(), kept);
+    }
+    /// The generation of the newest image (0 before the first).
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+    /// The game hour of the newest image.
+    pub fn hour(&self) -> Option<i32> {
+        self.lock().image.as_ref().map(|i| i.date_raw)
     }
     /// Captures made in the game hour of the last capture.
     pub fn captures_this_hour(&self) -> u32 {

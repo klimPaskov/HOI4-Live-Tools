@@ -1,0 +1,108 @@
+//! Replays from recorded runs.
+//! - Stream 2 (run c9q-S1936), fault table row 1: the Poland declaration of 1940.06.19 went out
+//!   with no own division on the border with France, Poland's guarantor; France then held the
+//!   border with 19 divisions against 0. The fixture is that run's own state at 1940.06.15.09
+//!   (four days before) and 1940.06.22.03 (three days after), trimmed (fixtures/
+//!   s2_declaration_1940.json). The coverage the declaration rule reads must say "not held".
+//! - native/tests/replay/1940.08.02.05: recorded hoi4_armies / hoi4_wars / hoi4_battles /
+//!   hoi4_province_graph bodies: the whole hour runs from real bodies.
+
+use serde_json::{json, Value};
+
+use super::alloc::{allocate, AllocParams};
+use super::core_draft::Picture;
+use super::front::{Coverage, FrontModel, FrontParams, Relation};
+use super::lane::UnitsLane;
+use super::odds::GroundRules;
+use super::world::{TemplateBook, World};
+
+fn moment(name: &str) -> Picture {
+    let f: Value = serde_json::from_str(include_str!("fixtures/s2_declaration_1940.json")).unwrap();
+    let m = &f["moments"][name];
+    Picture::from_bodies(
+        1,
+        &[
+            ("clock", json!({"player": m["player"]})),
+            ("armies", m["armies"].clone()),
+            ("wars", m["wars"].clone()),
+        ],
+        &[("hoi4_supply", json!({}), m["supply"].clone())],
+    )
+}
+
+fn front(p: &Picture) -> (World, FrontModel) {
+    let w = World::from_picture(p, &TemplateBook::default(), &json!({}));
+    let m = FrontModel::build(&w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
+    (w, m)
+}
+
+#[test]
+fn stream2_row1_the_poland_declaration_finds_the_french_border_empty() {
+    let (w, m) = front(&moment("1940.06.15.09"));
+    assert_eq!(w.player.as_deref(), Some("GER"));
+    assert!(w.divs.len() > 150);
+    // the target and its guarantors (the declaration rule names them)
+    let tags = ["POL", "FRA", "ENG"];
+    let fra = m.coverage(&["FRA"]);
+    assert!(!fra.is_empty(), "the French border is a segment before any war");
+    assert!(fra.iter().all(|r| r.1 == Coverage::Empty), "{fra:?}");
+    assert_ne!(m.border_coverage(&tags), Coverage::Held);
+    assert!(m.missing(&tags) > 0);
+    // the Polish border itself was manned
+    assert!(m.coverage(&["POL"]).iter().any(|r| r.2 > 0));
+}
+
+#[test]
+fn stream2_row1_after_the_declaration_the_allocation_sends_force_west() {
+    let p = moment("1940.06.22.03");
+    let (w, m) = front(&p);
+    let fra: Vec<_> = m.segments.iter().filter(|s| s.tag == "FRA").collect();
+    assert!(fra.iter().all(|s| s.relation == Relation::War));
+    assert!(fra.iter().all(|s| s.coverage == Coverage::Empty));
+    let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &Default::default(), None, 1);
+    for s in &fra {
+        assert!(a.quota[&s.key].0 >= s.need.min(1), "{} gets holders", s.key);
+    }
+    // the hour as the lane runs it: the French segments are manned or the reason is named
+    let mut lane = UnitsLane::default();
+    let r = lane.decide(&p, &json!({}), &[]);
+    eprintln!("[replay s2 1940.06.22.03] {}", r.json);
+    assert!(r.json["segments"].as_u64().unwrap() >= fra.len() as u64);
+}
+
+fn recorded(dir: &str) -> Option<Picture> {
+    let path = format!("{}/tests/replay/{dir}/bodies.jsonl", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut sections: Vec<(&'static str, Value)> = Vec::new();
+    let mut extra: Vec<(&str, Value, Value)> = Vec::new();
+    for line in text.lines() {
+        let r: Value = serde_json::from_str(line).ok()?;
+        let body = r["body"].clone();
+        match (r["tool"].as_str()?, r["args"].clone()) {
+            ("hoi4_armies", a) if a == json!({}) => sections.push(("armies", body)),
+            ("hoi4_wars", a) if a == json!({}) => sections.push(("wars", body)),
+            ("hoi4_battles", _) => sections.push(("battles", body)),
+            ("hoi4_overview", _) => sections.push(("clock", body)),
+            ("hoi4_province_graph", a) => extra.push(("hoi4_province_graph", a, body)),
+            _ => {}
+        }
+    }
+    Some(Picture::from_bodies(2, &sections, &extra))
+}
+
+#[test]
+fn a_recorded_war_hour_runs_from_real_bodies() {
+    let Some(p) = recorded("1940.08.02.05") else {
+        eprintln!("replay folder absent: skipped");
+        return;
+    };
+    let (w, m) = front(&p);
+    assert!(w.armies.len() > 5, "{}", w.summary());
+    assert!(!w.enemies.is_empty());
+    assert!(!m.segments.is_empty(), "{}", w.summary());
+    assert!(!w.battles.is_empty());
+    let mut lane = UnitsLane::default();
+    let r = lane.decide(&p, &json!({}), &[]);
+    eprintln!("[replay 1940.08.02.05] {}", r.json);
+    assert!(r.json["skipped"].is_null());
+}

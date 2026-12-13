@@ -2839,7 +2839,7 @@ fn border_tags(borders: &str) -> Vec<String> {
         .collect()
 }
 
-fn widening(run: &Run<'_>, item: &Value, target: &str) -> Widen {
+fn widening(run: &Run<'_>, item: &Value, target: &str, units: &HashMap<String, GameHour>) -> Widen {
     let risk = match run.tools.call("hoi4_war_risk", &json!({"country": target})) {
         Ok(risk) => risk,
         Err(e) if e.code == "tick_budget" => return Widen::Cut,
@@ -2955,6 +2955,17 @@ fn widening(run: &Run<'_>, item: &Value, target: &str) -> Widen {
                     f["divisions"]["within_2_states"],
                     f["divisions"]["required_to_hold"]
                 ));
+            }
+        }
+    }
+    // the unit layer's coverage (exec_units front model, mirrored each game hour while the
+    // executor core runs): divisions missing on the segments facing the target or a joiner,
+    // need from the odds against the force it could bring
+    for tag in &side {
+        let tag = tag.to_uppercase();
+        if let Some(n) = units.get(&format!("units:missing:{tag}")).filter(|n| **n > 0) {
+            if !borders.iter().any(|b| b.starts_with(&format!("{tag}:"))) {
+                borders.push(format!("{tag}: {n} divisions missing on its border segments (unit layer)"));
             }
         }
     }
@@ -3108,7 +3119,7 @@ fn declare_check(
             state.done.entry(ready_key.clone()).or_insert(now);
         }
     }
-    match widening(run, item, target) {
+    match widening(run, item, target, &state.done) {
         Widen::Clear => {}
         Widen::Cut => {
             // a tick_budget answer is no evidence: no wake, no skip; next tick checks again

@@ -990,6 +990,7 @@ pub(super) fn focus_tree_rows(tools: &dyn Tools, completed: &[String]) -> Option
 /// started, start the best focus the game lets start now (plan keys first, then the plan's
 /// harmless keys, then the shortest certain one). A refused focus is held until a focus
 /// completes; the next is taken at once. Nothing to start: the owner looks again the next day.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn focus_owner_fill(
     state: &mut State,
     tools: &dyn Tools,
@@ -1167,7 +1168,7 @@ mod owner_lane_tests {
             self.calls.borrow_mut().push((name.into(), args.clone()));
             if args.get("request_id").is_some() {
                 let key = format!("{name} {}", args["focus"].as_str().or(args["doctrine"].as_str()).unwrap_or(""));
-                if self.refuse.borrow().iter().any(|r| *r == key) {
+                if self.refuse.borrow().contains(&key) {
                     return Err(crate::error::Error::new("invalid_target", "the game refuses it"));
                 }
                 if name == "hoi4_focus_start" {

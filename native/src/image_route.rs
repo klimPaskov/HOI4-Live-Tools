@@ -44,6 +44,7 @@ pub const IMAGE_READS: &[&str] = &[
     "hoi4_resources",
     "hoi4_reach",
     "hoi4_province_graph",
+    "hoi4_province_controllers",
     "hoi4_designs",
     "hoi4_template_get",
     "hoi4_division_templates",
@@ -207,9 +208,35 @@ pub const SECTIONS: &[(&str, &str, &str)] = &[
     ("special_projects", "hoi4_special_projects", "{}"),
 ];
 
+/// Sections not read by one tool: the clock, the order verdicts, and c10 step 4's per-division rows (composed from
+/// several reads, see division_section). Only sent when asked for by name.
+const DERIVED: &[&str] = &["clock", "orders", "divisions", "signals"];
+
+/// c10 step 5: the typed signals between the kept body and the new one of a section (signals.rs).
+fn note_signals(name: &str, kept: Option<&SectionKept>, body: &Value, hour: i32) {
+    let Some(k) = kept.filter(|k| k.body_hash != 0 && k.body_hash != image::body_hash(body)) else {
+        return;
+    };
+    let found = crate::signals::derive(name, &k.body, body);
+    if found.is_empty() {
+        return;
+    }
+    let mut st = crate::signals::store()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for (kind, facts) in found {
+        st.push(hour, kind, facts);
+    }
+}
+
 /// Sections whose readers also ask the module's channel (their inputs are not all in the image, so
 /// an unchanged fingerprint does not prove an unchanged body): always run.
 const CHANNEL_SECTIONS: &[&str] = &["wars", "fleets", "mios", "armies"];
+
+/// The game hour of the newest image (None before the first capture).
+fn live_hour() -> Option<i32> {
+    image::store().hour()
+}
 
 fn ms(t: Instant) -> f64 {
     (t.elapsed().as_secs_f64() * 10000.0).round() / 10.0
@@ -251,7 +278,7 @@ pub fn snapshot(
                 let s = x.as_str().ok_or_else(|| {
                     Error::new("invalid_arguments", "sections must be section names")
                 })?;
-                if s != "clock" && !SECTIONS.iter().any(|t| t.0 == s) {
+                if !DERIVED.contains(&s) && !SECTIONS.iter().any(|t| t.0 == s) {
                     return Err(Error::new(
                         "invalid_arguments",
                         format!("unknown section {s}"),
@@ -294,6 +321,9 @@ pub fn snapshot(
     let mut sections = Map::new();
     let mut sec_ms = Map::new();
     for &name in &wanted {
+        if name == "orders" || name == "signals" {
+            continue; // after every other section (below)
+        }
         if name == "clock" {
             let kept = image::store().section("clock");
             let h = image::body_hash(&clock_body);
@@ -316,6 +346,47 @@ pub fn snapshot(
                 "clock".into(),
                 section_value(counter, since, "clock", &clock_body, img.date_raw),
             );
+            continue;
+        }
+        if name == "divisions" {
+            let st = Instant::now();
+            SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
+            let got = crate::division_section::body(img.date_raw, call);
+            SNAP.with(|s| *s.borrow_mut() = None);
+            sec_ms.insert(name.into(), json!(ms(st)));
+            match got {
+                Ok(body) => {
+                    let kept = image::store().section(name);
+                    note_signals(name, kept.as_ref(), &body, img.date_raw);
+                    let h = image::body_hash(&body);
+                    let counter = match &kept {
+                        Some(k) if k.body_hash == h => k.counter,
+                        Some(k) => k.counter + 1,
+                        None => 1,
+                    };
+                    image::store().put_section(
+                        name,
+                        SectionKept {
+                            counter,
+                            body_hash: h,
+                            body: body.clone(),
+                            input: None,
+                            generation: img.generation,
+                        },
+                    );
+                    sections.insert(
+                        name.into(),
+                        section_value(counter, since, name, &body, img.date_raw),
+                    );
+                }
+                Err(e) => {
+                    sections.insert(
+                        name.into(),
+                        json!({"counter": 0, "changed": false, "body": null, "hour": img.date_raw,
+                            "error": {"code": "not_available", "cause": e.code, "message": e.message}}),
+                    );
+                }
+            }
             continue;
         }
         let (_, tool, raw) = SECTIONS.iter().find(|s| s.0 == name).copied().unwrap();
@@ -359,6 +430,7 @@ pub fn snapshot(
         sec_ms.insert(name.into(), json!(ms(st)));
         match got {
             Ok(body) => {
+                note_signals(name, kept.as_ref(), &body, hour);
                 let h = image::body_hash(&body);
                 let counter = match &kept {
                     Some(k) if k.body_hash == h => k.counter,
@@ -397,6 +469,30 @@ pub fn snapshot(
                 );
             }
         }
+    }
+    // the verdicts of orders posted before this image (CONTRACT v2 item 4)
+    let waiting = pending().len();
+    if wanted.contains(&"orders") || waiting > 0 || pending().has_delivered() {
+        let st = Instant::now();
+        let body = judge_pending(img.generation, img.date_raw, call);
+        sec_ms.insert("orders".into(), json!(ms(st)));
+        let changed = body["verdicts"].as_array().is_some_and(|v| !v.is_empty());
+        sections.insert(
+            "orders".into(),
+            json!({"counter": img.generation, "changed": changed, "body": body, "hour": img.date_raw,
+                "items": body["verdicts"].as_array().map(Vec::len)}),
+        );
+    }
+    if wanted.contains(&"signals") {
+        let body = crate::signals::store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .body();
+        let seq = body["last_seq"].as_u64().unwrap_or(0);
+        sections.insert(
+            "signals".into(),
+            section_value(seq, since, "signals", &body, img.date_raw),
+        );
     }
     let clock_fields = &clock_body;
     Ok(json!({
@@ -478,10 +574,12 @@ pub fn orders(
     call: &dyn Fn(&str, &Value) -> Result<Value>,
 ) -> Result<Value> {
     for k in args.keys() {
-        if !["orders", "verify_ms", "lease_token", "request_id"].contains(&k.as_str()) {
+        if !["orders", "verify_ms", "verify", "lease_token", "request_id"].contains(&k.as_str()) {
             return Err(Error::new(
                 "invalid_arguments",
-                format!("hoi4_orders takes orders, verify_ms, lease_token, request_id; not {k}"),
+                format!(
+                    "hoi4_orders takes orders, verify, verify_ms, lease_token, request_id; not {k}"
+                ),
             ));
         }
     }
@@ -498,48 +596,256 @@ pub fn orders(
         .and_then(Value::as_array)
         .filter(|a| !a.is_empty() && a.len() <= 256)
         .ok_or_else(|| Error::new("invalid_arguments", "orders: 1 to 256 orders"))?;
+    // CONTRACT v2 item 4: verdicts come from the next newer snapshot (the `orders` section);
+    // `verify:"wait"` keeps each tool's own settlement window (the v1 behaviour)
+    let wait = match args.get("verify").and_then(Value::as_str) {
+        None | Some("next_snapshot") => false,
+        Some("wait") => true,
+        Some(_) => {
+            return Err(Error::new(
+                "invalid_arguments",
+                "verify: next_snapshot or wait",
+            ))
+        }
+    };
+    let issued_hour = live_hour();
     let began = Instant::now();
     let mut results = Vec::with_capacity(list.len());
     let mut posted = 0;
     let mut seen = std::collections::HashSet::new();
-    for (i, o) in list.iter().enumerate() {
-        let id = o
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("o{}", i + 1));
-        let tool = o.get("tool").and_then(Value::as_str).unwrap_or_default();
-        let t = Instant::now();
-        if !seen.insert(id.clone()) {
-            results.push(
+    // per result: its pending entry and the range of its collected module posts
+    let mut waits: Vec<Option<(Pending, std::ops::Range<usize>)>> = Vec::new();
+    // c10 step 2: the module posts of single-shot ops are collected and sent in one request (one frame)
+    let batching = !wait && image::flusher().is_some();
+    let ((), collected) = image::with_collect(
+        || {
+            for (i, o) in list.iter().enumerate() {
+                while waits.len() < results.len() {
+                    waits.push(None);
+                }
+                let id = o
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("o{}", i + 1));
+                let tool = o.get("tool").and_then(Value::as_str).unwrap_or_default();
+                let t = Instant::now();
+                if !seen.insert(id.clone()) {
+                    results.push(
                 json!({"id": id, "tool": tool, "result": "refused", "code": "invalid_arguments",
                 "message": "an order id appears twice in the batch"}),
             );
-            continue;
-        }
-        if !BATCH_ORDERS.contains(&tool) {
-            results.push(json!({"id": id, "tool": tool, "result": "refused", "code": "ui_route_only",
+                    continue;
+                }
+                if !BATCH_ORDERS.contains(&tool) {
+                    results.push(json!({"id": id, "tool": tool, "result": "refused", "code": "ui_route_only",
                 "message": format!("{tool} has no in-process route in a batch; send it alone (it needs an in-process command first)")}));
+                    continue;
+                }
+                let mut a = match o.get("args") {
+                    Some(Value::Object(m)) => m.clone(),
+                    None => Map::new(),
+                    Some(_) => {
+                        results.push(json!({"id": id, "tool": tool, "result": "refused", "code": "invalid_arguments", "message": "args must be an object"}));
+                        continue;
+                    }
+                };
+                a.insert("lease_token".into(), json!(lease));
+                a.insert("request_id".into(), json!(format!("{rid}:{id}")));
+                if ["hoi4_air_mission", "hoi4_air_hold", "hoi4_air_attach"].contains(&tool) {
+                    a.entry("no_mouse").or_insert(json!(true));
+                }
+                let args = Value::Object(a);
+                let from = image::collected();
+                let out = image::without_ui(|| {
+                    if wait {
+                        call(tool, &args)
+                    } else {
+                        image::with_verdict_mode(image::VerdictMode::Defer, || call(tool, &args))
+                    }
+                });
+                posted += 1;
+                let r = order_result(&id, tool, out, ms(t));
+                let entry = (r["result"] == "pending").then(|| {
+                    (
+                        Pending {
+                            id: id.clone(),
+                            tool: tool.to_string(),
+                            args,
+                            generation: image::store().generation(),
+                            hour: issued_hour,
+                        },
+                        from..image::collected(),
+                    )
+                });
+                waits.resize_with(results.len(), || None);
+                waits.push(entry);
+                results.push(r);
+            }
+        },
+        batching,
+    );
+    waits.resize_with(results.len(), || None);
+    // the collected posts in one module request; each order's own answers decide what is final now
+    let flushed = if collected.is_empty() {
+        None
+    } else {
+        let t = Instant::now();
+        let answers = image::flusher().map(|f| f(&collected));
+        Some((answers, ms(t)))
+    };
+    for (r, w) in results.iter_mut().zip(waits) {
+        let Some((p, range)) = w else { continue };
+        if let (false, Some((answers, _))) = (range.is_empty(), &flushed) {
+            match answers {
+                Some(Ok(a)) => {
+                    let mine: Vec<&Value> = a
+                        .get(range.clone())
+                        .map(|x| x.iter().collect())
+                        .unwrap_or_default();
+                    let posted_any = mine.iter().any(|x| x["posted"].as_i64().unwrap_or(0) > 0);
+                    let nothing_reached = mine
+                        .iter()
+                        .all(|x| x["stage"] == "none" || x["result"] == "refused_by_policy");
+                    r["module"] = json!(mine);
+                    if !posted_any {
+                        // nothing of this order reached the game's queue: final now, nothing to judge
+                        let code = if nothing_reached {
+                            "inproc_refused"
+                        } else {
+                            "refused_by_game_check"
+                        };
+                        r["result"] = json!("refused");
+                        r["code"] = json!(code);
+                        continue;
+                    }
+                }
+                Some(Err(e)) => {
+                    // the batch request failed: posted or not is unknown, so the verdict judges it
+                    r["batch_error"] = json!({"code": e.code, "message": e.message});
+                }
+                None => {}
+            }
+        }
+        pending().put(p);
+    }
+    Ok(
+        json!({"posted": posted, "verify": if wait { "wait" } else { "next_snapshot" },
+        "generation": image::store().generation(), "module_batch": {"posts": collected.len(),
+            "ms": flushed.as_ref().map(|f| f.1)},
+        "ms": {"total": ms(began)}, "results": results}),
+    )
+}
+
+/// An order whose verdict waits for a newer image.
+#[derive(Clone)]
+pub struct Pending {
+    pub id: String,
+    pub tool: String,
+    pub args: Value,
+    /// The image generation and game hour when it was posted.
+    pub generation: u64,
+    pub hour: Option<i32>,
+}
+
+/// The orders posted by hoi4_orders whose verdict is not in yet, and the verdicts not yet delivered.
+#[derive(Default)]
+pub struct PendingTable {
+    inner: std::sync::Mutex<(Vec<Pending>, Vec<Value>)>,
+}
+impl PendingTable {
+    /// Drop every pending order and undelivered verdict (after a save load their objects are gone).
+    pub fn clear(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.0.clear();
+        g.1.clear();
+    }
+    fn put(&self, p: Pending) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.0.retain(|q| q.id != p.id || q.args["request_id"] != p.args["request_id"]);
+        if g.0.len() < 4096 {
+            g.0.push(p);
+        }
+    }
+    fn take_due(&self, generation: u64) -> Vec<Pending> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (due, keep): (Vec<_>, Vec<_>) = g.0.drain(..).partition(|p| generation > p.generation);
+        g.0 = keep;
+        due
+    }
+    fn back(&self, p: Pending) {
+        self.put(p);
+    }
+    fn deliver(&self, v: Value) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.1.push(v);
+        let n = g.1.len();
+        if n > 4096 {
+            g.1.drain(..n - 4096);
+        }
+    }
+    fn has_delivered(&self) -> bool {
+        !self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .is_empty()
+    }
+    fn delivered(&self) -> Vec<Value> {
+        std::mem::take(&mut self.inner.lock().unwrap_or_else(|e| e.into_inner()).1)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).0.len()
+    }
+}
+pub fn pending() -> &'static PendingTable {
+    static T: std::sync::OnceLock<PendingTable> = std::sync::OnceLock::new();
+    T.get_or_init(PendingTable::default)
+}
+
+/// The verdicts of pending orders on an image newer than their post (CONTRACT v2 item 4): each is
+/// looked at once per newer image with its own tool and request id (a read; nothing is sent again);
+/// a look two game hours after the post is the last ("never_ran" when still unknown). Returns the
+/// verdicts settled now plus any not yet delivered, and how many still wait.
+pub fn judge_pending(
+    generation: u64,
+    hour: i32,
+    call: &dyn Fn(&str, &Value) -> Result<Value>,
+) -> Value {
+    let table = pending();
+    for p in table.take_due(generation) {
+        let last = p.hour.is_some_and(|h| hour >= h + 2);
+        let mode = if last {
+            image::VerdictMode::Final
+        } else if p.hour.is_some_and(|h| hour > h) {
+            image::VerdictMode::Judge
+        } else {
+            image::VerdictMode::Early
+        };
+        let t = Instant::now();
+        let out = image::without_ui(|| image::with_verdict_mode(mode, || call(&p.tool, &p.args)));
+        let mut r = order_result(&p.id, &p.tool, out, ms(t));
+        if r["result"] == "pending" && !last {
+            let hour = p.hour.or(Some(hour)); // posted before any image: counted from its first look
+            table.back(Pending {
+                generation,
+                hour,
+                ..p
+            });
             continue;
         }
-        let mut a = match o.get("args") {
-            Some(Value::Object(m)) => m.clone(),
-            None => Map::new(),
-            Some(_) => {
-                results.push(json!({"id": id, "tool": tool, "result": "refused", "code": "invalid_arguments", "message": "args must be an object"}));
-                continue;
-            }
-        };
-        a.insert("lease_token".into(), json!(lease));
-        a.insert("request_id".into(), json!(format!("{rid}:{id}")));
-        if ["hoi4_air_mission", "hoi4_air_hold", "hoi4_air_attach"].contains(&tool) {
-            a.entry("no_mouse").or_insert(json!(true));
+        if r["code"] == "action_unconfirmed" {
+            r["result"] = json!("never_ran");
         }
-        let out = image::without_ui(|| call(tool, &Value::Object(a)));
-        posted += 1;
-        results.push(order_result(&id, tool, out, ms(t)));
+        r["request_id"] = p.args["request_id"].clone();
+        r["judged_at"] = json!({"generation": generation, "hour": hour});
+        table.deliver(r);
     }
-    Ok(json!({"posted": posted, "ms": {"total": ms(began)}, "results": results}))
+    json!({"verdicts": table.delivered(), "waiting": table.len()})
 }
 
 /// One order's result from its tool's receipt. Pure.
@@ -556,7 +862,8 @@ pub fn order_result(id: &str, tool: &str, out: Result<Value>, ms: f64) -> Value 
                 "Verified" => "applied",
                 "Diverged" => "diverged",
                 "NotApplied" => "refused",
-                "Unknown" | "Pending" | "" => "pending",
+                "Unconfirmed" => "never_ran",
+                "Unknown" | "Pending" | "Posted" | "" => "pending",
                 _ => "pending",
             };
             let mut r = json!({"id": id, "tool": tool, "result": result, "stage": v.get("stage").cloned().unwrap_or(Value::Null), "ms": ms, "receipt": v});
@@ -571,8 +878,159 @@ pub fn order_result(id: &str, tool: &str, out: Result<Value>, ms: f64) -> Value 
     }
 }
 
+/// The lockstep addendum (after `load_save`): everything the runtime holds that names an object address is stale:
+/// the image, its ranges and sections (with their counters), pending orders and their verdicts, the signals'
+/// baselines (the sections they compare) and the divisions section's trend memory. Scan and code facts are kept.
+pub fn forget_after_load() {
+    image::store().forget_all();
+    pending().clear();
+    crate::division_section::forget();
+}
+
+/// `hoi4_step` (TESTS ONLY; CONTRACT.md "lockstep test clock"): post the orders as hoi4_orders does without waiting,
+/// advance `hours` game hours through the module's accel op (one main-thread job per request, repeated while its
+/// budget cut it short), then answer the snapshot of that hour. `gate` checks the session (testing, RUN/lockstep.json,
+/// paused); `snap` answers hoi4_snapshot for the given arguments.
+pub fn step(
+    args: &Map<String, Value>,
+    gate: &dyn Fn() -> Result<()>,
+    call: &dyn Fn(&str, &Value) -> Result<Value>,
+    snap: &dyn Fn(&Map<String, Value>) -> Result<Value>,
+) -> Result<Value> {
+    for k in args.keys() {
+        if ![
+            "orders",
+            "hours",
+            "sections",
+            "since",
+            "args",
+            "after_load",
+            "lease_token",
+            "request_id",
+        ]
+        .contains(&k.as_str())
+        {
+            return Err(Error::new(
+                "invalid_arguments",
+                format!("hoi4_step takes orders, hours, sections, since, args, after_load, lease_token, request_id; not {k}"),
+            ));
+        }
+    }
+    let hours = args.get("hours").and_then(Value::as_i64).unwrap_or(1);
+    if !(1..=744).contains(&hours) {
+        return Err(Error::new("invalid_arguments", "hours: 1 to 744"));
+    }
+    gate()?;
+    let stepper = image::stepper().ok_or_else(|| {
+        Error::new(
+            "not_lockstep",
+            "no lockstep route on this platform (the in-process module's accel op)",
+        )
+    })?;
+    let began = Instant::now();
+    if args.get("after_load") == Some(&json!(true)) {
+        forget_after_load();
+    }
+    // 1. the orders, posted without waiting (their verdicts come in the snapshot's orders section)
+    let t = Instant::now();
+    let orders = match args.get("orders").and_then(Value::as_array) {
+        Some(list) if !list.is_empty() => {
+            let mut o = Map::new();
+            o.insert("orders".into(), json!(list));
+            o.insert("verify".into(), json!("next_snapshot"));
+            for k in ["lease_token", "request_id"] {
+                if let Some(v) = args.get(k) {
+                    o.insert(k.into(), v.clone());
+                }
+            }
+            orders(&o, call)?
+        }
+        _ => json!({"posted": 0, "results": []}),
+    };
+    let post_ms = ms(t);
+    // 2. the hours: one module job each, the remainder again while the job's budget cut it short
+    let t = Instant::now();
+    let mut left = hours;
+    let mut run = 0i64;
+    let mut first = true;
+    let mut module = Value::Null;
+    while left > 0 {
+        let reply = stepper(&json!({"hours": left, "budget_ms": 2000, "drain": 1, "capture": 0}))?;
+        let did = reply["hours_run"].as_i64().unwrap_or(0);
+        if reply["result"]
+            .as_str()
+            .is_some_and(|r| r != "ok" && r != "done")
+            && did == 0
+        {
+            let why = reply["reason"].as_str().unwrap_or("refused").to_string();
+            let code = if why.contains("smoothing") {
+                "smoothing_on"
+            } else if why.contains("paused") {
+                "not_paused"
+            } else {
+                "step_refused"
+            };
+            return Err(Error::new(
+                code,
+                format!("the module did not advance: {why}"),
+            ));
+        }
+        if did <= 0 && !first {
+            break;
+        }
+        first = false;
+        run += did;
+        left -= did.max(0);
+        module = reply;
+        if did <= 0 {
+            break;
+        }
+    }
+    let step_ms = ms(t);
+    // 3. the snapshot of the hour reached (a fresh image: the game stands paused, so it is of that hour)
+    image::store().invalidate();
+    let t = Instant::now();
+    let mut sa = Map::new();
+    for k in ["sections", "since", "args"] {
+        if let Some(v) = args.get(k) {
+            sa.insert(k.into(), v.clone());
+        }
+    }
+    sa.insert("max_age_ms".into(), json!(0));
+    let snapshot = snap(&sa)?;
+    Ok(json!({
+        "hour": snapshot["date_raw"], "hours_run": run, "hours_asked": hours, "lockstep": true,
+        "orders": orders, "snapshot": snapshot,
+        "ms": {"post": post_ms, "step": step_ms, "snapshot": ms(t), "total": ms(began)},
+        "module": module,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_step_checks_its_arguments_and_its_gate_before_anything_moves() {
+        let call =
+            |_: &str, _: &Value| -> Result<Value> { panic!("nothing is posted before the gate") };
+        let snap =
+            |_: &Map<String, Value>| -> Result<Value> { panic!("no snapshot before the gate") };
+        let ok_gate = || -> Result<()> { Ok(()) };
+        let args = |v: Value| v.as_object().cloned().unwrap();
+        let e = step(&args(json!({"hours": 0})), &ok_gate, &call, &snap).unwrap_err();
+        assert_eq!(e.code, "invalid_arguments");
+        let e = step(
+            &args(json!({"hours": 1, "speed": 5})),
+            &ok_gate,
+            &call,
+            &snap,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_arguments");
+        let gate = || -> Result<()> { Err(Error::new("not_paused", "runs")) };
+        let e = step(&args(json!({"hours": 1})), &gate, &call, &snap).unwrap_err();
+        assert_eq!(e.code, "not_paused");
+    }
+
     use super::*;
 
     #[test]
@@ -611,6 +1069,61 @@ mod tests {
         assert_eq!(calls.borrow()[0].1["request_id"], "r:b");
         assert_eq!(out["posted"], 2);
         assert!(!image::no_ui());
+    }
+
+    #[test]
+    fn a_batch_answers_at_once_and_the_verdict_comes_with_a_newer_image() {
+        let args: Map<String, Value> =
+            serde_json::from_value(json!({"lease_token":"l","request_id":"pv",
+            "orders":[{"id":"m1","tool":"hoi4_army_move","args":{"army":"X","province_id":5}}]}))
+            .unwrap();
+        let post = |_: &str, _: &Value| -> Result<Value> {
+            assert_eq!(image::verdict_mode(), image::VerdictMode::Defer);
+            Ok(json!({"receipt":{"status":"Posted"}}))
+        };
+        let out = orders(&args, &post).unwrap();
+        assert_eq!(out["results"][0]["result"], "pending");
+        assert_eq!(out["verify"], "next_snapshot");
+        let g = image::store().generation();
+        // the same generation: not looked at yet
+        let none = judge_pending(g, 100, &|_, _| unreachable!());
+        assert!(none["verdicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["request_id"] != "pv:m1"));
+        // a newer image of the same hour: one look, still pending
+        let early = judge_pending(g + 1, 100, &|_, a| {
+            assert_eq!(a["request_id"], "pv:m1");
+            assert!(matches!(
+                image::verdict_mode(),
+                image::VerdictMode::Early | image::VerdictMode::Judge
+            ));
+            Ok(json!({"receipt":{"status":"Posted"}}))
+        });
+        assert!(early["verdicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["request_id"] != "pv:m1"));
+        // two hours on: the last look; a verified receipt is delivered once
+        let done = judge_pending(g + 2, 1_000_000, &|_, _| {
+            Ok(json!({"receipt":{"status":"Verified"}}))
+        });
+        let v: Vec<&Value> = done["verdicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["request_id"] == "pv:m1")
+            .collect();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0]["result"], "applied");
+        let again = judge_pending(g + 3, 1_000_001, &|_, _| unreachable!());
+        assert!(again["verdicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["request_id"] != "pv:m1"));
     }
 
     #[test]

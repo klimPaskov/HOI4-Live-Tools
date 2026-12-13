@@ -17628,7 +17628,11 @@ fn core_hour(
             .as_ref()
             .and_then(|d| d.file_name())
             .map_or_else(|| "run".to_string(), |n| n.to_string_lossy().into_owned());
-        crate::exec_loop::Core::new(run, dir.map(|d| d.join("decision_record.jsonl")))
+        let mut core = crate::exec_loop::Core::new(run, dir.map(|d| d.join("decision_record.jsonl")));
+        // the unit layer (seat U): every division every hour, operations, the border guard
+        // intents (the core's stop-gap stands down once it is registered)
+        core.add_lane(Box::new(crate::exec_units::core_lane::UnitsCoreLane::default()));
+        core
     });
     let guards: Vec<(String, GameHour)> = state
         .done
@@ -17645,6 +17649,16 @@ fn core_hour(
             for (k, _) in &guards {
                 if !c.mem.contains_key(k) {
                     state.done.remove(k);
+                }
+            }
+            // the unit layer's border coverage for the declaration rule: divisions missing per
+            // neighbour, judged as if at war (plan_affairs widening reads units:missing:<TAG>)
+            state.done.retain(|k, _| !k.starts_with("units:missing:"));
+            for (k, v) in &c.mem {
+                if let Some(tag) = k.strip_prefix("units:coverage:") {
+                    if let Some(n) = v["missing"].as_i64() {
+                        state.done.insert(format!("units:missing:{tag}"), n);
+                    }
                 }
             }
             eprintln!("[core] {}", rep.json());

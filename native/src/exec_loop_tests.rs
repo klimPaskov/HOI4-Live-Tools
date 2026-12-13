@@ -91,6 +91,7 @@ impl Lane for Probe {
             orders: self.order.clone().into_iter().collect(),
             writes: Vec::new(),
             requests: self.request.take().into_iter().collect(),
+            records: Vec::new(),
         }
     }
 }

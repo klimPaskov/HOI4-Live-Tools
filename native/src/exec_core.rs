@@ -388,6 +388,10 @@ pub struct Decision {
     pub orders: Vec<Order>,
     pub writes: Vec<MemoryWrite>,
     pub requests: Vec<Request>,
+    /// the lane's own decision records (choices that are not one order: an allocation, an
+    /// operation's phase, a hold); the core stamps them (v, hour, picture, unix_ms, by) and
+    /// appends them to the decision record
+    pub records: Vec<Value>,
 }
 
 /// The read-only view of the executor's memory a lane decides on (today's `State` behind

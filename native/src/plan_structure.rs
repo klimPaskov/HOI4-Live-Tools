@@ -845,8 +845,10 @@ mod tests {
             "{s:?}"
         );
         // before: the volunteers counted as a task for good and the operations' armies as free
-        let mut before = State::default();
-        before.layout = state.layout.clone();
+        let before = State {
+            layout: state.layout.clone(),
+            ..Default::default()
+        };
         let (named0, tasks0) = named_and_tasks(&before, plan, roster);
         let old = plan_structure(
             roster,

@@ -73,7 +73,7 @@ pub fn check(assumptions: &[Assumption], est: &Estimate, view: Option<&View>) ->
                 let (lo, mean, ev) = est
                     .segments
                     .iter()
-                    .filter(|s| tag.as_ref().map_or(true, |t| *t == s.tag))
+                    .filter(|s| tag.as_ref().is_none_or(|t| *t == s.tag))
                     .filter(|s| s.key == place || s.own_state.to_string() == place)
                     .fold((0.0, 0.0, Vec::new()), |mut acc, s| {
                         acc.0 += s.band.lo;
@@ -102,7 +102,7 @@ pub fn check(assumptions: &[Assumption], est: &Estimate, view: Option<&View>) ->
                     .intents
                     .iter()
                     .filter(|i| i.kind == IntentKind::NavalInvasion && i.p >= 0.3)
-                    .filter(|i| state.map_or(true, |s| i.states.contains(&s)))
+                    .filter(|i| state.is_none_or(|s| i.states.contains(&s)))
                     .map(|i| format!("{} p={:.2}", i.id, i.p))
                     .collect();
                 if !bad.is_empty() {
@@ -110,7 +110,7 @@ pub fn check(assumptions: &[Assumption], est: &Estimate, view: Option<&View>) ->
                 }
             }
             Pred::StaysOut { tag } => {
-                if view.map_or(false, |v| v.enemies.contains(&tag)) {
+                if view.is_some_and(|v| v.enemies.contains(&tag)) {
                     hit("certain", vec![format!("{tag} at war with us")]);
                 } else {
                     let bad: Vec<String> = est

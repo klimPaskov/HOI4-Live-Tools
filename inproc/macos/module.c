@@ -4170,6 +4170,28 @@ static void prod_event(uint32_t kind, int32_t hour, uint64_t a, uint64_t b) {
     if (g_prod.ring && ring_push(g_prod.ring, g_prod.ring_size, kind, hour, a, b)) g_prod.events++;
 }
 
+/* A new game hour reached (main thread, safe point): the hour and day events, the capture of the runtime's segment and
+ * the wake. The producer's timer calls it; so must any op that advances hours itself (seat A's lockstep clock calls it
+ * once per request, after its last hour, with the request's sequence in `lockstep`, so the reply to "advance K
+ * hours" is this one capture and its events). */
+static void prod_hour(int32_t hour) {
+    if (!g_prod.on) return;
+    int32_t was = g_prod.last_hour;
+    g_prod.last_hour = hour;
+    prod_event(EV_HOUR, hour, (uint64_t)(int64_t)was, 0);
+    if (hour / 24 != was / 24) prod_event(EV_DAY, hour, (uint64_t)(hour / 24), 0);
+    if (g_prod.cap) {
+        uint32_t us = 0;
+        const char *bad = cap_do(g_prod.cap, g_prod.cap_size, &us);
+        if (!bad) {
+            const cap_header *h = (const cap_header *)g_prod.cap;
+            g_prod.captures++; g_prod.cap_us_sum += us; if (us > g_prod.cap_us_max) g_prod.cap_us_max = us;
+            prod_event(EV_CAPTURE, hour, h->generation, h->ndirty);
+        } else snprintf(g_prod.why, sizeof g_prod.why, "capture: %s", bad);
+    }
+    if (g_prod.wake) sem_post(g_prod.wake);
+}
+
 static void prod_tick(void *ctx) {
     (void)ctx;
     if (!g_prod.on) return;
@@ -4185,22 +4207,7 @@ static void prod_tick(void *ctx) {
     if (!g_prod.primed) { g_prod.primed = 1; g_prod.last_hour = r.date; g_prod.last_paused = r.paused; g_prod.last_speed = r.speed; return; }
     if (r.paused != g_prod.last_paused) { prod_event(r.paused ? EV_PAUSED : EV_RESUMED, r.date, 0, 0); g_prod.last_paused = r.paused; woke = 1; }
     if (r.speed != g_prod.last_speed) { prod_event(EV_SPEED, r.date, (uint64_t)r.speed, 0); g_prod.last_speed = r.speed; woke = 1; }
-    if (r.date != g_prod.last_hour) {
-        int32_t was = g_prod.last_hour;
-        g_prod.last_hour = r.date;
-        prod_event(EV_HOUR, r.date, (uint64_t)(int64_t)was, 0);
-        if (r.date / 24 != was / 24) prod_event(EV_DAY, r.date, (uint64_t)(r.date / 24), 0);
-        if (g_prod.cap) {
-            uint32_t us = 0;
-            const char *bad = cap_do(g_prod.cap, g_prod.cap_size, &us);
-            if (!bad) {
-                const cap_header *h = (const cap_header *)g_prod.cap;
-                g_prod.captures++; g_prod.cap_us_sum += us; if (us > g_prod.cap_us_max) g_prod.cap_us_max = us;
-                prod_event(EV_CAPTURE, r.date, h->generation, h->ndirty);
-            } else snprintf(g_prod.why, sizeof g_prod.why, "capture: %s", bad);
-        }
-        woke = 1;
-    }
+    if (r.date != g_prod.last_hour) { prod_hour(r.date); woke = 0; }
     if (woke && g_prod.wake) sem_post(g_prod.wake);
 }
 

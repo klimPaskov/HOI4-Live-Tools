@@ -1,0 +1,599 @@
+//! The unit lane: one game hour, picture in, orders out (the per-hour flow of mod.rs). Its
+//! memory ([`UnitsMemory`]) is the ledger, the previous allocation and front signature, and the
+//! operations; nothing else carries over between hours.
+//!
+//! Extra reads it declares (CONTRACT "executor core interface": `Lane::extra_reads`):
+//! - `hoi4_supply {}` every hour: per-division rows (the `supply` section is the summary);
+//! - `hoi4_province_graph {"states": [...]}` once per new set of front states (map files);
+//! - `hoi4_encirclement_candidates {"enemy": [...]}` while an operation exploits;
+//! - `hoi4_weather {"states": [...]}` once a game day for the axis states.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use serde_json::{json, Value};
+
+use super::alloc::{self, AllocParams, Allocation, Hops, StructOrder, Task};
+use super::control::{self, ControlParams, Ledger, OpIntents};
+use super::core_draft::{GameHour, Order, Outcome, Picture, DAY};
+use super::front::{FrontModel, FrontParams};
+use super::odds::GroundRules;
+use super::ops::{self, Kind, Operation, Phase};
+use super::theatre::{self, SeaOp, TheatreParams};
+use super::world::{TemplateBook, World};
+
+pub const SECTIONS: &[&str] = &["clock", "armies", "wars", "battles", "divisions"];
+
+/// What each method needs proven before it is offered (owner decision 9b, 13 Dec). Seat C keeps
+/// the table of proven capabilities; the lane reads it from the plan (`units.capabilities_proven`)
+/// or the picture extra `capabilities {}` ({proven: [...]}).
+pub const METHODS: &[(&str, &[&str])] = &[
+    ("pockets", &["hourly_unit_control", "army_move_direct", "army_plan_execute"]),
+    ("sea_landing", &["naval_invasion", "sea_control_read", "air_region_read"]),
+    ("paradrop", &["paradrop", "air_region_read"]),
+    ("rail", &["strategic_redeploy"]),
+    ("structure", &["army_merge", "army_detach", "army_group_create"]),
+    ("fallback", &["army_fallback"]),
+    ("assign", &["army_assign"]),
+];
+
+/// None = no table yet (every method offered, each record says "unverified"); Some = the proven set.
+pub fn proven(pic: &Picture, plan: &Value) -> Option<BTreeSet<String>> {
+    let list = pic
+        .extra_of("capabilities")
+        .next()
+        .map(|b| b["proven"].clone())
+        .filter(Value::is_array)
+        .or_else(|| plan["units"]["capabilities_proven"].as_array().map(|a| Value::Array(a.clone())))?;
+    Some(list.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect())
+}
+
+/// Is the method offered, and if not, what is missing.
+pub fn offered(method: &str, caps: &Option<BTreeSet<String>>) -> Result<(), Vec<&'static str>> {
+    let Some(caps) = caps else { return Ok(()) };
+    let need = METHODS.iter().find(|m| m.0 == method).map(|m| m.1).unwrap_or(&[]);
+    let missing: Vec<&'static str> = need.iter().filter(|c| !caps.contains(**c)).copied().collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UnitsMemory {
+    pub ledger: Ledger,
+    pub alloc: Option<Allocation>,
+    pub ops: Vec<Operation>,
+    pub sea: BTreeMap<String, SeaOp>,
+    pub graph_states: BTreeSet<u32>,
+    pub weather_day: Option<GameHour>,
+    pub structure_day: Option<GameHour>,
+    pub last_divs: usize,
+    /// hoi4_front_plan's routes and second lines, and the enemy set it was read for
+    pub front_plan: theatre::FrontPlanRead,
+    pub front_plan_for: BTreeSet<String>,
+}
+
+/// One hour's report (one `[units]` row in native.stderr and the stream feed's groups).
+#[derive(Clone, Debug, Default)]
+pub struct HourReport {
+    pub orders: Vec<Order>,
+    /// decision records (chosen, reason, value, rejected alternatives, assumptions): the
+    /// commander's log; the schema is seat C's (CONTRACT.md), these rows carry its fields
+    pub records: Vec<Value>,
+    pub ms: BTreeMap<&'static str, f64>,
+    pub json: Value,
+    /// rows for the core's memory: `units:coverage:<TAG>` (the declaration rule's input)
+    pub writes: Vec<(String, Value)>,
+}
+
+pub struct UnitsLane {
+    pub mem: UnitsMemory,
+    pub book: TemplateBook,
+    pub rules: GroundRules,
+    /// countries a refused declaration asked us to guard against (`intent:guard:<TAG>` rows):
+    /// their segments are held at their war need even in peace
+    pub guards: BTreeSet<String>,
+}
+
+impl Default for UnitsLane {
+    fn default() -> Self {
+        UnitsLane {
+            mem: UnitsMemory::default(),
+            book: TemplateBook::default(),
+            rules: GroundRules::vanilla(),
+            guards: BTreeSet::new(),
+        }
+    }
+}
+
+/// A small evaluator of the execute conditions the plan rows use: `at_war_with:TAG`,
+/// `controls_state:N`, `{all: [...]}`, `{any: [...]}`, `true`/`false`; anything else is
+/// undecided here (None: the operation waits; seat C's predicate module decides it upstream and
+/// writes `units.go.<op id>` into the plan's overrides).
+pub fn go_of(cond: &Value, w: &World, plan: &Value, op: &str) -> Option<bool> {
+    if let Some(b) = plan["units"]["go"][op].as_bool() {
+        return Some(b);
+    }
+    eval(cond, w)
+}
+
+fn eval(c: &Value, w: &World) -> Option<bool> {
+    match c {
+        Value::Null => Some(true),
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => {
+            if let Some(t) = s.strip_prefix("at_war_with:") {
+                Some(w.enemies.contains(t))
+            } else if let Some(n) = s.strip_prefix("controls_state:") {
+                n.parse::<u32>().ok().map(|n| w.is_own(n))
+            } else {
+                None
+            }
+        }
+        Value::Array(a) => all(a.iter(), w),
+        Value::Object(o) => {
+            if let Some(a) = o.get("all").and_then(Value::as_array) {
+                all(a.iter(), w)
+            } else if let Some(a) = o.get("any").and_then(Value::as_array) {
+                let v: Vec<Option<bool>> = a.iter().map(|x| eval(x, w)).collect();
+                if v.contains(&Some(true)) {
+                    Some(true)
+                } else if v.iter().all(|x| *x == Some(false)) {
+                    Some(false)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn all<'a>(it: impl Iterator<Item = &'a Value>, w: &World) -> Option<bool> {
+    let v: Vec<Option<bool>> = it.map(|x| eval(x, w)).collect();
+    if v.contains(&Some(false)) {
+        Some(false)
+    } else if v.iter().all(|x| *x == Some(true)) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+impl UnitsLane {
+    pub fn sections(&self) -> &'static [&'static str] {
+        SECTIONS
+    }
+
+    /// The extra reads for this hour.
+    pub fn extra_reads(&self, pic: &Picture) -> Vec<(String, Value)> {
+        // per-division rows come from the snapshot's `divisions` section; the supply read only
+        // when the server has no such section (an older server, the fallback builder)
+        let mut out = Vec::new();
+        if pic.body("divisions").is_none_or(|d| !d["divisions"].is_array()) {
+            out.push(("hoi4_supply".to_string(), json!({})));
+        }
+        // front states from the wars body: the map facts of any not yet read
+        if let Some(wars) = pic.body("wars") {
+            let mut states: BTreeSet<u32> = BTreeSet::new();
+            for key in ["enemy_held_adjacent_states", "threatened_own_states", "occupied_own_states"] {
+                for r in wars[key].as_array().into_iter().flatten() {
+                    if let Some(s) = r["state_id"].as_u64() {
+                        states.insert(s as u32);
+                    }
+                    for k in ["adjacent_own_states", "adjacent_hostile_states"] {
+                        for s in r[k].as_array().into_iter().flatten().filter_map(Value::as_u64) {
+                            states.insert(s as u32);
+                        }
+                    }
+                }
+            }
+            for b in wars["borders"].as_array().into_iter().flatten() {
+                for k in ["own_border_states", "neighbour_states"] {
+                    for s in b[k].as_array().into_iter().flatten().filter_map(Value::as_u64) {
+                        states.insert(s as u32);
+                    }
+                }
+            }
+            let new: Vec<u32> = states.difference(&self.mem.graph_states).copied().collect();
+            if !new.is_empty() {
+                out.push(("hoi4_province_graph".into(), json!({"states": new})));
+            }
+        }
+        // the front plan once per new set of enemies (routes for computed operations, second lines)
+        if let Some(wars) = pic.body("wars") {
+            let enemies: BTreeSet<String> = wars["wars"]["enemies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.as_str().or(e["tag"].as_str()).map(str::to_string))
+                .collect();
+            if !enemies.is_empty() && enemies != self.mem.front_plan_for {
+                out.push(("hoi4_front_plan".into(), json!({"enemy": enemies})));
+            }
+        }
+        // the daily assessment's losses
+        if self.mem.ops.iter().any(|o| o.owns() && o.phase >= Phase::Breakthrough && o.assess.last_check.is_none_or(|h| pic.hour - h >= DAY)) {
+            out.push(("hoi4_war_stats".into(), json!({})));
+        }
+        // the game's own invasion readiness while a wave is drawn and not launched
+        if self.mem.sea.values().any(|s| s.drawn && !s.launched) {
+            out.push(("hoi4_invasion_gates".into(), json!({})));
+        }
+        let exploiting: BTreeSet<&String> = self
+            .mem
+            .ops
+            .iter()
+            .filter(|o| matches!(o.phase, Phase::Exploit | Phase::Close))
+            .flat_map(|o| o.enemies.iter())
+            .collect();
+        if !exploiting.is_empty() {
+            out.push(("hoi4_encirclement_candidates".into(), json!({"enemy": exploiting, "max_gap": 2})));
+        }
+        if self.mem.weather_day.is_none_or(|d| pic.hour - d >= DAY) {
+            let axis: BTreeSet<u32> = self
+                .mem
+                .ops
+                .iter()
+                .filter(|o| o.owns())
+                .flat_map(|o| o.axes.iter().flat_map(|a| a.from_states.iter().chain(a.objectives.iter()).copied()))
+                .take(64)
+                .collect();
+            if !axis.is_empty() {
+                out.push(("hoi4_weather".into(), json!({"states": axis, "days": 14})));
+            }
+        }
+        out
+    }
+
+    /// Note that the reads were made (the core calls it after building the picture).
+    pub fn reads_made(&mut self, pic: &Picture) {
+        for g in pic.extra_of("hoi4_province_graph") {
+            for p in g["provinces"].as_array().into_iter().flatten() {
+                if let Some(s) = p["state_id"].as_u64() {
+                    self.mem.graph_states.insert(s as u32);
+                }
+            }
+        }
+        if pic.extra_of("hoi4_weather").next().is_some() {
+            self.mem.weather_day = Some(pic.hour);
+        }
+        if let Some(b) = pic.extra_of("hoi4_front_plan").next() {
+            self.mem.front_plan = theatre::FrontPlanRead::from_body(b);
+            self.mem.front_plan_for = b["enemies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.as_str().map(str::to_string))
+                .collect();
+        }
+    }
+
+    /// One game hour.
+    pub fn decide(&mut self, pic: &Picture, plan: &Value, outcomes: &[Outcome]) -> HourReport {
+        let t0 = Instant::now();
+        let mut rep = HourReport::default();
+        let hour = pic.hour;
+        self.reads_made(pic);
+        self.mem.ledger.absorb(outcomes);
+        let mut w = World::from_picture(pic, &self.book, plan);
+        // the reserve's place (the last allocation's) decides whether the enemy's worst case counts
+        w.reserve_state = self
+            .mem
+            .alloc
+            .as_ref()
+            .and_then(|a| a.reserve_at.as_deref())
+            .and_then(|k| k.split(':').next())
+            .and_then(|s| s.parse().ok());
+        let t_world = t0.elapsed().as_secs_f64() * 1e3;
+        if w.unread.contains_key("armies") || w.unread.contains_key("wars") {
+            rep.json = json!({"hour": hour, "skipped": w.unread});
+            return rep;
+        }
+        let fp = FrontParams::from_plan(plan);
+        let mut m = FrontModel::build(&w, &self.book, &fp, &self.rules);
+        // guard intents: the segments facing those countries are held at their war need now
+        if !self.guards.is_empty() {
+            for s in m.segments.iter_mut().filter(|s| self.guards.contains(&s.tag)) {
+                if s.relation == super::front::Relation::Peace {
+                    s.relation = super::front::Relation::Hostile;
+                }
+                s.need = s.need.max(s.need_if_war);
+                s.coverage = if s.own.len() >= s.need {
+                    super::front::Coverage::Held
+                } else if s.own.is_empty() {
+                    super::front::Coverage::Empty
+                } else {
+                    super::front::Coverage::Thin
+                };
+            }
+            let mut h = m.signature ^ 0x9e37_79b9_7f4a_7c15;
+            for g in &self.guards {
+                h = h.rotate_left(7) ^ control::fxhash(g);
+            }
+            m.signature = h;
+        }
+        // the declaration rule's input: per neighbour, the divisions missing at its war need
+        let mut tags: BTreeSet<&str> = BTreeSet::new();
+        for s in &m.segments {
+            tags.insert(s.tag.as_str());
+        }
+        for t in tags {
+            let rows = m.coverage(&[t]);
+            let missing: usize = rows.iter().map(|r| r.3.saturating_sub(r.2)).sum();
+            rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing,
+                "held": missing == 0,
+                "segments": rows.iter().map(|r| json!([r.0, r.1.name(), r.2, r.3])).collect::<Vec<_>>()})));
+        }
+        let t_front = t0.elapsed().as_secs_f64() * 1e3;
+        // operations: plan rows, then a computed one for an uncovered war front
+        ops::from_plan(plan, &mut self.mem.ops, hour);
+        if plan["units"]["propose_operations"].as_bool() != Some(false) {
+            if let Some(mut op) = ops::propose(&w, &m, &self.mem.ops, hour) {
+                // the front plan's best route from this front gives the objectives in order
+                let from = op.axes[0].from_states.clone();
+                if let Some(routes) = self.mem.front_plan.routes.get(&op.enemies[0]) {
+                    let best = routes
+                        .iter()
+                        .filter(|(r, _)| r.first().is_some_and(|e| from.iter().any(|f| w.adj.get(f).is_some_and(|n| n.contains(e)))))
+                        .max_by(|a, b| a.1.total_cmp(&b.1));
+                    if let Some((route, score)) = best {
+                        op.axes[0].objectives = route.clone();
+                        op.source = format!("{}; objectives: hoi4_front_plan route (score {score:.1})", op.source);
+                    }
+                }
+                if !self.mem.ops.iter().any(|o| o.id == op.id) {
+                    self.mem.ops.push(op);
+                }
+            }
+        }
+        let pockets: Vec<ops::Pocket> = pic.extra_of("hoi4_encirclement_candidates").flat_map(ops::pockets_of).collect();
+        let tp = TheatreParams::default();
+        let caps = proven(pic, plan);
+        let inv = pic.extra_of("hoi4_invasion_gates").next();
+        let stats = pic.extra_of("hoi4_war_stats").next();
+        let me = w.player.clone().unwrap_or_default();
+        let ap_assess = super::assess::AssessParams::default();
+        for op in self.mem.ops.iter_mut() {
+            if op.kind == Kind::Sea && op.owns() && !self.mem.sea.contains_key(&op.id) {
+                let row = plan["operations"].as_array().into_iter().flatten().find(|r| r["id"].as_str() == Some(op.id.as_str()));
+                self.mem.sea.insert(op.id.clone(), row.map(SeaOp::from_row).unwrap_or_default());
+            }
+            if op.method == "pockets" {
+                if let Err(missing) = offered("pockets", &caps) {
+                    op.method = "broad";
+                    rep.records.push(json!({"kind": "method_not_offered", "operation": op.id, "hour": hour,
+                        "chosen": "broad", "rejected": [{"option": "pockets", "why": "capabilities not proven", "missing": missing}],
+                        "reason": "a method is offered only when what it needs is proven"}));
+                }
+            }
+            let mut go = go_of(&op.go, &w, plan, &op.id);
+            if op.phase == Phase::Prepare && go == Some(true) {
+                if let Err(why) = theatre::ground_ready(op, &m, &tp) {
+                    op.log.push((hour, format!("waits: {why}")));
+                    go = Some(false);
+                }
+            }
+            if op.kind == Kind::Sea && op.phase == Phase::Prepare && go == Some(true) {
+                // a sea operation goes when its wave is drawn and the gates are open
+                let ready = self.mem.sea.get(&op.id).is_some_and(|s| s.ready(&w, inv, &tp));
+                if !ready {
+                    go = Some(false);
+                }
+            }
+            ops::step(op, &w, &m, go, &pockets, hour);
+            if stats.is_some() {
+                let reads = super::assess::enemy_reads(pic.body("wars"), stats, &me, &op.enemies);
+                op.assess(&w, &reads, &ap_assess);
+            }
+            rep.records.append(&mut op.records);
+        }
+        // a done operation is kept 30 days for the record, then dropped
+        self.mem.ops.retain(|o| o.phase != Phase::Done || hour - o.phase_since < 30 * DAY);
+        let mut out = ops::outputs(&self.mem.ops, &w, &m);
+        for op in self.mem.ops.iter().filter(|o| o.owns()) {
+            for (a, wish) in theatre::axis_wishes(op, &m, &w, &tp) {
+                if !wish.0 {
+                    out.armies_want.insert(a, wish);
+                }
+            }
+        }
+        let t_ops = t0.elapsed().as_secs_f64() * 1e3;
+        // allocation: re-run on a material change, a changed claim set, new divisions or a day
+        let ap = AllocParams::from_plan(plan);
+        let rerun = match &self.mem.alloc {
+            None => true,
+            Some(a) => {
+                a.front_signature != m.signature
+                    || w.divs.len() != self.mem.last_divs
+                    || hour - a.made_at >= DAY
+                    || a.task.values().filter(|t| matches!(t, Task::Op(..))).count() != out.claims.len()
+            }
+        };
+        if rerun {
+            let a = alloc::allocate(&w, &m, &fp, &self.rules, &ap, &out.claims, self.mem.alloc.as_ref(), hour);
+            rep.records.push(json!({"kind": "allocation", "hour": hour, "chosen": a.objective,
+                "value": a.hold_shortfall, "reason": "re-run: front changed materially, new divisions, claims changed or a day passed",
+                "moved": a.moved, "assumptions": {"hold_confidence": fp.hold_confidence, "quota_hysteresis": ap.quota_hysteresis,
+                "threat_from_enemy_reader": !w.threat.is_empty(), "caps": caps.as_ref().map(|c| c.len())}}));
+            self.mem.alloc = Some(a);
+            self.mem.last_divs = w.divs.len();
+        }
+        let a = self.mem.alloc.clone().unwrap_or_default();
+        let t_alloc = t0.elapsed().as_secs_f64() * 1e3;
+        // port guards from the reserve (below the operations' intents)
+        let mut intents: OpIntents = OpIntents::new();
+        if plan["units"]["guard_ports"].as_bool() != Some(false) {
+            let reserve: Vec<String> = a
+                .task
+                .iter()
+                .filter(|(_, t)| matches!(t, Task::Reserve(_)))
+                .map(|(d, _)| d.clone())
+                .collect();
+            intents.extend(theatre::port_guards(&w, &m, &reserve, plan));
+        }
+        intents.extend(out.intents.clone());
+        let cp = ControlParams::from_plan(plan);
+        let mut hops = Hops::new(&w);
+        let c = control::control_with(&w, &m, &a, &intents, &out.armies_want, &cp, &mut self.mem.ledger, &mut hops, hour);
+        let t_control = t0.elapsed().as_secs_f64() * 1e3;
+        rep.orders = c.orders.clone();
+        // command structure once a game day
+        if self.mem.structure_day.is_none_or(|d| hour - d >= DAY) && offered("structure", &caps).is_ok() {
+            self.mem.structure_day = Some(hour);
+            let sp = alloc::structure(&w, &out.task_armies, &out.busy);
+            for (o, why) in sp.orders {
+                let (tool, args, key) = match &o {
+                    StructOrder::Merge { from, into } => (
+                        "hoi4_army_merge",
+                        json!({"source": from, "target": into}),
+                        format!("army:{from}|merge|{into}"),
+                    ),
+                    StructOrder::Detach { from, into, divisions } => (
+                        "hoi4_army_detach",
+                        json!({"army": from, "divisions": divisions, "into": into}),
+                        format!("army:{from}|spill|{into}"),
+                    ),
+                    StructOrder::Group { armies } => (
+                        "hoi4_army_group_create",
+                        json!({"armies": armies}),
+                        format!("army:{}|group", armies.join("+")),
+                    ),
+                };
+                if self.mem.ledger.sent.get(&key).is_some_and(|s| s.state != control::SentState::Applied || hour - s.hour < 7 * DAY) {
+                    continue;
+                }
+                let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
+                self.mem.ledger.sent.insert(
+                    key,
+                    control::Sent {
+                        hour,
+                        cause: why.clone(),
+                        state: control::SentState::Pending,
+                        order_id: id.clone(),
+                    },
+                );
+                rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": tool, "args": args, "reason": why}));
+                rep.orders.push(Order {
+                    id,
+                    lane: control::LANE,
+                    tool: tool.into(),
+                    args,
+                    objects: vec![],
+                    cause: why,
+                    value: 1.0,
+                    expect: None,
+                    undoes: vec!["split".into()],
+                });
+            }
+        }
+        // sea operations: draw in Prepare, launch at the attack, then build up
+        for op in self.mem.ops.iter().filter(|o| o.kind == Kind::Sea && o.owns()) {
+            let Some(sea) = self.mem.sea.get_mut(&op.id) else { continue };
+            if let Err(missing) = offered("sea_landing", &caps) {
+                rep.records.push(json!({"kind": "sea_landing", "operation": op.id, "hour": hour, "chosen": "hold",
+                    "reason": "capabilities not proven", "missing": missing}));
+                continue;
+            }
+            let (drawn, launched) = (sea.drawn, sea.launched);
+            let (o, why) = sea.orders(&op.id, &w, inv, &tp, op.phase >= Phase::Breakthrough, hour);
+            if sea.drawn != drawn || sea.launched != launched {
+                rep.records.push(json!({"kind": "sea_landing", "operation": op.id, "hour": hour,
+                    "chosen": if sea.launched { "launch" } else { "draw" }, "reason": why.unwrap_or_else(|| "air gate and the game's invasion test open".into()),
+                    "value": {"air": sea.air_share, "orders": o.len()}, "assumptions": {"air_gate": tp.air_gate, "prep_days": sea.prep_days, "gates_read": inv.is_some()}}));
+            }
+            rep.orders.extend(o);
+        }
+        // fallback lines behind weak war segments, and divisions outside every army: once per cause
+        let once = |rep: &mut HourReport, ledger: &mut Ledger, key: String, cause: String, tool: &str, args: Value| {
+            if ledger.sent.get(&key).is_some_and(|s| s.cause == cause) {
+                return;
+            }
+            let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
+            ledger.sent.insert(key, control::Sent { hour, cause: cause.clone(), state: control::SentState::Pending, order_id: id.clone() });
+            rep.records.push(json!({"kind": tool, "hour": hour, "chosen": args, "reason": cause}));
+            rep.orders.push(Order { id, lane: control::LANE, tool: tool.into(), args, objects: vec![], cause, value: 2.5, expect: None, undoes: vec![] });
+        };
+        if offered("fallback", &caps).is_ok() {
+            for (army, states, cause) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
+                once(&mut rep, &mut self.mem.ledger, format!("army:{army}|fallback"), cause, "hoi4_army_fallback", json!({"army": army, "states": states}));
+            }
+        }
+        if offered("assign", &caps).is_ok() {
+            for (state, n) in theatre::unassigned_states(&w) {
+                once(&mut rep, &mut self.mem.ledger, format!("state:{state}|assign"), format!("unassigned:{state}:{n}"), "hoi4_army_assign", json!({"state_id": state}));
+            }
+        }
+        let t_end = t0.elapsed().as_secs_f64() * 1e3;
+        rep.ms.insert("world", t_world);
+        rep.ms.insert("front", t_front - t_world);
+        rep.ms.insert("ops", t_ops - t_front);
+        rep.ms.insert("alloc", t_alloc - t_ops);
+        rep.ms.insert("control", t_control - t_alloc);
+        rep.ms.insert("total", t_end);
+        rep.json = json!({"hour": hour, "world": w.summary(), "segments": m.segments.len(),
+            "coverage_missing": m.missing(&[]), "alloc": a.json(), "rerun": rerun,
+            "ops": self.mem.ops.iter().map(Operation::json).collect::<Vec<_>>(),
+            "control": c.counts(), "orders": rep.orders.len(), "records": rep.records.len(), "suppressed": self.mem.ledger.suppressed,
+            "ms": rep.ms});
+        rep
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec_units::synth;
+
+    #[test]
+    fn the_execute_conditions_of_plan_rows_evaluate() {
+        let w = synth::line(2, 24, 2.0);
+        assert_eq!(eval(&json!("at_war_with:E"), &w), Some(true));
+        assert_eq!(eval(&json!("at_war_with:X"), &w), Some(false));
+        assert_eq!(eval(&json!({"all": ["at_war_with:E", "controls_state:1"]}), &w), Some(true));
+        assert_eq!(eval(&json!({"any": ["controls_state:1001", "date >= 1940.1.1"]}), &w), None);
+        assert_eq!(go_of(&json!("date >= 1"), &w, &json!({"units": {"go": {"op": true}}}), "op"), Some(true));
+    }
+
+    #[test]
+    fn a_method_is_offered_only_with_its_capabilities_proven() {
+        assert!(offered("pockets", &None).is_ok());
+        let some: Option<BTreeSet<String>> = Some(["hourly_unit_control".to_string()].into());
+        let missing = offered("pockets", &some).unwrap_err();
+        assert!(missing.contains(&"army_move_direct"));
+        let pic = synth::line_picture(4, 96, 2.0);
+        let mut lane = UnitsLane::default();
+        let plan = json!({"units": {"capabilities_proven": ["hourly_unit_control"]},
+            "operations": [{"id": "op1", "enemies": ["E"], "formations": [{"army": "A0"}], "front": {"own_states": [1]}}]});
+        let r = lane.decide(&pic, &plan, &[]);
+        assert!(r.records.iter().any(|x| x["kind"] == "method_not_offered"), "{:?}", r.records);
+        assert!(r.records.iter().any(|x| x["kind"] == "allocation"));
+        assert!(!r.orders.iter().any(|o| o.tool == "hoi4_army_merge"), "structure not proven: no merge");
+    }
+
+    #[test]
+    fn one_hour_from_a_picture_gives_orders_and_a_second_hour_repeats_none() {
+        let pic = synth::line_picture(6, 150, 3.0);
+        let mut lane = UnitsLane::default();
+        let reads = lane.extra_reads(&pic);
+        assert!(reads.iter().any(|r| r.0 == "hoi4_supply"));
+        let r1 = lane.decide(&pic, &json!({}), &[]);
+        assert!(r1.json["segments"].as_u64().unwrap() > 0, "{}", r1.json);
+        let mut pic2 = pic.clone();
+        pic2.hour += 1;
+        let outcomes: Vec<Outcome> = r1
+            .orders
+            .iter()
+            .map(|o| Outcome { id: o.id.clone(), result: crate::exec_units::OutcomeResult::Pending })
+            .collect();
+        let r2 = lane.decide(&pic2, &json!({}), &outcomes);
+        // nothing that went in hour 1 goes again in hour 2 with the same picture
+        for o in &r2.orders {
+            assert!(!r1.orders.iter().any(|p| p.tool == o.tool && p.args == o.args), "repeated {o:?}");
+        }
+    }
+}

@@ -15,6 +15,7 @@ every id the answer uses is one the payload offered.
 """
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -121,6 +122,10 @@ def _extract(text):
     try:
         return json.loads(text[i:j + 1])
     except ValueError:
+        pass
+    try:   # a trailing comma before a closing bracket is the one slip repaired; validation still decides
+        return json.loads(re.sub(r",\s*([}\]])", r"\1", text[i:j + 1]))
+    except ValueError:
         return None
 
 
@@ -130,6 +135,12 @@ def call_model(kind, payload, role="strategist", run_dir=None, timeout=900):
     run_dir = run_dir or tempfile.mkdtemp(prefix="route-judge-")
     os.makedirs(run_dir, exist_ok=True)
     pf = os.path.join(run_dir, f"{kind}.prompt.txt")
+    af = os.path.join(run_dir, f"{kind}.answer.txt")
+    if os.environ.get("HOI4_LIVE_JUDGE_REPLAY") and os.path.exists(af):
+        # re-validate a recorded answer without a new call (the prompt must be the same)
+        same = os.path.exists(pf) and open(pf, encoding="utf-8").read() == prompt(kind, payload)
+        return _extract(open(af, encoding="utf-8").read()), ("replayed" if same else "replayed (the prompt differs; "
+                                                                                     "validated on today's payload)")
     with open(pf, "w", encoding="utf-8") as f:
         f.write(prompt(kind, payload))
 
@@ -163,11 +174,26 @@ def call_model(kind, payload, role="strategist", run_dir=None, timeout=900):
     return _extract(out), "model"
 
 
+_STOP = []
+
+
 def judge(kind, payload, default, mode="offline", run_dir=None, timeout=900, role="strategist"):
     """The validated model answer, or the default. Always returns {answer, source, note}."""
     if mode != "model":
         return {"answer": default, "source": "default", "note": "offline: the computed default"}
+    only = [x for x in os.environ.get("HOI4_LIVE_JUDGE_ONLY", "").split(",") if x]
+    if only and kind not in only:
+        return {"answer": default, "source": "default", "note": "offline for this kind (HOI4_LIVE_JUDGE_ONLY)"}
+    if _STOP:
+        return {"answer": default, "source": "default", "note": f"model calls stopped: {_STOP[0]}"}
     ans, note = call_model(kind, payload, role, run_dir, timeout)
+    try:
+        raw = open(os.path.join(run_dir, f"{kind}.answer.txt"), encoding="utf-8").read() if run_dir else ""
+    except OSError:
+        raw = ""
+    if re.search(r"(?i)weekly limit|usage limit|hit your .*limit", raw):
+        _STOP.append("the client answers a usage limit")      # no further calls in this run
+        return {"answer": default, "source": "default", "note": "model unavailable (usage limit)"}
     if ans is None:
         return {"answer": default, "source": "default", "note": f"model unavailable ({note})"}
     ok, why = validate(kind, ans, payload)

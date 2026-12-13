@@ -1,0 +1,833 @@
+//! The typed view of one picture: armies, divisions, states, borders, battles and map facts, read
+//! once per game hour from the section bodies (CONTRACT section 1: each body is exactly the named
+//! read tool's answer) and the declared extra reads. Every field the game did not give stays
+//! `None` or is marked unread; nothing is guessed silently.
+//!
+//! Sources (body -> fields):
+//! - `armies` (hoi4_armies): armies with group, commander, limit, division ids, plan orders,
+//!   states; army groups with field marshal and army limit; unassigned divisions.
+//! - extra `hoi4_supply {}` (division rows) or `hoi4_army_state {}` (module rows): per division
+//!   province, state, organisation, strength, supply, heading, plan order, combat.
+//! - `wars` (hoi4_wars): enemies, hostile tags, borders per neighbour, enemy-held adjacent
+//!   states and threatened own states with `enemy_divisions` (what the player's map shows),
+//!   occupied own states.
+//! - `battles` (hoi4_battles): our battles with both sides' engaged divisions.
+//! - extra `hoi4_province_graph {...}` (once per run, map files): terrain, neighbours, rivers,
+//!   forts, coast per province.
+//! - extra `hoi4_weather {...}`, `hoi4_air_regions {}` / plan rows: weather and air per state.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde_json::{json, Value};
+
+use super::core_draft::{GameHour, Picture};
+
+pub type StateId = u32;
+pub type ProvId = u32;
+
+/// One own division.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Div {
+    pub id: String,
+    pub army: Option<String>,
+    pub province: Option<ProvId>,
+    pub state: Option<StateId>,
+    /// organisation as a share of its maximum (0..1, above 1 with bonuses)
+    pub org: f64,
+    /// strength (hit points) as a share of the template's maximum
+    pub strength: f64,
+    /// supply status 0..1 (1 = fully supplied)
+    pub supply: f64,
+    pub in_combat: bool,
+    /// the province it marches on, None when standing
+    pub heading: Option<ProvId>,
+    /// the battle-plan order holding it: Some(0) none, None unread
+    pub plan_order: Option<i64>,
+    pub template: Option<String>,
+    /// a fast division (armour, motorised, mechanised): see [`TemplateBook::is_fast`]
+    pub fast: bool,
+    /// true when the row came from a per-division read (else defaults)
+    pub read: bool,
+}
+
+/// One battle-plan order of an army or army group.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlanOrder {
+    pub id: i64,
+    pub kind: String,
+    pub divisions: u32,
+    pub executing: bool,
+    pub states: Vec<StateId>,
+    pub provinces: Vec<ProvId>,
+    pub children: Vec<PlanOrder>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Army {
+    pub name: String,
+    pub group: Option<String>,
+    pub commander: Option<String>,
+    /// the commander's division limit (the game's, read)
+    pub limit: u32,
+    pub divs: Vec<usize>,
+    pub orders: Vec<PlanOrder>,
+    pub executing: bool,
+    pub main_state: Option<StateId>,
+    pub states: BTreeMap<StateId, u32>,
+    /// mean planning bonus of its divisions (0..), when read
+    pub planning: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Group {
+    pub name: String,
+    pub marshal: Option<String>,
+    pub limit: u32,
+    pub armies: Vec<String>,
+    pub orders: Vec<PlanOrder>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StateInfo {
+    pub id: StateId,
+    pub name: String,
+    pub owner: Option<String>,
+    pub controller: Option<String>,
+    /// enemy divisions the player's map shows there (None = not read)
+    pub enemy_divs: Option<f64>,
+    pub vp: f64,
+}
+
+/// A land border with one neighbour country (hoi4_wars borders[]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Border {
+    pub tag: String,
+    pub hostile: bool,
+    pub own_states: Vec<StateId>,
+    pub their_states: Vec<StateId>,
+    pub their_divs: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BattleSide {
+    pub divisions: Vec<(String, f64)>, // (id, org in organisation points or share)
+    pub org_mean: Option<f64>,
+    pub hours_until_broken: Option<f64>,
+    pub engaged: u32,
+    pub reserve: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Battle {
+    pub id: i64,
+    pub province: Option<ProvId>,
+    pub state: Option<StateId>,
+    pub we_attack: bool,
+    pub we_win: Option<bool>,
+    pub ours: BattleSide,
+    pub theirs: BattleSide,
+    pub terrain: Option<String>,
+}
+
+/// Map facts of one province (static, from the map files).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Prov {
+    pub id: ProvId,
+    pub state: StateId,
+    pub terrain: String,
+    /// (neighbour, river attack penalty when crossing to it, e.g. -0.3; 0 none)
+    pub neighbours: Vec<(ProvId, f64)>,
+    pub coastal: bool,
+    pub forts: f64,
+    /// the terrain's attack modifier for an attacker into it, when the read gives it
+    pub attack_mod: Option<f64>,
+    pub width: Option<f64>,
+}
+
+/// Template facts: fast or not, and combat stats relative to a line infantry division, from
+/// hoi4_sim when the game files are loaded, else from plan rows (`units.templates`), else from
+/// the division's equipment archetypes (a heuristic, marked as such).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TemplateFacts {
+    pub fast: bool,
+    pub attack: f64,
+    pub defence: f64,
+    pub breakthrough: f64,
+    pub width: f64,
+    pub paratroopers: bool,
+    pub marines: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TemplateBook {
+    pub by_name: HashMap<String, TemplateFacts>,
+}
+
+impl TemplateBook {
+    pub fn facts(&self, template: Option<&str>) -> TemplateFacts {
+        template
+            .and_then(|t| self.by_name.get(t))
+            .cloned()
+            .unwrap_or(TemplateFacts {
+                fast: false,
+                attack: 1.0,
+                defence: 1.0,
+                breakthrough: 1.0,
+                width: 20.0,
+                paratroopers: false,
+                marines: false,
+            })
+    }
+
+    /// Plan rows `units.templates: {name: {fast, attack, defence, breakthrough, width,
+    /// paratroopers, marines}}` (all optional).
+    pub fn from_plan(plan: &Value) -> TemplateBook {
+        let mut b = TemplateBook::default();
+        if let Some(m) = plan["units"]["templates"].as_object() {
+            for (k, v) in m {
+                b.by_name.insert(
+                    k.clone(),
+                    TemplateFacts {
+                        fast: v["fast"].as_bool().unwrap_or(false),
+                        attack: v["attack"].as_f64().unwrap_or(1.0),
+                        defence: v["defence"].as_f64().unwrap_or(1.0),
+                        breakthrough: v["breakthrough"].as_f64().unwrap_or(1.0),
+                        width: v["width"].as_f64().unwrap_or(20.0),
+                        paratroopers: v["paratroopers"].as_bool().unwrap_or(false),
+                        marines: v["marines"].as_bool().unwrap_or(false),
+                    },
+                );
+            }
+        }
+        b
+    }
+}
+
+/// HEURISTIC (stated): a division whose held equipment includes an archetype of a motor or a
+/// tracked chassis is fast. The vanilla archetype names carry these stems and mods keep them;
+/// a template with known facts (sim or plan) overrides this.
+pub fn fast_by_equipment(row: &Value) -> bool {
+    row["equipment"].as_array().is_some_and(|eq| {
+        eq.iter().any(|e| {
+            let a = e["archetype"].as_str().unwrap_or("");
+            (e["have"].as_f64().unwrap_or(1.0) > 0.0)
+                && ["motorized", "mechanized", "armor", "tank", "chassis"]
+                    .iter()
+                    .any(|s| a.contains(s))
+        })
+    })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct World {
+    pub hour: GameHour,
+    pub player: Option<String>,
+    pub divs: Vec<Div>,
+    pub div_index: HashMap<String, usize>,
+    pub armies: Vec<Army>,
+    pub army_index: HashMap<String, usize>,
+    pub groups: Vec<Group>,
+    pub states: HashMap<StateId, StateInfo>,
+    /// state adjacency (symmetric) as far as the reads give it
+    pub adj: HashMap<StateId, BTreeSet<StateId>>,
+    pub borders: Vec<Border>,
+    /// countries at war with us
+    pub enemies: BTreeSet<String>,
+    /// countries treated as hostile (war, occupation, or passed in the wars read's `enemies`)
+    pub hostile: BTreeSet<String>,
+    pub battles: Vec<Battle>,
+    pub provs: HashMap<ProvId, Prov>,
+    pub state_provs: HashMap<StateId, Vec<ProvId>>,
+    /// expected army attack factor from the weather per state (-0.4 = 40% less), when read
+    pub weather_attack: HashMap<StateId, f64>,
+    /// own air superiority share per state (0..1), when read or planned
+    pub air_share: HashMap<StateId, f64>,
+    /// what was not read this hour (section or extra name -> reason)
+    pub unread: BTreeMap<String, String>,
+    /// expected enemy divisions per enemy state from the enemy reader (seat E, c10/enemy/API.md):
+    /// what the enemy is expected to bring in the next days, from what a player can see. Read
+    /// from the extra `enemy_estimate {}` (rows {state_id, expected_divisions}) or the plan's
+    /// `units.threat`; absent = only what is seen now.
+    pub threat: HashMap<StateId, f64>,
+    /// per segment key ("<own_state>:<tag>") the enemy reader's (expected, worst, horizon hours)
+    /// (c10/enemy/API.md); its attack probability is not read (coordinator 10, 13 Dec: it does not
+    /// rank outcomes on the replay)
+    pub seg_threat: HashMap<String, (f64, f64, i64)>,
+    /// where the reserve stands (the last allocation's reserve segment's own state)
+    pub reserve_state: Option<StateId>,
+    /// hours a division needs to cross one state: a stated modelling choice (about three provinces
+    /// of some 50 km at infantry march speed), plan `units.hop_hours`
+    pub hop_hours: f64,
+    /// own coastal states the enemy reader expects landings on (p_attack, expected)
+    /// per own coastal state the enemy reader's (expected, worst, horizon hours) of a landing;
+    /// its attack probability is not read (coordinator 10, 13 Dec)
+    pub coast_threat: BTreeMap<StateId, (f64, f64, i64)>,
+}
+
+fn u32_of(v: &Value) -> Option<u32> {
+    v.as_u64()
+        .map(|x| x as u32)
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+fn states_of(v: &Value) -> Vec<StateId> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(u32_of).collect())
+        .unwrap_or_default()
+}
+
+fn tag_of(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::to_string)
+        .or_else(|| v["tag"].as_str().map(str::to_string))
+}
+
+fn plan_order(v: &Value) -> PlanOrder {
+    let line = &v["line"];
+    let target = &v["target"];
+    let mut states = states_of(&line["states"]);
+    if states.is_empty() {
+        states = states_of(&v["states"]);
+    }
+    if states.is_empty() {
+        states = states_of(&target["states"]);
+    }
+    let provinces = line["ids"]
+        .as_array()
+        .or_else(|| v["path_ids"].as_array())
+        .map(|a| a.iter().filter_map(u32_of).collect())
+        .unwrap_or_default();
+    PlanOrder {
+        id: v["id"].as_i64().unwrap_or(0),
+        kind: v["kind"].as_str().unwrap_or("").to_string(),
+        divisions: v["divisions"].as_u64().unwrap_or(0) as u32,
+        executing: v["executing"].as_bool().unwrap_or(false),
+        states,
+        provinces,
+        children: v["offensives"]
+            .as_array()
+            .map(|a| a.iter().map(plan_order).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// A ratio field that may be given as [current, max], as a share, or as points with a max beside.
+fn ratio(row: &Value, key: &str, ratio_key: &str, max_key: &str) -> Option<f64> {
+    if let Some(r) = row[ratio_key].as_f64() {
+        return Some(r);
+    }
+    let v = &row[key];
+    if let Some(a) = v.as_array() {
+        let (c, m) = (a.first()?.as_f64()?, a.get(1)?.as_f64()?);
+        return (m > 0.0).then_some(c / m);
+    }
+    let c = v.as_f64()?;
+    match row[max_key].as_f64() {
+        Some(m) if m > 0.0 => Some(c / m),
+        _ if c <= 1.5 => Some(c),
+        _ => None,
+    }
+}
+
+impl World {
+    /// Read the picture. `book` gives template facts; `plan` may carry `units.air_share`
+    /// ({state: share}) when no air read exists.
+    pub fn from_picture(pic: &Picture, book: &TemplateBook, plan: &Value) -> World {
+        let mut w = World {
+            hour: pic.hour,
+            ..Default::default()
+        };
+        if let Some(clock) = pic.body("clock") {
+            w.player = clock["player"].as_str().or(clock["tag"].as_str()).map(str::to_string);
+        }
+        match pic.body("armies") {
+            Some(a) => w.read_armies(a),
+            None => {
+                w.unread.insert("armies".into(), "section absent or in error".into());
+            }
+        }
+        // per-division rows: the snapshot's `divisions` section (one row per own division, built
+        // by the server from supply, battles and controllers), else the module read, else supply
+        let rows = pic
+            .body("divisions")
+            .filter(|d| d["divisions"].is_array())
+            .cloned()
+            .map(|b| (b, false))
+            .or_else(|| pic.extra_of("hoi4_army_state").next().cloned().map(|b| (b, true)))
+            .or_else(|| pic.extra_of("hoi4_supply").next().cloned().map(|b| (b, false)));
+        match rows {
+            Some((b, module)) => w.read_division_rows(&b, module, book),
+            None => {
+                w.unread
+                    .insert("divisions".into(), "no hoi4_supply {} or hoi4_army_state {} read".into());
+            }
+        }
+        match pic.body("wars") {
+            Some(b) => w.read_wars(b),
+            None => {
+                w.unread.insert("wars".into(), "section absent or in error".into());
+            }
+        }
+        if let Some(b) = pic.body("battles") {
+            w.read_battles(b);
+        }
+        for g in pic.extra_of("hoi4_province_graph") {
+            w.read_graph(g);
+        }
+        for wx in pic.extra_of("hoi4_weather") {
+            w.read_weather(wx);
+        }
+        for e in pic.extra_of("enemy_estimate") {
+            for r in e["segments"].as_array().into_iter().flatten() {
+                let (Some(k), Some(x)) = (r["key"].as_str(), r["expected"].as_f64()) else { continue };
+                let worst = r["worst"].as_f64().unwrap_or(x).max(x);
+                let horizon = r["horizon_h"].as_i64().unwrap_or(7 * 24);
+                w.seg_threat.insert(k.to_string(), (x.max(0.0), worst.max(0.0), horizon));
+            }
+            for r in e["coasts"].as_array().into_iter().flatten() {
+                if let Some(s) = u32_of(&r["own_state"]) {
+                    let x = r["expected"].as_f64().unwrap_or(0.0).max(0.0);
+                    let worst = r["worst"].as_f64().unwrap_or(x).max(x);
+                    let horizon = r["horizon_h"].as_i64().unwrap_or(30 * 24);
+                    w.coast_threat.insert(s, (x, worst, horizon));
+                }
+            }
+            for r in e["states"].as_array().into_iter().flatten() {
+                if let (Some(s), Some(x)) = (u32_of(&r["state_id"]), r["expected_divisions"].as_f64()) {
+                    w.threat.insert(s, x.max(0.0));
+                }
+            }
+        }
+        w.hop_hours = plan["units"]["hop_hours"].as_f64().filter(|x| *x > 0.0).unwrap_or(36.0);
+        if let Some(m) = plan["units"]["threat"].as_object() {
+            for (k, v) in m {
+                if let (Ok(s), Some(x)) = (k.parse::<u32>(), v.as_f64()) {
+                    w.threat.insert(s, x.max(0.0));
+                }
+            }
+        }
+        if let Some(m) = plan["units"]["air_share"].as_object() {
+            for (k, v) in m {
+                if let (Ok(s), Some(x)) = (k.parse::<u32>(), v.as_f64()) {
+                    w.air_share.insert(s, x.clamp(0.0, 1.0));
+                }
+            }
+        }
+        w
+    }
+
+    fn read_armies(&mut self, a: &Value) {
+        for row in a["armies"].as_array().into_iter().flatten() {
+            let name = row["army"].as_str().unwrap_or("").to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let mut army = Army {
+                name: name.clone(),
+                group: row["army_group"].as_str().or(row["group"].as_str()).map(str::to_string),
+                commander: row["commander"].as_str().map(str::to_string),
+                limit: row["division_limit"].as_u64().unwrap_or(24) as u32,
+                executing: row["plan_executing"].as_bool().or(row["executing"].as_bool()).unwrap_or(false),
+                main_state: u32_of(&row["main_state"]),
+                planning: row["planning"]["mean"].as_f64().unwrap_or(0.0),
+                orders: row["plan"]
+                    .as_array()
+                    .or(row["orders"].as_array())
+                    .map(|p| p.iter().map(plan_order).collect())
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
+            if let Some(m) = row["states"].as_object() {
+                for (k, v) in m {
+                    if let (Ok(s), Some(n)) = (k.parse::<u32>(), v.as_u64()) {
+                        army.states.insert(s, n as u32);
+                    }
+                }
+            }
+            for d in row["divisions"].as_array().into_iter().flatten() {
+                let id = d.as_str().or(d["id"].as_str()).unwrap_or("").to_string();
+                if id.is_empty() {
+                    continue;
+                }
+                let i = self.add_div(&id);
+                self.divs[i].army = Some(name.clone());
+                army.divs.push(i);
+            }
+            self.army_index.insert(name, self.armies.len());
+            self.armies.push(army);
+        }
+        for d in a["unassigned"].as_array().into_iter().flatten() {
+            if let Some(id) = d.as_str().or(d["id"].as_str()) {
+                self.add_div(id);
+            }
+        }
+        for g in a["army_groups"].as_array().into_iter().flatten() {
+            let name = g["army_group"].as_str().unwrap_or("").to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let armies = self
+                .armies
+                .iter()
+                .filter(|x| x.group.as_deref() == Some(name.as_str()))
+                .map(|x| x.name.clone())
+                .collect();
+            self.groups.push(Group {
+                name,
+                marshal: g["field_marshal"].as_str().map(str::to_string),
+                limit: g["army_limit"].as_u64().unwrap_or(5) as u32,
+                armies,
+                orders: g["plan"]
+                    .as_array()
+                    .map(|p| p.iter().map(plan_order).collect())
+                    .unwrap_or_default(),
+            });
+        }
+    }
+
+    fn add_div(&mut self, id: &str) -> usize {
+        if let Some(i) = self.div_index.get(id) {
+            return *i;
+        }
+        let i = self.divs.len();
+        self.divs.push(Div {
+            id: id.to_string(),
+            org: 1.0,
+            strength: 1.0,
+            supply: 1.0,
+            ..Default::default()
+        });
+        self.div_index.insert(id.to_string(), i);
+        i
+    }
+
+    fn read_division_rows(&mut self, b: &Value, module: bool, book: &TemplateBook) {
+        // the module read names armies by id: map ids to names when it lists them
+        let army_names: HashMap<String, String> = b["armies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| Some((a["id"].as_str()?.to_string(), a["name"].as_str()?.to_string())))
+            .collect();
+        for row in b["divisions"].as_array().into_iter().flatten() {
+            let Some(id) = row["id"].as_str() else { continue };
+            let i = self.add_div(id);
+            let army = row["army"].as_str().map(|a| army_names.get(a).cloned().unwrap_or_else(|| a.to_string()));
+            let d = &mut self.divs[i];
+            if d.army.is_none() {
+                d.army = army;
+            }
+            d.province = u32_of(&row["province_id"]).or_else(|| u32_of(&row["province"]));
+            d.state = u32_of(&row["state_id"]).or_else(|| u32_of(&row["state"]));
+            d.org = ratio(row, "organisation", "organisation_ratio", "organisation_max_template").unwrap_or(1.0);
+            d.strength = ratio(row, "strength", "hp_percent", "hp_max").unwrap_or(1.0);
+            d.supply = row["supply_ratio"]
+                .as_f64()
+                .or_else(|| row["supply_percent"].as_f64().map(|p| p / 100.0))
+                .unwrap_or(1.0);
+            // the divisions section names the battle a division fights in (`combat`, null when none)
+            d.in_combat = row["in_combat"].as_bool().unwrap_or(false) || row["combat"].is_object();
+            d.heading = u32_of(&row["heading_province"])
+                .or_else(|| u32_of(&row["heading"]))
+                .or_else(|| u32_of(&row["moving_to"]))
+                .filter(|h| Some(*h) != d.province && *h > 0);
+            d.plan_order = row["plan_order"].as_i64();
+            d.template = row["template"].as_str().map(str::to_string);
+            let facts = book.by_name.get(d.template.as_deref().unwrap_or(""));
+            d.fast = match facts {
+                Some(f) => f.fast,
+                None => !module && fast_by_equipment(row),
+            };
+            d.read = true;
+        }
+        // states of divisions fill the army's state counts when the armies read had none
+        for a in &mut self.armies {
+            if a.states.is_empty() {
+                for &i in &a.divs {
+                    if let Some(s) = self.divs[i].state {
+                        *a.states.entry(s).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn state_mut(&mut self, id: StateId) -> &mut StateInfo {
+        self.states.entry(id).or_insert_with(|| StateInfo {
+            id,
+            ..Default::default()
+        })
+    }
+
+    fn link(&mut self, a: StateId, b: StateId) {
+        if a == b {
+            return;
+        }
+        self.adj.entry(a).or_default().insert(b);
+        self.adj.entry(b).or_default().insert(a);
+    }
+
+    fn read_wars(&mut self, b: &Value) {
+        let wars = &b["wars"];
+        for e in wars["enemies"].as_array().into_iter().flatten() {
+            if let Some(t) = tag_of(e) {
+                self.enemies.insert(t);
+            }
+        }
+        for w in wars["wars"].as_array().into_iter().flatten() {
+            if let Some(t) = tag_of(&w["enemy"]) {
+                self.enemies.insert(t);
+            }
+        }
+        for h in b["hostile_tags"].as_array().into_iter().flatten() {
+            if let Some(t) = tag_of(h) {
+                self.hostile.insert(t);
+            }
+        }
+        self.hostile.extend(self.enemies.iter().cloned());
+        let player = self.player.clone();
+        for row in b["borders"].as_array().into_iter().flatten() {
+            let tag = row["neighbour_tag"].as_str().unwrap_or("").to_string();
+            let own = states_of(&row["own_border_states"]);
+            let theirs = states_of(&row["neighbour_states"]);
+            for &o in &own {
+                let s = self.state_mut(o);
+                if s.controller.is_none() {
+                    s.controller = player.clone().or(Some(String::new()));
+                }
+                for &t in &theirs {
+                    self.link(o, t);
+                }
+            }
+            for &t in &theirs {
+                let s = self.state_mut(t);
+                if s.controller.is_none() {
+                    s.controller = Some(tag.clone());
+                }
+            }
+            self.borders.push(Border {
+                hostile: row["hostile"].as_bool().unwrap_or(false),
+                their_divs: row["hostile_divisions_in_border_states"]
+                    .as_f64()
+                    .or_else(|| row["neighbour_divisions_in_border_states"].as_f64()),
+                tag,
+                own_states: own,
+                their_states: theirs,
+            });
+        }
+        for row in b["enemy_held_adjacent_states"].as_array().into_iter().flatten() {
+            let Some(id) = u32_of(&row["state_id"]) else { continue };
+            let s = self.state_mut(id);
+            s.controller = row["controller"].as_str().map(str::to_string).or(s.controller.take());
+            s.owner = row["owner"].as_str().map(str::to_string);
+            s.name = row["name"].as_str().unwrap_or("").to_string();
+            s.enemy_divs = row["enemy_divisions"].as_f64().or(s.enemy_divs);
+            if let Some(vp) = row["victory_points"].as_f64() {
+                s.vp = vp;
+            }
+            for o in states_of(&row["adjacent_own_states"]) {
+                self.link(id, o);
+                // the read calls it own: controlled by us unless another read said otherwise
+                let os = self.state_mut(o);
+                if os.controller.is_none() {
+                    os.controller = player.clone().or(Some(String::new()));
+                }
+            }
+        }
+        for key in ["threatened_own_states", "occupied_own_states"] {
+            for row in b[key].as_array().into_iter().flatten() {
+                let Some(id) = u32_of(&row["state_id"]) else { continue };
+                let s = self.state_mut(id);
+                s.name = row["name"].as_str().unwrap_or("").to_string();
+                s.owner = row["owner"].as_str().map(str::to_string).or(player.clone());
+                s.controller = row["controller"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| s.controller.clone())
+                    .or(player.clone());
+                if key == "occupied_own_states" {
+                    s.enemy_divs = row["enemy_divisions"].as_f64().or(s.enemy_divs);
+                }
+                for h in states_of(&row["adjacent_hostile_states"]) {
+                    self.link(id, h);
+                }
+            }
+        }
+    }
+
+    fn read_battles(&mut self, b: &Value) {
+        for row in b["list"].as_array().into_iter().flatten() {
+            let ours_attack = row["our_side"].as_str() == Some("attacker");
+            let side = |s: &Value| BattleSide {
+                divisions: s["engaged_divisions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| Some((d["id"].as_str()?.to_string(), d["org"].as_f64().unwrap_or(0.0))))
+                    .collect(),
+                org_mean: s["org_engaged_mean"].as_f64(),
+                hours_until_broken: s["hours_until_broken"].as_f64(),
+                engaged: s["engaged"].as_u64().unwrap_or(0) as u32,
+                reserve: s["reserve"].as_u64().unwrap_or(0) as u32,
+            };
+            let (a, d) = (side(&row["attacker"]), side(&row["defender"]));
+            let winning = row["winning"].as_str();
+            self.battles.push(Battle {
+                id: row["id"].as_i64().unwrap_or(0),
+                province: u32_of(&row["province"]),
+                state: u32_of(&row["state"]),
+                we_attack: ours_attack,
+                we_win: winning.map(|w| (w == "attacker") == ours_attack),
+                ours: if ours_attack { a.clone() } else { d.clone() },
+                theirs: if ours_attack { d } else { a },
+                terrain: row["terrain"].as_str().map(str::to_string),
+            });
+        }
+        // divisions engaged in a battle are in combat even when the division read did not say
+        let ids: Vec<String> = self
+            .battles
+            .iter()
+            .flat_map(|b| b.ours.divisions.iter().map(|(i, _)| i.clone()))
+            .collect();
+        for id in ids {
+            if let Some(&i) = self.div_index.get(&id) {
+                self.divs[i].in_combat = true;
+            }
+        }
+    }
+
+    fn read_graph(&mut self, g: &Value) {
+        for p in g["provinces"].as_array().into_iter().flatten() {
+            let Some(id) = u32_of(&p["province"]) else { continue };
+            let state = u32_of(&p["state_id"]).unwrap_or(0);
+            let rivers: HashMap<u32, f64> = p["borders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| Some((u32_of(&b["province"])?, b["river_attack_penalty"].as_f64().unwrap_or(0.0))))
+                .collect();
+            let neighbours = p["neighbours"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(u32_of)
+                .map(|n| (n, rivers.get(&n).copied().unwrap_or(0.0)))
+                .collect();
+            let forts = p["forts_in_history"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|f| f["level"].as_f64().or(f.as_f64())).fold(0.0, f64::max))
+                .unwrap_or(0.0);
+            self.provs.insert(
+                id,
+                Prov {
+                    id,
+                    state,
+                    terrain: p["terrain"].as_str().unwrap_or("").to_string(),
+                    neighbours,
+                    coastal: p["coastal"].as_bool().unwrap_or(false),
+                    forts,
+                    attack_mod: p["attack_modifier"].as_f64(),
+                    width: p["combat_width"].as_f64(),
+                },
+            );
+            let v = self.state_provs.entry(state).or_default();
+            if !v.contains(&id) {
+                v.push(id);
+            }
+        }
+    }
+
+    /// hoi4_weather: per region its expected army attack factor; a row naming its states (or a
+    /// read asked for exactly one state) applies to them; the summary's worst factor applies to
+    /// every state asked when the rows do not say which state is where.
+    fn read_weather(&mut self, wx: &Value) {
+        let asked = states_of(&wx["states"]);
+        let mut any = false;
+        for r in wx["regions"].as_array().into_iter().flatten() {
+            let f = r["outlook"]["expected_modifiers"]["army_attack_factor"].as_f64();
+            let st = states_of(&r["states"]);
+            if let Some(f) = f {
+                for s in st {
+                    self.weather_attack.insert(s, f);
+                    any = true;
+                }
+            }
+        }
+        if !any {
+            if let Some(f) = wx["summary"]["attack_factor_now_worst"].as_f64() {
+                for s in asked {
+                    self.weather_attack.insert(s, f);
+                }
+            }
+        }
+    }
+
+    pub fn is_own(&self, s: StateId) -> bool {
+        match (self.states.get(&s).and_then(|x| x.controller.as_deref()), self.player.as_deref()) {
+            (Some(c), Some(p)) => c == p || c.is_empty(),
+            (Some(c), None) => c.is_empty() || !self.hostile.contains(c) && !self.borders.iter().any(|b| b.tag == c),
+            _ => false,
+        }
+    }
+
+    pub fn controller(&self, s: StateId) -> Option<&str> {
+        self.states.get(&s).and_then(|x| x.controller.as_deref()).filter(|c| !c.is_empty())
+    }
+
+    /// Own divisions per state (from division rows, else the armies' state counts).
+    pub fn own_divs_by_state(&self) -> HashMap<StateId, Vec<usize>> {
+        let mut m: HashMap<StateId, Vec<usize>> = HashMap::new();
+        for (i, d) in self.divs.iter().enumerate() {
+            if let Some(s) = d.state {
+                m.entry(s).or_default().push(i);
+            }
+        }
+        if m.is_empty() {
+            // no division rows: the armies' counts stand for anonymous divisions
+            for a in &self.armies {
+                let mut it = a.divs.iter();
+                for (s, n) in &a.states {
+                    for _ in 0..*n {
+                        if let Some(&i) = it.next() {
+                            m.entry(*s).or_default().push(i);
+                        }
+                    }
+                }
+            }
+        }
+        m
+    }
+
+    /// The army a division belongs to.
+    pub fn army_of(&self, div: usize) -> Option<&Army> {
+        self.divs[div].army.as_ref().and_then(|a| self.army_index.get(a)).map(|i| &self.armies[*i])
+    }
+
+    /// Summary for logs and the stream feed.
+    pub fn summary(&self) -> Value {
+        json!({"divisions": self.divs.len(), "armies": self.armies.len(), "groups": self.groups.len(),
+               "enemies": self.enemies, "borders": self.borders.len(), "battles": self.battles.len(),
+               "provinces": self.provs.len(), "unread": self.unread})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ratio_reads_pairs_shares_and_points() {
+        assert_eq!(ratio(&json!({"o": [30.0, 60.0]}), "o", "r", "m"), Some(0.5));
+        assert_eq!(ratio(&json!({"r": 0.4}), "o", "r", "m"), Some(0.4));
+        assert_eq!(ratio(&json!({"o": 30.0, "m": 60.0}), "o", "r", "m"), Some(0.5));
+        assert_eq!(ratio(&json!({"o": 0.9}), "o", "r", "m"), Some(0.9));
+        assert_eq!(ratio(&json!({"o": 45.0}), "o", "r", "m"), None);
+    }
+
+    #[test]
+    fn fast_by_equipment_needs_a_held_motor_archetype() {
+        assert!(fast_by_equipment(&json!({"equipment": [{"archetype": "medium_tank_chassis", "have": 10.0}]})));
+        assert!(!fast_by_equipment(&json!({"equipment": [{"archetype": "infantry_equipment", "have": 10.0}]})));
+        assert!(!fast_by_equipment(&json!({"equipment": [{"archetype": "motorized_equipment", "have": 0.0}]})));
+    }
+}

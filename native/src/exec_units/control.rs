@@ -1,0 +1,896 @@
+//! PIECE 3: UNIT CONTROL, every game hour, every division.
+//!
+//! Battle plans stay the frame the game executes (one front per army group, executed plans
+//! carry the war: owner, 19 Nov). Most divisions therefore have the intent `Follow`: nothing is
+//! sent. The controller adds what a strong player does by hand around the plan:
+//! - pulls a division out of a battle it is losing when its organisation or strength is about to
+//!   break, and only when the segment keeps half its need or a fresh division relieves it;
+//! - feeds a fresh reserve division into the order of the segment it relieves;
+//! - puts a recovered division back onto its army's plan order;
+//! - moves a division whose army does not hold its allocated segment into the army that does
+//!   (a transfer, so the army's plan carries it: tasks are orders, not new armies);
+//! - keeps the armour moving on its axis after the break (exploit);
+//! - carries out the operation layer's intents: close a pocket, hold its wall, guard a port;
+//! - stops an army's plan where its segments' attack odds or supply are bad, and resumes it
+//!   when they recover (a band, so the plan is not flipped every hour).
+//!
+//! Orders: the fewest that change something. An order is made only when the division's current
+//! order differs from its intent; divisions of one army with the same intent and target share
+//! one order; an order with the same object, kind, target and cause as one sent and not refused
+//! for a changed cause is never sent again ([`Ledger`]). Every function here is pure and
+//! O(divisions + segments) per hour.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde_json::{json, Value};
+
+use super::alloc::{Allocation, Task};
+use super::core_draft::{GameHour, Order, Outcome, OutcomeResult};
+use super::front::FrontModel;
+use super::world::{ProvId, World};
+
+pub const LANE: &str = "units";
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Intent {
+    /// on its army's plan: nothing to send
+    Follow,
+    /// out of a losing battle to a rear province, off the plan
+    Withdraw { to: ProvId },
+    /// withdrawn, recovering where it stands
+    Recover,
+    /// back onto this plan order of its army
+    Rejoin { order: i64 },
+    /// a fresh division into this plan order (relief)
+    FeedIn { order: i64 },
+    /// into the army that holds its allocated segment
+    Transfer { into: String },
+    /// fast division keeps moving on the axis after the break
+    Exploit { to: ProvId },
+    /// operation: close a pocket at this province
+    Close { to: ProvId },
+    /// operation: hold the wall of a pocket here
+    Wall { at: ProvId },
+    /// operation: guard this port
+    Guard { at: ProvId },
+    /// reserve post behind a segment
+    Reserve { at: ProvId },
+    /// strategic redeployment to a far front (rail)
+    Rail { to: ProvId },
+    /// man an empty segment: no army holds it, the division goes to one of its provinces
+    Man { at: ProvId },
+}
+
+impl Intent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Intent::Follow => "follow",
+            Intent::Withdraw { .. } => "withdraw",
+            Intent::Recover => "recover",
+            Intent::Rejoin { .. } => "rejoin",
+            Intent::FeedIn { .. } => "feed_in",
+            Intent::Transfer { .. } => "transfer",
+            Intent::Exploit { .. } => "exploit",
+            Intent::Close { .. } => "close",
+            Intent::Wall { .. } => "wall",
+            Intent::Guard { .. } => "guard",
+            Intent::Reserve { .. } => "reserve",
+            Intent::Rail { .. } => "rail",
+            Intent::Man { .. } => "man",
+        }
+    }
+
+    fn province(&self) -> Option<ProvId> {
+        match self {
+            Intent::Withdraw { to } | Intent::Exploit { to } | Intent::Close { to } | Intent::Rail { to } => Some(*to),
+            Intent::Wall { at } | Intent::Guard { at } | Intent::Reserve { at } | Intent::Man { at } => Some(*at),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlParams {
+    /// a division in a losing battle leaves below this organisation share (about to break: the
+    /// game removes it from the line at 0 and it retreats with losses)
+    pub withdraw_org: f64,
+    pub withdraw_strength: f64,
+    /// a withdrawn division rejoins at this organisation share
+    pub resume_org: f64,
+    /// an army's plan stops when its segments' mean attack odds fall below this, and resumes
+    /// above it plus `band`
+    pub stop_odds: f64,
+    pub band: f64,
+    /// supply share below which an army does not attack (out of supply attacks lose divisions)
+    pub stop_supply: f64,
+    /// hops beyond which a move between fronts goes by rail
+    pub rail_hops: u32,
+    /// the game hours an applied order settles before its cause may order the same object again
+    pub settle_hours: GameHour,
+}
+
+impl Default for ControlParams {
+    fn default() -> Self {
+        ControlParams {
+            withdraw_org: 0.2,
+            withdraw_strength: 0.4,
+            resume_org: 0.8,
+            stop_odds: 0.35,
+            band: 0.1,
+            stop_supply: 0.35,
+            rail_hops: 6,
+            settle_hours: 24,
+        }
+    }
+}
+
+impl ControlParams {
+    pub fn from_plan(plan: &Value) -> ControlParams {
+        let d = ControlParams::default();
+        let c = &plan["units"]["control"];
+        let f = |k: &str, x: f64| c[k].as_f64().unwrap_or(x);
+        ControlParams {
+            withdraw_org: f("withdraw_org", d.withdraw_org),
+            withdraw_strength: f("withdraw_strength", d.withdraw_strength),
+            resume_org: f("resume_org", d.resume_org),
+            stop_odds: f("stop_odds", d.stop_odds),
+            band: f("band", d.band),
+            stop_supply: f("stop_supply", d.stop_supply),
+            rail_hops: c["rail_hops"].as_u64().map(|x| x as u32).unwrap_or(d.rail_hops),
+            settle_hours: c["settle_hours"].as_i64().unwrap_or(d.settle_hours),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SentState {
+    Pending,
+    Applied,
+    Refused(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sent {
+    pub hour: GameHour,
+    pub cause: String,
+    pub state: SentState,
+    pub order_id: String,
+}
+
+/// What was sent per (object, kind, target), so nothing goes twice with an unchanged cause.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ledger {
+    pub sent: BTreeMap<String, Sent>,
+    /// divisions withdrawn to recover (division id -> hour)
+    pub recovering: BTreeMap<String, GameHour>,
+    /// army -> executing as last ordered (band memory)
+    pub executing: BTreeMap<String, bool>,
+    /// counts for the hour's report
+    pub suppressed: u64,
+}
+
+impl Ledger {
+    /// May an order for `key` with `cause` go now?
+    fn may_send(&self, key: &str, cause: &str, hour: GameHour, settle: GameHour) -> bool {
+        match self.sent.get(key) {
+            None => true,
+            Some(s) => match &s.state {
+                // pending until the core reports a terminal outcome (REQUESTS-TO-C item 7)
+                SentState::Pending => false,
+                SentState::Applied => s.cause != cause || hour - s.hour >= settle,
+                SentState::Refused(_) => s.cause != cause,
+            },
+        }
+    }
+
+    /// Fold this lane's outcomes in.
+    pub fn absorb(&mut self, outcomes: &[Outcome]) {
+        // an order that was not sent leaves no row: it may go again next hour
+        let deferred: Vec<&str> = outcomes
+            .iter()
+            .filter(|o| matches!(o.result, OutcomeResult::Deferred(_)))
+            .map(|o| o.id.as_str())
+            .collect();
+        self.sent.retain(|_, s| !deferred.contains(&s.order_id.as_str()));
+        for o in outcomes.iter().filter(|o| !matches!(o.result, OutcomeResult::Deferred(_))) {
+            for s in self.sent.values_mut() {
+                if s.order_id == o.id {
+                    s.state = match &o.result {
+                        OutcomeResult::Applied => SentState::Applied,
+                        OutcomeResult::Pending => SentState::Pending,
+                        OutcomeResult::Refused(c) => SentState::Refused(c.clone()),
+                        // the core saw no sign of it in two pictures: treated as taken; the settle
+                        // time decides whether it may go again while the division still differs
+                        OutcomeResult::Diverged(c) if c == "never_seen" => SentState::Applied,
+                        OutcomeResult::Diverged(c) => SentState::Refused(format!("diverged:{c}")),
+                        OutcomeResult::Deferred(_) => SentState::Pending,
+                    };
+                }
+            }
+        }
+    }
+
+    /// Forget rows of objects that no longer exist (no phantom holds).
+    pub fn prune(&mut self, w: &World) {
+        self.sent.retain(|k, _| {
+            let obj = k.split('|').next().unwrap_or("");
+            match obj.split_once(':') {
+                Some(("division", d)) => w.div_index.contains_key(d),
+                Some(("army", a)) => w.army_index.contains_key(a),
+                _ => true,
+            }
+        });
+        self.recovering.retain(|d, _| w.div_index.contains_key(d));
+        self.executing.retain(|a, _| w.army_index.contains_key(a));
+    }
+}
+
+/// The operation layer's intents for divisions (division id -> intent, cause).
+pub type OpIntents = BTreeMap<String, (Intent, String)>;
+
+/// The hour's result.
+#[derive(Clone, Debug, Default)]
+pub struct Control {
+    pub intents: BTreeMap<String, Intent>,
+    pub orders: Vec<Order>,
+    /// (division or army, why nothing was sent although the intent differs)
+    pub held: Vec<(String, String)>,
+}
+
+impl Control {
+    pub fn counts(&self) -> Value {
+        let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+        for i in self.intents.values() {
+            *by.entry(i.name()).or_default() += 1;
+        }
+        json!({"intents": by, "orders": self.orders.len(), "held": self.held.len()})
+    }
+}
+
+/// The front order of an army that covers a state (its plan's line), else its first order.
+fn order_for(w: &World, army: &str, state: Option<u32>) -> Option<i64> {
+    let a = &w.armies[*w.army_index.get(army)?];
+    let mut all: Vec<&super::world::PlanOrder> = Vec::new();
+    for o in &a.orders {
+        all.push(o);
+        all.extend(o.children.iter());
+    }
+    state
+        .and_then(|s| all.iter().find(|o| o.states.contains(&s)).map(|o| o.id))
+        .or_else(|| a.orders.first().map(|o| o.id))
+        .filter(|id| *id > 0)
+}
+
+/// The army holding a segment: the one whose plan line covers its own state, else the one with
+/// the most divisions there.
+fn holder(w: &World, m: &FrontModel, seg: &str) -> Option<String> {
+    let s = &m.segments[*m.by_key.get(seg)?];
+    if let Some(a) = w.armies.iter().find(|a| {
+        a.divs.len() < a.limit as usize && a.orders.iter().any(|o| o.kind == "front" && o.states.contains(&s.own_state))
+    }) {
+        return Some(a.name.clone());
+    }
+    let mut n: HashMap<&str, usize> = HashMap::new();
+    for i in &s.own {
+        if let Some(a) = w.divs[*i].army.as_deref() {
+            *n.entry(a).or_default() += 1;
+        }
+    }
+    n.into_iter().max_by_key(|(a, k)| (*k, std::cmp::Reverse(*a))).map(|(a, _)| a.to_string())
+}
+
+/// Decide every division's intent and the orders. `hops(div_state, seg_state)` is the
+/// allocation's distance.
+#[allow(clippy::too_many_arguments)]
+pub fn control(
+    w: &World,
+    m: &FrontModel,
+    a: &Allocation,
+    ops: &OpIntents,
+    p: &ControlParams,
+    ledger: &mut Ledger,
+    hops: &mut super::alloc::Hops,
+    hour: GameHour,
+) -> Control {
+    control_with(w, m, a, ops, &BTreeMap::new(), p, ledger, hops, hour)
+}
+
+/// [`control`] with the operation layer's army plan wishes: army -> (execute, cause). An army
+/// named here executes or stops as the operation says (a pocket's arms stop while the ring
+/// holds; the reducing army attacks), whatever the odds band would choose.
+#[allow(clippy::too_many_arguments)]
+pub fn control_with(
+    w: &World,
+    m: &FrontModel,
+    a: &Allocation,
+    ops: &OpIntents,
+    armies_want: &BTreeMap<String, (bool, String)>,
+    p: &ControlParams,
+    ledger: &mut Ledger,
+    hops: &mut super::alloc::Hops,
+    hour: GameHour,
+) -> Control {
+    ledger.prune(w);
+    let mut out = Control::default();
+    // the battle each division is in, and whether we lose it
+    let mut losing: HashMap<&str, bool> = HashMap::new();
+    for b in &w.battles {
+        for (d, _) in &b.ours.divisions {
+            losing.insert(d.as_str(), b.we_win == Some(false));
+        }
+    }
+    // relief candidates per segment: reserve divisions fit to fight, not in combat
+    let mut relief: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, d) in w.divs.iter().enumerate() {
+        if let Some(Task::Reserve(s)) = a.task.get(&d.id) {
+            if !d.in_combat && d.org >= p.resume_org && !ledger.recovering.contains_key(&d.id) {
+                relief.entry(s.clone()).or_default().push(i);
+            }
+        }
+    }
+    let mut withdrawing_per_seg: HashMap<usize, usize> = HashMap::new();
+    let mut man_rr: HashMap<usize, usize> = HashMap::new();
+    let reserve_rear: HashMap<&str, ProvId> = m
+        .segments
+        .iter()
+        .filter_map(|s| Some((s.key.as_str(), s.rear?)))
+        .collect();
+    for (i, d) in w.divs.iter().enumerate() {
+        let Some(army) = d.army.as_deref() else {
+            out.intents.insert(d.id.clone(), Intent::Follow);
+            continue;
+        };
+        let task = a.task.get(&d.id);
+        let seg_i = task.and_then(|t| t.segment()).and_then(|k| m.by_key.get(k).copied());
+        // 1. the operation layer's intent wins
+        if let Some((it, _)) = ops.get(&d.id) {
+            out.intents.insert(d.id.clone(), it.clone());
+            continue;
+        }
+        // 2. recovering: stay until organisation is back, then rejoin
+        if ledger.recovering.contains_key(&d.id) {
+            if d.org >= p.resume_org {
+                ledger.recovering.remove(&d.id);
+                if let Some(o) = order_for(w, army, d.state) {
+                    out.intents.insert(d.id.clone(), Intent::Rejoin { order: o });
+                    continue;
+                }
+            }
+            out.intents.insert(d.id.clone(), Intent::Recover);
+            continue;
+        }
+        // 3. about to break in a losing battle
+        let breaking = d.in_combat
+            && losing.get(d.id.as_str()).copied().unwrap_or(false)
+            && (d.org < p.withdraw_org || d.strength < p.withdraw_strength);
+        if breaking {
+            let here = m.div_segment.get(&i).copied().or(seg_i);
+            let rear = here.and_then(|s| m.segments[s].rear);
+            if let (Some(s), Some(rear)) = (here, rear) {
+                let seg = &m.segments[s];
+                let gone = withdrawing_per_seg.get(&s).copied().unwrap_or(0) + 1;
+                let keeps = seg.own.len().saturating_sub(gone);
+                let fresh = relief.get_mut(&seg.key).and_then(|v| v.pop());
+                if keeps * 2 >= seg.need || fresh.is_some() {
+                    withdrawing_per_seg.insert(s, gone);
+                    out.intents.insert(d.id.clone(), Intent::Withdraw { to: rear });
+                    if let Some(f) = fresh {
+                        let fid = w.divs[f].id.clone();
+                        if let Some(o) = w.divs[f].army.as_deref().and_then(|fa| order_for(w, fa, Some(seg.own_state))) {
+                            out.intents.insert(fid, Intent::FeedIn { order: o });
+                        }
+                    }
+                    continue;
+                }
+                out.held.push((d.id.clone(), format!("breaking but {} would fall below half its need {} with no relief", seg.key, seg.need)));
+            }
+        }
+        // a division already given an intent this hour (a relief) keeps it
+        if out.intents.contains_key(&d.id) {
+            continue;
+        }
+        // 4. the allocation's task
+        let it = match (task, seg_i) {
+            (Some(Task::Reserve(_)), Some(s)) => {
+                let seg = &m.segments[s];
+                let close = hops.between(d.state, seg.own_state) <= 1;
+                if d.in_combat || close {
+                    Intent::Follow
+                } else {
+                    match reserve_rear.get(seg.key.as_str()) {
+                        Some(r) => Intent::Reserve { at: *r },
+                        None => Intent::Follow,
+                    }
+                }
+            }
+            (Some(Task::Hold(k)) | Some(Task::Attack(k)), Some(s)) => {
+                let seg = &m.segments[s];
+                let far = hops.between(d.state, seg.own_state);
+                // the division's own army already stands or plans there: it serves the segment
+                // where it is (no transfer churn between armies sharing a line)
+                let present = w.army_index.get(army).is_some_and(|ai| {
+                    let a = &w.armies[*ai];
+                    a.states.get(&seg.own_state).copied().unwrap_or(0) >= 2
+                        || a.orders.iter().any(|o| o.states.contains(&seg.own_state))
+                });
+                match holder(w, m, k) {
+                    Some(h) if h != army && !d.in_combat && !present => {
+                        if far > p.rail_hops {
+                            match seg.rear {
+                                Some(r) => Intent::Rail { to: r },
+                                None => Intent::Transfer { into: h },
+                            }
+                        } else {
+                            Intent::Transfer { into: h }
+                        }
+                    }
+                    None if d.state != Some(seg.own_state) && !d.in_combat => {
+                        // an empty segment: the division goes there itself, spread over its provinces
+                        let spots: Vec<ProvId> = if seg.own_provinces.is_empty() { seg.rear.into_iter().collect() } else { seg.own_provinces.clone() };
+                        let k = *man_rr.entry(s).or_default();
+                        man_rr.insert(s, k + 1);
+                        match spots.get(k % spots.len().max(1)) {
+                            Some(at) => Intent::Man { at: *at },
+                            None => {
+                                out.held.push((d.id.clone(), format!("{} is empty and no province of state {} is known (province graph not read)", seg.key, seg.own_state)));
+                                Intent::Follow
+                            }
+                        }
+                    }
+                    _ => {
+                        // exploit: a fast division on an attack whose enemy across is gone
+                        let broke = matches!(task, Some(Task::Attack(_))) && d.fast && seg.enemy == Some(0.0);
+                        let idle = d.heading.is_none() && !d.in_combat;
+                        match (broke && idle, seg.enemy_provinces.first()) {
+                            (true, Some(next)) => Intent::Exploit { to: *next },
+                            _ => {
+                                if d.plan_order == Some(0) {
+                                    match order_for(w, army, d.state) {
+                                        Some(o) => Intent::Rejoin { order: o },
+                                        None => Intent::Follow,
+                                    }
+                                } else {
+                                    Intent::Follow
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => Intent::Follow,
+        };
+        out.intents.insert(d.id.clone(), it);
+    }
+    // ---- orders: only where the current order differs, grouped per army, intent and target
+    let mut groups: BTreeMap<(String, Intent), Vec<String>> = BTreeMap::new();
+    for (id, it) in &out.intents {
+        let d = &w.divs[w.div_index[id]];
+        let done = match it {
+            Intent::Follow | Intent::Recover => true,
+            Intent::Rejoin { order } | Intent::FeedIn { order } => d.plan_order == Some(*order),
+            Intent::Transfer { into } => d.army.as_deref() == Some(into.as_str()),
+            other => {
+                let to = other.province();
+                to.is_some() && (d.heading == to || (d.province == to && d.heading.is_none()))
+            }
+        };
+        if done {
+            continue;
+        }
+        if let Some(army) = &d.army {
+            groups.entry((army.clone(), it.clone())).or_default().push(id.clone());
+        }
+    }
+    for ((army, it), mut divs) in groups {
+        divs.sort();
+        let cause = ops
+            .get(&divs[0])
+            .map(|x| x.1.clone())
+            .unwrap_or_else(|| cause_of(w, &it, &divs));
+        for chunk in divs.chunks(48) {
+            let (tool, args, kind, target) = match &it {
+                Intent::Rejoin { order } | Intent::FeedIn { order } => (
+                    "hoi4_army_plan",
+                    json!({"army": army, "assign": {"order": order, "divisions": chunk}}),
+                    "assign",
+                    format!("order:{order}"),
+                ),
+                Intent::Transfer { into } => (
+                    "hoi4_army_detach",
+                    json!({"army": army, "divisions": chunk, "into": into}),
+                    "transfer",
+                    format!("army:{into}"),
+                ),
+                Intent::Exploit { to } | Intent::Close { to } => (
+                    "hoi4_army_move",
+                    json!({"army": army, "divisions": chunk, "province_id": to, "hold": true}),
+                    "move",
+                    format!("province:{to}"),
+                ),
+                Intent::Rail { to } => (
+                    // strategic redeployment has no typed tool yet (NEEDS-FROM-BRIDGE): a move
+                    "hoi4_army_move",
+                    json!({"army": army, "divisions": chunk, "province_id": to, "hold": true}),
+                    "rail",
+                    format!("province:{to}"),
+                ),
+                Intent::Withdraw { to }
+                | Intent::Wall { at: to }
+                | Intent::Guard { at: to }
+                | Intent::Reserve { at: to }
+                | Intent::Man { at: to } => (
+                    "hoi4_army_move",
+                    json!({"army": army, "divisions": chunk, "province_id": to, "hold": true}),
+                    "move",
+                    format!("province:{to}"),
+                ),
+                Intent::Follow | Intent::Recover => continue,
+            };
+            // the ledger is per division: a chunk goes when any of its divisions may go
+            let may: Vec<&String> = chunk
+                .iter()
+                .filter(|d| ledger.may_send(&format!("division:{d}|{kind}|{target}"), &cause, hour, p.settle_hours))
+                .collect();
+            if may.is_empty() {
+                ledger.suppressed += chunk.len() as u64;
+                continue;
+            }
+            let chunk: Vec<String> = may.into_iter().cloned().collect();
+            let mut args = args;
+            args["divisions"] = json!(chunk);
+            let id = format!("u:{}:{}:{}:{}", it.name(), army, target, chunk.join(","));
+            let id = format!("u:{hour}:{:016x}", fxhash(&id));
+            for d in &chunk {
+                ledger.sent.insert(
+                    format!("division:{d}|{kind}|{target}"),
+                    Sent {
+                        hour,
+                        cause: cause.clone(),
+                        state: SentState::Pending,
+                        order_id: id.clone(),
+                    },
+                );
+                if matches!(it, Intent::Withdraw { .. }) {
+                    ledger.recovering.insert(d.clone(), hour);
+                }
+            }
+            // the divisions are the objects: several orders on one army's divisions go in one hour
+            let objects: Vec<String> = chunk.iter().map(|d| format!("division:{d}")).collect();
+            out.orders.push(Order {
+                id,
+                lane: LANE,
+                tool: tool.to_string(),
+                args,
+                objects,
+                cause: cause.clone(),
+                value: value_of(&it),
+                expect: None,
+                undoes: match it {
+                    Intent::Withdraw { .. } => vec!["assign".into()],
+                    Intent::Rejoin { .. } | Intent::FeedIn { .. } => vec!["move_hold".into()],
+                    _ => Vec::new(),
+                },
+            });
+        }
+    }
+    // ---- army plans: stop where the odds or the supply are bad, resume above the band
+    for army in &w.armies {
+        if army.orders.is_empty() {
+            continue;
+        }
+        if let Some((want, why)) = armies_want.get(&army.name) {
+            if *want != army.executing {
+                let key = format!("army:{}|execute|{want}", army.name);
+                if ledger.may_send(&key, why, hour, p.settle_hours) {
+                    let id = format!("u:{hour}:{:016x}", fxhash(&key));
+                    ledger.sent.insert(
+                        key,
+                        Sent {
+                            hour,
+                            cause: why.clone(),
+                            state: SentState::Pending,
+                            order_id: id.clone(),
+                        },
+                    );
+                    ledger.executing.insert(army.name.clone(), *want);
+                    out.orders.push(Order {
+                        id,
+                        lane: LANE,
+                        tool: "hoi4_army_plan".into(),
+                        args: json!({"army": army.name, "execute": want}),
+                        objects: vec![format!("army:{}", army.name)],
+                        cause: why.clone(),
+                        value: 4.0,
+                        expect: None,
+                        undoes: vec![format!("execute:{}", !want)],
+                    });
+                } else {
+                    ledger.suppressed += 1;
+                }
+            }
+            continue;
+        }
+        let segs: BTreeSet<usize> = army.divs.iter().filter_map(|i| m.div_segment.get(i).copied()).collect();
+        let war: Vec<usize> = segs.into_iter().filter(|s| m.segments[*s].relation == super::front::Relation::War).collect();
+        if war.is_empty() {
+            continue;
+        }
+        let odds = war.iter().map(|s| m.segments[*s].attack.p).sum::<f64>() / war.len() as f64;
+        let supply = war.iter().filter_map(|s| m.segments[*s].own_supply).fold(1.0, f64::min);
+        let attacking = army.divs.iter().any(|i| matches!(a.task.get(&w.divs[*i].id), Some(Task::Attack(_))));
+        let was = ledger.executing.get(&army.name).copied().unwrap_or(army.executing);
+        let want = if !attacking {
+            was
+        } else if was {
+            odds >= p.stop_odds && supply >= p.stop_supply
+        } else {
+            odds >= p.stop_odds + p.band && supply >= p.stop_supply + p.band
+        };
+        if want != army.executing {
+            let key = format!("army:{}|execute|{want}", army.name);
+            let cause = format!("odds {:.2} supply {:.2} on {} segments", odds, supply, war.len());
+            let cause_key = format!("execute:{want}:{}", (odds * 10.0).round());
+            if ledger.may_send(&key, &cause_key, hour, p.settle_hours) {
+                let id = format!("u:{hour}:{:016x}", fxhash(&key));
+                ledger.sent.insert(
+                    key,
+                    Sent {
+                        hour,
+                        cause: cause_key.clone(),
+                        state: SentState::Pending,
+                        order_id: id.clone(),
+                    },
+                );
+                ledger.executing.insert(army.name.clone(), want);
+                out.orders.push(Order {
+                    id,
+                    lane: LANE,
+                    tool: "hoi4_army_plan".into(),
+                    args: json!({"army": army.name, "execute": want}),
+                    objects: vec![format!("army:{}", army.name)],
+                    cause: format!("{cause_key} ({cause})"),
+                    value: 2.0,
+                    expect: None,
+                    undoes: vec![format!("execute:{}", !want)],
+                });
+            } else {
+                ledger.suppressed += 1;
+            }
+        }
+    }
+    out
+}
+
+fn value_of(it: &Intent) -> f64 {
+    match it {
+        Intent::Withdraw { .. } => 5.0,
+        Intent::FeedIn { .. } => 4.5,
+        Intent::Close { .. } => 4.0,
+        Intent::Wall { .. } => 3.5,
+        Intent::Guard { .. } => 3.0,
+        Intent::Exploit { .. } => 3.0,
+        Intent::Rejoin { .. } => 2.0,
+        Intent::Transfer { .. } | Intent::Rail { .. } => 1.5,
+        Intent::Man { .. } => 3.5,
+        Intent::Reserve { .. } => 1.0,
+        Intent::Follow | Intent::Recover => 0.0,
+    }
+}
+
+/// The stable cause of an intent: the facts that justify it, coarse enough that the same
+/// situation gives the same key every hour.
+fn cause_of(w: &World, it: &Intent, divs: &[String]) -> String {
+    let d = &w.divs[w.div_index[&divs[0]]];
+    match it {
+        Intent::Withdraw { to } => format!("breaking@{}->{to}", d.province.unwrap_or(0)),
+        Intent::FeedIn { order } => format!("relief:{order}"),
+        Intent::Rejoin { order } => format!("rejoin:{order}"),
+        Intent::Transfer { into } => format!("allocated_to:{into}"),
+        other => format!("{}:{:?}", other.name(), other.province()),
+    }
+}
+
+/// A small stable hash (FNV-1a) for order ids.
+pub fn fxhash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec_units::alloc::{allocate, AllocParams, Hops};
+    use crate::exec_units::front::{FrontModel, FrontParams};
+    use crate::exec_units::odds::GroundRules;
+    use crate::exec_units::synth;
+    use crate::exec_units::world::{Battle, BattleSide, PlanOrder, TemplateBook};
+
+    struct Run {
+        w: World,
+        m: FrontModel,
+        a: Allocation,
+    }
+
+    fn setup(mut w: World) -> Run {
+        // every army holds one front order over all states
+        let states: Vec<u32> = w.states.keys().copied().collect();
+        for (k, a) in w.armies.iter_mut().enumerate() {
+            a.orders = vec![PlanOrder {
+                id: 100 + k as i64,
+                kind: "front".into(),
+                states: states.clone(),
+                executing: true,
+                ..Default::default()
+            }];
+            a.executing = true;
+        }
+        for d in w.divs.iter_mut() {
+            let k = w.army_index[d.army.as_ref().unwrap()];
+            d.plan_order = Some(100 + k as i64);
+        }
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 1);
+        Run { w, m, a }
+    }
+
+    fn go(r: &Run, ops: &OpIntents, ledger: &mut Ledger, hour: GameHour) -> Control {
+        let mut hops = Hops::new(&r.w);
+        control(&r.w, &r.m, &r.a, ops, &ControlParams::default(), ledger, &mut hops, hour)
+    }
+
+    #[test]
+    fn a_quiet_front_on_its_plans_sends_nothing() {
+        let mut w = synth::line(4, 48, 2.0);
+        for d in w.divs.iter_mut() {
+            d.org = 1.0;
+            d.in_combat = false;
+        }
+        let r = setup(w);
+        let mut l = Ledger::default();
+        let c = go(&r, &OpIntents::new(), &mut l, 10);
+        let moves: Vec<_> = c.orders.iter().filter(|o| o.tool == "hoi4_army_move" && o.args["hold"] == true && !o.id.is_empty()).collect();
+        // only reserve posts may move, never a line division
+        for o in &moves {
+            for d in o.args["divisions"].as_array().unwrap() {
+                assert!(matches!(r.a.task[d.as_str().unwrap()], Task::Reserve(_)), "{o:?}");
+            }
+        }
+        assert!(c.orders.iter().all(|o| o.tool != "hoi4_army_detach"));
+    }
+
+    fn breaking_world() -> World {
+        let mut w = synth::line(2, 24, 2.0);
+        for d in w.divs.iter_mut() {
+            d.org = 1.0;
+            d.in_combat = false;
+        }
+        let id = w.divs[0].id.clone();
+        w.divs[0].in_combat = true;
+        w.divs[0].org = 0.1;
+        w.battles.push(Battle {
+            id: 1,
+            state: w.divs[0].state,
+            province: w.divs[0].province,
+            we_attack: false,
+            we_win: Some(false),
+            ours: BattleSide {
+                divisions: vec![(id, 5.0)],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        w
+    }
+
+    #[test]
+    fn a_breaking_division_is_pulled_out_once_and_rejoins_when_recovered() {
+        let r = setup(breaking_world());
+        let id = r.w.divs[0].id.clone();
+        let mut l = Ledger::default();
+        let c = go(&r, &OpIntents::new(), &mut l, 10);
+        assert!(matches!(c.intents[&id], Intent::Withdraw { .. }));
+        let w1: Vec<_> = c.orders.iter().filter(|o| o.args["divisions"].as_array().is_some_and(|a| a.contains(&json!(id)))).collect();
+        assert_eq!(w1.len(), 1);
+        assert_eq!(w1[0].tool, "hoi4_army_move");
+        // the next hour, nothing changed in the game yet: nothing again (pending)
+        let c2 = go(&r, &OpIntents::new(), &mut l, 11);
+        assert!(c2.orders.iter().all(|o| !o.args["divisions"].as_array().is_some_and(|a| a.contains(&json!(id)))));
+        assert_eq!(c2.intents[&id], Intent::Recover);
+        // recovered: back onto its plan order
+        let mut w2 = r.w.clone();
+        w2.divs[0].org = 0.9;
+        w2.divs[0].in_combat = false;
+        w2.divs[0].plan_order = Some(0);
+        w2.battles.clear();
+        let r2 = Run { w: w2, m: r.m.clone(), a: r.a.clone() };
+        let c3 = go(&r2, &OpIntents::new(), &mut l, 40);
+        assert!(matches!(c3.intents[&id], Intent::Rejoin { .. }), "{:?}", c3.intents[&id]);
+        assert!(c3.orders.iter().any(|o| o.tool == "hoi4_army_plan" && o.args["assign"]["divisions"].as_array().unwrap().contains(&json!(id))));
+    }
+
+    #[test]
+    fn nothing_is_sent_twice_with_an_unchanged_cause_after_a_refusal() {
+        let r = setup(breaking_world());
+        let mut l = Ledger::default();
+        let c = go(&r, &OpIntents::new(), &mut l, 10);
+        let o = c.orders.iter().find(|o| o.tool == "hoi4_army_move").unwrap().clone();
+        l.absorb(&[Outcome {
+            id: o.id.clone(),
+            result: OutcomeResult::Refused("action_not_applied".into()),
+        }]);
+        l.recovering.clear();
+        for h in 11..60 {
+            let c = go(&r, &OpIntents::new(), &mut l, h);
+            assert!(c.orders.iter().all(|x| x.args != o.args), "resent at {h}");
+        }
+        assert!(l.suppressed > 0);
+    }
+
+    #[test]
+    fn an_operation_intent_overrides_and_groups_into_one_order() {
+        let r = setup(synth::line(3, 30, 2.0));
+        let mut ops = OpIntents::new();
+        let a0: Vec<String> = r.w.armies[0].divs.iter().take(5).map(|i| r.w.divs[*i].id.clone()).collect();
+        for d in &a0 {
+            ops.insert(d.clone(), (Intent::Close { to: 1010 }, "pocket:x:neck".into()));
+        }
+        let mut l = Ledger::default();
+        let c = go(&r, &ops, &mut l, 5);
+        let close: Vec<_> = c.orders.iter().filter(|o| o.args["province_id"] == 1010).collect();
+        assert_eq!(close.len(), 1);
+        assert_eq!(close[0].args["divisions"].as_array().unwrap().len(), 5);
+        assert_eq!(close[0].cause, "pocket:x:neck");
+    }
+
+    #[test]
+    fn a_guard_marching_for_days_is_one_order_and_blocks_nobody() {
+        // H3 of 10 Dec: a guard's held moves ate the war step's one order per tick
+        let r = setup(breaking_world());
+        let guard = r.w.divs[5].id.clone();
+        let mut ops = OpIntents::new();
+        ops.insert(guard.clone(), (Intent::Guard { at: 22 }, "port:22:threat".into()));
+        let mut l = Ledger::default();
+        let mut guard_orders = 0;
+        for h in 0..(6 * 24) {
+            let c = go(&r, &ops, &mut l, h);
+            guard_orders += c.orders.iter().filter(|o| o.args["divisions"].as_array().is_some_and(|a| a.contains(&json!(guard)))).count();
+            if h == 0 {
+                // the same hour the breaking division is still pulled out
+                assert!(c.orders.iter().any(|o| o.args["divisions"].as_array().is_some_and(|a| a.contains(&json!(r.w.divs[0].id)))));
+            }
+            // the game takes the order: applied
+            let ids: Vec<Outcome> = c.orders.iter().map(|o| Outcome { id: o.id.clone(), result: OutcomeResult::Pending }).collect();
+            l.absorb(&ids);
+        }
+        assert_eq!(guard_orders, 1);
+    }
+
+    #[test]
+    fn an_army_stops_on_bad_odds_and_resumes_only_above_the_band() {
+        // three enemy states with many divisions: bad odds
+        let mut w = synth::line(2, 24, 30.0);
+        for d in w.divs.iter_mut() {
+            d.in_combat = false;
+            d.org = 1.0;
+        }
+        let mut r = setup(w);
+        // the allocation gives no attack on hopeless segments; force one
+        for t in r.a.task.values_mut() {
+            if let Task::Hold(s) = t.clone() {
+                *t = Task::Attack(s);
+            }
+        }
+        let mut l = Ledger::default();
+        let c = go(&r, &OpIntents::new(), &mut l, 1);
+        assert!(c.orders.iter().any(|o| o.args["execute"] == false));
+        // the same picture again: not resent
+        let c2 = go(&r, &OpIntents::new(), &mut l, 2);
+        assert!(c2.orders.iter().all(|o| o.args.get("execute").is_none()));
+    }
+}

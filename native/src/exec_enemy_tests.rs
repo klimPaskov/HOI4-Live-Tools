@@ -574,7 +574,7 @@ fn replay_with(mut r: EnemyReader, pics: &[Picture], evs: &[Value]) -> (Value, E
                 break;
             }
         }
-        let n_ok = first_naive.get(&s).map_or(false, |x| *x <= h);
+        let n_ok = first_naive.get(&s).is_some_and(|x| *x <= h);
         if let Some(st) = start {
             warned += 1;
             leads.push(h - st);

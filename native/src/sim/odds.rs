@@ -660,7 +660,7 @@ mod tests {
             \tCOMBAT_MINIMUM_TIME = 4,\n\tCOMBAT_OVER_WIDTH_PENALTY = -1,\n\tCOMBAT_OVER_WIDTH_PENALTY_MAX = -0.33,\n\
             \tCOMBAT_STACKING_START = 5,\n\tCOMBAT_STACKING_EXTRA = 3,\n\tCOMBAT_STACKING_PENALTY = -0.02,\n\
             \tEQUIPMENT_COMBAT_LOSS_FACTOR = 0.70,\n},\n}\n";
-        let d = Defines::read([("common/defines/00_defines.lua", text)].into_iter());
+        let d = Defines::read([("common/defines/00_defines.lua", text)]);
         Rules::from_defines(&d).expect("rules")
     }
 
@@ -778,7 +778,7 @@ mod tests {
         let more = hold(&r, &vec![inf(50.0); 6], &inf(50.0), &c, 0.7, 72, 12).expect("hold more");
         assert!(more.n >= h.n);
         if let Some(b) = break_in(&r, &enemy, &inf(50.0), &c, 72, 0.85, 24) {
-            assert_eq!(b.call.breaks_at.is_some(), true);
+            assert!(b.call.breaks_at.is_some());
             assert_eq!(b.call.record, (12, 12));
             assert!(b.certified);
         }

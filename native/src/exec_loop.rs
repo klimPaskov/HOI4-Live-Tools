@@ -430,7 +430,21 @@ impl Core {
                 orders: o,
                 writes,
                 requests,
+                records: lane_records,
             } = l.decide(&pic, &mem_view, plan, &outcomes, &broken);
+            let unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            for mut r in lane_records {
+                if let Some(m) = r.as_object_mut() {
+                    m.insert("v".into(), json!(1));
+                    m.insert("hour".into(), json!(pic.hour));
+                    m.insert("picture".into(), json!(pic.generation));
+                    m.insert("unix_ms".into(), json!(unix_ms));
+                    m.entry("by").or_insert_with(|| json!(format!("lane:{}", l.name())));
+                }
+                records.push(r);
+            }
             rep.lanes_run.push(l.name());
             orders.extend(o);
             for w in writes {
@@ -438,11 +452,10 @@ impl Core {
             }
             for r in requests {
                 let key = format!("request:{}", r.key);
-                if !self.mem.contains_key(&key) {
+                if let std::collections::btree_map::Entry::Vacant(slot) = self.mem.entry(key) {
                     records.push(record(&pic, &format!("lane:{}", r.default.lane), "ask",
                         Some(&r.default), &format!("asks {} by hour {}", r.answerer, r.deadline), None));
-                    self.mem.insert(
-                        key,
+                    slot.insert(
                         json!({"deadline": r.deadline, "answerer": r.answerer,
                             "default": {"lane": r.default.lane, "id": r.default.id, "tool": r.default.tool,
                                 "args": r.default.args, "objects": r.default.objects, "cause": r.default.cause}}),
@@ -644,9 +657,9 @@ impl Core {
             let limit = guard_limit(hops);
             if pic.hour.saturating_sub(since) > limit {
                 let key = format!("fault:guard_unanswered:{tag}");
-                if !self.mem.contains_key(&key) {
-                    self.mem.insert(key, json!({"since": since, "limit_hours": limit, "missing": short}));
-                }
+                self.mem
+                    .entry(key)
+                    .or_insert_with(|| json!({"since": since, "limit_hours": limit, "missing": short}));
                 faults.push(format!("guard_unanswered:{tag}"));
             }
         }
