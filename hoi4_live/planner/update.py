@@ -256,8 +256,10 @@ class Updater:
 
     # ------------------------------------------------------------------ the model's answer, per operation
     def _judge(self, plan, sha, patch, snap, triggers, menus, done):
+        offers = self._offers_now(snap)
         return gt.run_each(plan, patch, snap, triggers, menus, self.costs or _flat(), self.ledger, self.tools,
-                           incumbent_key=sha, done=done, offers=self._offers_now(snap))
+                           incumbent_key=sha, done=done, offers=offers,
+                           game_judged=("focus.",) if offers and offers.get("focus") is not None else ())
 
     def _offers_now(self, snap):
         """The offers the worker read for this game day (offers.read), else None."""
@@ -277,15 +279,22 @@ class Updater:
         self._expectations(plan)
         refused = refused_keys(plan, plan_state, done=done)
         offers = self._offers_now(snap)
-        patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers})
+        tree = None
+        if self.facts is not None:
+            from .horizon import planned_focuses
+            tree = self.facts.focus_tree(planned_focuses(plan) + sorted(snap.get("focuses_done") or []))
+        patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers}, tree)
         entry["adapt"] = {"notes": notes, "refused_keys": [r["domain"] + ":" + r["key"] for r in refused][:20],
                           "offers": bool(offers), "defeated": ad.defeated(snap)}
         if not patch:
             return None
         record = {"proposer": "adapt", "summary": patch.get("summary"), "ops": len(patch["ops"])}
         entry["proposals"].append(record)
+        # the re-plan comes from what the game offers or refuses now: the game judges those families, not the lint's
+        # simulation from the scenario start
         candidate, results, report = gt.run_each(plan, patch, snap, triggers, menus, self.costs or _flat(),
-                                                 self.ledger, self.tools, incumbent_key=sha, done=done)
+                                                 self.ledger, self.tools, incumbent_key=sha, done=done,
+                                                 game_judged=gt.GAME_JUDGED)
         record["op_results"] = results
         record["gates"] = {k: report[k] for k in ("ok", "partial", "steps")}
         ok = [r for r in results if r["ok"]]
@@ -308,8 +317,7 @@ class Updater:
         for key, fields in list(ad.DATED_LISTS.items()) + list(ad.COND_LISTS.items()):
             for r in plan.get(key) or []:
                 if isinstance(r, dict) and r.get("id"):
-                    date = (r.get("expect") or {}).get("date") if isinstance(r.get("expect"), dict) else None
-                    date = date or ad._first_date(r, fields)
+                    date = ad._expected(r, fields)
                     if date:
                         new.setdefault("%s:%s" % (key, r["id"]), date)
         for k, v in (plan.get("focus_deadlines") or {}).items():

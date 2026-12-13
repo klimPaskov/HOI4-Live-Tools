@@ -110,7 +110,10 @@ class Dates(unittest.TestCase):
         out = gates.run_each(plan, patch, snap, [], {}, hz.Costs())[0]
         dip = {r["id"]: r for r in out["diplomacy"]}
         self.assertEqual(dip["dip_declare_bbb"]["when"]["all"][0], "date >= 1940.10.02")
-        self.assertEqual(dip["dip_declare_bbb"]["expect"]["date"], "1940.4.1")
+        self.assertIn("[expected 1940.4.1, moved 184 days", dip["dip_declare_bbb"]["why"])
+        again = adapt.shift(out, dict(snap, day=snap["day"] + 30), 10, "again")["ops"]
+        dip2 = {r["id"]: r for op in again if op["key"] == "diplomacy" for r in op["value"]}
+        self.assertIn("[expected 1940.4.1, moved 10 days", dip2["dip_declare_bbb"]["why"])  # the first date kept
         self.assertEqual(dip["dip_attache"]["when"], "date >= 1938.1.1")   # long past the plan's progress: stays
         cps = {c["id"]: c["by"] for c in out["checkpoints"]}
         self.assertEqual(cps["cp_army"], "1939.9.1")                       # met: stays

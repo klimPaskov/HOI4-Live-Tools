@@ -13,8 +13,8 @@ country idled four game years. The owner (11 Dec): "the whole point is to make e
     adapt(plan, snap, offers, refused, plan_state, events) -> (patch or None, notes)
 
 Every patch is escalated with its reason, so the gates and the journal carry why. Dates are kept: a moved row keeps
-its researched date in `expect` ({"date": the researched date, "moved_by": days, "why": ...}) and
-RUN/planner/expectations.json (update.py) keeps the first-seen researched date of every row. No tag, state id, key
+its researched date in its why ("[expected <date>, moved <n> days: <why>]") and RUN/planner/expectations.json
+(update.py) keeps the first-seen researched date of every row. No tag, state id, key
 or date is written in here: everything comes from the plan, the reads and the offers.
 """
 
@@ -36,9 +36,34 @@ RECOVERY_DAYS = 365
 
 
 # ---------------------------------------------------------------------------------------------- re-plan keys
-def replan(plan, snap, offers, refused, why):
+def _tree_order(keys, done, tree):
+    """The keys in an order the game's tree allows: each after its prerequisites (done or earlier in the list),
+    none mutually exclusive with a done or an earlier key; a key that cannot be placed is left out. Without the
+    tree (no game files) the keys stay as they are."""
+    if not tree:
+        return list(keys)
+    have, out, rest = set(done), [], list(keys)
+    for _ in range(len(rest) + 1):
+        moved = False
+        for k in list(rest):
+            row = tree.get(k) or {}
+            if set(row.get("exclusive") or ()) & have:
+                rest.remove(k)
+                continue
+            if all(set(g) & have for g in row.get("prereq") or [] if g):
+                out.append(k)
+                have.add(k)
+                rest.remove(k)
+                moved = True
+        if not moved:
+            break
+    return out
+
+
+def replan(plan, snap, offers, refused, why, tree=None):
     """A patch that takes the refused keys (and the plan keys the offers show unavailable) out of the plan and puts
-    what the game offers now in their place. `refused`: [{"domain", "key"}] (keys.refused)."""
+    what the game offers now in their place. `refused`: [{"domain", "key"}] (keys.refused); `tree`: the focus tree
+    {key: {"prereq", "exclusive"}} from the game files (facts.focus_tree), so the new path is one the game allows."""
     offers = offers or {}
     bad = {}
     for r in refused or []:
@@ -52,13 +77,15 @@ def replan(plan, snap, offers, refused, why):
     if unav & set(path) or (offers.get("focus") is not None and not any(k in offered for k in path if k not in done)):
         left = [k for k in path if k not in done and k not in unav]
         now = [k for k in left if k in offered] + [k for k in offered if k not in left]
-        tail = now + [k for k in left if k not in now]
+        tail = _tree_order(now + [k for k in left if k not in now], done | set(
+            k for k in path if k in done), tree)
         if tail != [k for k in path if k not in done]:
             ops.append({"op": "replace_tail", "key": "focus_path", "items": tail})
-            dl = plan.get("focus_deadlines")
-            if isinstance(dl, dict) and set(dl) & unav:
-                ops.append({"op": "set", "key": "focus_deadlines",
-                            "value": {k: v for k, v in dl.items() if k not in unav}})
+            listed = set(tail) | done | {k for k in plan.get("focus_fallback") or [] if k not in unav}
+            for key in ("focus_deadlines", "focus_when"):
+                d = plan.get(key)
+                if isinstance(d, dict) and set(d) - listed:
+                    ops.append({"op": "set", "key": key, "value": {k: v for k, v in d.items() if k in listed}})
         fb = [k for k in plan.get("focus_fallback") or [] if isinstance(k, str)]
         if set(fb) & unav:
             ops.append({"op": "set", "key": "focus_fallback", "value": [k for k in fb if k not in unav]})
@@ -223,9 +250,11 @@ def shift(plan, snap, days, why, missed=()):
                 if d is not None and (d >= today or (d >= start and r.get("id") in missed)):
                     r2[f] = date_text(d + days)
             if r2 != r:
-                exp = r.get("expect") if isinstance(r.get("expect"), dict) else {}
-                r2["expect"] = {"date": exp.get("date") or _first_date(r, fields),
-                                "moved_by": int(exp.get("moved_by") or 0) + days, "why": why}
+                # the researched date stays in the row's why (the plan schema has no field for it) and, first seen,
+                # in RUN/planner/expectations.json (update.Updater._expectations)
+                first = _expected(r, fields)
+                r2["why"] = "%s [expected %s, moved %d days: %s]" % (
+                    re.sub(r" \[expected [^\]]*\]$", "", str(r.get("why") or "")), first, days, why[:160])
                 changed = True
             out.append(r2)
         if changed:
@@ -239,6 +268,12 @@ def shift(plan, snap, days, why, missed=()):
     if not ops:
         return None
     return {"summary": "dates moved %d days: %s" % (days, why), "reason": why, "escalated": True, "ops": ops}
+
+
+def _expected(row, fields):
+    """The researched date of a row: the one its why names from an earlier move, else its first date."""
+    m = re.search(r"\[expected (\d{4}\.\d{1,2}\.\d{1,2})", str(row.get("why") or ""))
+    return m.group(1) if m else _first_date(row, fields)
 
 
 def _first_date(row, fields):
@@ -292,7 +327,7 @@ def next_goals(plan, snap, why, is_defeated=False):
 
 
 # ---------------------------------------------------------------------------------------------- all of it
-def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=()):
+def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree=None):
     """(patch or None, notes): what the plan needs now that the state differs from it. `kinds`: the trigger kinds
     of this update (regime_changed, key_refused, slot_idle, expectation_missed, goal_impossible, goals_met)."""
     notes, patches = [], []
@@ -303,7 +338,7 @@ def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=()):
             if refused else "the plan's keys do not fit what the game offers now"
         if "regime_changed" in kinds:
             why = "the government changed; " + why
-        p = replan(plan, snap, offers, refused, why)
+        p = replan(plan, snap, offers, refused, why, tree)
         if p:
             patches.append(p)
             notes.append(p["summary"])

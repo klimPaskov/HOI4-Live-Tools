@@ -266,18 +266,30 @@ def _error_roots(line, keys):
     return roots
 
 
+def _judged(lines, game_judged):
+    """The error lines the gates judge: a lint line of a game-judged family is left out."""
+    return [ln for ln in lines if not any(ln.startswith("lint " + e) for e in game_judged)]
+
+
 def _worse(before, after, exempt=()):
     out = []
     if after["validate"] > before["validate"]:
         out.append("validate_plan --strict: %d errors, the plan in force has %d" % (after["validate"],
                                                                                  before["validate"]))
     out += ["lint %s: %d errors, the plan in force has %d" % (r, n, before["lint"].get(r, 0))
-            for r, n in sorted(after["lint"].items()) if n > before["lint"].get(r, 0) and r not in exempt]
+            for r, n in sorted(after["lint"].items()) if n > before["lint"].get(r, 0) and r not in exempt
+            and not any(r.startswith(e) for e in exempt if e.endswith("."))]
     return out
 
 
+# Lint families the game itself judges once its offers are read: the lint simulates the plan from the scenario
+# start, so a focus the game offers now or a line moved off a design the game refuses cannot be judged by it
+# mid-game (stream 2 replay: every focus of the new government's tree failed focus.condition "scheduled from 1939").
+GAME_JUDGED = ("focus.", "production.")
+
+
 def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=None, incumbent_key=None, done=(),
-             allowed=None, offers=None):
+             allowed=None, offers=None, game_judged=()):
     """(candidate, results, report): the patch applied op by op. results as patch.apply_each (each refused op with
     its reason); report {"ok": any op went in, "partial", "steps", "advice"}: advice lists what the anchored gate
     still finds (a low queue, a short family) for the repair round; it refuses no op."""
@@ -304,7 +316,7 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
 
         def judge(plan, sub):
             runs[0] += 1
-            exempt = START_POOL_RULES if _adds_lines_from_now(sub, snap) else ()
+            exempt = (START_POOL_RULES if _adds_lines_from_now(sub, snap) else ()) + tuple(game_judged)
             after = tools.counts(plan)
             return _worse(before, after, exempt), after
 
@@ -321,7 +333,7 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
         worse, after = judge(candidate, pt.accepted(norm, results))
         refused = {}
         if worse:
-            new = new_errors(before, after) or worse
+            new = _judged(new_errors(before, after), game_judged) or worse
             keys = {pt._root(norm["ops"][i]["key"]) for i in keep}
             blamed = {}
             for line in new:
@@ -356,7 +368,7 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
                     plan, rows, sub = rebuild(kept | set(idx))
                     w3, a3 = judge(plan, sub)
                     if w3:
-                        lines = new_errors(before, a3) or w3
+                        lines = _judged(new_errors(before, a3), game_judged) or w3
                         for i in idx:
                             refused[i] = lines[:4]
                     else:
