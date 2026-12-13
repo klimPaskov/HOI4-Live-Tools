@@ -1,4 +1,4 @@
-"""Idle days per sink: a run's idleness as one table (owner, 27 Nov 2026: political power, each
+"""Idle days per sink: a run's idleness as one table (political power, each
 experience pool, research slots, factories, dockyards, wings, task forces, manpower, leaders, MIO
 points, alerts).
 
@@ -143,8 +143,7 @@ def _finding_sink(f):
 
 
 def by_sink(findings):
-    """One line per sink from a snapshot's findings (owner, 29 Nov 2026: "I see a lot of things
-    still being idle"): what is unspent (the finding's own words), what use is due now or why the
+    """One line per sink from a snapshot's findings: what is unspent (the finding's own words), what use is due now or why the
     plan holds it, and who acts (the owning lane), sorted by cost: due before held, then the
     severity, then the longest open. A sink with only held findings reads "held by the plan"."""
     rows = {}

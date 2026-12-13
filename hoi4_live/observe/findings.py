@@ -71,8 +71,8 @@ def from_omissions(snap):
             text += " (the rule's note contradicts the read)"
         sev = "high" if (days or 0) >= 14 else "medium"
         if o.get("left_by_plan"):
-            # the plan decided to wait, with its reason: the owner sees the choice, not "idle"
-            # (owner, 29 Nov 2026: "not started yet" is never a fault by itself)
+            # the plan decided to wait, with its reason: the reader sees the choice, not "idle";
+            # "not started yet" is never a fault by itself
             text = f"held by the plan: {text}"
             sev = "low"
         out.append(F(o.get("item") or "omission", sev, text, owner="server omissions",
@@ -167,9 +167,8 @@ def political_power(snap, prev, have):
     back = lookback(snap, prev, 14)
     was = g(back, "politics", "political_power") if back is not None else None
     gain = None if was is None else pp - was
-    # a fall in two weeks is no proof the power is used: stream 2 closed this as "used" on 1939.03.21 when
-    # 793 fell to 683 with the pick still open (683-693 in the game's own top bar that day); only the read
-    # of power below every affordable price (or the mark gone) closes it
+    # a fall over two weeks is no proof the power is used (one pick bought, the next still open and
+    # affordable); only a read of power below every affordable price, or the game's mark gone, closes it
     saving = pol.get("saving_for")
     if saving and (saving.get("cost") or 0) > pp:
         return []  # a costlier pick is being saved for
@@ -184,7 +183,7 @@ def political_power(snap, prev, have):
 
 # The doctrine finding is the game's own: its doctrines_available alert (issue doctrine_affordable)
 # and the executor's omission row. A price compared here would be the files' base cost, before the
-# modifiers the game applies (owner, 27 Nov 2026: no cost judged in code).
+# modifiers the game applies (no cost is judged in code).
 
 
 # --- force distribution --------------------------------------------------------
@@ -629,8 +628,8 @@ def attacking_exhausted(snap):
     """ATTACKING EXHAUSTED (war engineer 146): most of our attacks are battles the game marks lost
     while our attackers stand at less organisation than the defenders (compared with each other, no
     bare number), or the executor names an attacker worn out and losing that may not rest. Said
-    before the days are lost: w129a (28 Nov 2026) attacked France for 45 days at organisation 26-36
-    against 60-69 in Belgium, 4-7 of every 6-11 attacks marked lost, 0.5 French losses per German."""
+    before the days are lost: attacks at half the defenders' organisation, most marked lost, can run
+    for weeks with fewer enemy losses than ours."""
     out = []
     b = snap.get("battles") or {}
     attacks = [x for x in (b.get("list") or []) if x.get("we") == "attacker"] if b.get("readable") else []
