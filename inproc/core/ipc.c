@@ -418,7 +418,7 @@ static const char *ipc_post_many(const char *name, const ipc_backend *b, ipc_pol
     char *frags = (char *)calloc(h->count, FC);
     if (!text || !ord || !oks || !unx || !frags) { free(text); free(ord); free(oks); free(unx); free(frags); munmap(base, size); return "out of memory"; }
     memcpy(text, base + sizeof *h, h->req_bytes); text[h->req_bytes] = 0;
-    int n = 0, total = 0;
+    int n = 0, total = 0, checks = 0;
     char *line = text;
     while (!bad && line && *line && n < (int)h->count) {
         char *nl = strchr(line, '\n'); if (nl) *nl = 0;
@@ -435,19 +435,24 @@ static const char *ipc_post_many(const char *name, const ipc_backend *b, ipc_pol
         if (fam <= 0) { snprintf(why, whyn, "order %d: %.60s is not a stage-2 family command", n, o->op); bad = why; }
         else if (fam >= IPC_MAX_FAMILIES || !p->fam_on[fam]) { snprintf(why, whyn, "order %d: family %s off: %s", n, IPC_ALLOWED[fam], fam < IPC_MAX_FAMILIES ? p->fam_reason[fam] : "?"); bad = why; }
         else if (o->nobj < 1 || o->nobj > 32) { snprintf(why, whyn, "order %d: objs: 1 to 32 comma-separated object addresses", n); bad = why; }
-        else if (o->flag == 2 || o->flag == 3) { snprintf(why, whyn, "order %d: a check (flag 2 or 3) is not posted in a batch", n); bad = why; }
+        checks += o->flag == 2 || o->flag == 3;
         total += o->nobj; n++;
         line = nl ? nl + 1 : NULL;
     }
     if (!bad && n != (int)h->count) { snprintf(why, whyn, "segment: %u orders declared, %d lines", h->count, n); bad = why; }
-    if (!bad && !rate2_ok(rs, p, total, why, whyn)) bad = why;
+    /* c10: a batch of checks only (flag 2 or 3: the game's own "can do" asked, nothing posted) answers a whole list in one
+     * main-thread job and is not counted against the posting rate; checks and posts never share a batch */
+    if (!bad && checks && checks != n) { snprintf(why, whyn, "a batch is either all checks (flag 2 or 3) or all posts"); bad = why; }
+    if (!bad && !checks && !rate2_ok(rs, p, total, why, whyn)) bad = why;
     if (!bad) {
         long long t0 = mono_ms();
         rs->in_flight = 1;
         int ran = b->post_many(n, ord, frags, FC, oks, unx, id, frag, fragn);
         rs->in_flight = 0;
-        rs->last2 = t0;
-        if (rs->nwin2 < RATE2_SLOTS) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = total; rs->nwin2++; }
+        if (!checks) {
+            rs->last2 = t0;
+            if (rs->nwin2 < RATE2_SLOTS) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = total; rs->nwin2++; }
+        }
         size_t at = 0, cap = (size_t)h->out_cap;
         uint8_t *outp = base + areas;
         int all = ran;
@@ -608,8 +613,13 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 else ok = b->dominance ? b->dominance(ob->str, frag, sizeof frag) : 0;
             }
             else if (!strcmp(op->str, "intel")) { /* bridge c9 F73: the ledger's own estimate (a pure read) */
-                const ipc_member *tg = get(m, nm, "target");
-                if (!tg || !tg->is_num || tg->num <= 0 || tg->num > 100000) err = "intel: target is a country tag id (a positive integer)";
+                const ipc_member *tg = get(m, nm, "target"), *ts = get(m, nm, "targets");
+                if (ts) {
+                    if (tg || ts->is_num || !ts->str[0]) err = "intel: targets, comma-separated tag ids (or one target alone)";
+                    else if (!b->intel_many) err = "intel: targets not served by this module";
+                    else ok = b->intel_many(ts->str, frag, sizeof frag);
+                }
+                else if (!tg || !tg->is_num || tg->num <= 0 || tg->num > 100000) err = "intel: target is a country tag id (a positive integer)";
                 else ok = b->intel ? b->intel(tg->num, frag, sizeof frag) : 0;
             }
             /* ---- seat T */

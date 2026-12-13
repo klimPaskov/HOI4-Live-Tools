@@ -75,6 +75,41 @@ pub(super) fn focus_check_why(ch: &mut Channel, focus: u64) -> Result<Option<Val
     Ok(check_answer(&reply))
 }
 
+/// Every focus check in one module request (post_many of flag-2 checks: one main-thread job). None when the module
+/// refused the batch as a whole (an older module), so the caller asks one at a time; a key without an address answers
+/// why it was not asked.
+pub(super) fn focus_checks_many(
+    process: &dyn crate::platform::Process,
+    keys: &[String],
+) -> Option<Vec<Option<Value>>> {
+    let mut asked: Vec<(usize, Value)> = Vec::new();
+    let mut out: Vec<Option<Value>> = vec![None; keys.len()];
+    for (i, k) in keys.iter().enumerate() {
+        match crate::own_focus::focus_address(process, k) {
+            Ok(f) => {
+                let mut req = request("picks.focus", &[f], &[], &[], None).ok()?;
+                req["flag"] = json!(2);
+                asked.push((i, req));
+            }
+            Err(e) => out[i] = Some(json!({"unanswered": format!("not asked: {}", e.message)})),
+        }
+    }
+    if asked.is_empty() {
+        return Some(out);
+    }
+    let reqs: Vec<Value> = asked.iter().map(|(_, r)| r.clone()).collect();
+    let answers = super::inproc::post_many(&reqs).ok()?;
+    if answers.iter().all(|a| a["ok"] == json!(false) && a["stage"] == json!("none") && a["batch"].is_object()) {
+        return None; // the module refused the batch whole: ask one at a time
+    }
+    for ((i, _), a) in asked.iter().zip(answers) {
+        out[*i] = Some(check_answer(&a).unwrap_or_else(|| {
+            json!({"unanswered": a["error"].as_str().or(a["reason"].as_str()).unwrap_or("the module's reply carried no answer")})
+        }));
+    }
+    Some(out)
+}
+
 /// The answer of a check reply: the module's own result decides can_start; the why object carries the reason.
 pub(super) fn check_answer(reply: &Value) -> Option<Value> {
     let can = match reply["per_object"][0]["result"].as_str()? {
