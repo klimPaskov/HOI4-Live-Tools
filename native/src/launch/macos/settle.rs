@@ -412,6 +412,22 @@ pub(super) fn group_create(before: &Roster, now: &Roster, armies: &[String]) -> 
     }
 }
 
+/// Armies into the existing army group `group`: every one of them now has it as parent.
+/// Unchanged only when none of them changed group.
+pub(super) fn group_join(before: &Roster, now: &Roster, armies: &[String], group: &str) -> Verdict {
+    if armies
+        .iter()
+        .all(|a| now.parent.get(a).and_then(|p| p.as_deref()) == Some(group))
+    {
+        return Verdict::Reached;
+    }
+    if armies.iter().all(|a| now.parent.get(a) == before.parent.get(a)) {
+        Verdict::Unchanged
+    } else {
+        Verdict::Unknown
+    }
+}
+
 /// The two slots of one own research facility that `hoi4_special_project_assign`
 /// can write: the assigned scientist (character id) and the running project
 /// (template id). Everything else about the facility, the other facilities,
@@ -806,5 +822,16 @@ mod tests {
             &["AG"],
         );
         assert_eq!(group_create(&before, &half, &names), Verdict::Unknown);
+    }
+
+    #[test]
+    fn group_join_needs_every_army_under_the_named_group() {
+        let names = vec!["1st".to_string(), "2nd".to_string()];
+        let before = view(&[("1st", &["d1"], None), ("2nd", &["d2"], Some("B"))], &[], &["AG", "B"]);
+        assert_eq!(group_join(&before, &before, &names, "AG"), Verdict::Unchanged);
+        let done = view(&[("1st", &["d1"], Some("AG")), ("2nd", &["d2"], Some("AG"))], &[], &["AG", "B"]);
+        assert_eq!(group_join(&before, &done, &names, "AG"), Verdict::Reached);
+        let half = view(&[("1st", &["d1"], Some("AG")), ("2nd", &["d2"], Some("B"))], &[], &["AG", "B"]);
+        assert_eq!(group_join(&before, &half, &names, "AG"), Verdict::Unknown);
     }
 }
