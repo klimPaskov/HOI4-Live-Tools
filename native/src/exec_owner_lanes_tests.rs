@@ -1,5 +1,5 @@
-//! Replays of a clean start under a plan with no rows (targets and a focus path only), the pools
-//! owned by core lanes.
+//! Replays of a clean start: the skeleton plan (targets and a focus path, no rows) and a full plan
+//! with research, construction and production rows; both with the core on.
 use super::*;
 use crate::error::{Error, Result};
 use crate::exec_loop::Core;
@@ -17,12 +17,45 @@ struct Game {
     taken: RefCell<i64>,
     /// factories given to line 0
     given: RefCell<i64>,
+    /// the image's research section carries the slots (the single-read fallback); else it is the
+    /// research bonuses (hoi4_research_extras, as the macOS image) and the slots are hoi4_research
+    image_slots: bool,
+    /// tool -> calls
+    calls: RefCell<HashMap<String, usize>>,
 }
 
 const NOT_TAKEN: [&str; 4] = ["t_big_a", "t_big_b", "t_big_c", "t_big_d"];
 const TECHS: [&str; 8] = ["t_big_a", "t_big_b", "t_big_c", "t_big_d", "t_1", "t_2", "t_3", "t_4"];
 
 impl Game {
+    fn new(start: GameHour, image_slots: bool) -> Self {
+        Game {
+            hour: RefCell::new(start),
+            slots: RefCell::new(vec![None, None, None]),
+            sent: RefCell::new(Vec::new()),
+            queued: RefCell::new(0),
+            taken: RefCell::new(0),
+            given: RefCell::new(0),
+            image_slots,
+            calls: RefCell::new(HashMap::new()),
+        }
+    }
+    fn idle_civ(&self) -> i64 {
+        (30 - 15 * *self.queued.borrow()).max(0)
+    }
+    fn alerts(&self) -> Value {
+        let mut a = Vec::new();
+        if self.slots.borrow().iter().any(Option::is_none) {
+            a.push(json!({"alert": "research_slot_available"}));
+        }
+        if self.idle_civ() > 0 {
+            a.push(json!({"alert": "free_civilian_factories"}));
+        }
+        json!({"alerts": a})
+    }
+    fn calls(&self, tool: &str) -> usize {
+        self.calls.borrow().get(tool).copied().unwrap_or(0)
+    }
     fn research(&self) -> Value {
         json!({"researched_count": 1, "researched": [{"id": "t_done"}],
             "slots": self.slots.borrow().iter().enumerate()
@@ -33,13 +66,16 @@ impl Game {
 impl Tools for Game {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
         let h = *self.hour.borrow();
+        *self.calls.borrow_mut().entry(name.to_string()).or_insert(0) += 1;
         match name {
             "hoi4_snapshot" => {
                 let mut sections = json!({"clock": {"counter": h, "changed": true,
                     "body": {"speed": 5, "paused": false}}});
                 for want in args["sections"].as_array().into_iter().flatten() {
                     let body = match want.as_str().unwrap_or("") {
-                        "research" => self.research(),
+                        "research" if self.image_slots => self.research(),
+                        "research" => json!({"tech_bonuses": {"entries": []}}),
+                        "alerts" => self.alerts(),
                         "construction" => json!({"queue_length": *self.queued.borrow()}),
                         "wars" => json!({"borders": [{"hostile": true, "own_border_states": [3]}], "enemies": []}),
                         "production" => json!({"lines": [
@@ -98,19 +134,28 @@ impl Tools for Game {
                 "details": TECHS.iter().map(|t| (t.to_string(), json!({
                     "effects": {"x_factor": if t.starts_with("t_big") { 1.0 } else { 0.05 }},
                     "enables": [], "research_cost": 1.0}))).collect::<serde_json::Map<_, _>>()})),
+            "hoi4_research" => Ok(self.research()),
             "hoi4_economy" => {
-                let idle = (30 - 15 * *self.queued.borrow()).max(0);
+                let idle = self.idle_civ();
                 Ok(json!({"player": "ZZA", "civilian_factories_idle": idle,
                     "civilian_factories_available_for_projects": idle,
                     "factory_trigger_count": {"military": 27}}))
             }
-            "hoi4_states" => Ok(json!({"states": [
-                {"state_id": 1, "owner": "ZZA", "controller": "ZZA", "infrastructure": 2},
-                {"state_id": 2, "owner": "ZZA", "controller": "ZZA", "infrastructure": 5},
-                {"state_id": 3, "owner": "ZZA", "controller": "ZZA", "infrastructure": 9}]})),
-            "hoi4_state_slots" => Ok(json!({"states": [
-                {"state_id": 1, "free_slots": (3 - *self.taken.borrow()).max(0)}, {"state_id": 2, "free_slots": 0},
-                {"state_id": 3, "free_slots": 5}]})),
+            // the state table (owned_only, min_free_slots 1): rows with room only
+            "hoi4_states" => {
+                assert_eq!(args["owned_only"], true, "{args}");
+                let row = |id: i64, infra: i64, free: i64| json!({"state_id": id, "owner": "ZZA",
+                    "controller": "ZZA", "tag_queried": "ZZA", "buildings": {"infrastructure": infra},
+                    "slots": {"free": free}});
+                let rows: Vec<Value> = [(1, 2, (3 - *self.taken.borrow()).max(0)), (2, 5, 0), (3, 9, 5)]
+                    .into_iter()
+                    .filter(|r| r.2 > 0)
+                    .map(|(i, f, n)| row(i, f, n))
+                    .collect();
+                Ok(json!({"states": rows}))
+            }
+            // an input tool: it takes the lease and is never a core read
+            "hoi4_state_slots" => Err(Error::new("invalid_arguments", "lease_token required")),
             _ => Err(Error::new("unknown_tool", name)),
         }
     }
@@ -124,14 +169,7 @@ fn skeleton() -> Value {
 #[test]
 fn the_core_fills_every_research_slot_on_the_first_day_and_resends_no_refusal() {
     let start = crate::plan_predicate::date_hour("1939.8.14").unwrap();
-    let g = Game {
-        hour: RefCell::new(start),
-        slots: RefCell::new(vec![None, None, None]),
-        sent: RefCell::new(Vec::new()),
-        queued: RefCell::new(0),
-        taken: RefCell::new(0),
-        given: RefCell::new(0),
-    };
+    let g = Game::new(start, true);
     let mut core = Core::new("r", None);
     for lane in lanes() {
         core.add_lane(lane);
@@ -156,11 +194,10 @@ fn the_core_fills_every_research_slot_on_the_first_day_and_resends_no_refusal() 
     // the exposed state only once no other state has room
     assert!(built[1..].iter().all(|o| o["args"]["state_id"] == 3), "{built:?}");
     assert!(owned_by_core(&plan, "construction"));
-    // the 12 idle military factories went to the line whose equipment the divisions lack
-    let set: Vec<Value> = g.sent.borrow().iter().filter(|o| o["tool"] == "hoi4_production_set").cloned().collect();
-    assert_eq!(set.len(), 1, "{set:?}");
-    assert_eq!(set[0]["args"], json!({"line": 0, "equipment": "eq_rifle_1", "factories": 22}));
-    assert!(owned_by_core(&plan, "factories"));
+    // military factories stay with the tick's production family: the core lane writes nothing
+    assert_eq!(g.calls("hoi4_state_slots"), 0);
+    assert!(!g.sent.borrow().iter().any(|o| o["tool"] == "hoi4_production_set"));
+    assert!(!owned_by_core(&plan, "factories"));
     assert!(!owned_by_core(&json!({"executor": {"core": true}, "construction": [{"building": "x"}]}), "construction"));
     let sent = g.sent.borrow();
     for o in sent.iter() {
@@ -173,4 +210,104 @@ fn the_core_fills_every_research_slot_on_the_first_day_and_resends_no_refusal() 
     // one writer: with the core on, the tick lane of research stays off
     assert!(owned_by_core(&plan, "research"));
     assert!(!owned_by_core(&json!({}), "research"));
+}
+
+/// The full plan of a campaign: research, construction and production rows, the core on.
+fn full_plan() -> Value {
+    json!({"executor": {"core": true}, "focus_path": ["f_path"],
+        "research_path": [{"year": 1936, "techs": ["t_3", "t_4"]}],
+        "research_priority": ["t_2"],
+        "construction": [{"building": "industrial_complex", "count": 1, "states": [1]}],
+        "production": [{"equipment": "eq_rifle_1", "factories": 4, "from": "1936.1.1"}],
+        "production_priority": ["eq_rifle_1"]})
+}
+
+/// Both live plans on the live image (the research section is the bonuses, the slots are
+/// hoi4_research, the alerts section carries the game's idle alerts): every pool the ownership
+/// function knows has exactly one writer, named in the row written at start; the research slots
+/// fill within the first game day; a pool the tick writes sees no core order and no core read.
+#[test]
+fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
+    let core_lanes: Vec<&str> = std::iter::once("units").chain(lanes().iter().map(|l| l.name())).collect();
+    for (label, plan) in [("full", full_plan()), ("skeleton", skeleton())] {
+        let rows = crate::plan_run::pool_writer_rows(&plan, &core_lanes);
+        eprintln!("[owners] {label}: {}", rows[0]);
+        assert_eq!(rows.len(), 1, "{label}: fault rows {rows:?}");
+        let ticks = crate::plan_run::tick_lane_names(&plan);
+        for pool in POOLS {
+            let core = owned_by_core(&plan, pool) && core_lanes.contains(&pool);
+            let tick = ticks.contains(&pool);
+            assert!(core ^ tick, "{label}: pool {pool}: core {core}, tick {tick}");
+            assert_eq!(rows[0]["writers"][pool], json!(if core { "core" } else { "tick" }), "{label}");
+        }
+        let start = crate::plan_predicate::date_hour("1939.8.14").unwrap();
+        let g = Game::new(start, false);
+        let mut core = Core::new("r", None);
+        for lane in lanes() {
+            core.add_lane(lane);
+        }
+        let mut filled_at = None;
+        for h in 0..24 {
+            *g.hour.borrow_mut() = start + h;
+            core.hour(&g, &plan, "l").unwrap();
+            if filled_at.is_none() && g.slots.borrow().iter().all(Option::is_some) {
+                filled_at = Some(h);
+            }
+        }
+        assert!(filled_at.is_some(), "{label}: slots {:?}", g.slots.borrow());
+        // the plan's own rows first: the due research_path, then research_priority
+        let picks: Vec<Value> = g.sent.borrow().iter()
+            .filter(|o| o["tool"] == "hoi4_research_start")
+            .map(|o| o["args"]["technology"].clone())
+            .collect();
+        if label == "full" {
+            assert_eq!(picks[..3], [json!("t_3"), json!("t_4"), json!("t_2")], "{picks:?}");
+        }
+        let built = g.sent.borrow().iter().filter(|o| o["tool"] == "hoi4_construction_add").count();
+        assert_eq!(g.calls("hoi4_state_slots"), 0, "{label}");
+        if owned_by_core(&plan, "construction") {
+            assert!(built > 0, "{label}: the core owns construction and placed nothing");
+        } else {
+            assert_eq!(built, 0, "{label}: the tick owns construction");
+            assert_eq!(g.calls("hoi4_states"), 0, "{label}: a dormant lane read the state table");
+            assert_eq!(g.calls("hoi4_economy"), 0, "{label}: a dormant lane read the economy");
+        }
+        assert!(!g.sent.borrow().iter().any(|o| o["tool"] == "hoi4_production_set"), "{label}");
+    }
+}
+
+/// An owner that cannot place says why once a game day: the state table never answers.
+#[test]
+fn a_construction_owner_without_its_room_read_says_why_each_game_day() {
+    struct NoTable(Game);
+    impl Tools for NoTable {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            if name == "hoi4_states" {
+                return Err(Error::new("not_available", "no table"));
+            }
+            self.0.call(name, args)
+        }
+    }
+    let start = crate::plan_predicate::date_hour("1939.8.14").unwrap();
+    let g = NoTable(Game::new(start, false));
+    let dir = std::env::temp_dir().join(format!("owners-quiet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut core = Core::new("r", Some(dir.join("decision_record.jsonl")));
+    for lane in lanes() {
+        core.add_lane(lane);
+    }
+    for h in 0..49 {
+        *g.0.hour.borrow_mut() = start + h;
+        core.hour(&g, &skeleton(), "l").unwrap();
+    }
+    let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap_or_default();
+    let quiet = text
+        .lines()
+        .filter(|l| l.contains("\"hold\"") && l.contains("pool:construction"))
+        .count();
+    let faults = text.lines().filter(|l| l.contains("\"fault\"") && l.contains("free_civilian_factories")).count();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(quiet, 3, "one row a game day over 49 hours: {text}");
+    assert!(faults >= 1, "the alert standing a day is a fault row: {text}");
 }
