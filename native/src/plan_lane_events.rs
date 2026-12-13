@@ -91,7 +91,10 @@ pub(super) fn named_events<'a>(cause: &str, open: &'a [String], except: &str) ->
 
 /// [`EventStack`] of the open events `open` (list order) from the ledger's refused answers;
 /// pure.
-pub(super) fn event_stack(open: &[String], failed_run: &HashMap<String, (u32, String)>) -> EventStack {
+pub(super) fn event_stack(
+    open: &[String],
+    failed_run: &HashMap<String, (u32, String)>,
+) -> EventStack {
     let mut stack = EventStack::default();
     let mut under: Vec<(String, String)> = Vec::new();
     for key in open {
@@ -397,7 +400,12 @@ pub(super) fn event_rule_choice(
 /// The single `stop_on_date` pause: `hoi4_time paused:true` under its own request id,
 /// skipped when the overview already says paused. The outcome text is final: a refused
 /// or uncertain pause is reported and never retried under a new id.
-pub(super) fn date_stop_pause(state: &mut State, tools: &dyn Tools, lease: &str, pause: bool) -> String {
+pub(super) fn date_stop_pause(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    pause: bool,
+) -> String {
     if !pause {
         return "not requested (stop_on_date_pause false)".into();
     }
@@ -427,4 +435,3 @@ pub(super) fn date_stop_pause(state: &mut State, tools: &dyn Tools, lease: &str,
         Err(e) => format!("pause failed ({}: {}); not retried", e.code, e.message),
     }
 }
-

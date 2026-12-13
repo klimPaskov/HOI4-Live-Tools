@@ -266,3 +266,13 @@ fn an_enemy_division_is_seen_only_on_the_fog_line() {
     assert!(super::enemy_division_seen(2, &ours, &n));
     assert!(!super::enemy_division_seen(3, &ours, &n));
 }
+
+#[test]
+fn the_player_view_of_wars_keeps_the_seen_border_counts_and_drops_the_true_ones() {
+    let mut out = serde_json::json!({"borders": [{"neighbour_tag": "POL", "neighbour_divisions_in_border_states": 1,
+        "hidden_true": {"neighbour_divisions_in_border_states": 6}}]});
+    reduce("hoi4_wars", &mut out, Some("GER")).unwrap();
+    assert_eq!(out["borders"][0]["neighbour_divisions_in_border_states"], 1);
+    assert!(out["borders"][0].get("hidden_true").is_none());
+    assert_eq!(class_of("hoi4_wars"), Some(Class::Restricted));
+}

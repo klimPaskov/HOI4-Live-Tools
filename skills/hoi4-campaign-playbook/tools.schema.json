@@ -3852,6 +3852,29 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_intel_ledger": {
+   "description": "Read-only (in-process module, nothing posted, no input, no pause): the intelligence ledger as the player's ledger window shows it, for the given countries: per tag army_estimate {has_intel, divisions_low, divisions_high, ledger_text: \"lo - hi\" or NO_INTEL} from the game's own estimate function (its own noise; never the true count) and intel {civilian, army, navy, air} as fractions 0..1. Use it with the divisions the map shows to bound what is not seen.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "tags": {
+      "items": {
+       "maxLength": 3,
+       "minLength": 3,
+       "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "tags"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_intelligence": {
    "description": "Own intelligence agency, read-only (no input, no lease, never pauses). Returns the agency name (validated live: Abwehr for Germany), the 5 upgrade branches with their upgrades from the loaded database joined with the install's scripts (levels, factory use during progress, prerequisite upgrades, per-level modifiers), the operative mission keys, the agency defines (creation/upgrade days and factories) and, with include_operations:true, the operations catalogue (operatives, network strength, days, risk). Live state from game memory (macOS 1.19.4.1): agency created/creating, upgrade levels and the running upgrade, operative slots, offered candidates, the recruited operatives with their mission, target and operation, intel network strength per target and state, and operations_running (operation, target, operatives at work, auto commence). The agency's ciphers (`decryption`: every country it worked on with decrypting, bonus_active, bonus_days_left and progress_raw, and `target`, the one decrypted now; macOS mapped, state_read:false elsewhere). A part that cannot be read on this build is reported as state_read:false with the error rather than guessed.",
    "inputSchema": {
@@ -4796,7 +4819,7 @@
    "source": "--list-tools"
   },
   "hoi4_orders": {
-   "description": "A list of orders in one call: each {id, tool, args} goes through its own order tool with every guard, in process only: no window, no click, no key, no zoom, no pause. An order kind without an in-process route, or a path that would need the mouse, is refused ui_route_only (send it alone). Each order gets result applied, refused (code), diverged or pending, with its receipt. Idempotent per request_id + order id.",
+   "description": "A list of orders in one call: each {id, tool, args} goes through its own order tool with every guard, in process only: no window, no click, no key, no zoom, no pause. An order kind without an in-process route, or a path that would need the mouse, is refused ui_route_only (send it alone). The call answers at once: an order whose effect is not visible yet is pending, and its verdict (applied, refused with a code, diverged, or never_ran two game hours after the post) comes in the orders section of the next newer hoi4_snapshot; verify wait keeps each tool's own settlement instead. Idempotent per request_id + order id.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -4828,6 +4851,13 @@
       "type": "array"
      },
      "request_id": {
+      "type": "string"
+     },
+     "verify": {
+      "enum": [
+       "next_snapshot",
+       "wait"
+      ],
       "type": "string"
      },
      "verify_ms": {
@@ -5397,6 +5427,32 @@
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_province_controllers": {
+   "description": "Read-only (memory, no input, no pause): the controller tag of each given land province, as the map colours show it, and with neighbours:true each province's land neighbours (install map files) and their controllers. unread lists ids whose controller could not be read. The snapshot's divisions section uses it for the provinces around own divisions.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "neighbours": {
+      "type": "boolean"
+     },
+     "provinces": {
+      "items": {
+       "maximum": 65535,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "maxItems": 2048,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "provinces"
+    ],
     "type": "object"
    },
    "source": "--list-tools"
@@ -6332,7 +6388,7 @@
    "source": "--list-tools"
   },
   "hoi4_snapshot": {
-   "description": "Everything an executor tick needs in one call, from one image of the game's memory taken in one game hour: sections clock, country, wars, armies, battles, supply, production, shortages, stockpile, construction, research, focus, events, alerts, diplomacy, fleets, air, commanders, occupation, mios, special_projects. Each section's body is exactly the answer of its read tool with default arguments, with a counter that rises only when the body changes; pass the counters you hold in `since` and an unchanged section comes back with body null. A section whose input bytes did not change is not read again. Every section carries its own game hour and item count. In a campaign or play session the sections show what the player's interface shows (view player); view full is for testing. A torn or stale image is an error (torn_read, stale_image), never an old answer. Pure read: no lease, no input, never pauses.",
+   "description": "Everything an executor tick needs in one call, from one image of the game's memory taken in one game hour: sections clock, country, wars, armies, battles, supply, production, shortages, stockpile, construction, research, focus, events, alerts, diplomacy, fleets, air, commanders, occupation, mios, special_projects; by name only: orders (verdicts of hoi4_orders) and divisions (per own division: army, province, strength, organisation and its ratio, supply, the battle it fights in with side and engaged or reserve, organisation and strength change per game hour over 1 and 6 hours, the controllers of the neighbouring provinces with the foreign ones listed) and signals (typed happenings with a rising seq, derived from consecutive images of the divisions, wars and events sections: arrival, combat_start, combat_end, controller_changed, war_declared, capitulation, war_ended, event_window; ask for those sections too). Each section's body is exactly the answer of its read tool with default arguments, with a counter that rises only when the body changes; pass the counters you hold in `since` and an unchanged section comes back with body null. A section whose input bytes did not change is not read again. Every section carries its own game hour and item count. In a campaign or play session the sections show what the player's interface shows (view player); view full is for testing. A torn or stale image is an error (torn_read, stale_image), never an old answer. Pure read: no lease, no input, never pauses.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6631,6 +6687,51 @@
     "required": [
      "query"
     ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_step": {
+   "description": "TESTS ONLY (testing session, RUN/lockstep.json, game paused; refused in campaigns): the lockstep test clock. Posts the orders as hoi4_orders does without waiting, advances `hours` game hours (1..744) through the in-process module's own hourly update and session drain (no input, no unpause), then answers the hoi4_snapshot of the hour reached: {hour, hours_run, orders, snapshot, ms, module}. after_load:true first drops everything that names an object address (image, sections and counters, pending orders, trends) after an in-session save load. Errors: test_mode_required, not_lockstep, not_paused, smoothing_on, step_refused.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "after_load": {
+      "type": "boolean"
+     },
+     "args": {
+      "type": "object"
+     },
+     "hours": {
+      "maximum": 744,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "orders": {
+      "items": {
+       "type": "object"
+      },
+      "maxItems": 256,
+      "type": "array"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "sections": {
+      "items": {
+       "maxLength": 32,
+       "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
+     },
+     "since": {
+      "type": "object"
+     }
+    },
     "type": "object"
    },
    "source": "--list-tools"

@@ -367,4 +367,3 @@ pub(super) fn consolidate_step(
         "disband (consolidate to {until:.2} fill, keep {keep}) {count} from {army}: {ok} {why}"
     )))
 }
-

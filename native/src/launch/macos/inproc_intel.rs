@@ -163,6 +163,93 @@ pub(super) fn attach_wars(wars: &mut Value) {
     }
 }
 
+/// c10 (seat E's H1): the intelligence ledger as the player's ledger window shows it, for the countries asked:
+/// per tag the army estimate (divisions low - high, or NO_INTEL) and the player's intel levels on it. The game's
+/// own functions, the player as observer; never the true count.
+pub(super) fn ledger(process: &dyn crate::platform::Process, tags: &[String]) -> Result<Value> {
+    let ids: Vec<(String, Option<i32>)> = super::ui::read(process, |r, image| {
+        Ok(tags
+            .iter()
+            .map(|t| {
+                (
+                    t.clone(),
+                    super::diplomacy_state::tag_index_of(r, image, t).ok(),
+                )
+            })
+            .collect())
+    })?;
+    let mut ch = if inproc::mode() == Mode::Gui {
+        None
+    } else {
+        Channel::connect()
+    }
+    .ok_or_else(|| {
+        Error::new(
+            "inproc_unavailable",
+            "the in-process module is not connected (the ledger needs it)",
+        )
+    })?;
+    let mut rows = Vec::new();
+    for (tag, id) in ids {
+        let Some(id) = id else {
+            rows.push(json!({"tag": tag, "error": "unknown_tag"}));
+            continue;
+        };
+        match read(&mut ch, id) {
+            Ok(reply) => {
+                let f = row_fields(&reply);
+                rows.push(json!({"tag": tag, "army_estimate": f["enemy_army_estimate"], "intel": f["own_intel"]}));
+            }
+            Err(e) => rows.push(json!({"tag": tag, "error": format!("{}: {}", e.code, e.message)})),
+        }
+    }
+    Ok(json!({"countries": rows, "source": SOURCE}))
+}
+
+/// c10 (seat C's border check): each border row gains `neighbour_army_estimate`, the intelligence ledger's own
+/// estimate of that neighbour's whole army (what the player's ledger shows; NO_INTEL as has_intel false), so the
+/// divisions the map does not show can be bounded. `ids` maps a tag to its tag id; a row whose estimate cannot be
+/// read says null with the reason.
+pub(super) fn attach_borders(wars: &mut Value, ids: &std::collections::HashMap<String, i32>) {
+    let Some(rows) = wars["borders"].as_array_mut() else {
+        return;
+    };
+    if rows.is_empty() {
+        return;
+    }
+    let mut ch = (inproc::mode() != Mode::Gui)
+        .then(Channel::connect)
+        .flatten();
+    for row in rows.iter_mut().take(64) {
+        let Some(id) = row["neighbour_tag"]
+            .as_str()
+            .and_then(|t| ids.get(t))
+            .copied()
+        else {
+            row["neighbour_army_estimate"] = Value::Null;
+            row["neighbour_army_estimate_reason"] = json!("the neighbour's tag id was not read");
+            continue;
+        };
+        let got = match ch.as_mut() {
+            Some(c) => read(c, id),
+            None => Err(Error::new(
+                "inproc_unavailable",
+                "the in-process module is not connected (the ledger estimate needs it)",
+            )),
+        };
+        match got {
+            Ok(reply) => {
+                row["neighbour_army_estimate"] = row_fields(&reply)["enemy_army_estimate"].clone();
+                row["neighbour_intel_army"] = row_fields(&reply)["own_intel"]["army"].clone();
+            }
+            Err(e) => {
+                row["neighbour_army_estimate"] = Value::Null;
+                row["neighbour_army_estimate_reason"] = json!(format!("{}: {}", e.code, e.message));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

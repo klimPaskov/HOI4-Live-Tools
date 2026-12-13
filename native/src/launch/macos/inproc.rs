@@ -263,6 +263,18 @@ impl Channel {
 
     /// A stage-2 post built by the caller, spaced and retried once on a rate limit like `post`.
     pub(super) fn post_raw(&mut self, req: Value) -> Result<Value> {
+        // c10: inside a batch (hoi4_orders) the posts of single-shot ops are collected and sent together
+        // in one module request (post_many: one main-thread job, one frame); the tool sees "queued"
+        if crate::image::collecting() && batched_op(req["cmd"].as_str().unwrap_or("")) {
+            let objects = req["objs"]
+                .as_str()
+                .map_or(0, |o| o.split(',').filter(|x| !x.is_empty()).count());
+            let index = crate::image::collect_post(req.clone());
+            return Ok(
+                json!({"ok": true, "posted": objects, "objects": objects, "refused": 0,
+                "stage": "queued", "result": "batched", "batch_index": index}),
+            );
+        }
         let req = super::inproc_session::with_rid(req);
         for attempt in 0..2 {
             space_posts();
@@ -274,6 +286,169 @@ impl Channel {
             return Ok(reply);
         }
         unreachable!()
+    }
+}
+
+/// The module ops whose post is final on its own (no later post of the same tool reads its reply):
+/// these may be collected into one post_many inside a batch.
+pub(super) fn batched_op(op: &str) -> bool {
+    matches!(op, "move.division")
+}
+
+/// c10: the collected posts of a batch in module requests of up to 1024 orders each (post_many):
+/// every request's orders are posted in one main-thread job. One answer per request, in order; a
+/// request the module refused whole answers its error for each of its orders.
+pub(crate) fn post_many(reqs: &[Value]) -> Result<Vec<Value>> {
+    let mut out = Vec::with_capacity(reqs.len());
+    for part in reqs.chunks(1024) {
+        let lines: Vec<String> = part.iter().map(many_line).collect::<Result<_>>()?;
+        let seg = ManySegment::create(&lines)?;
+        let mut ch = Channel::connect_checked()?;
+        space_posts();
+        let reply = ch.call_raw(json!({"op": "post_many", "segment": seg.name}))?;
+        let answers = seg.answers();
+        if answers.len() != part.len() {
+            let why = reply["error"].as_str().unwrap_or("no answers").to_string();
+            out.extend(
+                part.iter()
+                    .map(|_| json!({"ok": false, "error": why, "stage": "none", "batch": reply})),
+            );
+            continue;
+        }
+        out.extend(answers);
+    }
+    Ok(out)
+}
+
+/// One order line of a post_many segment (inproc/core/ipc.h): op, objs, vals, obj2, provs, divs, flag.
+fn many_line(req: &Value) -> Result<String> {
+    let field = |k: &str| -> Result<String> {
+        let v = match &req[k] {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    format!("post_many: {k} is not a string"),
+                ))
+            }
+        };
+        if v.contains(['\t', '\n', '"', '\\']) {
+            return Err(Error::new(
+                "invalid_arguments",
+                format!("post_many: {k} holds a tab, newline, quote or backslash"),
+            ));
+        }
+        Ok(v)
+    };
+    let flag = req["flag"].as_i64().unwrap_or(0);
+    Ok(format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{flag}",
+        field("cmd")?,
+        field("objs")?,
+        field("vals")?,
+        field("obj2")?,
+        field("provs")?,
+        field("divs")?
+    ))
+}
+
+/// An owner-only POSIX shared-memory segment for one post_many (unlinked on drop).
+struct ManySegment {
+    name: String,
+    base: *mut u8,
+    size: usize,
+    out_at: usize,
+}
+impl ManySegment {
+    fn create(lines: &[String]) -> Result<Self> {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let name = format!(
+            "/hoi4b-{}-{:x}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let req_cap = (text.len() + 7) & !7;
+        let out_cap = 2200 * lines.len() + 64;
+        let size = 40 + req_cap + out_cap;
+        let c = std::ffi::CString::new(name.clone())
+            .map_err(|e| Error::new("inproc_channel", e.to_string()))?;
+        // SAFETY: POSIX calls on our own name; every result checked
+        unsafe {
+            let fd = libc::shm_open(
+                c.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o600 as libc::c_uint,
+            );
+            if fd < 0 {
+                return Err(Error::new(
+                    "inproc_channel",
+                    format!("shm_open: {}", std::io::Error::last_os_error()),
+                ));
+            }
+            if libc::ftruncate(fd, size as libc::off_t) != 0 {
+                libc::close(fd);
+                libc::shm_unlink(c.as_ptr());
+                return Err(Error::new("inproc_channel", "ftruncate failed"));
+            }
+            let p = libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            );
+            libc::close(fd);
+            if p == libc::MAP_FAILED {
+                libc::shm_unlink(c.as_ptr());
+                return Err(Error::new("inproc_channel", "mmap failed"));
+            }
+            let base = p as *mut u8;
+            let head: [u32; 6] = [
+                0x3142_5048,
+                1,
+                lines.len() as u32,
+                text.len() as u32,
+                req_cap as u32,
+                0,
+            ];
+            for (i, v) in head.iter().enumerate() {
+                std::ptr::write_unaligned(base.add(4 * i) as *mut u32, *v);
+            }
+            std::ptr::write_unaligned(base.add(24) as *mut u64, out_cap as u64);
+            std::ptr::write_unaligned(base.add(32) as *mut u64, 0);
+            std::ptr::copy_nonoverlapping(text.as_ptr(), base.add(40), text.len());
+            Ok(Self {
+                name,
+                base,
+                size,
+                out_at: 40 + req_cap,
+            })
+        }
+    }
+    fn answers(&self) -> Vec<Value> {
+        // SAFETY: inside our own mapping; out_bytes bounded by the area
+        let bytes = unsafe { std::ptr::read_unaligned(self.base.add(32) as *const u64) } as usize;
+        let bytes = bytes.min(self.size - self.out_at);
+        let text = unsafe { std::slice::from_raw_parts(self.base.add(self.out_at), bytes) };
+        String::from_utf8_lossy(text)
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+}
+impl Drop for ManySegment {
+    fn drop(&mut self) {
+        // SAFETY: our own mapping and name
+        unsafe {
+            libc::munmap(self.base as *mut libc::c_void, self.size);
+            if let Ok(c) = std::ffi::CString::new(self.name.clone()) {
+                libc::shm_unlink(c.as_ptr());
+            }
+        }
     }
 }
 

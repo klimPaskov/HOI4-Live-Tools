@@ -1293,6 +1293,8 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_army_area_defense","description":"Give an own army an area defence order over own states (the army spreads over them and holds what the order covers): army card, area defence (V), one right-click on each state (Find view first). Verified by new battle-plan orders on the army. Refused before input with no_commander when the army has no general (the game takes battle-plan orders only from a led army). `settings` (the order window's toggles: victory_points, ports, coastlines, airbases, borders, forts, rail, facility) is not yet built: refused with not_yet_built; the game's defaults apply.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":8},"settings":{"type":"array","items":{"type":"string","enum":["victory_points","ports","coastlines","airbases","borders","forts","rail","facility"]}},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","states","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_exercise","description":"Start or stop army exercises for own armies: the divisions train toward the game's training maximum and the country earns army experience (doctrines, templates and designs are paid with it), at the cost of extra attrition (equipment) and fuel. Start: the army's card selects it and the battle plan bar's exercise button (btn_exercise) is clicked; stop_at_max (default true) Shift+clicks it so each army stops by itself at the maximum. Stop (on:false): the card's stop-training button. Verified per army by its card: training_marker shown while it exercises, icn_exercise_stop_at_max with the stop at the maximum (hoi4_armies reports both as exercising and exercise_stop_at_max). An army already as asked is left alone. A disabled button (no division that can train, all at the maximum) is refused with exercise_unavailable for that army; the receipt's detail lists every army's card state.","inputSchema":{"type":"object","properties":{"armies":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":24},"on":{"type":"boolean"},"stop_at_max":{"type":"boolean","description":"start only: stop each army at the training maximum (default true)"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["armies","on","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_states","description":"States in one memory read (no interface input). A state id as the query answers that one state: owner, controller, victory_points [{province, value, controller}] highest first, and provinces [{province, controller, is_port, coastal, terrain, victory_points, x, z}]. A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level (building supply_node or naval_base reads the PROVINCE buildings: each row then carries buildings.<key> = hubs / summed port levels and province_buildings.<key> = {province: level}), resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":1000},"owned_only":{"type":"boolean"},"min_free_slots":{"type":"integer","minimum":0,"maximum":25},"building":{"type":"string"},"min_level":{"type":"integer","minimum":0},"max_level":{"type":"integer","minimum":0},"resource":{"type":"string"},"sort":{"type":"string","enum":["free_slots","factories","infrastructure","victory_points","level","resource","id","name"]},"limit":{"type":"integer","minimum":0,"maximum":1000},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}}),
+        json!({"name":"hoi4_intel_ledger","description":"Read-only (in-process module, nothing posted, no input, no pause): the intelligence ledger as the player's ledger window shows it, for the given countries: per tag army_estimate {has_intel, divisions_low, divisions_high, ledger_text: \"lo - hi\" or NO_INTEL} from the game's own estimate function (its own noise; never the true count) and intel {civilian, army, navy, air} as fractions 0..1. Use it with the divisions the map shows to bound what is not seen.","inputSchema":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string","minLength":3,"maxLength":3},"minItems":1,"maxItems":64}},"required":["tags"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"hoi4_province_controllers","description":"Read-only (memory, no input, no pause): the controller tag of each given land province, as the map colours show it, and with neighbours:true each province's land neighbours (install map files) and their controllers. unread lists ids whose controller could not be read. The snapshot's divisions section uses it for the provinces around own divisions.","inputSchema":{"type":"object","properties":{"provinces":{"type":"array","items":{"type":"integer","minimum":1,"maximum":65535},"minItems":1,"maxItems":2048},"neighbours":{"type":"boolean"}},"required":["provinces"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
         json!({"name":"hoi4_reach","description":"Which own divisions can reach a state by land: {state_id} or {state_ids:[..]} (up to 64; memory reads only, no input). Per state: own_border_provinces (provinces we control bordering it), ports [{province, state_id}] (naval bases we control in or next to it) and armies (each army, and the unassigned divisions): division_ids that walk there over own and passage ground nearest first, distance (provinces from the nearest division, the last step being the one into the state), path {distance, states, provinces, crosses [{controller, provinces}]} from that division, land_route. With no such division land_route is false, division_ids empty, distance null and path the shortest land path from the army's nearest division with the ground it crosses that is neither ours nor a passage country's. Passage = faction members, own subjects and countries giving us military access; straits count, impassable borders do not; a province whose controller is unread is never crossed. elapsed_ms states the cost.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":64}},"additionalProperties":false}}),
         json!({"name":"hoi4_wars","description":"Rows of occupied_own_states, threatened_own_states and enemy_held_adjacent_states carry enemy_divisions: the enemy divisions the player's map shows standing in that state (in a province we control or bordering one; never what fog hides; 0 = none seen, null = not read) and enemy_seen_at (the game date). Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files (strait crossings of adjacencies.csv count as borders: land units attack over them). Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1 of the surrender limit, with _limit and _basis): with the in-process module the war view's own functions give progress and limit (the limit with every modifier, e.g. an idea that lowers it), the formula's values kept beside as _formula and _limit_formula; without the module it comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); with the in-process module, each war row carries the intelligence ledger's own view of that enemy, the game's functions as the ledger calls them (nothing posted): enemy_army_estimate {has_intel, divisions_low, divisions_high, ledger_text: the ledger's 'Total Number of Divisions' range, NO_INTEL below the intel it needs; the game's own noise, never the true count} and own_intel {civilian, army, navy, air} (0..1), own_naval_intel = the navy one; without the module these stay null with enemy_army_estimate_reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).","inputSchema":{"type":"object","properties":{"enemies":{"type":"array","items":{"type":"string","minLength":3,"maxLength":3},"maxItems":32},"max_states":{"type":"integer","minimum":1,"maximum":1100}},"additionalProperties":false}}),
         json!({"name":"hoi4_province_graph","description":"Land provinces of the given states and the provinces each one touches, from the install's map files (provinces.bmp, definition.csv, history/states): per province its id, its state and its land neighbours; its terrain with the terrain's combat width, support width, attack modifier, movement cost and attrition (common/terrain), whether it is coastal, and the bunker levels its state history sets (forts_in_history: start or the dated block; live levels are not read here); per border (borders[]) the river that draws it (small or large, with the attack penalty of the river defines; touches = a river meets the border only at a point, estimate) and special crossings of adjacencies.csv (sea strait with the sea province, impassable, canal rule); a strait crossing (type sea between two land provinces, no canal rule) is listed as a neighbour with special kind sea. Use it to see which provinces an objective can be attacked from and to find a way over land; who holds a province is in hoi4_states (a state id query lists its provinces with their controllers). Pure read; no lease, no game memory.","inputSchema":{"type":"object","properties":{"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":128}},"required":["states"],"additionalProperties":false}}),
@@ -1379,6 +1381,45 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(std::iter::once(invasion_gates::tool()))
     .chain(std::iter::once(pockets::tool()))
     .collect()
+}
+
+impl MacClock {
+    /// The verdict of a `Posted` order from its noted expectation (inproc_moves::judge for moves),
+    /// in a Judge or Final look (crate::image::VerdictMode); None = the tool settles it itself.
+    fn judge_noted(&self, process: &dyn Process, arguments: &Value) -> Option<Result<Value>> {
+        use crate::image::VerdictMode;
+        let mode = crate::image::verdict_mode();
+        if !matches!(
+            mode,
+            VerdictMode::Early | VerdictMode::Judge | VerdictMode::Final
+        ) {
+            return None;
+        }
+        let id = arguments.get("request_id").and_then(Value::as_str)?;
+        let expect = {
+            let state = self.state.lock().ok()?;
+            state.actions.posted(id)?.detail.get("expect").cloned()?
+        };
+        if expect["kind"] != inproc_moves::EXPECT_KIND {
+            return None;
+        }
+        let headings = ui::read(process, armies::division_headings);
+        let at = ui::read(process, armies::division_provinces);
+        let outcome = match (headings, at) {
+            (Ok(h), Ok(a)) => inproc_moves::judge(&expect, &h, &a, mode != VerdictMode::Early),
+            _ => journal::Outcome::Unknown,
+        };
+        let mut state = match self.state.lock() {
+            Ok(s) => s,
+            Err(_) => return Some(Err(Error::new("action_uncertain", "state lock poisoned"))),
+        };
+        Some(
+            state
+                .actions
+                .judge_posted(id, outcome, mode == VerdictMode::Final)
+                .map(|r| json!({"receipt": r})),
+        )
+    }
 }
 
 impl Commands for MacClock {
@@ -1486,6 +1527,8 @@ impl Commands for MacClock {
                     | "hoi4_construction_order"
                     | "hoi4_front_plan"
                     | "hoi4_province_graph"
+                    | "hoi4_province_controllers"
+                    | "hoi4_intel_ledger"
                     | "hoi4_encirclement_candidates"
                     | "hoi4_war_goal_targets"
                     | "hoi4_events"
@@ -1626,6 +1669,11 @@ impl Commands for MacClock {
             .then(crate::phase::begin);
         // bridge c9: the call's request id travels with each of its in-process posts (inproc_session.rs), and the
         // answer names the stage the request reached (the module's receipt plus this tool's own read-back)
+        // c10 (CONTRACT v2 item 4): a later look at a posted order whose tool noted what it sent is
+        // judged here from fresh reads, without entering the tool (no baseline of its own needed)
+        if let Some(answer) = self.judge_noted(process, arguments) {
+            return answer;
+        }
         let replay = arguments
             .get("request_id")
             .and_then(Value::as_str)
@@ -2872,6 +2920,61 @@ impl MacClock {
                 .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
                 .exe;
             return wars::wars(process, &mapdata::game_dir(exe)?, args);
+        }
+        if name == "hoi4_intel_ledger" {
+            allowed(args, &["tags"])?;
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|t| {
+                    t.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|t| t.len() == 3 && t.chars().all(|c| c.is_ascii_alphanumeric()))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if tags.is_empty() || tags.len() > 64 {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "tags: 1 to 64 country tags",
+                ));
+            }
+            return inproc_intel::ledger(process, &tags);
+        }
+        if name == "hoi4_province_controllers" {
+            allowed(args, &["provinces", "neighbours"])?;
+            let provinces: Vec<i32> = args
+                .get("provinces")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(Value::as_i64)
+                        .filter(|v| (1..65536).contains(v))
+                        .map(|v| v as i32)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if provinces.is_empty() || provinces.len() > 2048 {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "provinces: 1 to 2048 province ids",
+                ));
+            }
+            let exe = &process
+                .identity()
+                .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
+                .exe;
+            let with = args
+                .get("neighbours")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            return wars::province_controllers_read(
+                process,
+                &mapdata::game_dir(exe)?,
+                &provinces,
+                with,
+            );
         }
         if name == "hoi4_province_graph" {
             allowed(args, &["states"])?;
@@ -10192,10 +10295,12 @@ impl MacClock {
                         Ok(inproc_moves::move_divisions(ch, &ptrs, p))
                     })?;
                     if move_reply.is_some() {
-                        inproc_moves::wait_started(
+                        inproc_moves::after_post(
                             || ui::read(process, armies::division_headings),
                             &posted.1,
                             &posted.0,
+                            p,
+                            &[p],
                         );
                         return Ok(());
                     }
@@ -10352,6 +10457,7 @@ impl MacClock {
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 let mut posted = (Vec::new(), BTreeMap::new());
+                let mut posted_to = 0;
                 move_reply = module_in_process(&mut move_route, |ch| {
                     let to = match province {
                         Some(p) => Some(p),
@@ -10378,13 +10484,16 @@ impl MacClock {
                     }
                     let ptrs = ui::read(process, |r, i| armies::division_ptrs(r, i, &left))?;
                     posted = (left, headings);
+                    posted_to = to;
                     Ok(inproc_moves::move_divisions(ch, &ptrs, to))
                 })?;
                 if move_reply.is_some() {
-                    inproc_moves::wait_started(
+                    inproc_moves::after_post(
                         || ui::read(process, armies::division_headings),
                         &posted.1,
                         &posted.0,
+                        posted_to,
+                        &wanted,
                     );
                     return Ok(());
                 }

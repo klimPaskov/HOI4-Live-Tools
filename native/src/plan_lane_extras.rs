@@ -544,4 +544,3 @@ pub(super) fn extras_step(
     }
     air_war_missions(state, tools, plan, lease, now)
 }
-
