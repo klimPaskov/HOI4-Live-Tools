@@ -483,6 +483,8 @@ static const char *ipc_post_many(const char *name, const ipc_backend *b, ipc_pol
     return bad;
 }
 
+int ipc_rb_once = 0;
+
 static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
     static char line[20000]; size_t at = 0; int authed = 0; /* one request at a time per connection (one client) */
     static char frag[IPC_FRAG_MAX], out[IPC_FRAG_MAX + 1024];
@@ -687,10 +689,13 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                     else if (!(check ? rate_check_ok(rs, why, sizeof why) : rate2_ok(rs, p, nobj, why, sizeof why))) err = why;
                     else {
                         int unexplained = 0;
+                        const ipc_member *rbm = get(m, nm, "rb");
+                        ipc_rb_once = rbm && !rbm->is_num && !strcmp(rbm->str, "once");
                         rs->in_flight = 1;
                         long long t0 = mono_ms();
                         ok = b->post2(c->str, ob->str, va ? va->str : "", o2 ? o2->str : "", pv ? pv->str : "", dv ? dv->str : "",
                                       fl ? fl->num : 0, id, frag, sizeof frag, &unexplained);
+                        ipc_rb_once = 0;
                         reached = 1;
                         rs->in_flight = 0;
                         if (check) { rs->lastc = t0; if (rs->nwinc < RATE_CHECKS) rs->winc[rs->nwinc++] = t0; }

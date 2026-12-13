@@ -93,6 +93,29 @@ pub fn is_image_read(name: &str) -> bool {
 pub fn note_call(name: &str) {
     if !HARMLESS.contains(&name) && !is_image_read(name) {
         image::store().invalidate();
+        image::note_write();
+    }
+}
+
+/// Reads one picture and the tool calls of the same game hour share (same tool, same arguments), while nothing was
+/// written in between: the armies read and the reads the divisions section is made of. A war bed (1.20.2) read the
+/// armies twice and the supply/battles under the divisions again for every tool call of the hour, on the game's
+/// main thread each time.
+const SHARED_READS: &[&str] = &["hoi4_armies", "hoi4_supply", "hoi4_battles", "hoi4_province_controllers"];
+
+/// key -> (game hour, write epoch, body). Bounded: one game hour's reads.
+static SHARED: std::sync::Mutex<BTreeMap<String, (i32, u64, Value)>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn shared_get(k: &str, hour: i32, epoch: u64) -> Option<Value> {
+    let g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    g.get(k).filter(|(h, e, _)| *h == hour && *e == epoch).map(|x| x.2.clone())
+}
+
+fn shared_put(k: String, hour: i32, epoch: u64, v: &Value) {
+    let mut g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|_, (h, e, _)| *h == hour && *e == epoch);
+    if g.len() < 64 {
+        g.insert(k, (hour, epoch, v.clone()));
     }
 }
 
@@ -104,6 +127,8 @@ thread_local! {
     /// The image a hoi4_snapshot runs its sections on, with the current section's trace.
     static SNAP: RefCell<Option<Arc<image::Image>>> = const { RefCell::new(None) };
     static TRACE: RefCell<Option<image::Trace>> = const { RefCell::new(None) };
+    /// Shared reads a picture's section took from a tool call of the same hour (the timing row says "shared").
+    static SHARED_HITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn key(name: &str, args: &Value) -> String {
@@ -135,6 +160,19 @@ pub fn read(
         },
     };
     let k = key(name, args);
+    let share = SHARED_READS.contains(&name);
+    // the write count before the read: a write during it makes the body unshareable (put under the old count)
+    let epoch = image::write_epoch();
+    if share {
+        if let Some(v) = shared_get(&k, img.date_raw, epoch) {
+            if !in_snapshot {
+                note_between(name, 0.0, true);
+            } else {
+                SHARED_HITS.with(|c| c.set(c.get() + 1));
+            }
+            return Ok(v);
+        }
+    }
     if !in_snapshot {
         if let Some(v) = image::store().memo_get(&k, img.generation) {
             note_between(name, 0.0, true);
@@ -154,6 +192,9 @@ pub fn read(
     }
     match out {
         Ok(v) => {
+            if share {
+                shared_put(k.clone(), img.date_raw, epoch, &v);
+            }
             if !in_snapshot {
                 image::store().memo_put(k, img.generation, &v);
             }
@@ -392,8 +433,12 @@ pub fn snapshot(
         if name == "divisions" {
             let st = Instant::now();
             SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
+            SHARED_HITS.with(|c| c.set(0));
             let got = crate::division_section::body(img.date_raw, call);
             SNAP.with(|s| *s.borrow_mut() = None);
+            if SHARED_HITS.with(|c| c.replace(0)) > 0 {
+                how.insert(name.into(), json!("shared"));
+            }
             sec_ms.insert(name.into(), json!(ms(st)));
             match got {
                 Ok(body) => {
@@ -459,9 +504,13 @@ pub fn snapshot(
         }
         SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
         TRACE.with(|c| *c.borrow_mut() = None);
+        SHARED_HITS.with(|c| c.set(0));
         let got = call(tool, &a);
         SNAP.with(|s| *s.borrow_mut() = None);
         let trace = TRACE.with(|c| c.borrow_mut().take());
+        if SHARED_HITS.with(|c| c.replace(0)) > 0 {
+            how.insert(name.into(), json!("shared"));
+        }
         // a channel section is read live by the module (its own main-thread job): its hour is the live
         // hour right after; an image section's hour is the image's
         let hour = if CHANNEL_SECTIONS.contains(&name) {
@@ -1106,6 +1155,20 @@ pub fn step(
 
 #[cfg(test)]
 mod tests {
+    /// A war bed (1.20.2): the picture's armies and divisions reads were made again by tool calls of the same game hour.
+    /// One read is shared in its hour while nothing is written; a new hour or a write reads again.
+    #[test]
+    fn a_read_is_shared_within_its_hour_until_a_write() {
+        let k = key("hoi4_armies", &json!({"threat": false, "t": "share-test"}));
+        let e = image::write_epoch();
+        shared_put(k.clone(), 7001, e, &json!({"armies": 3}));
+        assert_eq!(shared_get(&k, 7001, e), Some(json!({"armies": 3})));
+        assert_eq!(shared_get(&k, 7002, e), None, "another game hour reads again");
+        assert_eq!(shared_get(&k, 7001, e + 1), None, "a write in between reads again");
+        assert!(SHARED_READS.contains(&"hoi4_armies") && SHARED_READS.contains(&"hoi4_supply"));
+        assert!(!SHARED_READS.contains(&"hoi4_army_offensive"), "orders are never shared");
+    }
+
     /// the tests that post into or drain the one pending table run one at a time
     static PENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]

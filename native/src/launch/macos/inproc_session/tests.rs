@@ -404,3 +404,23 @@ fn an_answer_that_dropped_its_module_reply_gets_the_posts_of_its_call() {
     let ((), none) = with_request_posts(None, || ());
     assert!(none.is_empty());
 }
+
+/// A 1939 war bed: one picture's orders section took 4052 ms, its verdict look waiting out the lease queue behind a
+/// tool call that held the channel. A later look at a posted order takes a one-off connection at once.
+#[test]
+fn a_verdict_look_never_waits_for_the_lease() {
+    let f = fake("judge");
+    let s = session();
+    let held = s.lease(&f.path).unwrap();
+    let path = f.path.clone();
+    let t = Instant::now();
+    let r = std::thread::spawn(move || {
+        crate::image::with_verdict_mode(crate::image::VerdictMode::Judge, || s.lease(&path).map(|_| ()).map_err(|e| e.code))
+    })
+    .join()
+    .unwrap();
+    assert_eq!(r, Ok(()));
+    assert!(t.elapsed() < WAIT / 3, "{:?}", t.elapsed());
+    assert_eq!(s.stats.one_off.load(Ordering::Relaxed), 1);
+    drop(held);
+}

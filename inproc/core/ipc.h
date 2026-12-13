@@ -45,6 +45,8 @@ typedef struct {
     /* STAGE 2: posts one family command for each listed object (objs, comma-separated hex addresses of own game
      * objects the client read; vals, per-object integers; obj2, a second object (air base, strategic region); flag).
      * Returns 1 when every object was handled (posted and, where the module can, read back), 0 otherwise. */
+    /* a stage-2 post whose caller judges the effect itself on a later picture ("rb":"once" in the request) asks the
+     * module for its short read-back only (the batch budget); set by the channel for the duration of one post2 call */
     int (*post2)(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
                  int64_t flag, long id, char *out, size_t n, int *unexplained);
     /* engineer 73: the battle-plan order tree of one own orders group (army or army group; hex address): a pure read,
@@ -175,4 +177,5 @@ int ipc_rid_valid(const char *rid);
 /* Exposed for the offline test: parse one request line into at most 8 members (strings or integers). */
 typedef struct { char key[24]; char str[8192]; int64_t num; int is_num; } ipc_member; /* 8 KiB: a front's province list */
 int ipc_parse(const char *line, ipc_member *m, int max);
+extern int ipc_rb_once;
 #endif
