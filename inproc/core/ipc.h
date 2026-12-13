@@ -113,6 +113,10 @@ typedef struct {
      * the top bar's button set (core/clock.h: the idler's own toggle, called with the player's reason, single player
      * only); 1 when the pause reads back as asked (also when it already was) */
     int (*post_pause)(int64_t paused, long id, char *out, size_t n, int *unexplained);
+    /* ---- the ledger for many countries */
+    /* {"op":"intel","targets":"7,25,5"}: the `intel` read for up to 64 tag ids in ONE main-thread job ("rows":[...], each
+     * row as the one-target answer or {"target":t,"reason":...}); 1 when the job ran */
+    int (*intel_many)(const char *targets, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */

@@ -27,6 +27,61 @@ pub(super) fn read(ch: &mut Channel, target: i32) -> Result<Value> {
     Ok(reply)
 }
 
+/// The module's answers for many target tag ids in one main-thread job (`intel` with `targets`); a module without it
+/// is asked one target at a time. Every target gets its answer or its error.
+pub(super) fn read_many(ch: &mut Channel, targets: &[i32]) -> std::collections::HashMap<i32, Result<Value>> {
+    let mut out = std::collections::HashMap::new();
+    let mut want: Vec<i32> = targets.iter().copied().filter(|t| *t > 0).collect();
+    want.sort_unstable();
+    want.dedup();
+    for part in want.chunks(64) {
+        let list = part.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+        match ch.call_raw(json!({"op":"intel","targets":list})) {
+            Ok(reply) if reply["ok"] == json!(true) => {
+                for row in reply["rows"].as_array().into_iter().flatten() {
+                    if let Some(t) = row["target"].as_i64() {
+                        out.insert(t as i32, Ok(row.clone()));
+                    }
+                }
+                for t in part {
+                    out.entry(*t).or_insert_with(|| {
+                        Err(Error::new("torn_read", "the module's answer has no row for this target"))
+                    });
+                }
+            }
+            Ok(reply)
+                if reply["error"]
+                    .as_str()
+                    .or(reply["reason"].as_str())
+                    .is_some_and(|e| e.contains("targets")) =>
+            {
+                for t in part {
+                    out.insert(*t, read(ch, *t));
+                }
+            }
+            Ok(reply) => {
+                let why = reply["reason"]
+                    .as_str()
+                    .or(reply["error"].as_str())
+                    .unwrap_or("no reason given")
+                    .to_string();
+                for t in part {
+                    out.insert(
+                        *t,
+                        Err(Error::new("inproc_refused", format!("the module did not read the ledger: {why}"))),
+                    );
+                }
+            }
+            Err(e) => {
+                for t in part {
+                    out.insert(*t, Err(Error::new(e.code, e.message.clone())));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A level of the reply (0..100000) as a fraction; None where the game has none (-1, or out of range).
 pub(super) fn fraction(v: &Value) -> Option<f64> {
     let n = v.as_i64()?;
@@ -134,12 +189,17 @@ pub(super) fn attach_wars(wars: &mut Value) {
         Some(c) if !ids.is_empty() => read_surrender(c, &ids).ok(),
         _ => None,
     };
+    let mut many = match ch.as_mut() {
+        Some(c) => read_many(c, &ids.iter().map(|t| *t as i32).collect::<Vec<_>>()),
+        None => Default::default(),
+    };
     for row in rows.iter_mut() {
         let Some(target) = row["enemy_tag_id"].as_i64() else {
             continue;
         };
-        let got = match ch.as_mut() {
-            Some(c) => read(c, target as i32),
+        let got = match many.remove(&(target as i32)) {
+            Some(got) => got,
+            None if ch.is_some() => Err(Error::new("torn_read", "no ledger answer for this target")),
             None => Err(Error::new(
                 "inproc_unavailable",
                 "the in-process module is not connected (the ledger estimate needs it)",
@@ -190,12 +250,16 @@ pub(super) fn ledger(process: &dyn crate::platform::Process, tags: &[String]) ->
         )
     })?;
     let mut rows = Vec::new();
+    let mut many = read_many(&mut ch, &ids.iter().filter_map(|(_, id)| *id).collect::<Vec<_>>());
     for (tag, id) in ids {
         let Some(id) = id else {
             rows.push(json!({"tag": tag, "error": "unknown_tag"}));
             continue;
         };
-        match read(&mut ch, id) {
+        match many
+            .remove(&id)
+            .unwrap_or_else(|| Err(Error::new("torn_read", "no ledger answer for this target")))
+        {
             Ok(reply) => {
                 let f = row_fields(&reply);
                 rows.push(json!({"tag": tag, "army_estimate": f["enemy_army_estimate"], "intel": f["own_intel"]}));
@@ -220,6 +284,15 @@ pub(super) fn attach_borders(wars: &mut Value, ids: &std::collections::HashMap<S
     let mut ch = (inproc::mode() != Mode::Gui)
         .then(Channel::connect)
         .flatten();
+    let wanted: Vec<i32> = rows
+        .iter()
+        .take(64)
+        .filter_map(|row| row["neighbour_tag"].as_str().and_then(|t| ids.get(t)).copied())
+        .collect();
+    let many = match ch.as_mut() {
+        Some(c) => read_many(c, &wanted),
+        None => Default::default(),
+    };
     for row in rows.iter_mut().take(64) {
         let Some(id) = row["neighbour_tag"]
             .as_str()
@@ -230,8 +303,9 @@ pub(super) fn attach_borders(wars: &mut Value, ids: &std::collections::HashMap<S
             row["neighbour_army_estimate_reason"] = json!("the neighbour's tag id was not read");
             continue;
         };
-        let got = match ch.as_mut() {
-            Some(c) => read(c, id),
+        let got = match many.get(&id) {
+            Some(Ok(v)) => Ok(v.clone()),
+            Some(Err(e)) => Err(Error::new(e.code, e.message.clone())),
             None => Err(Error::new(
                 "inproc_unavailable",
                 "the in-process module is not connected (the ledger estimate needs it)",

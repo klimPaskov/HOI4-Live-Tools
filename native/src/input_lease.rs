@@ -144,7 +144,16 @@ impl InputAuthority {
         self.epoch = new;
         Ok(())
     }
-    pub fn renew(&mut self, token: &str, seconds: u64, epoch: &Epoch) -> Result<Instant> {
+    /// c10 (test sessions only, the caller checks): a save loaded in the running game moved the controller epoch;
+    /// the lease (holder, token, expiry) moves with it when it was held under `old`. True when it moved.
+    pub fn follow_load(&mut self, old: &Epoch, new: Epoch) -> bool {
+        if &self.epoch != old {
+            return false;
+        }
+        self.epoch = new;
+        true
+    }
+        pub fn renew(&mut self, token: &str, seconds: u64, epoch: &Epoch) -> Result<Instant> {
         let duration = Self::duration(seconds)?;
         let now = Instant::now();
         self.authorize_at(token, epoch, now)?;

@@ -3907,6 +3907,72 @@ static int be_intel(int64_t target, char *out, size_t n) {
     return ok;
 }
 
+/* The same ledger read for many countries in ONE main-thread job (the picture's border rows asked one job each: 13 to
+ * 27 ms a country, one frame apiece). Every target runs exactly the one-target computation above. */
+#define INTEL_MAX 64
+typedef struct { int refs, ok, n; int32_t tag, target[INTEL_MAX]; uint8_t has[INTEL_MAX]; int32_t lo[INTEL_MAX], hi[INTEL_MAX];
+                 int64_t level[INTEL_MAX][4]; char reason[160]; dispatch_semaphore_t done; } jobim_t;
+static void jobim_release(jobim_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+static void run_jobim(void *ctx) {
+    jobim_t *j = (jobim_t *)ctx;
+    uint64_t gs = 0, vp = 0, a = g_t.intel[0].value + (uint64_t)g_slide, l = g_t.intel[1].value + (uint64_t)g_slide,
+             x = g_t.intel[2].value + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_t.intel[0].ok || !code_ptr(a) || !code_ptr(l) || !code_ptr(x))
+        snprintf(j->reason, sizeof j->reason, "the intelligence ledger's functions are unresolved on this build: %.100s", g_t.intel[0].evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !g_t.st2.common.ok || !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        for (int i = 0; i < j->n; i++) {
+            int32_t obs[2] = {j->tag, 0}, tgt[2] = {j->target[i], 0};
+            uint64_t r = ((intel_army_fn)(uintptr_t)a)(obs, tgt, 0, &j->has[i]);
+            j->lo[i] = (int32_t)(uint32_t)r; j->hi[i] = (int32_t)(uint32_t)(r >> 32);
+            obs[1] = ((intel_index_fn)(uintptr_t)x)(obs);
+            tgt[1] = ((intel_index_fn)(uintptr_t)x)(tgt);
+            for (int k = 0; k < 4; k++) {
+                uint64_t v = ((intel_level_fn)(uintptr_t)l)(obs, tgt, k);
+                j->level[i][k] = v == 0xffffffffull ? -1 : (int64_t)v;
+            }
+        }
+        j->ok = 1;
+    }
+    dispatch_semaphore_signal(j->done);
+    jobim_release(j);
+}
+static int be_intel_many(const char *targets, char *out, size_t n) {
+    jobim_t *j = (jobim_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    for (const char *s = targets; *s;) {
+        char *e; long v = strtol(s, &e, 10);
+        if (e == s || v <= 0 || v > 100000 || (*e && *e != ',') || j->n >= INTEL_MAX) {
+            free(j); snprintf(out, n, "\"reason\":\"targets: 1..64 comma-separated tag ids\""); return 0;
+        }
+        j->target[j->n++] = (int32_t)v; s = *e == ',' ? e + 1 : e;
+    }
+    if (!j->n) { free(j); snprintf(out, n, "\"reason\":\"targets: 1..64 comma-separated tag ids\""); return 0; }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobim);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobim_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok) {
+        size_t at = (size_t)snprintf(out, n, "\"player_tag_id\":%d,\"rows\":[", j->tag);
+        for (int i = 0; i < j->n && at < n; i++)
+            at += (size_t)snprintf(out + at, n - at, "%s{\"target\":%d,\"army_estimate\":{\"has_intel\":%s,\"lo\":%d,\"hi\":%d},"
+                                   "\"intel_level\":[%lld,%lld,%lld,%lld]}", i ? "," : "", j->target[i], j->has[i] ? "true" : "false",
+                                   j->lo[i], j->hi[i], (long long)j->level[i][0], (long long)j->level[i][1],
+                                   (long long)j->level[i][2], (long long)j->level[i][3]);
+        if (at < n) snprintf(out + at, n - at, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    } else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"intel_read\",\"ok\":%s,\"targets\":%d,\"ms\":%.2f", ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobim_release(j);
+    return ok;
+}
+
 /* surrender progress and limit as the war view shows them (coordinator 13:29): on the main thread, per tag id, the
  * country by the diplomacy family's own tag lookup (1.20.1 0x10127b0c0; its vtable must be the player's country's), then
  * the game's progress P(country) (0x10123f8a0, used by SWarBlob::GetProgress: 0..100000 of the limit) and limit
@@ -4438,7 +4504,7 @@ static void *ipc_thread(void *arg) {
         /* ---- order readiness */
         be_order_ready,
         /* ---- the clock's pause */
-        be_post_pause};
+        be_post_pause, be_intel_many};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

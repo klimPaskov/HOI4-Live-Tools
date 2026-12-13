@@ -149,6 +149,7 @@ mod navalui;
 mod occupation;
 mod panelkit;
 mod pockets;
+mod officer_state;
 mod politics;
 mod production;
 mod research;
@@ -281,6 +282,11 @@ struct Guard {
     /// live A8: the tag a test-mode console `tag` command switches to; the next observation that reads it moves the
     /// epoch there (instead of quarantining the controller as another campaign)
     follow: Option<String>,
+    /// c10, TESTS ONLY: the run is a testing session, so an in-session save load moves the controller to the loaded
+    /// game (`rebase_after_load`) instead of quarantining it
+    testing: bool,
+    /// the epoch before the last load-rebase: the lease held under it follows to the new one (InputAuthority)
+    rebased_from: Option<Epoch>,
 }
 impl Guard {
     /// Fresh own clock state; refuses another game, campaign or a rewound date.
@@ -313,6 +319,17 @@ impl Guard {
                 result => break result?,
             }
         };
+        if self.testing {
+            let game = self.epoch.game.clone();
+            if let Some(next) = self.persisted.rebase_after_load(&game, &context, &nonce()?)? {
+                self.rebased_from.get_or_insert_with(|| self.epoch.clone());
+                self.epoch = next;
+                self.anchors = context.anchors;
+                self.playthrough = context.playthrough_id.clone();
+                self.latest_date = context.date_raw;
+                self.follow = None;
+            }
+        }
         if self.follow.as_deref() == Some(context.player.as_str())
             && context.player != self.epoch.player
         {
@@ -775,9 +792,9 @@ impl MacClock {
         };
         // c10, TESTS ONLY: after an in-session save load (module load_save) the old controller is set aside, so this
         // bind starts as a fresh run folder would; never in a campaign or play session
-        if crate::session_mode::of(Some(&directory.join("plan.json"))).kind
-            == crate::session_mode::Kind::Testing
-        {
+        let testing = crate::session_mode::of(Some(&directory.join("plan.json"))).kind
+            == crate::session_mode::Kind::Testing;
+        if testing {
             controller_epoch::set_aside_after_load(
                 &directory.join("controller-epoch.json"),
                 &game_identity,
@@ -835,6 +852,8 @@ impl MacClock {
                     persisted,
                     poisoned: false,
                     follow: None,
+                    testing,
+                    rebased_from: None,
                 },
             })),
         })
@@ -1086,6 +1105,12 @@ pub(crate) fn focus_game_answers(
     keys: &[String],
 ) -> Option<Vec<Option<Value>>> {
     let mut ch = inproc::route("picks")?;
+    // c10 (first live core run: 2.5-4.3 s a call, one main-thread job per focus): every key's check in ONE
+    // main-thread job (post_many of checks: nothing posted, not counted against the posting rate); the old one-by-one
+    // loop below stays for a module that refuses check batches
+    if let Some(all) = inproc_picks::focus_checks_many(process, keys) {
+        return Some(all);
+    }
     // live F70 (-zq): after 128 checks in a minute the module refuses (its stage-2 rate limit); the rows it did not
     // answer carry the refusal ({"unanswered": why}) instead of a silent script fallback
     let mut refused: Option<String> = None;
@@ -1493,6 +1518,7 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(std::iter::once(army_hq::tool()))
     .chain(std::iter::once(invasion_gates::tool()))
     .chain(std::iter::once(pockets::tool()))
+    .chain(std::iter::once(officer_state::tool()))
     .collect()
 }
 
@@ -1559,6 +1585,7 @@ impl Commands for MacClock {
             || name == army_hq::TOOL
             || name == invasion_gates::TOOL
             || name == pockets::TOOL
+            || name == officer_state::TOOL
             || name == abilities::TOOL
             // ---- seat T
             || name == raids::TOOL
@@ -2723,6 +2750,9 @@ impl MacClock {
         if name == weather::TOOL {
             return weather::call(process, args);
         }
+        if name == officer_state::TOOL {
+            return officer_state::call(process, args);
+        }
         if name == pockets::TOOL {
             return pockets::call(process, args);
         }
@@ -3235,6 +3265,14 @@ impl MacClock {
             journal,
             actions,
         } = &mut *state;
+        // c10, TESTS ONLY: a save loaded while this server runs moves the controller to the loaded game (Guard's
+        // rebase); the lease held under the old epoch follows, so the holder keeps acting without a new lease
+        if guard.testing {
+            let _ = guard.observe_context(process);
+            if let Some(old) = guard.rebased_from.take() {
+                authority.follow_load(&old, guard.epoch.clone());
+            }
+        }
         // Tools built offline from the GUI definitions (all validated:false); see kit.rs.
         if fleetops::handles(name) || faction::handles(name) || name == invasion::TOOL {
             let env = kit::Env {
@@ -11468,10 +11506,17 @@ impl MacClock {
             let before = armies::armies(process)?;
             let before_roster = settle::Roster::from_view(&before);
             let retry = actions.receipt_exists(id);
+            // by command when the module serves units: a new army of the state's unassigned divisions
+            // (units.new_army); absorb_existing (the box over every division there) keeps the mouse path
+            let mut units_route = if absorb { None } else { inproc::route("units") };
+            let had_route = units_route.is_some();
             if !retry {
                 armies::check_create(&before, state, absorb)?;
-                self.keys.preflight()?;
+                if !had_route {
+                    self.keys.preflight()?;
+                }
             }
+            let pool = armies::unassigned_ids(&before, state);
             let action = json!({"kind":"army_create","state_id":state});
             let keys = &self.keys;
             let mut settle = || {
@@ -11484,12 +11529,25 @@ impl MacClock {
                         .outcome(now)
                 })
             };
+            let mut units_reply = None;
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
+                if !pool.is_empty() {
+                    units_reply = module_in_process(&mut units_route, |ch| {
+                        let divs = ui::read(process, |r, i| armies::division_ptrs(r, i, &pool))?;
+                        Ok(inproc_units::new_army(ch, &divs))
+                    })?;
+                    if units_reply.is_some() {
+                        return Ok(());
+                    }
+                }
+                if had_route {
+                    keys.preflight()?;
+                }
                 armies::create(process, keys, state, absorb)
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(json!({"receipt":receipt}));
+            return Ok(with_inproc(receipt, units_reply));
         }
         if name == "hoi4_army_assign" {
             allowed(args, &["state_id", "army", "request_id", "lease_token"])?;
@@ -11542,7 +11600,13 @@ impl MacClock {
             let plan = armies::plan_assign(&before, state, target, armies::ARMY_CAP)?;
             armies::assign_preflight(&plan)?;
             armies::check_create(&before, state, false)?;
-            self.keys.preflight()?;
+            // by command when the module serves units: the unassigned divisions of the state go into the army
+            // (units.transfer, the army card's Assign) or form a new army (units.new_army), no window
+            let mut units_route = inproc::route("units");
+            let had_route = units_route.is_some();
+            if !had_route {
+                self.keys.preflight()?;
+            }
             let pool = armies::unassigned_ids(&before, state);
             let mut baseline = before_roster.baseline(&pool);
             if let armies::AssignMode::Absorb { army } = &plan.mode {
@@ -11559,8 +11623,26 @@ impl MacClock {
                     settle::army_create(&before_roster, &now_roster).outcome(now)
                 })
             };
+            let mut units_reply = None;
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
+                units_reply = module_in_process(&mut units_route, |ch| {
+                    let take: Vec<String> = pool.iter().take(plan.take).cloned().collect();
+                    let divs = ui::read(process, |r, i| armies::division_ptrs(r, i, &take))?;
+                    Ok(match &plan.mode {
+                        armies::AssignMode::Absorb { army } => {
+                            let g = ui::read(process, |r, i| armies::group_address(r, i, army))?;
+                            inproc_units::transfer(ch, g, &divs)
+                        }
+                        armies::AssignMode::CreateNew => inproc_units::new_army(ch, &divs),
+                    })
+                })?;
+                if units_reply.is_some() {
+                    return Ok(());
+                }
+                if had_route {
+                    keys.preflight()?;
+                }
                 armies::assign(process, keys, &plan)
             };
             let receipt = actions.execute_baselined(
@@ -11571,7 +11653,7 @@ impl MacClock {
                 &mut settle,
                 &mut dispatch,
             )?;
-            return Ok(json!({"receipt":receipt}));
+            return Ok(with_inproc(receipt, units_reply));
         }
         if name == "hoi4_train" {
             allowed(
