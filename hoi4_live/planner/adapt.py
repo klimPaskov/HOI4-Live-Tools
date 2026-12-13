@@ -326,8 +326,37 @@ def next_goals(plan, snap, why, is_defeated=False):
             "ops": [{"op": "add", "key": "goals", "item": r} for r in rows]}
 
 
+def mark_broken(plan, broken, snap):
+    """The default for a broken assumption: the row says so in its why (the executor's rule ends or holds an
+    operation whose ground is gone; the campaign layer is asked for a new goal and operation set)."""
+    ops = []
+    by_key = {}
+    for b in broken or []:
+        by_key.setdefault(b.get("row"), {}).setdefault(b.get("id"), []).append(b)
+    for key, ids in by_key.items():
+        rows_ = plan.get(key)
+        if key not in ("goals", "operations") or not isinstance(rows_, list):
+            continue
+        out, changed = [], False
+        for r in rows_:
+            if isinstance(r, dict) and r.get("id") in ids:
+                tag = "[assumption broken %s: %s]" % (snap.get("date"), "; ".join(
+                    str(b.get("assumption"))[:80] for b in ids[r["id"]]))
+                if tag not in str(r.get("why") or ""):
+                    r = dict(r, why=("%s %s" % (r.get("why") or "", tag)).strip())
+                    changed = True
+            out.append(r)
+        if changed:
+            ops.append({"op": "set", "key": key, "value": out})
+    if not ops:
+        return None
+    return {"summary": "assumptions broken: %s" % ", ".join(sorted({b.get("id") for b in broken}))[:200],
+            "reason": "the ground of these rows no longer holds; a new goal and operation set is asked",
+            "escalated": True, "ops": ops}
+
+
 # ---------------------------------------------------------------------------------------------- all of it
-def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree=None):
+def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree=None, broken=None):
     """(patch or None, notes): what the plan needs now that the state differs from it. `kinds`: the trigger kinds
     of this update (regime_changed, key_refused, slot_idle, expectation_missed, goal_impossible, goals_met)."""
     notes, patches = [], []
@@ -350,6 +379,11 @@ def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree
             if p:
                 patches.append(p)
                 notes.append(p["summary"])
+    if broken:
+        p = mark_broken(plan, broken, snap)
+        if p:
+            patches.append(p)
+            notes.append(p["summary"])
     if is_def or kinds & {"goals_met", "goal_impossible"}:
         p = next_goals(plan, snap, "defeated: capitulation and a new government at peace" if is_def else
                        "the plan's goals are met or impossible", is_def)

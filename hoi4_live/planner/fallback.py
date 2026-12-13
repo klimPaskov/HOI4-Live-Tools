@@ -168,6 +168,8 @@ class Fallback:
         self.provider = m.get("provider") or "claude"
         self.roles = list(m.get("roles") or [])
         self.last_claude = clock() if self.provider == "deepseek" else 0.0
+        # set by the canary at run start: "full" (try 1 then 2), "answer_only" (straight to thinking off), "unusable"
+        self.mode = (m.get("canary") or {}).get("mode") or "full"
 
     def exhausted(self, exit_code, text, timed_out=False):
         """True when this launcher result means Claude usage ran out."""
@@ -213,6 +215,82 @@ class Fallback:
         os.replace(tmp, path)
         return doc
 
+    CANARY_FILE = "canary.json"
+
+    def canary(self, role="planner", timeout=90):
+        """At the start of a stream run, one small request in the planner's real answer shape, through the same tries
+        as an update (stream 2: the fallback could not hold the format and it was seen after 41 failures). The
+        result, RUN/planner/canary.json, sets the mode: both tries fail -> "unusable" (no update waits on DeepSeek;
+        each is counted as such); try 1 fails, try 2 holds -> "answer_only" (thinking off from the first try)."""
+        from .packet import PROMPT
+        from .patch import OPS
+        t0 = self.clock()
+        doc = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "role": role,
+               "model": MODELS.get(role, MODELS["planner"])}
+        if not is_stream(self.run_dir):
+            doc.update(ok=None, mode=self.mode, why="not a stream run: no fallback, no canary")
+            return self._write_canary(doc)
+        prompt = PROMPT.format(packet="packet.json", answer="patch.json", escalated="false", ops="|".join(OPS),
+                               strategy="")
+        packet = {"triggers": [{"id": "canary", "kind": "schedule", "why": "format check at run start"}],
+                  "state": {"date": "1936.1.1"}, "menus": {"focus": {"options": [{"key": "focus_a"}],
+                                                                    "default": {"summary": "focus_a", "ops": [
+                                                                        {"op": "extend", "key": "focus_path",
+                                                                         "items": ["focus_a"]}]}}}}
+        messages = [{"role": "system", "content": prompt + "\n\nYou have no files or tools: the packet is the user "
+                     "message. Answer with the patch as one json object only (no other text)."},
+                    {"role": "user", "content": "packet.json:\n" + json.dumps(packet)}]
+        tries, why = self._tries(role), ""
+        doc["attempts"] = []
+        for n, t in enumerate(tries, 1):
+            msgs = messages if n == 1 else messages + [{"role": "user", "content": (
+                "Your previous answer was not usable (%s). Answer now with the patch as one json object only, "
+                "no reasoning text." % why)}]
+            try:
+                got = complete(msgs, doc["model"], self.key_path, True, timeout, self.http, **t)
+            except RuntimeError as e:
+                doc["attempts"].append({"try": n, "error": str(e)})
+                why = str(e)
+                continue
+            why = check(got)
+            if not why:
+                patch, _ = parse_answer(got["text"])
+                if not isinstance(patch.get("ops"), list):
+                    why = "the answer is JSON but not a patch (no ops list)"
+            doc["attempts"].append({"try": n, "finish_reason": got["finish_reason"], "thinking": t["thinking"] is not
+                                    False, "reasoning_tokens": got["reasoning_tokens"], "usable": not why,
+                                    "why": why or None})
+            if not why:
+                break
+        usable = [a["try"] for a in doc["attempts"] if a.get("usable")]
+        if not usable:
+            self.mode = "unusable"
+        elif usable[0] > 1 or len(tries) == 1:
+            self.mode = "answer_only" if usable[0] > 1 else self.mode
+        else:
+            self.mode = "full"
+        doc.update(ok=bool(usable), mode=self.mode, seconds=round(self.clock() - t0, 1),
+                   why=None if usable else "the fallback cannot hold the answer format: %s" % why)
+        return self._write_canary(doc)
+
+    def _write_canary(self, doc):
+        path = os.path.join(self.run_dir, "planner", self.CANARY_FILE)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(doc, f, indent=1)
+            os.replace(path + ".tmp", path)
+        except OSError:
+            pass
+        return doc
+
+    def _tries(self, role):
+        answer = ANSWER_TOKENS.get(role, ANSWER_TOKENS["planner"])
+        full = {"max_tokens": answer + REASONING_TOKENS.get(role, REASONING_TOKENS["planner"]),
+                "effort": EFFORT.get(role, "low"), "thinking": None}
+        short = {"max_tokens": answer, "effort": None, "thinking": False}
+        return [short] if self.mode == "answer_only" else [full, short]
+
     def propose(self, folder, role, timeout):
         """{"patch", "provider", "model", "tokens", "usage", "seconds", "note", "attempts"}: the role's answer from
         DeepSeek, written to folder/patch.json as the Claude launcher writes it. The reasoning budget is apart from
@@ -233,10 +311,11 @@ class Fallback:
         messages = [{"role": "system", "content": prompt + "\n\nYou have no files or tools: the packet is the user "
                      "message. Answer with the patch as one json object only (no other text)."},
                     {"role": "user", "content": "packet.json:\n" + packet}]
-        answer = ANSWER_TOKENS.get(role, ANSWER_TOKENS["planner"])
-        tries = [{"max_tokens": answer + REASONING_TOKENS.get(role, REASONING_TOKENS["planner"]),
-                  "effort": EFFORT.get(role, "low"), "thinking": None},
-                 {"max_tokens": answer, "effort": None, "thinking": False}]
+        if self.mode == "unusable":
+            out["note"] = "DeepSeek: unusable since the canary at run start (planner/canary.json)"
+            out["seconds"] = 0.0
+            return out
+        tries = self._tries(role)
         why = ""
         for n, t in enumerate(tries, 1):
             msgs = messages if n == 1 else messages + [{"role": "user", "content": (

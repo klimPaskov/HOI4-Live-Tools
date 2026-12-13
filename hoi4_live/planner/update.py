@@ -23,6 +23,7 @@ from . import menus as mn
 from . import packet as pk
 from . import patch as pt
 from . import principles as pr
+from .state import date_text
 from .budget import tokens_of
 from .store import Conflict
 
@@ -66,6 +67,12 @@ class ModelProposer:
         self.runner = runner or self._run
         self.fallback = fallback  # a fallback.Fallback, made per run on the first call when None
         self.stop_requested = None  # why a test run must stop (usage out); the worker passes it to the supervisor
+
+    def ensure_fallback(self, run_dir):
+        from . import fallback as fb
+        if self.fallback is None:
+            self.fallback = fb.Fallback(run_dir)
+        return self.fallback
 
     def _run(self, argv, timeout):
         try:
@@ -161,8 +168,48 @@ class Updater:
         self.count = sum(1 for n in os.listdir(self.dir) if n.startswith("update-"))
         self.deferred = []      # triggers of updates the budget skipped: they go with the next model update
         self.offers = None      # what the game offers now (offers.read), set by the worker for urgent updates
+        self.retries = {}       # trigger id -> model answers it went without (no patch), retried up to MAX_RETRIES
+        self.health = read_json(os.path.join(self.dir, "health.json")) or {}
         import threading
         self._count_lock = threading.Lock()
+
+    MAX_RETRIES = 2
+
+    @staticmethod
+    def _failure_class(got):
+        note = str(got.get("note") or "").lower()
+        if "usage" in note:
+            return "usage"
+        if got.get("exit") == 124 or "timeout" in note or "timed out" in note:
+            return "timeout"
+        if any(w in note for w in ("not json", "cut at", "empty answer", "not an object", "not a patch",
+                                    "canary")):
+            return "format"
+        return "error"
+
+    def _count(self, entry):
+        """RUN/planner/health.json: every model call by outcome (applied, refused, no patch by class, skipped,
+        retried), so a failing planner or strategist is visible while the run goes on (the post-mortem and the panel
+        read it)."""
+        h = self.health
+        for p in entry["proposals"]:
+            who = p.get("proposer")
+            if who not in ("model", "agent"):
+                continue
+            r = str(p.get("result") or "")
+            key = ("applied" if r.startswith("applied") else "skipped" if r.startswith("skipped") else
+                   "refused" if r.startswith("refused") else "no_patch:" + self._failure_class(p)
+                   if r == "no patch" else "other")
+            h[key] = h.get(key, 0) + 1
+            if key != "skipped":
+                h["calls"] = h.get("calls", 0) + 1
+        if entry.get("retried"):
+            h["retried"] = h.get("retried", 0) + len(entry["retried"])
+        h["last_update"] = entry.get("update")
+        try:
+            write_json(os.path.join(self.dir, "health.json"), h)
+        except OSError:
+            pass
 
     def _journal(self, entry):
         with open(self.journal, "a", encoding="utf-8") as f:
@@ -283,17 +330,21 @@ class Updater:
         if self.facts is not None:
             from .horizon import planned_focuses
             tree = self.facts.focus_tree(planned_focuses(plan) + sorted(snap.get("focuses_done") or []))
-        patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers}, tree)
+        broken = [t.get("evidence") or {} for t in triggers if t.get("kind") == "assumption_broken"]
+        patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers}, tree,
+                                broken)
         entry["adapt"] = {"notes": notes, "refused_keys": [r["domain"] + ":" + r["key"] for r in refused][:20],
                           "offers": bool(offers), "defeated": ad.defeated(snap)}
         if not patch:
             return None
         record = {"proposer": "adapt", "summary": patch.get("summary"), "ops": len(patch["ops"])}
         entry["proposals"].append(record)
-        # the re-plan comes from what the game offers or refuses now: the game judges those families, not the lint's
-        # simulation from the scenario start
+        # the re-plan comes from what the game offers or refuses now: the game judges it (offers, refusals), with the
+        # shape and the invariants; not the planning tools, whose simulation from the scenario start cannot judge a
+        # mid-game re-plan and whose runs cost 85 s each (stream 2 replay: 4 runs, 342 s, the focus path and its
+        # windows judged apart and both refused). Its ops go in together.
         candidate, results, report = gt.run_each(plan, patch, snap, triggers, menus, self.costs or _flat(),
-                                                 self.ledger, self.tools, incumbent_key=sha, done=done,
+                                                 self.ledger, None, incumbent_key=sha, done=done,
                                                  game_judged=gt.GAME_JUDGED)
         record["op_results"] = results
         record["gates"] = {k: report[k] for k in ("ok", "partial", "steps")}
@@ -306,6 +357,45 @@ class Updater:
         record.pop("_suffix", None)
         entry["latency"]["adapt_s"] = round(self.clock() - t0, 2)
         return record
+
+    # game hours the campaign layer has to answer a new-goals request before the computed default stands for good
+    NEW_GOALS_DEADLINE_H = 48
+
+    def _request(self, triggers, snap):
+        """A new-goals request when a trigger says the plan's ground changed (a broken assumption, a regime change,
+        goals met or impossible, an unplanned war): the campaign layer answers with a new goal and operation set by
+        the deadline; meanwhile the computed default (adapt: recovery or next goals, broken rows marked) is in force
+        and the executor's owners keep the country running. The planner is never on the path."""
+        from .triggers import NEW_GOALS
+        why = [t for t in triggers if t.get("kind") in NEW_GOALS]
+        if not why:
+            return None
+        day = snap.get("day") or 0
+        return {"type": "new_goals", "because": [t["id"] for t in why][:8],
+                "why": "; ".join(str(t.get("why")) for t in why)[:400],
+                "deadline_game_hours": self.NEW_GOALS_DEADLINE_H,
+                "deadline_date": date_text(day + self.NEW_GOALS_DEADLINE_H // 24) if day else None,
+                "default": "the computed default stands (adapt: recovery or next goals, broken rows marked); the "
+                           "executor's owners keep every slot filled"}
+
+    # optional knowledge sources for the packet: [(name, callable(packet, snap) -> JSON-able, max_chars)]
+    knowledge_sources = ()
+
+    def _knowledge(self, packet, snap):
+        """Parts from the claims register, the combat model and the analytics of past runs (seat N's FOR-SEAT-K
+        sources), each capped, a failing source left out with its reason."""
+        out = {}
+        for name, fn, cap in self.knowledge_sources:
+            try:
+                got = fn(packet, snap)
+            except Exception as e:  # a source never stops the update
+                out[name] = {"unavailable": "%s: %s" % (type(e).__name__, str(e)[:120])}
+                continue
+            if got is None:
+                continue
+            text = json.dumps(got, ensure_ascii=False)
+            out[name] = got if len(text) <= cap else {"truncated": text[:cap]}
+        return out
 
     def _expectations(self, plan):
         """RUN/planner/expectations.json: the researched date of every dated row, written once (first seen) and
@@ -451,14 +541,23 @@ class Updater:
             # choose from these: the game offers them now (a key the game refuses is never kept)
             packet["offers"] = {k: (v[:60] if isinstance(v, list) else v) for k, v in offers.items()
                                 if k != "focus_unavailable"}
+        request = self._request(triggers, snap)
+        if request:
+            packet["request"] = request
+        knowledge = self._knowledge(packet, snap)
+        if knowledge:
+            packet["knowledge"] = knowledge
         write_json(os.path.join(folder, "packet.json"), packet)
         with open(os.path.join(folder, "prompt.md"), "w", encoding="utf-8") as f:
-            f.write(pk.prompt(os.path.join(folder, "packet.json"), os.path.join(folder, "patch.json"), escalated))
+            f.write(pk.prompt(os.path.join(folder, "packet.json"), os.path.join(folder, "patch.json"), escalated,
+                              request))
         entry = {"update": number, "folder": os.path.basename(folder), "date": snap.get("date"), "day": snap.get("day"),
                  "model": bool(model and self.proposer is not None),
                  "triggers": [t["id"] for t in triggers], "escalated": escalated, "proposals": [],
                  "principles": [p["id"] for p in packet["principles"]], "latency": {},
                  "carried": [t["id"] for t in carried] if model else []}
+        if request:
+            entry["request"] = dict(request, answered=False)
         seen = [t.get("seen_at") for t in triggers if isinstance(t.get("seen_at"), (int, float))]
         if seen:
             entry["latency"]["waited_s"] = round(t0 - min(seen), 2)
@@ -486,10 +585,26 @@ class Updater:
                                        ok=got.get("patch") is not None, critical=dear)
                 if isinstance(got.get("patch"), dict):
                     self._model(entry, folder, got, escalated, snap, triggers, menus, done, dear)
+                    if entry.get("request"):
+                        entry["request"]["answered"] = any(str(p.get("result", "")).startswith("applied")
+                                                           for p in entry["proposals"] if p.get("proposer") ==
+                                                           self.proposer.name)
                 else:
                     info = {k: got.get(k) for k in ("role", "provider", "model", "seconds", "tokens", "usage",
                                                    "cost_usd", "exit", "note", "attempts") if got.get(k) is not None}
-                    entry["proposals"].append(dict(info, proposer=self.proposer.name, result="no patch"))
+                    entry["proposals"].append(dict(info, proposer=self.proposer.name, result="no patch",
+                                                   failure=self._failure_class(got)))
+                    # the answer failed (out of format, timed out, an error): its triggers go with the next model
+                    # update, each at most MAX_RETRIES times (the default is in force meanwhile)
+                    again = []
+                    for t in triggers:
+                        n = self.retries.get(t["id"], 0)
+                        if n < self.MAX_RETRIES and not self.proposer_stopping():
+                            self.retries[t["id"]] = n + 1
+                            again.append(t)
+                    known = {t["id"] for t in self.deferred}
+                    self.deferred += [t for t in again if t["id"] not in known]
+                    entry["retried"] = [t["id"] for t in again]
             else:
                 entry["proposals"].append({"proposer": self.proposer.name, "result": "skipped: " + why,
                                            "skip": binfo})
@@ -498,8 +613,17 @@ class Updater:
                 self.deferred = self.deferred[-40:]
         entry["seconds"] = round(self.clock() - t0, 2)
         entry["latency"]["total_s"] = entry["seconds"]
+        for p in entry["proposals"]:
+            if p.get("proposer") == getattr(self.proposer, "name", None) and str(p.get("result", "")).startswith(
+                    "applied"):
+                for t in triggers:
+                    self.retries.pop(t["id"], None)
+        self._count(entry)
         self._journal(entry)
         return entry
+
+    def proposer_stopping(self):
+        return bool(getattr(self.proposer, "stop_requested", None))
 
 
 def _split(menus):

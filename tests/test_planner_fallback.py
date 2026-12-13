@@ -205,5 +205,44 @@ class TestRunStops(Fallback):
             del os.environ["HOI4_LIVE_STREAM"]
 
 
+GOOD = {"choices": [{"message": {"content": json.dumps({"summary": "no change", "ops": []})}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 900, "completion_tokens": 20}, "model": "deepseek-flash"}
+
+
+class Canary(FallbackShape):
+    """The fallback's format check at the start of a stream run (stream 2: an unusable answer shape was seen only
+    after 41 failures)."""
+
+    def test_a_fallback_that_cannot_hold_the_format_is_known_at_once_and_never_waited_on(self):
+        f = self.fall([REASONING_ONLY, REASONING_ONLY])
+        doc = f.canary()
+        self.assertFalse(doc["ok"])
+        self.assertEqual(doc["mode"], "unusable")
+        with open(os.path.join(self.run, "planner", "canary.json")) as fh:
+            self.assertEqual(json.load(fh)["mode"], "unusable")
+        n = len(self.http)
+        got = f.propose(self.folder, "planner", 60)
+        self.assertIsNone(got["patch"])
+        self.assertIn("canary", got["note"])
+        self.assertEqual(len(self.http), n)                      # no call made, nothing waits
+
+    def test_thinking_that_eats_the_answer_sends_every_update_straight_to_the_answer_only_try(self):
+        f = self.fall([REASONING_ONLY, GOOD, GOOD])
+        self.assertEqual(f.canary()["mode"], "answer_only")
+        f.propose(self.folder, "planner", 60)
+        self.assertEqual(self.http[-1]["thinking"], {"type": "disabled"})
+        self.assertEqual(len(self.http), 3)                      # one try per update
+
+    def test_a_good_fallback_keeps_both_tries(self):
+        f = self.fall([GOOD])
+        self.assertEqual(f.canary()["mode"], "full")
+
+    def test_no_canary_outside_a_stream(self):
+        os.remove(os.path.join(self.run, "run_spec.json"))
+        doc = self.fall([GOOD]).canary()
+        self.assertIsNone(doc["ok"])
+        self.assertEqual(self.http, [])
+
+
 if __name__ == "__main__":
     unittest.main()

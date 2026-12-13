@@ -172,5 +172,26 @@ class NothingWaits(unittest.TestCase):
         self.assertIn("model_s", entry["latency"])
 
 
+class Health(unittest.TestCase):
+    """A call that fails is counted, visible and retried within a budget (health.json, entry["retried"])."""
+
+    def test_failed_answers_are_counted_and_their_triggers_retried_twice(self):
+        d = tempfile.mkdtemp()
+        write_plan(d)
+
+        class Bad(Model):
+            def propose(self, folder, escalated):
+                return {"patch": None, "seconds": 3.0, "role": "planner", "note": "DeepSeek: the answer is not JSON"}
+        u = updater(d, Bad([]))
+        got = [u.run(TRIG, dict(SNAP, day=SNAP["day"] + i), hz.estimate(PLAN, SNAP)) for i in range(4)]
+        self.assertEqual([len(e.get("retried") or []) for e in got], [len(TRIG), len(TRIG), 0, 0])
+        self.assertEqual(got[0]["proposals"][-1]["failure"], "format")
+        with open(os.path.join(d, "planner", "health.json")) as f:
+            h = json.load(f)
+        self.assertEqual(h["no_patch:format"], 4)
+        self.assertEqual(h["calls"], 4)
+        self.assertEqual(h["retried"], 2 * len(TRIG))
+
+
 if __name__ == "__main__":
     unittest.main()

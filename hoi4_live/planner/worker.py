@@ -17,6 +17,7 @@ import os
 import threading
 import time
 
+from . import assumptions as assume
 from . import budget as bd
 from . import horizon as hz
 from . import ledger as ld
@@ -98,6 +99,30 @@ class PlannerWorker:
         return up.read_json(os.path.join(self.run_dir, "plan_state.json"))
 
     # ------------------------------------------------------------------ tick
+    canary_thread = None
+
+    def start_canary(self):
+        """Once per run, in a stream run with a model proposer: the fallback's format check (fallback.canary) in a
+        background thread, so a fallback that cannot hold the answer shape is known in the first minutes."""
+        if self.canary_thread is not None:
+            return
+        prop = self.updater.proposer
+        if prop is None or getattr(prop, "name", None) != "model" or not hasattr(prop, "ensure_fallback"):
+            self.canary_thread = False
+            return
+        from . import fallback as fb
+        if not fb.is_stream(self.run_dir):
+            self.canary_thread = False
+            return
+        f = prop.ensure_fallback(self.run_dir)
+
+        def run():
+            doc = f.canary()
+            if not doc.get("ok"):
+                self.note("planner: the fallback model failed its canary at run start (%s)" % doc.get("why"))
+        self.canary_thread = threading.Thread(target=run, daemon=True)
+        self.canary_thread.start()
+
     def busy(self):
         return self.thread is not None and self.thread.is_alive()
 
@@ -107,6 +132,7 @@ class PlannerWorker:
             return None
         self.last_read = now
         self.counts["ticks"] += 1
+        self.start_canary()
         self.read()
         return self.step()
 
@@ -127,6 +153,8 @@ class PlannerWorker:
         # the plan's keys the game refuses (the executor's memory): urgent, the planner must re-plan them
         events = events + [{"kind": "plan_key_refused", "day": snap["day"], "detail": k}
                            for k in pk_refused(plan, pstate, done=up.done_set(snap, pstate))]
+        # the plan's own assumptions, re-checked from every picture (goals met, a ground that no longer holds)
+        events = events + assume.watch(plan, snap, self.triggers.m.setdefault("assume", assume.fresh_memory()))
         self.events_log = (self.events_log + events)[-400:]
         self.check_rollback(snap)
         plan, _ = self.store.read()
@@ -176,7 +204,8 @@ class PlannerWorker:
             return fired
         return self._update(fired, snap, h, pstate)
 
-    OFFER_KINDS = ("regime_changed", "key_refused", "slot_idle", "goal_impossible", "goals_met", "state_lost")
+    OFFER_KINDS = ("regime_changed", "key_refused", "slot_idle", "goal_impossible", "goals_met", "state_lost",
+                   "assumption_broken")
 
     def read_offers(self, plan, snap, fired):
         """What the game offers now, read once a game day when an update must re-plan keys (offers.py); read-only

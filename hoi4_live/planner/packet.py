@@ -45,7 +45,8 @@ Rules:
 """
 STRATEGY_ALLOWED = """
 This update is ESCALATED: you may also change goal-level keys (phases, checkpoints, war.axes, war.enemies,
-horizons, contingencies) when the triggers show the strategy no longer fits; say why in `reason`."""
+horizons, contingencies, goals, operations) when the triggers show the strategy no longer fits; say why in
+`reason`."""
 
 
 def strategy_view(plan, snap):
@@ -168,6 +169,19 @@ def _build(plan, snap, h, triggers, menus, ledger, escalated):
     }
 
 
-def prompt(packet_path, answer_path, escalated):
-    return PROMPT.format(packet=packet_path, answer=answer_path, escalated=json.dumps(bool(escalated)),
+NEW_GOALS = """
+
+This update is a NEW-GOALS request (packet "request"): the plan's ground changed ({why}). Do not patch dates:
+answer with a new goal and operation set for the country as it is now, from what the game offers (packet
+"offers", "state"): `goals` rows ({{"id", "aim", "done": "<condition>", "by": "<date>", "assumes": ["<condition
+the goal rests on>"], "why"}}) and the operations, phases and checkpoints that reach them, each with the
+assumptions it rests on. The computed default is in force until your answer is applied; by {deadline} it stands."""
+
+
+def prompt(packet_path, answer_path, escalated, request=None):
+    text = PROMPT.format(packet=packet_path, answer=answer_path, escalated=json.dumps(bool(escalated)),
                          ops="|".join(OPS), strategy=STRATEGY_ALLOWED if escalated else "")
+    if request and request.get("type") == "new_goals":
+        text += NEW_GOALS.format(why=request.get("why", "")[:300], deadline=request.get("deadline_date") or
+                                 "the deadline")
+    return text

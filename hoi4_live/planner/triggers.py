@@ -25,19 +25,24 @@ COOLDOWN = {"horizon_low": 20, "horizon_low:production": 15, "checkpoint_due": 0
 # to blocked construction and trait orders): the rank of a trigger kind, lower first. A critical
 # kind (CRITICAL) is never refused the model for the ceiling while cheaper updates took it
 # (budget.Budget.allow), and blocked small orders wait to go together (worker.BLOCKED_BATCH_DAYS).
-RANK = {"operation_failing": 0, "regime_changed": 0, "war_changed": 1, "state_lost": 1, "goal_impossible": 1,
+RANK = {"operation_failing": 0, "regime_changed": 0, "assumption_broken": 0, "goal_met": 3, "war_changed": 1, "state_lost": 1, "goal_impossible": 1,
         "key_refused": 2, "slot_idle": 2, "expectation_missed": 2, "goals_met": 2, "checkpoint_due": 1, "contingency": 2, "goal_at_risk": 2,
         "player_request": 3, "deviation": 3, "horizon_end": 4, "horizon_low": 4, "schedule": 5, "blocked": 6}
 CRITICAL = ("operation_failing", "war_changed", "checkpoint_due", "state_lost", "regime_changed", "key_refused",
-            "slot_idle", "goal_impossible")
+            "goal_impossible", "assumption_broken")
 SMALL = ("blocked",)
-# URGENT facts always get their model call (budget.decide); the owner, 13 Dec: an urgent fact (war, lost state,
-# regime change, a plan key refused by the game, an idle slot) always gets its update.
-URGENT = ("operation_failing", "war_changed", "state_lost", "regime_changed", "key_refused", "slot_idle",
-          "goal_impossible")
+# URGENT facts always get their update (budget.decide); the owner, 13 Dec: an urgent fact (war, lost state,
+# regime change, a plan key refused by the game, a broken assumption) always gets its update. An idle slot is the
+# executor's owners' work (architecture plan 13 Dec, 3.6: the plan is a prior, owners fill slots): it still gets the
+# computed re-plan at once (adapt, no model) but no model call of its own.
+URGENT = ("operation_failing", "war_changed", "state_lost", "regime_changed", "key_refused", "goal_impossible",
+          "assumption_broken")
+# The kinds that ask the campaign layer for a NEW goal and operation set (a `new_goals` request with a deadline and
+# a default), not a patch of dates.
+NEW_GOALS = ("assumption_broken", "regime_changed", "goals_met", "goal_impossible", "war_changed")
 # What an update is worth, by its most valuable trigger (budget.decide spends the hour by it).
-VALUE = {"regime_changed": 10, "operation_failing": 10, "war_changed": 9, "state_lost": 9, "goal_impossible": 9,
-         "key_refused": 8, "slot_idle": 8, "checkpoint_due": 6, "goal_at_risk": 6, "player_request": 6,
+VALUE = {"regime_changed": 10, "operation_failing": 10, "assumption_broken": 10, "goal_met": 4, "war_changed": 9, "state_lost": 9, "goal_impossible": 9,
+         "key_refused": 8, "slot_idle": 3, "checkpoint_due": 6, "goal_at_risk": 6, "player_request": 6,
          "expectation_missed": 6, "goals_met": 6, "contingency": 5, "deviation": 4, "horizon_end": 4,
          "horizon_low": 4, "schedule": 2, "blocked": 2}
 
@@ -220,6 +225,13 @@ class Triggers:
                      "the game refuses the plan's %s key %s (%s)" % (detail.get("domain"), detail.get("key"),
                                                                     detail.get("why") or "refused"),
                      detail.get("domain"), evidence=detail)
+            elif kind == "assumption_broken":
+                fire("assumption_broken:%s:%s" % (detail.get("id"), detail.get("assumption")), "assumption_broken",
+                     detail.get("why") or "an assumption of %s no longer holds" % detail.get("id"),
+                     cls="strategy", evidence=detail, check_cool=False)
+            elif kind == "goal_met" and detail.get("early_days"):
+                fire("goal_met:%s" % detail.get("id"), "goal_met", detail.get("why"), cls="strategy",
+                     evidence=detail, check_cool=False)
             elif kind in ("goal_impossible", "goals_met", "expectation_missed"):
                 fire("%s:%s" % (kind, detail.get("id") or "plan"), kind, detail.get("why") or kind,
                      cls="strategy", evidence=detail)
