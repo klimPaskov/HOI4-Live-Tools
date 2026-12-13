@@ -146,6 +146,16 @@ def with_reference(route, ref):
                        "latest_start": need["latest_start"], "done_by": need["done_by"]})
     plan["_route_research_checks"] = checks
     plan["_route_invasion_waves"] = {th["id"]: th["waves"] for th in route.get("layout", []) if th.get("waves")}
+    # underscore sections something reads (lint, FAIR guard, executor, owners, this tool); the rest are working
+    # notes of earlier edits (fix labels, logs) that nothing reads: they leave the plan the stream shows
+    read = {"_comment", "_coverage", "_fair", "_inert", "_meta", "_rules", "_validator", "_waiting_family"}
+    read |= {"_layout", "_targets", "_weights"}
+    plan["_route_meta_dropped_notes"] = sorted(k for k in plan if k.startswith("_") and k not in read
+                                               and not k.startswith("_route"))
+    for k in plan["_route_meta_dropped_notes"]:
+        plan.pop(k, None)
+    v = plan.setdefault("_validator", {})
+    v["tag"], v["start_date"] = route["tag"], route["date"]     # the lint starts where the route started
     plan["_layout"] = route.get("layout", [])     # the allocator's prior: theatres, groups, holds, force targets
     plan["_targets"] = route.get("targets", [])      # becomes `targets` / `weights` once the schema takes them
     plan["_weights"] = route.get("weights", {})
