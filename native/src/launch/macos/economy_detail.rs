@@ -474,6 +474,11 @@ pub(super) fn idea_slots(
     out
 }
 
+/// The own country's active idea keys (laws, advisors, spirits, national spirits), from the same read as `detail`.
+pub(super) fn active_ideas(process: &dyn Process) -> Result<Vec<String>> {
+    Ok(read(process, snapshot)?.ideas.into_iter().map(|(n, _)| n).collect())
+}
+
 pub(super) fn detail(process: &dyn Process) -> Result<Value> {
     let started = Instant::now();
     let d = read(process, snapshot)?;

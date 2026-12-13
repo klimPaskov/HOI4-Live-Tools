@@ -49,6 +49,7 @@ pub const IMAGE_READS: &[&str] = &[
     "hoi4_template_get",
     "hoi4_division_templates",
     "hoi4_pockets",
+    "hoi4_officer_corps_state",
     "hoi4_encirclement_candidates",
     "hoi4_intelligence",
     "hoi4_convoys",
@@ -550,10 +551,20 @@ pub const BATCH_ORDERS: &[&str] = &[
     // existing group, a commander or field marshal. A group made in this batch exists only after the game runs the
     // command: its field marshal goes in a later batch.
     "hoi4_army_group_create",
+    // unassigned divisions of a state into the army standing there, or a new army of them (units.transfer /
+    // units.new_army)
+    "hoi4_army_assign",
+    // a new army of the state's unassigned divisions (units.new_army); absorb_existing keeps the mouse path
+    "hoi4_army_create",
     "hoi4_army_commander",
     // a landing of named divisions by the game's own commands (orders2 invasion source and target); a landing by
     // army goes by the plan bar and is refused ui_route_only here
     "hoi4_naval_invasion",
+    // by the game's own commands only, no mouse path: a paradrop (orders2 source, target, execute) and the land
+    // specials (strategic redeployment, railway guns, scorched earth, tactics; family typed_land). Each keeps its own
+    // gate (paradrop_unvalidated, the family switch) inside a batch as alone.
+    "hoi4_paradrop",
+    "hoi4_land_special",
     "hoi4_air_mission",
     "hoi4_air_hold",
     "hoi4_air_rebase",
