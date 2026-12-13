@@ -104,11 +104,13 @@ pub fn score(
                 units: ours,
                 attack_mult: if op.attack { 1.0 + t_attack } else { 1.0 },
                 defence_mult: 1.0,
+                join_hour: Vec::new(),
             },
             Side {
                 units: theirs,
                 attack_mult: if op.attack { 1.0 } else { 1.0 + t_attack },
                 defence_mult: 1.0,
+                join_hour: Vec::new(),
             },
         );
         let setup = Setup {

@@ -153,6 +153,10 @@ pub struct Side {
     pub units: Vec<Unit>,
     pub attack_mult: f64,
     pub defence_mult: f64,
+    /// the first hour each unit may enter the line (index = unit; missing = 0, at once). Observed
+    /// battles: the game's reserves join by NMilitary.REINFORCE_CHANCE per hour, not at once
+    /// (VALIDATION-1: joining them at once over-predicted many-on-one damage).
+    pub join_hour: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,10 +202,17 @@ fn fighting(u: &Unit) -> bool {
 
 /// The line of a side: the divisions in it keep their places; the next fighting ones join while
 /// the line is narrower than the battle and the over-width penalty stays at or above its cap.
-fn fill(line: &mut Vec<usize>, units: &[Unit], rules: &Rules, width: f64) {
+fn fill(
+    line: &mut Vec<usize>,
+    units: &[Unit],
+    rules: &Rules,
+    width: f64,
+    join: &[usize],
+    hour: usize,
+) {
     line.retain(|i| fighting(&units[*i]));
     for (i, u) in units.iter().enumerate() {
-        if line.contains(&i) || !fighting(u) {
+        if line.contains(&i) || !fighting(u) || join.get(i).is_some_and(|h| *h > hour) {
             continue;
         }
         let used: f64 = line.iter().map(|j| units[*j].width).sum();
@@ -332,10 +343,11 @@ pub fn run(rules: &Rules, setup: &Setup, attacker: &Side, defender: &Side) -> Ou
         (defender.attack_mult, defender.defence_mult),
     ];
     let mut lines: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    let joins = [&attacker.join_hour, &defender.join_hour];
     let mut out = Outcome::default();
     for hour in 0..setup.hours {
         for s in 0..2 {
-            fill(&mut lines[s], &units[s], rules, setup.width);
+            fill(&mut lines[s], &units[s], rules, setup.width, joins[s], hour);
         }
         let wf = [
             width_factor(&lines[0], &units[0], rules, setup),

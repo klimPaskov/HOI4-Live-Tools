@@ -229,11 +229,13 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
         units: au.clone(),
         attack_mult: att_mult,
         defence_mult: 1.0 + att.defence,
+        join_hour: Vec::new(),
     };
     let d_side = Side {
         units: du.clone(),
         attack_mult: def_mult_att,
         defence_mult: 1.0 + def.defence,
+        join_hour: Vec::new(),
     };
     let setup = Setup {
         width,
