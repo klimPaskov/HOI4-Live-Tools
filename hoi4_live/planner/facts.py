@@ -104,6 +104,45 @@ class Facts:
             self._trees = self.game.focus_trees()
         return self._trees
 
+    def state_neighbours(self):
+        """{state id: set(state ids)} over land borders and straits (the map graph), {} without map files."""
+        if getattr(self, "_state_nb", None) is None:
+            out = {}
+            try:
+                ps = self.game.province_state()
+                for a, bs in (self.game.neighbours() or {}).items():
+                    sa = ps.get(a)
+                    if sa is None:
+                        continue
+                    for b in bs:
+                        sb = ps.get(b)
+                        if sb is not None and sb != sa:
+                            out.setdefault(sa, set()).add(sb)
+            except Exception:  # noqa: BLE001 - no map files: no reachability
+                out = {}
+            self._state_nb = out
+        return self._state_nb
+
+    def state_values(self):
+        """{state id: victory points at the start} (the value a conquest takes), {} without the files."""
+        if getattr(self, "_state_val", None) is None:
+            try:
+                self._state_val = {sid: float(sum((r.get("vps") or {}).values()))
+                                   for sid, r in self.game.state_facts(None).items()}
+            except Exception:  # noqa: BLE001
+                self._state_val = {}
+        return self._state_val
+
+    def start_controllers(self):
+        """{state id: controller at the scenario start} from the game files: the estimate for states not read."""
+        if getattr(self, "_start_ctl", None) is None:
+            try:
+                self._start_ctl = {int(sid): r.get("controller") or r.get("owner")
+                                   for sid, r in self.game.state_facts(None).items() if str(sid).isdigit()}
+            except Exception:  # noqa: BLE001
+                self._start_ctl = {}
+        return self._start_ctl
+
     def focus_tree(self, keys):
         """The focus tree that holds most of `keys` (the plan's own focuses), as {focus: row}."""
         best, hits = {}, 0

@@ -279,24 +279,36 @@ class UpdaterTests(unittest.TestCase):
     def test_model_patch_wins_when_it_passes_and_default_when_it_does_not(self):
         s = snap()
         h = hz.estimate(PLAN, s)
-        good = {"summary": "focus F_b", "ops": [{"op": "extend", "key": "focus_path", "items": ["F_b"]}]}
+        # the computed default goes in first (F4: nothing waits for the model), the model's answer on top
+        good = {"summary": "focus F_d", "ops": [{"op": "extend", "key": "focus_path", "items": ["F_d"]}]}
         model = FakeModel(good)
         entry = self.updater(model).run(low_triggers("focus"), s, h)
         self.assertEqual((entry["applied"], model.calls), ("model", 1))
+        self.assertEqual(entry["applied_by"], ["default", "model"])
+        self.assertIn("default_s", entry["latency"])
+        self.assertIn("model_s", entry["latency"])
         bad = {"summary": "axes", "ops": [{"op": "set", "key": "war.axes", "value": [[1]]}]}
         with open(os.path.join(self.run_dir, "plan.json"), "w") as f:
             json.dump(PLAN, f)
         entry = self.updater(FakeModel(bad)).run(low_triggers("focus"), s, h)
         self.assertEqual(entry["applied"], "default")
-        self.assertTrue(entry["proposals"][0]["result"].startswith("refused"))
+        self.assertTrue(entry["proposals"][-1]["result"].startswith("refused"), entry["proposals"])
 
     def test_budget_ceiling_skips_the_model(self):
         s = snap()
         u = self.updater(FakeModel({"ops": []}))
         u.budget = budget.Budget(max_calls=0)
         entry = u.run(low_triggers("focus"), s, hz.estimate(PLAN, s))
-        self.assertTrue(entry["proposals"][0]["result"].startswith("skipped"))
+        self.assertTrue(entry["proposals"][-1]["result"].startswith("skipped"))
+        self.assertIn("value 4", entry["proposals"][-1]["result"])
         self.assertEqual(entry["applied"], "default")
+        # the skipped triggers go with the next update, and an urgent one is never skipped
+        self.assertEqual([t["id"] for t in u.deferred], ["horizon_low:focus"])
+        urgent = [{"id": "regime_changed:x", "kind": "regime_changed", "class": "strategy", "why": "x",
+                   "evidence": {}}]
+        entry = u.run(urgent, s, hz.estimate(PLAN, s))
+        self.assertEqual(entry["carried"], ["horizon_low:focus"])
+        self.assertTrue(entry["budget"]["decision"].startswith("urgent"))
 
     def test_agent_answer(self):
         s = snap()
