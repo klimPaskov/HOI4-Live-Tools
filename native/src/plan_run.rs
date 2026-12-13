@@ -17767,6 +17767,26 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
     } else {
         None
     };
+    // the plan's `when` predicates the core lanes read, judged by this tick's own evaluator once a
+    // game hour (the core reads no focus, war or stock predicate itself)
+    let judged_hour = {
+        let map = cores().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(plan_path).and_then(|c| c.mem.get(crate::exec_owner_lanes::WHEN_ROW)).and_then(|r| r["hour"].as_i64())
+    };
+    let whens = if judged_hour != Some(now) {
+        let mut truth = serde_json::Map::new();
+        for w in crate::exec_owner_lanes::core_whens(plan) {
+            let t = judge(state, tools, &w, now);
+            truth.insert(w.to_string(), match t {
+                Truth::True => json!(true),
+                Truth::False => json!(false),
+                _ => Value::Null,
+            });
+        }
+        Some(json!({"hour": now, "truth": truth}))
+    } else {
+        None
+    };
     let queued = {
         let mut map = cores().lock().unwrap_or_else(|e| e.into_inner());
         let c = map
@@ -17774,6 +17794,9 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
             .or_insert_with(|| new_core(plan_path));
         c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
         c.mem.insert("politics:reserve".into(), json!({"pp": reserve}));
+        if let Some(w) = &whens {
+            c.mem.insert(crate::exec_owner_lanes::WHEN_ROW.into(), w.clone());
+        }
         if let Some(r) = &xp_reserve {
             c.mem.insert("xp:reserve".into(), r.clone());
         }

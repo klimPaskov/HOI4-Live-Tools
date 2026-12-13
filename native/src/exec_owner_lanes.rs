@@ -919,12 +919,51 @@ const DETAILS_READ: &str = "hoi4_template_get";
 /// The most lines one train order queues (the tool's bound).
 const TRAIN_MAX: u64 = 24;
 
-/// A training row's `when`, where the core can read it: no `when`, a date ("YYYY.MM.DD",
-/// "date >= YYYY.MM.DD", "date:YYYY.MM.DD") or an `all` of those. None: a predicate the core
-/// does not read (the row waits and says so).
+/// The memory row in which the tick writes its own verdicts of the plan's `when` predicates the
+/// core lanes read (decision rules, training rows, officer corps rows), judged by the tick's
+/// evaluator (plan_run::judge: focuses, wars, stocks, dates...) once a game hour.
+pub const WHEN_ROW: &str = "plan:when";
+
+/// The plan predicates a core lane asks the tick to judge (their text is the key of WHEN_ROW).
+pub fn core_whens(plan: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let rows = |k: &str| -> Vec<Value> {
+        match &plan[k] {
+            Value::Array(a) => a.clone(),
+            o @ Value::Object(_) => vec![o.clone()],
+            _ => Vec::new(),
+        }
+    };
+    for r in rows("decision_rules").iter().chain(rows("training").iter()).chain(rows("officer_corps").iter()) {
+        let w = &r["when"];
+        if !w.is_null() && !out.contains(w) {
+            out.push(w.clone());
+        }
+    }
+    out
+}
+
+/// A plan `when` as the core reads it: the tick's own verdict of this game hour (WHEN_ROW), else
+/// what the core reads itself: dates ("YYYY.MM.DD", "date >= ...", "date:..."), `all` (false when
+/// any part is false), `any` (true when any part is true), `not`. None: neither knows (the caller
+/// says so in its record and treats the row as a prior).
+fn plan_when(mem: &dyn Memory, when: &Value, now: GameHour) -> Option<bool> {
+    if when.is_null() {
+        return Some(true);
+    }
+    if let Some(row) = mem.get(WHEN_ROW).filter(|r| r["hour"].as_i64().is_some_and(|h| now - h < DAY)) {
+        if let Some(b) = row["truth"][when.to_string()].as_bool() {
+            return Some(b);
+        }
+    }
+    when_date_holds(when, now)
+}
+
+/// The part of a `when` the core reads without the tick (see `plan_when`).
 fn when_date_holds(when: &Value, now: GameHour) -> Option<bool> {
     match when {
         Value::Null => Some(true),
+        Value::String(t) if t.trim().is_empty() => Some(true),
         Value::String(t) => {
             let t = t.trim();
             let d = t
@@ -935,12 +974,26 @@ fn when_date_holds(when: &Value, now: GameHour) -> Option<bool> {
             crate::plan_predicate::date_hour(d).map(|at| now >= at)
         }
         Value::Object(m) if m.len() == 1 && m.contains_key("all") => {
-            let mut all = true;
-            for w in m["all"].as_array()? {
-                all &= when_date_holds(w, now)?;
+            let parts: Vec<Option<bool>> = m["all"].as_array()?.iter().map(|w| when_date_holds(w, now)).collect();
+            if parts.contains(&Some(false)) {
+                Some(false)
+            } else if parts.iter().all(|p| *p == Some(true)) {
+                Some(true)
+            } else {
+                None
             }
-            Some(all)
         }
+        Value::Object(m) if m.len() == 1 && m.contains_key("any") => {
+            let parts: Vec<Option<bool>> = m["any"].as_array()?.iter().map(|w| when_date_holds(w, now)).collect();
+            if parts.contains(&Some(true)) {
+                Some(true)
+            } else if parts.iter().all(|p| *p == Some(false)) {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Value::Object(m) if m.len() == 1 && m.contains_key("not") => when_date_holds(&m["not"], now).map(|b| !b),
         _ => None,
     }
 }
@@ -1211,7 +1264,7 @@ impl Lane for TrainingLane {
     fn decide(
         &mut self,
         pic: &Picture,
-        _mem: &dyn Memory,
+        mem: &dyn Memory,
         plan: &Value,
         outcomes: &[Outcome],
         _broken: &[crate::exec_core::Assumption],
@@ -1273,6 +1326,7 @@ impl Lane for TrainingLane {
         };
         let mut why_not: Vec<String> = Vec::new();
         let mut pick: Option<(String, u64, Option<i64>, String)> = None;
+        let rows_empty = rows.is_empty();
         if !rows.is_empty() {
             // several rows of one template add up (the game counts queued lines per template)
             let mut before: HashMap<String, u64> = HashMap::new();
@@ -1282,14 +1336,14 @@ impl Lane for TrainingLane {
                     why_not.push(format!("{template}: no such template in the game"));
                     continue;
                 };
-                match when_date_holds(&row["when"], h) {
+                match plan_when(mem, &row["when"], h) {
                     Some(true) => {}
                     Some(false) => {
                         why_not.push(format!("{template}: its when does not hold"));
                         continue;
                     }
                     None => {
-                        why_not.push(format!("{template}: its when is a predicate the core does not read"));
+                        why_not.push(format!("{template}: its when is read by neither the tick nor the core"));
                         continue;
                     }
                 }
@@ -1314,23 +1368,32 @@ impl Lane for TrainingLane {
                     }
                     wanted = wanted.min(room);
                 }
-                if let Some(short) = Self::short(pic, &Self::guards(plan, row)) {
-                    why_not.push(format!("{template}: waits, {short}"));
-                    continue;
-                }
                 let Some(need) = self.need(pic, plan, &template, Some(wanted)) else {
                     why_not.push(format!("{template}: no template detail read"));
                     continue;
                 };
+                // the row's stock threshold is a prior: the computation (stock after the fielded
+                // shortfall plus the lines' output up to the next reachable theatre) overrules it
+                let short = Self::short(pic, &Self::guards(plan, row));
                 if need.lines == 0 {
-                    why_not.push(need.why);
+                    why_not.push(match short {
+                        Some(s) => format!("{template}: {s}, and {}", need.why),
+                        None => need.why,
+                    });
                     continue;
                 }
                 let deploy = row["deploy_state"].as_i64().or(deploy_default);
-                pick = Some((template, need.lines, deploy, format!("the plan's training row; {}", need.why)));
+                let why = match short {
+                    Some(s) => format!("the plan's training row; the computation overrules its stock threshold ({s}): {}", need.why),
+                    None => format!("the plan's training row; {}", need.why),
+                };
+                pick = Some((template, need.lines, deploy, why));
                 break;
             }
-        } else {
+        }
+        // the plan's rows are a prior: when they open no line, the lane's own computation decides
+        // among the templates that exist
+        if pick.is_none() {
             // by need: the templates the fielded divisions use, most used first
             let mut names: Vec<(u64, String)> = self.details.as_ref().map_or(Vec::new(), |(_, t)| {
                 t["templates"]
@@ -1355,6 +1418,11 @@ impl Lane for TrainingLane {
             }
             if names.is_empty() {
                 why_not.push("no template the game has not refused".into());
+            }
+        }
+        if let Some(p) = pick.as_mut().filter(|_| !rows_empty) {
+            if !p.3.starts_with("the plan's") {
+                p.3 = format!("the plan's rows opened no line ({}); {}", why_not.iter().take(4).cloned().collect::<Vec<_>>().join("; "), p.3);
             }
         }
         let Some((template, count, deploy, why)) = pick else {
@@ -1681,6 +1749,7 @@ impl Lane for DecisionsLane {
         };
         let resting = |k: &str| self.held.contains_key(k) || self.pending.contains_key(k);
         let mut why_not: Vec<String> = Vec::new();
+        let mut rule_why: Vec<String> = Vec::new();
         // (decision, target, rule id, why)
         let mut pick: Option<(String, Option<String>, Option<String>, String)> = None;
         // the plan's rules, in order
@@ -1693,11 +1762,13 @@ impl Lane for DecisionsLane {
             if rule["max"].as_u64().is_some_and(|m| self.taken.get(&id).copied().unwrap_or(0) >= m) {
                 continue;
             }
-            match when_date_holds(&rule["when"], h) {
+            match plan_when(mem, &rule["when"], h) {
                 Some(true) => {}
                 Some(false) => continue,
                 None => {
-                    why_not.push(format!("{key}: its when is a predicate the core does not read"));
+                    // a condition neither the tick nor the core reads is no gate: the decision
+                    // is judged by value below like any other
+                    rule_why.push(format!("{key}: its when is read by neither the tick nor the core (judged by value)"));
                     continue;
                 }
             }
@@ -1734,18 +1805,30 @@ impl Lane for DecisionsLane {
                 plan,
             );
             let budget = pp - reserve;
-            let planned: Vec<&str> = plan["decision_rules"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| r["decision"].as_str())
-                .collect();
+            // a decision the plan's rules time is left to them while every rule of it is known
+            // not to hold now (its date, its condition) or used up; a rule nobody can read is a
+            // prior, and its decision is judged by value
+            let rules_of = |key: &str| -> Vec<&Value> {
+                plan["decision_rules"].as_array().into_iter().flatten().filter(|r| r["decision"] == json!(key)).collect()
+            };
+            let left_to_rules = |key: &str| {
+                let rs = rules_of(key);
+                !rs.is_empty()
+                    && rs.iter().enumerate().all(|(i, r)| {
+                        let id = r["id"].as_str().map_or_else(|| format!("{i}:{key}"), str::to_string);
+                        r["max"].as_u64().is_some_and(|m| self.taken.get(&id).copied().unwrap_or(0) >= m)
+                            || plan_when(mem, &r["when"], h) == Some(false)
+                    })
+            };
             let mut best: Option<(f64, String, String, f64, f64)> = None;
             let mut short: Vec<String> = Vec::new();
             for r in &rows {
                 let key = r["decision"].as_str().unwrap_or("");
+                if !key.is_empty() && left_to_rules(key) && r["enabled"] == json!(true) {
+                    why_not.push(format!("{key}: left to the plan's rules (none holds now)"));
+                }
                 if key.is_empty()
-                    || planned.contains(&key)
+                    || left_to_rules(key)
                     || crate::plan_run::decision_forbidden(plan, key)
                     || resting(key)
                     || r["enabled"] != json!(true)
@@ -1785,8 +1868,15 @@ impl Lane for DecisionsLane {
             }
         }
         let Some((key, target, rule, why)) = pick else {
-            let shown: Vec<String> = why_not.iter().take(6).cloned().collect();
-            self.quiet(&mut d, h, format!("no decision taken: {}", if shown.is_empty() { "none offered is enabled and affordable".to_string() } else { shown.join("; ") }));
+            // what the value judged first (each with its numbers), then the rules
+            let shown: Vec<String> = why_not.iter().take(8).cloned().collect();
+            let offered = rows.iter().filter(|r| r["enabled"] == json!(true)).count();
+            self.quiet(&mut d, h, format!(
+                "no decision taken: {} offered, {offered} enabled, {pp:.0} power ({reserve:.0} held for the plan's picks): {}{}",
+                rows.len(),
+                if shown.is_empty() { "none enabled is affordable and unheld".to_string() } else { shown.join("; ") },
+                if rule_why.is_empty() { String::new() } else { format!("; rules: {}", rule_why.iter().take(4).cloned().collect::<Vec<_>>().join("; ")) }
+            ));
             return d;
         };
         let mut args = json!({"decision": key});
@@ -2047,7 +2137,7 @@ impl Lane for OfficerCorpsLane {
                     r["spirit"].as_str().is_some_and(|w| {
                         let w = spirit_norm(w);
                         w == spirit_norm(key) || (!name.is_empty() && w == spirit_norm(name))
-                    }) && (r["when_strict"] != json!(true) || when_date_holds(&r["when"], h) == Some(true))
+                    }) && (r["when_strict"] != json!(true) || plan_when(mem, &r["when"], h) == Some(true))
                 });
                 let slot_arg = row
                     .and_then(|i| rows[i]["slot"].as_str())

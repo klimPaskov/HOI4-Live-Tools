@@ -652,3 +652,85 @@ fn officer_corps_spends_experience_on_spirits_by_value() {
     let lane = OfficerCorpsLane::default();
     assert!(lane.extra_reads(&pic_of(h0, &[], &[]), &mem).is_empty());
 }
+
+/// The battery's 1936 start on the live picture's shape (German templates, a stock below the
+/// plan's threshold, the decision rules timed for later), on the plan files OWNERS_PLANS names
+/// (skipped without them). Within three game days a training line is queued (the plan's row with
+/// its stock threshold overruled by the computation, or the computation alone) and the decisions
+/// lane has taken a decision or written why none, with its numbers.
+#[test]
+fn the_battery_plans_train_and_decide_within_three_days_of_a_1936_start() {
+    struct Start(Game);
+    impl Tools for Start {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            let lines = *self.0.lines.borrow();
+            match name {
+                "hoi4_division_templates" => Ok(json!({"templates": [
+                    {"template": "Infanterie-Division", "queued_lines": lines},
+                    {"template": "Kavallerie-Division", "queued_lines": 0}]})),
+                "hoi4_template_get" => Ok(json!({"templates": [
+                    {"template": "Infanterie-Division", "divisions_using_template": 40, "totals": {"training_days": 90.0,
+                        "manpower": 10500.0, "equipment_need": {"infantry_equipment": 1100.0, "support_equipment": 20.0}}},
+                    {"template": "Kavallerie-Division", "divisions_using_template": 2, "totals": {"training_days": 90.0,
+                        "manpower": 8000.0, "equipment_need": {"infantry_equipment": 900.0}}}]})),
+                "hoi4_decisions_list" => {
+                    let _ = self.0.call(name, args);
+                    // a taken decision is gone from the offer (as the game's view shows it)
+                    let tariffs = !self.0.decided.borrow().iter().any(|d| d == "GER_import_tariffs");
+                    Ok(json!({"decisions": [
+                        {"decision": "GER_import_tariffs", "enabled": tariffs, "cost": 25.0, "active_timer": false,
+                         "effects": {"once": {"building:industrial_complex": 1.0}}},
+                        {"decision": "GER_mefo_small", "enabled": true, "cost": 400.0, "active_timer": false,
+                         "effects": {"once": {"building:industrial_complex": 3.0}}}]}))
+                }
+                "hoi4_snapshot" => {
+                    let mut v = self.0.call(name, args)?;
+                    if v["sections"].get("stockpile").is_some() {
+                        v["sections"]["stockpile"]["body"] = json!({"equipment": [
+                            {"archetype": "infantry_equipment", "stockpile": 52.0, "fielded_short": 0.0,
+                             "cover_after_shortfall": 52.0, "produced_per_day": 25.0},
+                            {"archetype": "support_equipment", "stockpile": 10.0, "cover_after_shortfall": 10.0, "produced_per_day": 2.0}]});
+                    }
+                    Ok(v)
+                }
+                _ => self.0.call(name, args),
+            }
+        }
+    }
+    let paths = std::env::var("OWNERS_PLANS").unwrap_or_default();
+    if paths.is_empty() {
+        eprintln!("OWNERS_PLANS unset: the battery plan replay is skipped");
+        return;
+    }
+    for path in paths.split(':').filter(|p| !p.is_empty()) {
+        let mut plan: Value = serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect(path);
+        plan["executor"]["core"] = json!(true);
+        let start = crate::plan_predicate::date_hour("1936.1.1").unwrap();
+        let g = Start(Game::new(start, false));
+        let dir = std::env::temp_dir().join(format!("owners-1936-{}-{}", std::process::id(), path.len()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = Core::new("r", Some(dir.join("decision_record.jsonl")));
+        for lane in lanes() {
+            core.add_lane(lane);
+        }
+        for h in 0..72 {
+            *g.0.hour.borrow_mut() = start + h;
+            core.hour(&g, &plan, "l").unwrap();
+        }
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        let train: Vec<Value> = g.0.sent.borrow().iter().filter(|o| o["tool"] == "hoi4_train").map(|o| o["args"].clone()).collect();
+        assert!(!train.is_empty() && train[0]["count"].as_u64().unwrap_or(0) > 0, "{path}: no line in three days: {text}");
+        let chose = text.lines().find(|l| l.contains("pool:training") && l.contains("\"choose\"")).unwrap_or("");
+        eprintln!("[1936] {path}: train {train:?}\n  {chose}");
+        let decided = g.0.decided.borrow().clone();
+        let said = text.lines().find(|l| l.contains("pool:decisions") && l.contains("no decision taken")).unwrap_or("");
+        eprintln!("  decided {decided:?} {said}");
+        // the tariffs rule is dated 1937: left to the rule; the other is judged by value (it pays
+        // 3 factories for 400 power the country lacks), so either a take or a row with the numbers
+        assert!(!decided.contains(&"GER_import_tariffs".to_string()) || plan["decision_rules"].as_array().is_none_or(|r| !r.iter().any(|x| x["decision"] == "GER_import_tariffs")), "{path}");
+        assert!(!decided.is_empty() || (said.contains("power") && said.contains("400")), "{path}: {text}");
+        assert!(decided.len() <= 1, "{path}: a decision is taken once while the game disables it: {decided:?}");
+    }
+}
