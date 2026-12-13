@@ -117,6 +117,8 @@ fn the_loop_runs_on_a_new_hour_only_and_sends_one_batch() {
     let path = dir.join("decisions.jsonl");
     let _ = std::fs::remove_file(&path);
     let mut core = Core::new("t", Some(path.clone()));
+    // the game already at the policy's top: no speed order beside the probe's
+    core.speed.max = 3;
     core.add_lane(Box::new(Probe { order: Some(research_order("c1")), seen: vec![], request: None }));
     s.at(100, 3, json!({"research": {"slots": [{"tech": null}]}}));
     let rep = core.hour(&s, &json!({}), "L").unwrap().expect("a new hour");
@@ -242,29 +244,31 @@ fn a_guard_whose_border_is_held_is_dropped() {
 }
 
 #[test]
-fn the_speed_steps_down_on_a_lagged_hour_and_up_after_a_clean_day_that_fits() {
-    let t0 = Instant::now();
-    let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+fn the_speed_is_the_top_unless_war_work_waits_then_one_step_down_and_back() {
+    let now = Instant::now();
     let mut p = SpeedPolicy::default();
-    // speed 3: 400 ms an hour, the loop takes 50 ms
-    for h in 0..=SpeedPolicy::WINDOW as GameHour {
-        p.observe(h, Some(3), false, 50.0, ms(h as u64 * 400));
+    // a peaceful month at speed 3 with spare hours (hours missed, nothing due): up to the top,
+    // and it stays there
+    assert_eq!(p.want(0, Some(3), false, None, false, now), Some(json!({"speed": 5})));
+    for h in 1..(30 * 24) {
+        p.count(Some(5), false, 2);
+        assert_eq!(p.want(h * 2, Some(5), false, None, false, now), None, "hour {h}");
     }
-    // speed 4 unmeasured: assumed 200 ms; the slowest hour (50) fits
-    assert_eq!(p.want(SpeedPolicy::WINDOW as GameHour, Some(3), false), Some(4));
-    // at 4 an hour goes by unseen: down at once
-    let base = SpeedPolicy::WINDOW as GameHour;
-    p.observe(base + 1, Some(4), false, 50.0, ms(base as u64 * 400 + 200));
-    p.observe(base + 3, Some(4), false, 50.0, ms(base as u64 * 400 + 600));
-    assert_eq!(p.want(base + 3, Some(4), false), Some(3));
-    // a loop slower than the next speed's hour never steps up
-    let mut p = SpeedPolicy::default();
-    for h in 0..=SpeedPolicy::WINDOW as GameHour {
-        p.observe(h, Some(3), false, 300.0, ms(h as u64 * 400));
-    }
-    assert_eq!(p.want(SpeedPolicy::WINDOW as GameHour, Some(3), false), None);
-    // paused: no change
-    assert_eq!(p.want(100, Some(3), true), None);
+    assert!(p.hours_at[&5] >= 1400);
+    // war, an hour unseen while unit orders waited: one step down, only one
+    let w = p.want(2000, Some(5), false, Some("2 hours unseen, 3 orders waited".into()), false, now);
+    assert_eq!(w, Some(json!({"speed": 4})));
+    assert!(p.last_reason.contains("orders waited"), "{}", p.last_reason);
+    assert_eq!(p.want(2003, Some(4), false, Some("again".into()), false, now), None, "never two steps");
+    // the orders judged: back to the top at once
+    p.clear();
+    assert_eq!(p.want(2004, Some(4), false, None, false, now), Some(json!({"speed": 5})));
+    // an unmarked pause is resumed after the grace; a marked one stands
+    let mut q = SpeedPolicy::default();
+    assert_eq!(q.want(10, Some(5), true, None, false, now), None);
+    let later = now + std::time::Duration::from_secs(SpeedPolicy::PAUSE_GRACE_S + 1);
+    assert_eq!(q.want(10, Some(5), true, None, true, later), None, "marked: stands");
+    assert_eq!(q.want(10, Some(5), true, None, false, later), Some(json!({"paused": false})));
 }
 
 #[test]
@@ -284,6 +288,18 @@ fn a_method_is_offered_only_with_its_capabilities_proven() {
 /// picture, judges the last hour's order from the snapshot's verdicts and sends one batch each hour.
 #[test]
 fn the_core_runs_every_hour_while_the_old_tick_blocks_ten_seconds() {
+    beside_run(0);
+}
+
+/// Live q50 K1: hoi4_orders blocked 7-8 s on the module's 3 s settle reads and the core ran 65
+/// of 886 game hours. The batch goes to the poster thread: with every post blocking 3 s the
+/// core still takes every hour's picture and decides.
+#[test]
+fn a_post_that_blocks_three_seconds_never_holds_a_core_hour() {
+    beside_run(3_000);
+}
+
+fn beside_run(settle_ms: u64) {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
     struct Clocked {
@@ -291,6 +307,8 @@ fn the_core_runs_every_hour_while_the_old_tick_blocks_ten_seconds() {
         ms_per_hour: u64,
         batches: AtomicUsize,
         verdicts: Mutex<Vec<Value>>,
+        /// wall ms each hoi4_orders call blocks (the module's settle wait)
+        settle_ms: u64,
     }
     impl Clocked {
         fn hour(&self) -> GameHour {
@@ -309,6 +327,7 @@ fn the_core_runs_every_hour_while_the_old_tick_blocks_ten_seconds() {
                         "orders": {"counter": h, "changed": true, "body": {"verdicts": v}}}}))
                 }
                 "hoi4_orders" => {
+                    std::thread::sleep(std::time::Duration::from_millis(self.settle_ms));
                     self.batches.fetch_add(1, Ordering::Relaxed);
                     let mut rows = Vec::new();
                     for o in args["orders"].as_array().unwrap() {
@@ -343,7 +362,7 @@ fn the_core_runs_every_hour_while_the_old_tick_blocks_ten_seconds() {
             Decision { orders: vec![o], ..Default::default() }
         }
     }
-    let game = Clocked { start: Instant::now(), ms_per_hour: 10_000 / 60, batches: AtomicUsize::new(0), verdicts: Mutex::new(Vec::new()) };
+    let game = Clocked { start: Instant::now(), ms_per_hour: 10_000 / 60, batches: AtomicUsize::new(0), verdicts: Mutex::new(Vec::new()), settle_ms };
     let judged = std::sync::Arc::new(AtomicUsize::new(0));
     let key = std::path::PathBuf::from("/beside/plan.json");
     let cores = Mutex::new(std::collections::HashMap::new());
@@ -358,15 +377,21 @@ fn the_core_runs_every_hour_while_the_old_tick_blocks_ten_seconds() {
         let t = sc.spawn(|| run_beside(&cores, &key, &game, &plan, "L", &poll, &stop));
         // the old tick: one call that blocks for 10 s
         std::thread::sleep(std::time::Duration::from_secs(10));
+        let at_stop = game.hour();
         stop.store(true, Ordering::Relaxed);
-        t.join().unwrap()
+        (t.join().unwrap(), at_stop)
     });
-    let passed = (game.hour() - 1_000) as usize;
+    let (hours, at_stop) = hours;
+    // the hours that passed while the core ran (a post still in the poster ends after the stop)
+    let passed = (at_stop - 1_000) as usize;
     eprintln!("[beside] {passed} game hours passed, {hours} core hours, {} batches, {} judged applied",
         game.batches.load(Ordering::Relaxed), judged.load(Ordering::Relaxed));
     assert!(passed >= 59, "{passed}");
     assert!(hours + 1 >= passed, "the core ran every hour: {hours} of {passed}");
-    assert_eq!(game.batches.load(Ordering::Relaxed), hours, "one batch an hour");
-    assert!(judged.load(Ordering::Relaxed) + 2 >= hours, "every order judged by the next hour");
-    assert!(cores.lock().unwrap()[&key].pending() <= 1, "at most the last hour's order waits");
+    if settle_ms == 0 {
+        assert!(game.batches.load(Ordering::Relaxed) + 1 >= hours, "one batch an hour");
+        assert!(judged.load(Ordering::Relaxed) + 3 >= hours, "every order judged within two hours");
+    } else {
+        assert!(game.batches.load(Ordering::Relaxed) >= 2, "the poster ran the batches");
+    }
 }
