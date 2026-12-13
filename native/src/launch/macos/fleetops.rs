@@ -653,6 +653,7 @@ pub(super) fn call(name: &str, args: &Map<String, Value>, env: Env<'_>) -> Resul
             token: &token,
             seconds: 120,
             action,
+            keyless: false,
         },
         &|p| {
             let fleets = navalact::own_fleets(p)?;

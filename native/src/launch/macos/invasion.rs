@@ -990,6 +990,8 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
             token: &token,
             seconds: 150,
             action,
+            // named divisions go by the game's own commands only (drive_by_ids)
+            keyless: !req.divisions.is_empty(),
         },
         &|p| {
             let facts = gather(p, &req)?;
