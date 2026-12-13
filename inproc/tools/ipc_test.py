@@ -73,6 +73,37 @@ r = ch.call('post', cmd='production.add_factories', objs='0x777', vals='1', rid=
 r = ch.call('post', cmd='air.transfer', objs='0x1', obj2='0x2', rid='req-C.1'); check('rid: a policy refusal says stage none and echoes the rid', r['ok'] is False and r['stage'] == 'none' and r['rid'] == 'req-C.1')
 time.sleep(0.06)
 r2 = ch.call('post', cmd='production.add_factories', objs='0x7', vals='1', rid='req-D.1'); check('rid: a new id posts once more', r2['ok'] and r2['game_posts'] == r1['game_posts'] + 1)
+# c10 seat H: post_many, the orders of a batch in one request through an owner-only shared-memory segment
+def many_segment(name, lines, out_cap=65536):
+    import _posixshmem, mmap, struct
+    text = ''.join(l + '\n' for l in lines).encode()
+    req_cap = (len(text) + 7) & ~7
+    fd = _posixshmem.shm_open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR, mode=0o600)
+    size = 40 + req_cap + out_cap
+    os.ftruncate(fd, size)
+    mm = mmap.mmap(fd, size); os.close(fd)
+    mm[0:40] = struct.pack('<6I2Q', 0x31425048, 1, len(lines), len(text), req_cap, 0, out_cap, 0)
+    mm[40:40 + len(text)] = text
+    return mm, 40 + req_cap
+def many_answers(mm, at):
+    import struct
+    n = struct.unpack('<Q', mm[32:40])[0]
+    return [json.loads(l) for l in mm[at:at + n].decode().splitlines()]
+time.sleep(0.06)
+mm, at = many_segment('/hoi4b-test-%d' % os.getpid(), ['production.add_factories\t0x8\t1\t\t\t\t0', 'production.add_factories\t0x9,0xdead\t1,1\t\t\t\t0', 'production.add_factories\t0xa\t1\t\t\t\t0'])
+r = ch.call('post_many', segment='/hoi4b-test-%d' % os.getpid())
+ans = many_answers(mm, at)
+check('post_many: three orders in one request, one answer each in order, a game refusal per order', r['ok'] is False and r['orders'] == 3 and r['objects'] == 4 and [a['i'] for a in ans] == [0, 1, 2] and [a['ok'] for a in ans] == [True, False, True] and ans[1]['refused'] == 1)
+r = ch.call('post_many', segment='/hoi4b-test-%d' % os.getpid()); check('post_many: counted as one stage-2 request (the next inside 50 ms is rate-limited)', 'rate limit' in r.get('error', ''))
+import _posixshmem; _posixshmem.shm_unlink('/hoi4b-test-%d' % os.getpid())
+time.sleep(0.06)
+mm2, _ = many_segment('/hoi4b-test2-%d' % os.getpid(), ['air.transfer\t0x1\t\t0x2\t\t\t0'])
+r = ch.call('post_many', segment='/hoi4b-test2-%d' % os.getpid()); check('post_many: an order of a family that is off refuses the whole batch before anything is posted', r['ok'] is False and 'family' in r.get('error', ''))
+_posixshmem.shm_unlink('/hoi4b-test2-%d' % os.getpid())
+mm3, _ = many_segment('/hoi4b-test3-%d' % os.getpid(), ['production.add_factories\t0x8\t1\t\t\t\t2'])
+r = ch.call('post_many', segment='/hoi4b-test3-%d' % os.getpid()); check('post_many: a check flag is not posted in a batch', r['ok'] is False and 'check' in r.get('error', ''))
+_posixshmem.shm_unlink('/hoi4b-test3-%d' % os.getpid())
+r = ch.call('post_many', segment='/notours'); check('post_many: a segment name outside /hoi4b- refused', r['ok'] is False and 'segment' in r.get('error', ''))
 ch2 = None
 ch.s.close(); ch = Channel(sock)
 r = ch.call('post', cmd='production.add_factories', objs='0x5', vals='2', rid='req-A.1'); check('rid: receipts outlive the connection (a re-hello replays, posts nothing)', r.get('replayed') is True and r['game_posts'] == r1['game_posts'])

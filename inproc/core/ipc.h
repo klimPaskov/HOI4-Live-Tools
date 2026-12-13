@@ -18,6 +18,22 @@
 
 #define IPC_PROTOCOL 1
 
+/* c10 seat H: one order of a batch (post_many): the same members as one stage-2 post */
+typedef struct {
+    const char *op, *objs, *vals, *obj2, *provs, *divs;
+    int64_t flag;
+    int nobj;
+} ipc_order;
+#define IPC_MANY_MAX 1024
+/* the batch segment (owner-only POSIX shared memory the runtime creates; /hoi4b-...): a header, the request text (one
+ * order a line: op TAB objs TAB vals TAB obj2 TAB provs TAB divs TAB flag), then the answers (one JSON object a line,
+ * in request order) */
+#define IPC_MANY_MAGIC 0x31425048u /* "HPB1" */
+typedef struct {
+    uint32_t magic, version, count, req_bytes, req_cap, pad;
+    uint64_t out_cap, out_bytes;
+} ipc_many_header;
+
 typedef struct {
     /* each writes a JSON fragment (members without the braces) into out and returns 1, or 0 on failure */
     int (*hello)(char *out, size_t n);
@@ -75,6 +91,11 @@ typedef struct {
     /* the coherent image capture (core/capture.h) into the runtime's shared segment `name` (/hoi4c-...): one
      * main-thread job while the engine allows game-state access; reads only, writes only into the segment */
     int (*capture)(const char *name, char *out, size_t n);
+    /* c10 seat H: the orders of a batch prepared, posted in ONE main-thread job (one frame) and answered each: frags[k]
+     * (fragcap bytes each) gets order k's answer, oks[k] whether it posted whole, unexplained[k] an unexplained refusal;
+     * `out` the batch's own timings. 0 when the batch could not run at all. */
+    int (*post_many)(int n, const ipc_order *orders, char *frags, size_t fragcap, int *oks, int *unexplained, long id,
+                     char *out, size_t outn);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */

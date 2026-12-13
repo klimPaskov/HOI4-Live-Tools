@@ -2201,16 +2201,19 @@ static const char *stage2_stage(const job2_t *j, int executed) {
     return IPC_STAGE_NAMES[s];
 }
 
-static int be_post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
-                    int64_t flag, long id, char *out, size_t n, int *unexplained) {
+/* c10 seat H: a stage-2 request in three parts, so a batch (post_many) can prepare many, run them all in ONE main-thread
+ * job (one frame: the game executes them together at its next command pump) and answer each: post2_prepare validates and
+ * builds the job (NULL: `out` holds the refusal), run_job2 posts on the main thread, post2_finish reads back and answers. */
+static job2_t *post2_prepare(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
+                             int64_t flag, long id, char *out, size_t n) {
     if (!g_policy.build_verified) { /* bridge c9: never reached through the channel's gate; kept so no caller can skip it */
         snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"", op);
-        return 0;
+        return NULL;
     }
     const cmd_type *ct = stage2_find(&g_t.st2, op);
-    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"stage\":\"none\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"stage\":\"none\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return NULL; }
     job2_t *j = (job2_t *)calloc(1, sizeof *j);
-    if (!j) return 0;
+    if (!j) return NULL;
     j->refs = 2; j->ct = ct; j->id = id; j->flag = flag;
     j->n = parse_list_u64(objs, j->obj, J2_MAX);
     int nv = vals && *vals ? parse_list_i64(vals, j->val, J2_VALS) : 0;
@@ -2271,7 +2274,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
         if (!why && tgl) nv = 1; /* the receiver stays in vals[0], the enemy in vals[1] */
         if (!why) { j->n = 1; j->obj[0] = 0; if (wants_divs && !lic) j->allow_free = 1; }
-        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return NULL; }
         nv = 0; /* consumed */
     } else if (j->n < 1) why = "objs: comma-separated hex addresses";
     else if (!strcmp(op, "production.add_factories")) {
@@ -2835,16 +2838,12 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         if (parse_list_u64(obj2 ? obj2 : "", o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0];
     }
     for (int a = 0; !why && strncmp(op, "holds.", 6) && strcmp(op, "construction.add") && strcmp(op, "training.add_lines") && a < j->n; a++) for (int b = a + 1; b < j->n; b++) if (j->obj[a] == j->obj[b]) why = "an object is listed twice (no duplicate orders)";
-    if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
-    long long t0 = mono_us();
-    j->done = dispatch_semaphore_create(0);
-    j->queued_us = t0; j->deadline_us = t0 + 1000000;
-    dispatch_async_f(dispatch_get_main_queue(), j, run_job2);
-    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
-        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
-        logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
-        return 0; /* the job keeps its reference; it expires by its deadline and posts nothing */
-    }
+    if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return NULL; }
+    return j;
+}
+
+static int post2_finish(job2_t *j, const char *op, long id, long long t0, char *out, size_t n, int *unexplained) {
+    const cmd_type *ct = j->ct;
     /* read-back the module can do itself: a line's factories (field proven by the game's own add-factories check) */
     int executed = 0, pending = 0; long long rb_us = -1;
     if (!strcmp(op, "production.add_factories") && j->posted) {
@@ -3190,6 +3189,22 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     if (j->flag == 2 && !strcmp(op, "picks.focus")) ok = j->ran && !j->unexplained && j->fwhy[0]; /* bridge c9 slice 2 */
     job2_release(j);
     return ok;
+}
+
+static int be_post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
+                    int64_t flag, long id, char *out, size_t n, int *unexplained) {
+    job2_t *j = post2_prepare(op, objs, vals, obj2, provs, divs, flag, id, out, n);
+    if (!j) return 0;
+    long long t0 = mono_us();
+    j->done = dispatch_semaphore_create(0);
+    j->queued_us = t0; j->deadline_us = t0 + 1000000;
+    dispatch_async_f(dispatch_get_main_queue(), j, run_job2);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
+        logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
+        return 0; /* the job keeps its reference; it expires by its deadline and posts nothing */
+    }
+    return post2_finish(j, op, id, t0, out, n, unexplained);
 }
 
 /* engineer 73: the order-tree read. A main-thread job (between frames: a consistent snapshot, nothing changes while it
@@ -3944,6 +3959,82 @@ static int be_diplomacy_actions(char *out, size_t n) {
 static int be_fronts(const char *group, char *out, size_t n) { return be_tree(group, out, n, 1); }
 static void be_log(const char *members) { logj("%s", members); }
 
+/* ---- c10 seat H: post_many. Every order prepared as one stage-2 post (post2_prepare: the same rules), then ONE
+ * main-thread job runs them all back to back (run_job2 each: the game's own check, then CSession::Post), so they enter
+ * the game's command queue in the same frame and execute at its next command pump; then each is read back and answered
+ * (post2_finish). A job the main thread did not reach in time posts nothing (its deadline) and is answered not_run. */
+typedef struct {
+    int refs; dispatch_semaphore_t done;
+    long long queued_us, deadline_us;
+    int n, requeues; job2_t **jobs;
+    char reason[160];
+} jobmany_t;
+static void jobmany_release(jobmany_t *m) { if (__atomic_sub_fetch(&m->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(m->done); free(m->jobs); free(m); } }
+
+static void run_jobmany(void *ctx) {
+    jobmany_t *m = (jobmany_t *)ctx;
+    long long now = mono_us();
+    int32_t fc = -1;
+    uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
+    int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
+    if (pc && sread((uint64_t)(uintptr_t)pc, &fc, 4) && fc != 0 && now + 3000 < m->deadline_us) {
+        m->requeues++; /* not a point where the UI could post: the next pump */
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_MSEC), dispatch_get_main_queue(), m, run_jobmany);
+        return;
+    }
+    /* each job checks everything again itself (and answers why it did not post) */
+    for (int k = 0; k < m->n; k++) if (m->jobs[k]) run_job2(m->jobs[k]);
+    dispatch_semaphore_signal(m->done);
+    jobmany_release(m);
+}
+
+static int be_post_many(int n, const ipc_order *orders, char *frags, size_t fragcap, int *oks, int *unexplained, long id,
+                        char *out, size_t outn) {
+    jobmany_t *m = (jobmany_t *)calloc(1, sizeof *m);
+    if (!m) return 0;
+    m->jobs = (job2_t **)calloc((size_t)n, sizeof *m->jobs);
+    if (!m->jobs) { free(m); return 0; }
+    long long t0 = mono_us();
+    int prepared = 0;
+    for (int k = 0; k < n; k++) {
+        const ipc_order *o = &orders[k];
+        job2_t *j = post2_prepare(o->op, o->objs, o->vals, o->obj2, o->provs, o->divs, o->flag, id, frags + (size_t)k * fragcap, fragcap);
+        if (!j) { oks[k] = 0; continue; }
+        j->done = dispatch_semaphore_create(0);
+        j->queued_us = t0; j->deadline_us = t0 + 1000000;
+        m->jobs[k] = j; prepared++;
+    }
+    m->n = n; m->refs = 2; m->done = dispatch_semaphore_create(0);
+    m->queued_us = t0; m->deadline_us = t0 + 1000000;
+    if (prepared) dispatch_async_f(dispatch_get_main_queue(), m, run_jobmany);
+    else { dispatch_semaphore_signal(m->done); m->refs = 1; }
+    int ran = !dispatch_semaphore_wait(m->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
+    long long main_us = mono_us() - t0;
+    int posted_whole = 0;
+    for (int k = 0; k < n; k++) {
+        job2_t *j = m->jobs[k];
+        if (!j) continue;
+        char *f = frags + (size_t)k * fragcap;
+        /* a job run_job2 put back to the next pump (the session was executing) may still finish: wait for it until 1.5 s
+         * after the start; its own deadline (1 s) is past by then, so a job answered not_run can never post later */
+        long long left_us = t0 + 1500000 - mono_us();
+        if (!ran || dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, (left_us > 0 ? left_us : 0) * NSEC_PER_USEC))) {
+            /* not run: the job keeps its references; its deadline stops it from posting later */
+            snprintf(f, fragcap, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the batch within 1.5 s\"", orders[k].op);
+            oks[k] = 0;
+            continue;
+        }
+        oks[k] = post2_finish(j, orders[k].op, id, t0, f, fragcap, &unexplained[k]);
+        posted_whole += oks[k];
+    }
+    snprintf(out, outn, "\"main_ms\":%.2f,\"requeues\":%d,\"prepared\":%d,\"posted_whole\":%d,\"total_ms\":%.2f",
+             main_us / 1000.0, m->requeues, prepared, posted_whole, (mono_us() - t0) / 1000.0);
+    logj("\"event\":\"post_many\",\"id\":%ld,\"orders\":%d,\"prepared\":%d,\"posted_whole\":%d,\"main_ms\":%.2f,\"ran\":%s", id, n, prepared,
+         posted_whole, main_us / 1000.0, ran ? "true" : "false");
+    jobmany_release(m);
+    return ran;
+}
+
 /* ---- c10 seat H: the coherent image capture (core/capture.h). The runtime creates a POSIX shared-memory segment
  * (owner-only, named /hoi4c-<pid>-<hex>), writes the chunk list (chunk 0 = the game date, the hour stamp) and asks
  * "capture" with the segment's name. ONE main-thread job, run only while the engine's forbid counter is 0 (the
@@ -3971,6 +4062,25 @@ static int cap_read(uint64_t a, void *buf, size_t n) {
     if (!plausible(a) || !plausible(a + n)) return 0;
     if (g_cap_memcpy && cap_region_readable(a, n)) { memcpy(buf, (const void *)(uintptr_t)a, n); return 1; }
     return sread(a, buf, n);
+}
+
+/* One capture into a mapped segment, on the main thread at a safe point (the caller checked the forbid count). */
+static const char *cap_do(uint8_t *base, size_t size, uint32_t *us) {
+    cap_header *h = (cap_header *)base;
+    const char *bad = cap_check(h, size);
+    if (bad) return bad;
+    const cap_chunk *c = (const cap_chunk *)(base + cap_chunks_off());
+    int32_t hb = 0, ha = 0;
+    if (h->nchunks == 0 || c[0].len < 4 || !cap_read(c[0].addr, &hb, 4)) return "chunk 0 (the hour stamp) unreadable";
+    static uint8_t scratch[1 << 20];
+    if (g_cap_memcpy < 0) { const char *e = getenv("HOI4_CAPTURE_MEMCPY"); g_cap_memcpy = e && !strcmp(e, "1"); }
+    g_cap_region.lo = g_cap_region.hi = 0; /* regions checked again every capture */
+    long long t0 = mono_us();
+    if (cap_copy(base, size, cap_read, scratch, sizeof scratch)) return "the copy refused the segment";
+    cap_read(c[0].addr, &ha, 4);
+    *us = (uint32_t)(mono_us() - t0);
+    h->hour_before = hb; h->hour_after = ha; h->capture_us = *us;
+    return NULL;
 }
 
 typedef struct {
@@ -4004,20 +4114,8 @@ static void run_jobc_capture(void *ctx) {
         }
     }
     {
-        cap_header *h = (cap_header *)g_cap.base;
-        const char *bad = cap_check(h, g_cap.size);
-        if (bad) { snprintf(j->reason, sizeof j->reason, "segment: %s", bad); goto out; }
-        const cap_chunk *c = (const cap_chunk *)(g_cap.base + cap_chunks_off());
-        int32_t hb = 0, ha = 0;
-        if (h->nchunks == 0 || c[0].len < 4 || !cap_read(c[0].addr, &hb, 4)) { snprintf(j->reason, sizeof j->reason, "chunk 0 (the hour stamp) unreadable"); goto out; }
-        static uint8_t scratch[1 << 20];
-        if (g_cap_memcpy < 0) { const char *e = getenv("HOI4_CAPTURE_MEMCPY"); g_cap_memcpy = e && !strcmp(e, "1"); }
-        g_cap_region.lo = g_cap_region.hi = 0; /* regions checked again every capture */
-        long long t0 = mono_us();
-        if (cap_copy(g_cap.base, g_cap.size, cap_read, scratch, sizeof scratch)) { snprintf(j->reason, sizeof j->reason, "the copy refused the segment"); goto out; }
-        cap_read(c[0].addr, &ha, 4);
-        j->capture_us = (uint32_t)(mono_us() - t0);
-        h->hour_before = hb; h->hour_after = ha; h->capture_us = j->capture_us;
+        const char *bad = cap_do(g_cap.base, g_cap.size, &j->capture_us);
+        if (bad) { snprintf(j->reason, sizeof j->reason, "%s", bad); goto out; }
         j->ok = 1;
     }
 out:
@@ -4074,7 +4172,7 @@ static void *ipc_thread(void *arg) {
         /* ---- seat T2 */
         be_navair_read,
         /* ---- c10 seat H */
-        be_capture};
+        be_capture, be_post_many};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }
