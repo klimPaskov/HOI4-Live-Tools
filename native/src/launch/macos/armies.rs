@@ -1106,6 +1106,10 @@ pub(super) fn armies_with(
     pre: Option<&super::inproc_armies::Snapshot>,
 ) -> Result<Value> {
     let limits = super::command_limit::limits(process);
+    // H2 (11 Dec): the experience levels from the install's defines (cached per install)
+    let levels = super::mgmt::game_dir(process).ok().and_then(|dir| {
+        (*crate::script::cached(&dir, "division_xp_levels", super::division_xp::levels)).clone()
+    });
     read(process, |r, image| {
         // each commander's traits for the command limits (divisions an army commander and armies a
         // field marshal lead without penalty); unreadable leaders get the base limits
@@ -1146,6 +1150,12 @@ pub(super) fn armies_with(
         // the fuel each division's held equipment burns (exercises skip armies that burn fuel
         // while the stock is under the plan's floor)
         let fuel = super::units::fuel_use(r, image).ok();
+        // H2 (11 Dec): each division's experience (refused on a build where it is not value-proven)
+        let experience = match (super::units::division_experience(r, image), &levels) {
+            (Ok(x), Some(l)) => Ok((x, l)),
+            (Err(e), _) => Err(format!("not_read: {}: {}", e.code, e.message)),
+            (Ok(_), None) => Err("not_read: UNIT_EXP_LEVELS or TRAINING_MAX_LEVEL not found in the install's defines".to_string()),
+        };
         // divisions per province of each army and army group, for the order read-back
         let mut per_group: BTreeMap<u64, BTreeMap<i32, usize>> = BTreeMap::new();
         for (group, ids) in &groups {
@@ -1222,7 +1232,16 @@ pub(super) fn armies_with(
                     Some(army_name(r, parent)?)
                 };
                 let limit = limit_of(commander.as_ref(), false);
-                Ok(army_json(&ArmyFacts {
+                let experience = match &experience {
+                    Ok((x, l)) => super::division_xp::army_summary(
+                        &ids,
+                        x,
+                        l,
+                        exercise.as_ref().map(|e| e.exercising),
+                    ),
+                    Err(why) => json!({ "unavailable": why }),
+                };
+                let mut row = army_json(&ArmyFacts {
                     name,
                     army_group,
                     commander,
@@ -1241,7 +1260,9 @@ pub(super) fn armies_with(
                     motorization: (r.i32(group + fld(r.string_abi(), &GROUP, MOTORIZATION)?)?
                         as u32)
                         & 0xff,
-                }))
+                });
+                row["experience"] = experience;
+                Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
         let mut by_state: BTreeMap<i32, Vec<&String>> = BTreeMap::new();
@@ -1305,7 +1326,17 @@ pub(super) fn armies_with(
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(view_json(groups, armies, &unassigned, by_state))
+        let mut view = view_json(groups, armies, &unassigned, by_state);
+        // H2 (11 Dec): per division its experience and level (assigned and unassigned alike)
+        view["division_experience"] = match &experience {
+            Ok((x, l)) => Value::Object(
+                x.iter()
+                    .map(|(id, v)| (id.clone(), super::division_xp::division_json(*v, l)))
+                    .collect(),
+            ),
+            Err(why) => json!({ "unavailable": why }),
+        };
+        Ok(view)
     })
 }
 

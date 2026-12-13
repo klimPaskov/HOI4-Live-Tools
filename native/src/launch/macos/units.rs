@@ -1001,6 +1001,64 @@ fn read_pool(r: &Reader<'_>, image: u64, division: u64) -> Result<Pool> {
     }
     Ok((held, variants))
 }
+/// The macOS builds on which the division experience fields below were proven by value against a live game
+/// (H2, 11 Dec 2026: 1.20.2, the stream game read-only). Every other build refuses the read (`unsupported_build`).
+pub(super) const EXPERIENCE_PROVEN: &[&str] = &["AA9181B3-50A3-3503-86DE-218522A08B7A"];
+/// CArmy (a division): its battalion list (count per sub-unit type, 8-byte entries, the count at +4; the list's
+/// data pointer at +0x10, its length at +0x1c) and its summed experience (fixed point). 1.20.2 binary-read: the
+/// division experience tooltip (FUN_10008d660, the one user of "UNIT_LEVEL_%d" with "EXP_TOOLTIP_ARMY") divides
+/// +0x428 by the battalion count (FUN_10009cb80 sums the list at +0x3c8) and compares the quotient with
+/// UNIT_EXP_LEVELS (FUN_101935bd0: the level is the number of thresholds at or below it).
+const DIVISION_BATTALIONS: u64 = 0x3c8;
+const DIVISION_EXPERIENCE: u64 = 0x428;
+
+/// division id -> its experience (0..1, the mean over its battalions, what the game's tooltip and level use);
+/// a division with no battalions reads 0. Refused on a build not in [`EXPERIENCE_PROVEN`].
+pub(super) fn division_experience(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, f64>> {
+    experience_build(crate::builds::READER_BUILD)?;
+    let l = layout(r)?;
+    let abi = r.string_abi();
+    let (battalions, total) = (
+        fld(abi, &ARMY, DIVISION_BATTALIONS)?,
+        fld(abi, &ARMY, DIVISION_EXPERIENCE)?,
+    );
+    let country = own_country(r, image)?;
+    let (_, data, count) = r.array_header(country + l.country_divisions)?;
+    let mut out = BTreeMap::new();
+    for index in 0..count.min(4096) as u64 {
+        let division = r.u64(data + index * 8)?;
+        exact(r, image, division, l.division_vtable, "division")?;
+        let id = division_id(r, division, l.division_handle)?;
+        let (_, list, n) = r.array_header(division + battalions + 0x10)?;
+        if n > 64 {
+            return Err(Error::new("invalid_array", "Battalion list too long"));
+        }
+        let mut sum = 0i64;
+        for i in 0..n as u64 {
+            sum += i64::from(r.i32(list + i * 8 + 4)?);
+        }
+        let raw = i64::from_le_bytes(r.read(division + total, 8)?.try_into().unwrap());
+        out.insert(id, experience_of(raw, sum));
+    }
+    Ok(out)
+}
+/// The game's per-battalion experience from the division's summed experience (fixed point) and battalion count.
+pub(super) fn experience_of(raw: i64, battalions: i64) -> f64 {
+    if battalions < 1 {
+        return 0.0;
+    }
+    (raw / battalions) as f64 / FIXED
+}
+pub(super) fn experience_build(build: &str) -> Result<()> {
+    if EXPERIENCE_PROVEN.contains(&build) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            "unsupported_build",
+            format!("division experience is value-proven on macOS 1.20.2 (AA9181B3) only; this reader reads {build}"),
+        ))
+    }
+}
 /// division id -> the fuel its held equipment burns: held pieces x the variant's
 /// `fuel_consumption` stat (the equipment's own figure, before the defines' multipliers for
 /// moving, training or fighting), summed over the division's variants. 0 = burns no fuel
@@ -1289,6 +1347,24 @@ pub(super) fn snapshot<T>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn division_experience_is_the_mean_over_battalions_and_only_on_a_proven_build() {
+        // 1.20.2 tooltip arithmetic: summed fixed-point experience / battalion count
+        assert_eq!(super::experience_of(9 * 30_000, 9), 0.3);
+        assert_eq!(super::experience_of(7 * 5_432, 7), 0.05432);
+        assert_eq!(super::experience_of(12_345, 0), 0.0);
+        assert!(super::experience_build("AA9181B3-50A3-3503-86DE-218522A08B7A").is_ok());
+        for other in [
+            "DFA875A5-25BA-35E0-9736-627F8A5C4396",
+            "B8BF4554-DC8D-3381-B277-9F4E6230CBA5",
+        ] {
+            assert_eq!(
+                super::experience_build(other).unwrap_err().code,
+                "unsupported_build"
+            );
+        }
+    }
+
     #[test]
     fn the_catalog_is_the_first_candidate_holding_only_sub_unit_definitions() {
         let def = |p: u64| p >= 0x1000;
