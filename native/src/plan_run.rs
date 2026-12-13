@@ -17634,15 +17634,43 @@ fn new_core(plan_path: &Path) -> crate::exec_loop::Core {
         .as_ref()
         .and_then(|d| d.file_name())
         .map_or_else(|| "run".to_string(), |n| n.to_string_lossy().into_owned());
-    let mut core = crate::exec_loop::Core::new(run, dir.map(|d| d.join("decision_record.jsonl")));
+    let mut core = crate::exec_loop::Core::new(run, dir.as_ref().map(|d| d.join("decision_record.jsonl")));
     // the unit layer: every division every hour, operations, the border guard intents (the
     // core's stop-gap stands down once it is registered)
     core.add_lane(Box::new(crate::exec_units::core_lane::UnitsCoreLane::default()));
-    // the pool owners (one writer per pool: their tick lanes stay off while the core is on)
+    // the pool owners (one writer per pool: their tick lanes stay off while the core owns it)
+    let mut names: Vec<&'static str> = vec!["units"];
     for lane in crate::exec_owner_lanes::lanes() {
+        names.push(lane.name());
         core.add_lane(lane);
     }
+    // the writer of every pool at start, a pool with none (or two) a fault row
+    if let Ok(plan) = read_plan(plan_path) {
+        for row in pool_writer_rows(&plan, &names) {
+            eprintln!("[owners] {row}");
+            crate::owners::append_records(dir.as_deref(), &[row]);
+        }
+    }
     core
+}
+
+/// The tick lanes that run under `plan`: the fast lanes, the picks and the pass, less the pools
+/// a core lane owns (the same `owned_by_core` that turns them off where they run).
+pub(crate) fn tick_lane_names(plan: &Value) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = FAST_LANES.iter().map(|(n, _)| *n).collect();
+    out.extend(PICKS.iter().map(|(n, _)| *n));
+    out.extend(lanes(plan, false).iter().map(|(n, _)| *n));
+    out.retain(|n| !crate::exec_owner_lanes::owned_by_core(plan, n));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The writers row and a fault row per pool without exactly one writer.
+pub(crate) fn pool_writer_rows(plan: &Value, core_lanes: &[&str]) -> Vec<Value> {
+    let ticks = tick_lane_names(plan);
+    let (row, faults) = crate::exec_owner_lanes::pool_writers(plan, core_lanes, &ticks);
+    std::iter::once(row).chain(faults).collect()
 }
 
 /// The tick's tools with the executor core's turns between its calls: the core runs on its own
