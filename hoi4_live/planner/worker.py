@@ -205,6 +205,11 @@ class PlannerWorker:
             self.note("plan rolled back to v%s as v%d: %s" % (done[1], done[0], why))
         return done
 
+    def stop_requested(self):
+        """Why the run must stop (a test run whose model usage ran out: fallback.STOP_FILE), or None."""
+        prop = self.updater.proposer
+        return getattr(prop, "stop_requested", None) if prop is not None else None
+
     # ------------------------------------------------------------------ records
     def _save_memory(self):
         up.write_json(self.memory_path, self.triggers.m)

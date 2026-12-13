@@ -827,6 +827,12 @@ class Supervisor:
                 self.planner.tick()
             except Exception as exc:  # noqa: BLE001 - the plan in force stays; the next tick tries again
                 self.event("planner_failed", error=str(exc)[:300])
+            why = self.planner.stop_requested()
+            if why:
+                # a test run whose model usage ran out stops cleanly; RUN/planner/usage_stop.json says how to resume
+                self.event("limit", reason="model_usage_out", message=why)
+                self.note("the planner's model usage ran out in a test run: the run stops (%s)" % why)
+                self.stop("model_usage_out")
 
     # ------------------------------------------------------------------------------------------ end and watch
     @staticmethod

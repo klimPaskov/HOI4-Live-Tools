@@ -65,6 +65,7 @@ class ModelProposer:
         self.tools, self.provider, self.timeout = tools_dir, provider, timeout
         self.runner = runner or self._run
         self.fallback = fallback  # a fallback.Fallback, made per run on the first call when None
+        self.stop_requested = None  # why a test run must stop (usage out); the worker passes it to the supervisor
 
     def _run(self, argv, timeout):
         try:
@@ -73,14 +74,20 @@ class ModelProposer:
             return 124
 
     def propose(self, folder, escalated):
-        """The role's answer from Claude; when Claude usage ran out (fallback.py), from DeepSeek, Claude tried again
-        every 30 minutes."""
+        """The role's answer from Claude. When Claude usage ran out (fallback.py): in a run marked as a stream, from
+        DeepSeek, Claude tried again every 30 minutes; in a test run, nothing: RUN/planner/usage_stop.json stops the
+        run cleanly and resumably (owner, 13 Dec: no DeepSeek in tests) and `stop_requested` says why."""
         from . import fallback as fb
         role = "strategist" if escalated else "planner"
+        run_dir = os.path.dirname(os.path.dirname(os.path.abspath(folder)))
         if self.fallback is None:
-            self.fallback = fb.Fallback(os.path.dirname(os.path.dirname(os.path.abspath(folder))))
+            self.fallback = fb.Fallback(run_dir)
         f = self.fallback
-        if not f.claude_due():
+        stream = fb.is_stream(f.run_dir)
+        if self.stop_requested:
+            return {"patch": None, "role": role, "provider": "claude", "seconds": 0.0,
+                    "note": "usage out: the test run is stopping (%s)" % self.stop_requested}
+        if stream and not f.claude_due():
             return f.propose(folder, role, self.timeout)
         got = self._claude(folder, escalated)
         text = ""
@@ -90,9 +97,16 @@ class ModelProposer:
         except OSError:
             pass
         if f.exhausted(got.get("exit") or 0, text, timed_out=got.get("exit") == 124):
+            reason = "Claude usage ran out (the %s call failed: %s)" % (
+                role, "usage limit" if fb.LIMIT.search(text) else "%d failures in a row" % fb.FAILURES)
+            if not stream:
+                f.stop_test_run(reason, role)
+                self.stop_requested = reason
+                got.update(patch=None, provider="claude",
+                           note="usage out: test run stops, no fallback outside a stream (%s)" % reason)
+                return got
             f.last_claude = f.clock()
-            f.switch("deepseek", "Claude usage ran out (the %s call failed: %s)" % (
-                role, "usage limit" if fb.LIMIT.search(text) else "%d failures in a row" % fb.FAILURES), role)
+            f.switch("deepseek", reason, role)
             return f.propose(folder, role, self.timeout)
         if f.provider == "deepseek" and got.get("exit") == 0:
             f.switch("claude", "Claude answers again", role)
