@@ -2228,6 +2228,15 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_decisions_state": {
+   "description": "Read-only, no window, no input, no lease: the player's decisions from the in-process module in one main-thread job. Every decision the game's own availability function allows for the player's country: decision (key), category, enabled (the game's own \"can do\" of the select-decision command, nothing posted; false for a targeted decision), blocked (null when enabled, else the first of targeted, running, cooldown, in_effect, political_power, trigger), running (its timer runs; also active_timer), in_effect, cooldown_days (null: none), cost (the script's plain cost; null when scripted), targeted, mission and effects (valued from the scripts). Also political_power held and the module's main-thread time. Take one with hoi4_decision_take (alone or in hoi4_orders).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_deploy_locations": {
    "description": "Give every training line without a deployment location the own state state_id (Find view, the line's location button, one click on the state). Lines without a location never deploy. Verified by the lines' deployment provinces.",
    "inputSchema": {

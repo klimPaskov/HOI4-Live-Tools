@@ -77,4 +77,6 @@ int gcmd_auth(const scan_image *im, const cmd_spec *s, cmd_type *o);
 int gcmd_tmpl_edits(const int64_t *val, int nv);
 /* the request rule of a GCTOR_* row (NULL = accepted) */
 const char *gcmd_args(const cmd_spec *s, int n, int nv, const int64_t *val, int64_t flag, int has_obj2, int has_provs, int has_divs);
+/* a symbol's value from the image's own symbol table (0: absent) */
+uint64_t gcmds_symbol(const scan_image *im, const char *name);
 #endif

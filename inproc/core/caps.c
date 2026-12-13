@@ -109,6 +109,10 @@ int caps_resolve(const scan_image *im, caps_table *t) {
         scan_pause_gate(im, toggle, &t->clock[2], &t->gate_fn, &t->gate_gs_global);
         scan_start_step(im, t->gate_gs_global, &t->clock[3]);
     }
+    { /* the decisions read (optional, never counted in resolved) */
+        scan_cap sv;
+        scan_decisions(im, scan_class_vtable(im, "22CSelectDecisionCommand", &sv) ? sv.value : 0, t->st2.common.valid_slot, &t->dec);
+    }
     return ok;
 }
 

@@ -119,6 +119,10 @@ typedef struct {
     /* {"op":"intel","targets":"7,25,5"}: the `intel` read for up to 64 tag ids in ONE main-thread job ("rows":[...], each
      * row as the one-target answer or {"target":t,"reason":...}); 1 when the job ran */
     int (*intel_many)(const char *targets, char *out, size_t n);
+    /* ---- the decisions read */
+    /* {"op":"decisions"}: the player's available decisions with the game's own "can do" each and the country's decision
+     * status (in effect, running, cooldown), in ONE main-thread job, nothing posted (macos/decisions.inc) */
+    int (*decisions)(char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 64 /* 48 families with the advisers rows; room for more */

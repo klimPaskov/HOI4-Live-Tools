@@ -117,6 +117,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "intel_tag_index")) got = t.intel[2].ok ? t.intel[2].value : 0;
         else if (!strcmp(argv[a], "sur_progress")) got = t.surrender[0].ok ? t.surrender[0].value : 0;
         else if (!strcmp(argv[a], "sur_limit")) got = t.surrender[1].ok ? t.surrender[1].value : 0;
+        else if (!strcmp(argv[a], "dec_db")) { got = t.dec.ok ? t.dec.db_inst : 0; fprintf(stderr, "decisions: %s\n", t.dec.evidence); }
+        else if (!strcmp(argv[a], "dec_arr")) got = t.dec.ok ? t.dec.arr_off : 0;
+        else if (!strcmp(argv[a], "dec_available")) got = t.dec.ok ? t.dec.is_available : 0;
+        else if (!strcmp(argv[a], "dec_status")) got = t.dec.ok ? t.dec.status_off : 0;
+        else if (!strcmp(argv[a], "dec_taken")) got = t.dec.ok ? t.dec.taken_off : 0;
+        else if (!strcmp(argv[a], "dec_list0")) got = t.dec.ok ? t.dec.list_off[0] : 0;
+        else if (!strcmp(argv[a], "dec_list1")) got = t.dec.ok ? t.dec.list_off[1] : 0;
+        else if (!strcmp(argv[a], "dec_key")) got = t.dec.ok ? t.dec.key_off : 0;
+        else if (!strcmp(argv[a], "dec_item")) got = t.dec.ok ? t.dec.item_dec_off : 0;
+        else if (!strcmp(argv[a], "dec_cooldown")) got = t.dec.ok ? t.dec.cd_days_off : 0;
         else if (!strcmp(argv[a], "dom_own")) got = t.dominance[0].ok ? t.dominance[0].value : 0;
         else if (!strcmp(argv[a], "dom_enemy")) got = t.dominance[1].ok ? t.dominance[1].value : 0;
         else if (!strcmp(argv[a], "dom_lookup")) got = t.dominance[2].ok ? t.dominance[2].value : 0;

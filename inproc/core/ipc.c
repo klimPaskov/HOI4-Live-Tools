@@ -564,6 +564,7 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 else ok = b->fronts(g->str, frag, sizeof frag);
             }
             else if (!strcmp(op->str, "mios")) ok = b->mios ? b->mios(frag, sizeof frag) : 0; /* engineer 84: a pure read */
+            else if (!strcmp(op->str, "decisions")) ok = b->decisions ? b->decisions(frag, sizeof frag) : 0; /* a pure read */
             else if (!strcmp(op->str, "armies")) { /* bridge c9 slice 4: a pure read of the player's own armies */
                 const ipc_member *ep = get(m, nm, "epoch"), *sn = get(m, nm, "since");
                 if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";

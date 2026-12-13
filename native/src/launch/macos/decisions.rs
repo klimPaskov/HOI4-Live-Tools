@@ -62,7 +62,7 @@ pub(super) fn cost(process: &dyn Process, key: &str) -> Option<f64> {
 /// What `key` does by the running game's scripts (crate::pick_value: the decision's modifier,
 /// its days, its valued and unread effects), None when the content folder is unreadable or the
 /// decision is not in it.
-fn effects(process: &dyn Process, key: &str) -> Option<Value> {
+pub(super) fn effects(process: &dyn Process, key: &str) -> Option<Value> {
     let dir = super::mgmt::game_dir(process).ok()?;
     crate::script::cached(&dir, "pick_values", crate::pick_value::load)
         .items

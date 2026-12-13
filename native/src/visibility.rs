@@ -305,6 +305,7 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_doctrines", Class::Own, "own country"),
     ("hoi4_officer_corps", Class::Own, "own country"),
     ("hoi4_officer_corps_state", Class::Own, "own country and the install's idea files"),
+    ("hoi4_decisions_state", Class::Own, "own country's decisions and the install's decision files"),
     ("hoi4_focus_list", Class::Own, "own focus tree"),
     ("hoi4_focus_available", Class::Own, "own focus tree"),
     ("hoi4_focus_completed", Class::Own, "own focus tree"),
