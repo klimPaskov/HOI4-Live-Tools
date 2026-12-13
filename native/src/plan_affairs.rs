@@ -2318,9 +2318,24 @@ fn declare_wait_window(
             by = format!("checkpoint {} wants the war by its date", text(&c["id"]));
         }
     }
-    let _ = state;
+    // THE GOAL'S LIFE BOUNDS THE WAIT (the owner, S1936 11 Dec 2026: "war with poland should
+    // start asap once the battleplans are properly drawn, because the war goal will expire"): the
+    // declaration waits for nothing past two days before the war goal it needs lapses
+    if let Some(lapse) = state.done.get(&format!("goalend:{target}")).copied() {
+        let last = lapse.saturating_sub(GOAL_LAPSE_MARGIN).max(start);
+        if last < end {
+            end = last;
+            by = format!(
+                "the war goal on {target} lapses at {}",
+                super::hour_ymd(lapse)
+            );
+        }
+    }
     (start, end, by)
 }
+
+/// The declaration goes out this long before the war goal it needs lapses, whatever it waits for.
+const GOAL_LAPSE_MARGIN: GameHour = 2 * DAY;
 
 /// The bounded wait is over: the declaration goes out with what stands, and the player is told
 /// ONCE, by name, what it did not wait for.
@@ -2597,8 +2612,11 @@ fn war_goal_watch(
             }
         }
         let Some(end) = end else {
+            state.done.remove(&format!("goalend:{target}"));
             return Ok(None);
         };
+        // the goal's lapse bounds the declaration's wait (see `declare_wait_window`)
+        state.done.insert(format!("goalend:{target}"), end);
         if day < end - DAY || now < end - 7 * DAY {
             return Ok(None);
         }
@@ -2657,6 +2675,7 @@ fn war_goal_watch(
         );
     }
     state.done.remove(&format!("dipearly:{key}"));
+    state.done.remove(&format!("goalend:{target}"));
     let days = justifies
         .iter()
         .find_map(|j| j["justify_days"].as_i64())
@@ -7207,6 +7226,37 @@ mod tests {
             .filter(|a| text(&a["reason"]).starts_with("declaration_wait_over:"))
             .count();
         assert_eq!(told, 1, "{:?}", state.affairs.alarms);
+    }
+
+    /// S1936 (Stream 2, 11 Dec 2026): the take_state goal on Poland stood from 1940.06.13 (60
+    /// days by common/wargoals); the declaration waited for op_poland's prepare by the executor's
+    /// own ten days. The owner: the war goes as soon as the plans stand, because the goal
+    /// expires. The watch keeps the goal's lapse and the wait never runs past two days before it.
+    #[test]
+    fn s1936_the_declarations_wait_never_runs_past_its_war_goals_lapse() {
+        let item = json!({"id": "dip_declare_pol", "action": "declare", "target": "POL",
+            "when": "date >= 1940.6.13"});
+        let plan = json!({"operations": [{"id": "op_poland", "enemies": ["POL"]}],
+            "diplomacy": [item.clone()]});
+        let seen = date_hour("1940.6.13").unwrap();
+        let mut state = State::default();
+        state.done.insert("op:op_poland:prep".into(), 1);
+        // no lapse read: the executor's own bound
+        let (_, end, by) = declare_wait_window(&state, &plan, &item, "POL", seen);
+        assert_eq!(end, seen + OP_DECLARE_WAIT, "{by}");
+        // the watch reads the goal's life (a goal whose life ends inside the bound)
+        let tools = fake(vec![(
+            "hoi4_diplomacy_state",
+            json!({"own_war_goals": [{"type": "take_state", "target": {"tag": "POL"},
+                "expire_days": 6}]}),
+        )]);
+        let run = Run::new(&tools, &plan, "l", seen);
+        war_goal_watch(&mut state, &run, &item, "dip:id:dip_declare_pol", "POL").unwrap();
+        let lapse = seen + 6 * DAY;
+        assert_eq!(state.done.get("goalend:POL").copied(), Some(lapse));
+        let (_, end, by) = declare_wait_window(&state, &plan, &item, "POL", seen);
+        assert_eq!(end, lapse - GOAL_LAPSE_MARGIN, "{by}");
+        assert!(by.contains("lapses"), "{by}");
     }
 
     #[test]

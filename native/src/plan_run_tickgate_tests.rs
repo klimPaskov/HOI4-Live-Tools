@@ -34,6 +34,8 @@ struct Cost {
     overhead: f64,
     unpause_s: f64,
     hour_ms2: f64,
+    /// an order the record has no length for
+    order_default: f64,
 }
 
 /// The simulated game: the clock (wall seconds, game hour, internal speed, paused) and the moment.
@@ -51,6 +53,8 @@ struct Sim<'a> {
     at_war: RefCell<Vec<String>>,
     /// per tool: (calls, wall ms) since the last `tally_take`
     tally: RefCell<BTreeMap<String, (u32, f64)>>,
+    /// the whole drive: (read calls, read ms, order calls, order ms)
+    totals: Cell<(u64, f64, u64, f64)>,
 }
 
 const DAY_MS_DEFAULT: [f64; 5] = [16000.0, 9000.0, 5119.0, 2741.0, 1340.0];
@@ -143,7 +147,7 @@ impl Sim<'_> {
                 .get_mut(name)
                 .and_then(VecDeque::pop_front);
             next.or_else(|| self.cost.order_mean.get(name).copied())
-                .unwrap_or(2000.0)
+                .unwrap_or(self.cost.order_default)
                 + self.cost.overhead
         } else {
             match name {
@@ -197,6 +201,17 @@ impl Sim<'_> {
         let e = t.entry(name.to_string()).or_insert((0, 0.0));
         e.0 += 1;
         e.1 += ms;
+        if !matches!(name, "hoi4_overview" | "hoi4_time") {
+            let mut tot = self.totals.get();
+            if order {
+                tot.2 += 1;
+                tot.3 += ms;
+            } else {
+                tot.0 += 1;
+                tot.1 += ms;
+            }
+            self.totals.set(tot);
+        }
         self.spend(ms, name);
         let now = self.hour();
         if let Some(g) = self.inner.game.borrow_mut().as_mut() {
@@ -316,6 +331,7 @@ fn cost_of(fixture: &Value) -> Cost {
         overhead: path,
         unpause_s: fixture["unpause_s"].as_f64().unwrap_or(0.0),
         hour_ms2: fixture["hour_ms_speed2"].as_f64().unwrap_or(575.6),
+        order_default: 2000.0,
     }
 }
 
@@ -326,6 +342,10 @@ struct Seen {
     steps: HashMap<String, Vec<GameHour>>,
     /// the run lines: (game hour at the start, wall s, the result's first line)
     runs: Vec<(GameHour, f64, String)>,
+    /// the simulator's (read calls, read ms, order calls, order ms) over the drive
+    totals: (u64, f64, u64, f64),
+    /// a game day's wall ms at speed 2 (the war's speed)
+    day_ms2: f64,
 }
 
 const MOMENT: &str = "live-j2p/1940.04.01.01";
@@ -336,6 +356,14 @@ const MOMENT: &str = "live-j2p/1940.04.01.01";
 type Orders = Vec<(f64, GameHour, String, Value)>;
 
 fn drive(until: GameHour) -> (Orders, Vec<(f64, f64, String)>, Seen, State) {
+    drive_with(until, None)
+}
+
+/// [`drive`] with the call costs given (None: the record's, cost.json).
+fn drive_with(
+    until: GameHour,
+    costs: Option<Box<dyn Fn(Cost) -> Cost>>,
+) -> (Orders, Vec<(f64, f64, String)>, Seen, State) {
     let mut m = load(MOMENT);
     m.game_on();
     m.tools.fill.set(true);
@@ -354,13 +382,17 @@ fn drive(until: GameHour) -> (Orders, Vec<(f64, f64, String)>, Seen, State) {
     sim_wall_set(Some(0.0));
     let sim = Sim {
         inner: &m.tools,
-        cost: cost_of(&fixture),
+        cost: match &costs {
+            Some(f) => f(cost_of(&fixture)),
+            None => cost_of(&fixture),
+        },
         clock: RefCell::new((0.0, m.now as f64, 1, true)),
         orders: RefCell::new(Vec::new()),
         longest: RefCell::new(Vec::new()),
         calls: Cell::new(0),
         at_war: RefCell::new(Vec::new()),
         tally: RefCell::new(BTreeMap::new()),
+        totals: Cell::new((0, 0.0, 0, 0.0)),
     };
     let mut state = std::mem::take(&mut m.state);
     state.issues.set_run_dir(&m.run_dir);
@@ -416,6 +448,8 @@ fn drive(until: GameHour) -> (Orders, Vec<(f64, f64, String)>, Seen, State) {
         }
     }
     sim_wall_set(None);
+    seen.totals = sim.totals.get();
+    seen.day_ms2 = sim.hour_ms(1) * 24.0;
     let orders = sim.orders.borrow().clone();
     let longest = sim.longest.borrow().clone();
     (orders, longest, seen, state)
@@ -664,4 +698,148 @@ fn j3b_a_declaration_that_never_goes_out_does_not_starve_the_checkpoints() {
     // on its day the declaration still heads the tick
     let day = crate::plan_predicate::date_hour("1940.4.9").unwrap();
     assert!(dated_head(&state, &plan, day));
+}
+
+/// One measured drive of the war weeks (F2, F3, F4 marks).
+#[derive(Debug)]
+#[allow(dead_code)] // read through Debug in the report
+struct Pace {
+    days: f64,
+    step_p50_ms: f64,
+    step_p95_ms: f64,
+    ticks_per_day: f64,
+    orders_per_day: f64,
+    reads_made_per_tick: f64,
+    reads_again_per_tick: f64,
+    read_ms_per_day: f64,
+    order_ms_mean: f64,
+    day_ms: f64,
+    /// orders a game day at speed 2 the wall left after one tick's reads allows at the mean
+    /// order length: the executor's capacity when the war asks for it
+    possible_per_day: f64,
+}
+
+fn pace(days: i64, keep_land: bool, costs: Option<Box<dyn Fn(Cost) -> Cost>>) -> Pace {
+    let start = date_hour("1940.4.1").unwrap() + 1;
+    super::LAND_KEEP.with(|c| c.set(keep_land));
+    let ticks0 = 0;
+    let again0 = super::TICK_REREADS.with(|c| c.get());
+    super::REREAD_TOOLS.with(|m| m.borrow_mut().clear());
+    super::TICK_WALLS.with(|m| m.borrow_mut().clear());
+    super::READ_TOOLS.with(|m| m.borrow_mut().clear());
+    let (orders, _, seen, state) = drive_with(start + days * DAY, costs);
+    let mut made: Vec<(String, u64)> = super::READ_TOOLS
+        .with(|m| m.borrow().clone())
+        .into_iter()
+        .collect();
+    made.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    eprintln!("[pace-reads] made {:?}", &made[..made.len().min(14)]);
+    eprintln!(
+        "[pace-reads] again {:?}",
+        super::REREAD_TOOLS.with(|m| m.borrow().clone())
+    );
+    super::LAND_KEEP.with(|c| c.set(true));
+    let again = super::TICK_REREADS.with(|c| c.get()) - again0;
+    let ticks = (state.sched.ticks - ticks0).max(1) as f64;
+    let span = days as f64;
+    let (reads, read_ms, n, order_ms) = seen.totals;
+    let order_mean = if n > 0 { order_ms / n as f64 } else { 0.0 };
+    let read_day = read_ms / span;
+    // a tick's reads (wall ms) and the orders a game day the rest of the day leaves room for
+    let tick_read_ms = read_day / (ticks / span);
+    let mut walls: Vec<f64> =
+        super::TICK_WALLS.with(|w| w.borrow().iter().map(|s| s * 1000.0).collect());
+    walls.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let pct = |p: f64| {
+        walls
+            .get(((walls.len() as f64 - 1.0) * p).round() as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    eprintln!(
+        "[pace-step] ticks {} step ms p50 {:.0} p95 {:.0} max {:.0}; tick reads {:.0} ms",
+        walls.len(),
+        pct(0.5),
+        pct(0.95),
+        pct(1.0),
+        tick_read_ms
+    );
+    let mut by: BTreeMap<&str, u32> = BTreeMap::new();
+    for o in &orders {
+        *by.entry(o.2.as_str()).or_insert(0) += 1;
+    }
+    eprintln!("[pace-orders] {by:?}");
+    Pace {
+        step_p50_ms: pct(0.5),
+        step_p95_ms: pct(0.95),
+        days: span,
+        ticks_per_day: ticks / span,
+        orders_per_day: n as f64 / span,
+        reads_made_per_tick: reads as f64 / ticks,
+        reads_again_per_tick: again as f64 / ticks,
+        read_ms_per_day: read_day,
+        order_ms_mean: order_mean,
+        day_ms: seen.day_ms2,
+        possible_per_day: ((seen.day_ms2 - tick_read_ms).max(0.0)) / order_mean.max(1.0),
+    }
+}
+
+/// Call lengths of the fast-read route (CONTRACT.md: a read from the shared image, an order by the
+/// game's own command): 20 ms a read, 100 ms an order, 5 ms the call path. Assumed lengths for the
+/// comparison only, not marks; the battery's live bed measures the real ones.
+fn contract_costs(mut c: Cost) -> Cost {
+    for v in c.reads.values_mut() {
+        *v = 20.0;
+    }
+    c.orders = RefCell::new(HashMap::new());
+    c.order_mean = HashMap::new();
+    c.order_default = 100.0;
+    c.overhead = 5.0;
+    c.reads.insert("hoi4_camera".into(), 20.0);
+    c
+}
+
+/// F2 (coordinator 10, 13 Dec 2026; FUNDAMENTALS v2: measure, no fixed number): the war weeks
+/// of the J2p moment (Germany at war with France and Britain, 1940.04) driven through the real
+/// `run` on the simulated clock, three times: the old read rule (an army's order forgot the land
+/// reads), the new one at the record's call lengths, and the new one at the fast-read contract's
+/// lengths. Prints ticks and orders a game day, reads made and made again a tick with the reason
+/// of every repeat, tick wall time p50/p95, and the orders a game day one tick's reads leave room
+/// for. Fails when an army's order makes a land read be read again in its tick (the structural
+/// property), or when the new rule repeats more reads a tick than the old one.
+#[test]
+#[ignore = "war-weeks pace replay: run with --ignored --nocapture (about a minute)"]
+fn f2_war_weeks_pace_one_read_of_a_fact_a_tick() {
+    let days = std::env::var("GATE_DAYS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let before = pace(days, false, None);
+    let after = pace(days, true, None);
+    let after_land: u64 = super::REREAD_TOOLS.with(|m| {
+        m.borrow()
+            .iter()
+            .filter(|(k, _)| k.contains(" after hoi4_army_"))
+            .map(|(_, n)| *n)
+            .sum()
+    });
+    let fast = pace(days, true, Some(Box::new(contract_costs)));
+    for (name, p) in [
+        (
+            "before (land orders forget the land reads), record costs",
+            &before,
+        ),
+        ("after (one read a tick), record costs", &after),
+        ("after, contract costs", &fast),
+    ] {
+        eprintln!("[pace] {name}: {p:?}");
+    }
+    assert_eq!(
+        after_land, 0,
+        "an army's order made a land read be read again in its tick"
+    );
+    assert!(
+        after.reads_again_per_tick <= before.reads_again_per_tick,
+        "{before:?} {after:?}"
+    );
 }
