@@ -267,7 +267,46 @@ static int scan_fleet(const scan_image *im, uint64_t vtable) {
     return f->ok;
 }
 
+/* The air base deploy window (1.19.4.1 to 1.20.3.0, the same code): for each selected entry it allocates the command,
+ * calls the constructor's thunk (cmd, tag, source tag, base, NULL, entry, target or NULL, the entry's byte, NULL) and
+ * posts it; an entry is an equipment amounts container the window fills with its own "add" (container, design, amount
+ * x 1e5) after the container's constructor. Three shapes, each once in __text. */
+static gcmd_deploy_facts g_deploy;
+const gcmd_deploy_facts *gcmd_deploy(void) { return &g_deploy; }
+static uint64_t g_thunk_target(const scan_image *im, uint64_t a) {
+    uint32_t c[1]; const uint8_t *p = scan_ptr(im, a, 10);
+    return p && cmd_pmatch(p, 10, "55 48 89 e5 5d e9 D", c, 1) ? g_rel(a + 6, c[0]) : a;
+}
+static unsigned g_find_once(const scan_image *im, const char *pat, size_t span, uint64_t *at, uint32_t *caps, int maxcaps) {
+    const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+    unsigned hits = 0; uint32_t tmp[8];
+    for (uint64_t i = 0; t && i + span < im->text_size; i++)
+        if (cmd_pmatch(t + i, span, pat, hits ? tmp : caps, maxcaps)) { if (!hits) *at = im->text_addr + i; hits++; }
+    return hits;
+}
+static int scan_deploy(const scan_image *im, uint64_t vtable) {
+    gcmd_deploy_facts *f = &g_deploy;
+    memset(f, 0, sizeof *f);
+    uint32_t b[1], a[3], c[2], v[1]; uint64_t sb = 0, sa = 0, sc = 0;
+    unsigned nb = g_find_once(im, "e8 D 41 0f b6 ?? dd 0d 00 00 48 8d ?? ?? ?? ?? ?? 4c 89 ?? e8 ?? ?? ?? ?? 49 8d ?? 60 0d 00 00", 0x30, &sb, b, 1);
+    unsigned na = g_find_once(im, "48 89 da e8 D 4c 89 ef 4c 89 fe e8 D 48 89 85 ?? ?? ?? ?? 4c 89 ad ?? ?? ?? ?? 4c 89 ef 4c 89 fe 48 89 da e8 D", 0x40, &sa, a, 3);
+    unsigned nc = g_find_once(im, "45 31 c0 4d 89 f9 e8 D 4c 89 f7 4c 89 ee 31 d2 e8 D", 0x20, &sc, c, 2);
+    if (nb != 1 || na != 1 || nc != 1) { snprintf(f->evidence, sizeof f->evidence, "air deploy anchors: container %u, add %u, deploy %u (want 1 each)", nb, na, nc); return 0; }
+    f->cont_ctor = g_thunk_target(im, g_rel(sb + 1, b[0]));
+    f->add = g_rel(sa + 43, a[2]);
+    f->ctor = g_thunk_target(im, g_rel(sc + 7, c[0]));
+    long k = g_find(im, f->cont_ctor, 0x30, "48 8d 05 D 48 89 07", v, 1);
+    if (k >= 0) f->cont_vt = g_rel(f->cont_ctor + (uint64_t)k + 3, v[0]);
+    long q = g_find(im, f->ctor, 0x60, "48 8d 05 D 48 89 07 8b 06 89 47 24 8b 02 89 47 28", v, 1);
+    f->ok = k >= 0 && q >= 0 && g_rel(f->ctor + (uint64_t)q + 3, v[0]) == vtable;
+    snprintf(f->evidence, sizeof f->evidence, "air deploy: constructor 0x%llx (%s), container 0x%llx vtable 0x%llx, add 0x%llx",
+             (unsigned long long)f->ctor, f->ok ? "stores the class vtable" : "NOT the class", (unsigned long long)f->cont_ctor,
+             (unsigned long long)f->cont_vt, (unsigned long long)f->add);
+    return f->ok;
+}
+
 int gcmd_find_ctor(const scan_image *im, const cmd_spec *s, cmd_type *o) {
+    if (s->ctor == GCTOR_AIR_DEPLOY) { if (!scan_deploy(im, o->vtable)) return 0; o->ctor = g_deploy.ctor; return 1; }
     if (s->ctor == GCTOR_FLEET) { if (!scan_fleet(im, o->vtable)) return 0; o->ctor = g_fleet.ctor; return 1; }
     if (g_tmpl_im != im) scan_tmpl(im);
     if (!g_tmpl.ok) return 0;
@@ -300,6 +339,13 @@ const char *gcmd_args(const cmd_spec *s, int n, int nv, const int64_t *val, int6
         if (n < 1 || n > 32) return "1 to 32 own task forces";
         if (nv || flag || has_obj2 || has_provs || has_divs) return "this op takes no vals, flag, obj2, provs or divs";
         return NULL;
+    }
+    if (s->ctor == GCTOR_AIR_DEPLOY) { /* one air base, the design (obj2), the number of planes */
+        if (n != 1) return "exactly one object (the air base)";
+        if (!has_obj2) return "obj2: the design (equipment variant) to deploy";
+        if (flag || has_provs || has_divs) return "this op takes no flag, provs or divs";
+        if (nv != 1) return "vals: the number of planes";
+        return gcmd_range_check(s, nv, val);
     }
     if (n != 1) return "exactly one object (the player's own template to start from)";
     if (flag || has_obj2 || has_provs || has_divs) return "this op takes no flag, obj2, provs or divs";

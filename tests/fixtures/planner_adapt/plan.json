@@ -1,0 +1,120 @@
+{
+ "_meta": {
+  "version": 1
+ },
+ "goal": {
+  "summary": "AAA defeats BBB"
+ },
+ "goals": [
+  {
+   "id": "g_beat_bbb",
+   "aim": "BBB capitulates",
+   "by": "1941.6.1",
+   "done": "capitulated:BBB",
+   "source": "computed"
+  }
+ ],
+ "focus_path": [
+  "AAA_start",
+  "AAA_army_reform",
+  "AAA_iron_path",
+  "AAA_iron_march",
+  "AAA_iron_war"
+ ],
+ "focus_fallback": [
+  "AAA_iron_reserve"
+ ],
+ "focus_deadlines": {
+  "AAA_iron_path": "1939.6.1",
+  "AAA_iron_march": "1940.3.1",
+  "AAA_iron_war": "1940.9.1"
+ },
+ "research_path": [
+  {
+   "year": 1940,
+   "techs": [
+    "tech_gun2",
+    "tech_jet_x"
+   ]
+  }
+ ],
+ "production": [
+  {
+   "equipment": "rifle_equipment_1",
+   "factories": 10
+  },
+  {
+   "equipment": "heavy_tank_chassis_1",
+   "factories": 8
+  },
+  {
+   "equipment": "gun_equipment_1",
+   "factories": 4
+  }
+ ],
+ "politics_auto": {
+  "order": [
+   {
+    "category": "military_staff",
+    "slot": 2,
+    "ideas": [
+     "adv_iron_marshal"
+    ]
+   },
+   {
+    "category": "government",
+    "slot": 3,
+    "ideas": [
+     "adv_trader"
+    ]
+   }
+  ]
+ },
+ "checkpoints": [
+  {
+   "id": "cp_army",
+   "by": "1939.9.1",
+   "must": [
+    "factories:AAA >= 50"
+   ]
+  },
+  {
+   "id": "cp_war",
+   "by": "1940.3.1",
+   "must": [
+    "at_war_with:BBB"
+   ]
+  },
+  {
+   "id": "cp_win",
+   "by": "1941.1.1",
+   "must": [
+    "capitulated:BBB"
+   ]
+  }
+ ],
+ "diplomacy": [
+  {
+   "id": "dip_declare_bbb",
+   "action": "declare_war",
+   "target": "BBB",
+   "when": {
+    "all": [
+     "date >= 1940.4.1",
+     "focus_completed:AAA_iron_march"
+    ]
+   }
+  },
+  {
+   "id": "dip_attache",
+   "action": "send_attache",
+   "target": "CCC",
+   "when": "date >= 1938.1.1"
+  }
+ ],
+ "war": {
+  "enemies": [
+   "BBB"
+  ]
+ }
+}

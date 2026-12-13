@@ -27,6 +27,7 @@
 #include "../core/focus.h"
 #include "../core/gcmds.h" /* ---- command rows */
 #include "../core/testload.h" /* test-bed save load */
+#include "../core/oready.h" /* order readiness */
 #include "../core/capture.h"
 #include <sys/mman.h>
 #include <semaphore.h>
@@ -3416,7 +3417,9 @@ static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n)
     const typed_rb *rb = typed_find(&g_t.st2.typed, cmd);
     if (!rb) rb = gcmd_find(cmd); /* command rows: the G_READ rows (core/gcmds.c) */
     if (ct && ct->ok && gcmd_is_ctor(ct->spec->ctor)) /* ---- command rows */
-        return ct->spec->ctor == GCTOR_FLEET ? g_fleet_read(cmd, objs, out, n) : g_tmpl_read(cmd, objs, out, n);
+        return ct->spec->ctor == GCTOR_FLEET ? g_fleet_read(cmd, objs, out, n) :
+               ct->spec->ctor == GCTOR_AIR_DEPLOY ? (snprintf(out, n, "\"reason\":\"no typed read for air.deploy: read the air bases (a new wing at the base)\""), 0) :
+               g_tmpl_read(cmd, objs, out, n);
     if (!ct || !ct->ok || ct->spec->auth_kind != AUTH_HANDLE) { snprintf(out, n, "\"reason\":\"%s: no typed read-back on this build\"", cmd); return 0; }
     if (!rb || !rb->ok) { snprintf(out, n, "\"reason\":\"%s: its execution's store was not proven on this build\"", cmd); return 0; }
     jobt_t *j = (jobt_t *)calloc(1, sizeof *j);
@@ -4329,6 +4332,7 @@ static int be_capture(const char *name, char *out, size_t n) {
 }
 
 #include "testload.inc" /* test-bed save load */
+#include "orderready.inc" /* order readiness */
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
@@ -4342,7 +4346,9 @@ static void *ipc_thread(void *arg) {
         /* ---- c10 seat H */
         be_capture, be_post_many, be_produce, be_produce_stats,
         /* ---- test-bed save load */
-        be_load_save};
+        be_load_save,
+        /* ---- order readiness */
+        be_order_ready};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }
@@ -4365,6 +4371,9 @@ static void *worker(void *arg) {
     int resolved = caps_resolve(&g_im, t);
     /* ---- test-bed save load */
     testload_scan(&g_im, &g_load);
+    /* ---- order readiness */
+    oready_scan(&g_im, &g_oready);
+    logj("\"event\":\"order_ready_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.ok ? "true" : "false", g_oready.evidence);
     logj("\"event\":\"load_save_scan\",\"ok\":%s,\"lock\":%s,\"evidence\":\"%s\"", g_load.ok ? "true" : "false", g_testbed_lock ? "true" : "false", g_load.evidence);
     long long t1 = now_ms();
     static char js[65536];

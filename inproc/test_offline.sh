@@ -329,6 +329,16 @@ TL=()
 [ -n "$V1203" ] && [ -f "$V1203" ] && TL+=("$V1203=0x1006d73a0")
 ./build/testload_test $TL | grep -E "FAIL|TESTLOAD" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
+# ---- order readiness
+echo "== the order readiness check (core/oready.c): the game's own check found on every build checked here"
+OR=()
+[ -f "$NEW" ] && OR+=("$NEW=0x1008fbc30")
+[ -n "$V120" ] && [ -f "$V120" ] && OR+=("$V120=0x1008fcc40")
+[ -n "$V1201" ] && [ -f "$V1201" ] && OR+=("$V1201=0x1008fcc40")
+[ -n "$V1202" ] && [ -f "$V1202" ] && OR+=("$V1202=0x100900110")
+[ -n "$V1203" ] && [ -f "$V1203" ] && OR+=("$V1203=0x1009059a0")
+./build/oready_test $OR | grep -E "FAIL|OREADY" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
 echo "== the channel and the posting policy against a mock game (stage 1)"
 python3 -I tools/ipc_test.py build | grep -E "FAIL|ALL PASS|FAILED" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1

@@ -1,12 +1,23 @@
-"""The ceiling on planning model use per wall hour of play, and the record the run report reads.
+"""Model use per wall hour of play, spent by value and urgency, and the record the run report reads.
 
-`allow(escalated)` says whether a model call may run now; when it may not, the update uses the default pick.
-`record(...)` adds one finished call. The window is a rolling hour of wall time.
+`decide(triggers, escalated)` says whether a model call runs now and why not (stream 2, 11 Dec: a flat ceiling of
+6 calls an hour skipped 53 of 108 updates, war changes among them, and silenced the planner for an hour at a time):
+  * an urgent fact (a war, a lost state, a changed government, a plan key the game refused, an idle slot, a failing
+    operation, a goal that became impossible) always gets its call;
+  * any other update is answered while the hour's use (the largest of calls, model seconds and tokens against the
+    limits) is under the share its value earns: value 6+ up to 150% of the limits, 4-5 up to 100%, 3 up to 75%,
+    lower up to 50%;
+  * a skipped update says why in numbers and when that value is answered again; its triggers are carried into the
+    next update (update.Updater), and the computed default has gone in already.
+`allow(escalated, critical)` is the older call-ceiling check, kept for its callers. `record(...)` adds one finished
+call. The window is a rolling hour of wall time.
 """
 
 import time
 
-DEFAULTS = {"max_calls": 6, "max_seconds": 600, "max_tokens": 400000, "max_escalations": 2, "window": 3600}
+DEFAULTS = {"max_calls": 30, "max_seconds": 2400, "max_tokens": 1500000, "max_escalations": 4, "window": 3600}
+# The share of the hour's limits an update of a value may use (decide); urgent updates are never refused.
+SHARES = ((6, 1.5), (4, 1.0), (3, 0.75), (0, 0.5))
 
 
 class Budget:
@@ -42,6 +53,45 @@ class Budget:
             return False, "%d escalations in the last hour (ceiling %d)" % (
                 self.limits["max_escalations"], self.limits["max_escalations"])
         return True, ""
+
+    def usage(self):
+        """(fraction, what): the hour's use against the limits, the largest of calls, seconds and tokens."""
+        w = self._window()
+
+        def frac(used, limit):
+            return used / float(limit) if limit else (float("inf") if used or not limit else 0.0)
+        parts = [(frac(len(w), self.limits["max_calls"]), "%d of %d calls" % (len(w), self.limits["max_calls"])),
+                 (frac(sum(c["seconds"] for c in w), self.limits["max_seconds"]),
+                  "%.0f of %d model seconds" % (sum(c["seconds"] for c in w), self.limits["max_seconds"])),
+                 (frac(sum(c["tokens"] for c in w), self.limits["max_tokens"]),
+                  "%d of %d tokens" % (sum(c["tokens"] for c in w), self.limits["max_tokens"]))]
+        return max(parts, key=lambda p: p[0])
+
+    def decide(self, triggers, escalated=False):
+        """(allowed, why, info): whether this update's model call runs now, by the value and urgency of its
+        triggers (triggers.value / triggers.urgent). info carries value, urgent, use and the share for the record."""
+        from . import triggers as tg
+        value = tg.value(triggers)
+        urgent = tg.urgent_kinds(triggers)
+        use, what = self.usage()
+        share = next(s for v, s in SHARES if value >= v)
+        info = {"value": value, "urgent": urgent, "use": round(use, 3), "use_what": what, "share": share}
+        if urgent:
+            return True, "urgent: %s" % ", ".join(urgent), info
+        if use >= share:
+            w = self._window()
+            nxt = min(c["t"] for c in w) + self.limits["window"] if w else self.clock()
+            info["next_at"] = round(nxt, 1)
+            return False, ("value %d (%s): the hour's model use is %.0f%% (%s), this value is answered below %.0f%%; "
+                           "the next answer for it in about %d min; the default went in, the triggers wait for the "
+                           "next update" % (value, ", ".join(sorted({t.get("kind") or "?" for t in triggers or []})),
+                                            use * 100, what, share * 100, max(0, (nxt - self.clock()) / 60.0))), info
+        if escalated and value < 6:
+            w = self._window()
+            if sum(1 for c in w if c["escalated"]) >= self.limits["max_escalations"]:
+                return False, "value %d: %d escalations in the last hour (limit %d for updates under value 6)" % (
+                    value, self.limits["max_escalations"], self.limits["max_escalations"]), info
+        return True, "value %d at %.0f%% of the hour (%s)" % (value, use * 100, what), info
 
     def record(self, seconds, tokens=0, escalated=False, role=None, ok=True, critical=False):
         self.calls.append({"t": self.clock(), "seconds": float(seconds or 0), "tokens": int(tokens or 0),

@@ -583,6 +583,13 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                                                   ev ? ev->num : 5, frag, sizeof frag) : 0;
             }
             else if (!strcmp(op->str, "produce_stats")) ok = b->produce_stats ? b->produce_stats(frag, sizeof frag) : 0;
+            /* ---- order readiness */
+            else if (!strcmp(op->str, "order_ready")) { /* a pure read: the game's own readiness check of an own order */
+                const ipc_member *gr = get(m, nm, "group"), *oi = get(m, nm, "order_id");
+                if (!gr || gr->is_num || !gr->str[0]) err = "order_ready: group, the hex address of an own army or army group";
+                else if (!oi || !oi->is_num || oi->num < 1 || oi->num > 0x7fffffff) err = "order_ready: order_id, the order's id (from orders)";
+                else ok = b->order_ready ? b->order_ready(gr->str, oi->num, frag, sizeof frag) : 0;
+            }
             /* ---- test-bed save load */
             else if (!strcmp(op->str, "load_save")) { /* TESTS ONLY (core/testload.h): the module refuses unless launched for a test bed */
                 const ipc_member *nmb = get(m, nm, "name"), *tg = get(m, nm, "tag");

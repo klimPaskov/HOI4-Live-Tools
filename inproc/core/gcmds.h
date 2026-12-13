@@ -42,7 +42,8 @@ enum { GCTOR_BASE = 200,
        GCTOR_TEMPLATE_CREATE = 200, /* (cmd, const CDivisionTemplateData *, int64 cost, const tag *, base template) */
        GCTOR_TEMPLATE_UPDATE = 201, /* (cmd, const CDivisionTemplateData *, int64 cost, const tag *, template) */
        GCTOR_FLEET = 202,           /* (cmd, const CPdxArray<CTaskForce *> *, int 0), then the UI's "new fleet" bit */
-       GCTOR_LAST = 202 };
+       GCTOR_AIR_DEPLOY = 203,      /* (cmd, tag *, source tag *, CAirBase *, wing or NULL, equipment amounts *, NULL, byte, NULL) */
+       GCTOR_LAST = 203 };
 int gcmd_is_ctor(int ctor);
 int gcmd_is_vlist(const char *op);
 /* the division designer's own functions, read from its confirm (the code both Save buttons run), the constructors the
@@ -62,6 +63,10 @@ typedef struct {
 typedef struct { int ok; uint64_t ctor; uint32_t owner_off, flags_off, fleet_off; uint8_t new_bit; char evidence[160]; } gcmd_fleet_facts;
 /* fleet_off: a task force's fleet handle (the execution reads it: lea r15,[r12+FLEET]), the read-back */
 const gcmd_fleet_facts *gcmd_fleet(void);
+/* the air base deploy window's own functions: the command's constructor (through the UI's thunk), the equipment amounts
+ * container (constructor through its thunk, its vtable) and its "add amount of a design" (the window's own move) */
+typedef struct { int ok; uint64_t ctor, cont_ctor, cont_vt, add; char evidence[200]; } gcmd_deploy_facts;
+const gcmd_deploy_facts *gcmd_deploy(void);
 /* find_ctor for the GCTOR_* kinds: o->ctor (and the template facts); 1 when found */
 int gcmd_find_ctor(const scan_image *im, const cmd_spec *s, cmd_type *o);
 const gcmd_tmpl_facts *gcmd_tmpl(void);

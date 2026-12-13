@@ -17,6 +17,8 @@ SEATS+=(core/navair.c)
 SEATS+=(core/gcmds.c)
 # ---- test-bed save load
 SEATS+=(core/testload.c)
+# ---- order readiness
+SEATS+=(core/oready.c)
 # ---- end of the seat sources
 xcrun clang $CF -o build/scan_file tools/scan_file.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS
 xcrun clang $CF -dynamiclib -fvisibility=hidden -install_name @rpath/libhoi4live_inproc.dylib \
@@ -41,6 +43,8 @@ xcrun clang $CF -o build/landspec_test tools/landspec_test.c core/landspec.c cor
 xcrun clang $CF -o build/navair_test tools/navair_test.c core/navair.c core/scan.c core/cmd.c # seat T2, 10 Dec
 # ---- test-bed save load
 xcrun clang $CF -o build/testload_test tools/testload_test.c core/testload.c core/scan.c core/cmd.c
+# ---- order readiness
+xcrun clang $CF -o build/oready_test tools/oready_test.c core/oready.c core/scan.c core/cmd.c
 # ---- end of the seat tests
 xcrun clang -arch x86_64 -mmacosx-version-min=11.0 -O2 -fobjc-arc -framework AppKit -o build/pump_host tools/pump_host.m
 codesign --force --sign - build/libhoi4live_inproc.dylib 2>/dev/null

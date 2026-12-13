@@ -220,8 +220,60 @@ static int g_build_fleet(job2_t *j, const cmd_type *ct, char *cmd) {
 }
 
 /* the fresh command of a GCTOR_* row, before its constructor: what the factory leaves */
+/* air.deploy: the deploy window's own steps for one entry: an equipment amounts container (the game's constructor), the
+ * design's planes added with the window's own add, the command's constructor (own stockpile, a new wing, no target,
+ * the window's flag 1), then the container's two arrays freed through their allocator as the window frees its own. */
+typedef void (*g_cont_ctor_fn)(void *c);
+typedef void (*g_cont_add_fn)(void *c, void *design, int64_t amount);
+typedef void (*g_deploy_ctor_fn)(void *cmd, const int32_t *tag, const int32_t *source, void *base, void *wing, const void *entry,
+                                 void *target, uint32_t flag, void *p9);
+typedef void (*g_alloc_free_fn)(void *alloc, void *p);
+static void g_cont_free(uint8_t *c) {
+    for (int k = 0; k < 2; k++) {
+        uint64_t data = 0, alloc = 0, avt = 0, fr = 0;
+        memcpy(&data, c + 8 + 0x18 * k, 8); memcpy(&alloc, c + 0x18 + 0x18 * k, 8);
+        if (data && alloc && sq(alloc, &avt) && sq(avt + 0x18, &fr) && fr) ((g_alloc_free_fn)(uintptr_t)fr)((void *)(uintptr_t)alloc, (void *)(uintptr_t)data);
+    }
+}
+static int g_build_deploy(job2_t *j, const cmd_type *ct, char *cmd) {
+    const gcmd_deploy_facts *df = gcmd_deploy();
+    uint64_t sl = (uint64_t)g_slide;
+    char ty[64];
+    if (!df->ok || !code_ptr(df->ctor + sl) || !code_ptr(df->cont_ctor + sl) || !code_ptr(df->add + sl)) {
+        snprintf(j->reason, sizeof j->reason, "the deploy window's functions were not found on this build"); return 0;
+    }
+    if (!plausible(j->obj2) || !dyn_type(j->obj2, ty, sizeof ty) || strcmp(ty, "17CEquipmentVariant")) {
+        /* refused: the caller frees our command through its destructor, so the entry must be a built (empty) one */
+        ((g_cont_ctor_fn)(uintptr_t)(df->cont_ctor + sl))(cmd + 0x38);
+        snprintf(j->reason, sizeof j->reason, "obj2 is not a design (CEquipmentVariant)"); return -1;
+    }
+    static uint8_t cont[0x80] __attribute__((aligned(16)));
+    memset(cont, 0, sizeof cont);
+    ((g_cont_ctor_fn)(uintptr_t)(df->cont_ctor + sl))(cont);
+    uint64_t cv = 0; memcpy(&cv, cont, 8);
+    if (cv != df->cont_vt + sl) { snprintf(j->reason, sizeof j->reason, "the equipment container is not what its constructor builds"); return 0; }
+    ((g_cont_add_fn)(uintptr_t)(df->add + sl))(cont, (void *)(uintptr_t)j->obj2, (int64_t)j->val[0] * 100000);
+    int32_t groups = 0, items = 0; memcpy(&groups, cont + 0x14, 4); memcpy(&items, cont + 0x2c, 4);
+    if (groups != 1 || items != 1) {
+        g_cont_free(cont); ((g_cont_ctor_fn)(uintptr_t)(df->cont_ctor + sl))(cmd + 0x38); snprintf(j->reason, sizeof j->reason, "the design did not go into the container (%d/%d)", groups, items); return -1; }
+    int32_t tag = j->player_tag, src = 0;
+    ((g_deploy_ctor_fn)(uintptr_t)(df->ctor + sl))(cmd, &tag, &src, (void *)(uintptr_t)j->obj[0], NULL, cont, NULL, 1, NULL);
+    g_cont_free(cont);
+    uint64_t v = 0, ev = 0; int32_t tg = 0, cnt = 0;
+    int ok = sq((uint64_t)(uintptr_t)cmd, &v) && v == ct->vtable + sl && sread((uint64_t)(uintptr_t)cmd + 0x24, &tg, 4) && tg == j->player_tag &&
+             sq((uint64_t)(uintptr_t)cmd + 0x38, &ev) && ev == df->cont_vt + sl && sread((uint64_t)(uintptr_t)cmd + 0x38 + 0x2c, &cnt, 4) && cnt == 1;
+    if (!ok) snprintf(j->reason, sizeof j->reason, "the constructor built an unexpected payload");
+    return ok;
+}
+
 static int g_fresh(const cmd_type *ct, char *cmd) {
     uint64_t d = 1; int32_t n = 1;
+    if (ct->spec->ctor == GCTOR_AIR_DEPLOY) { /* the factory leaves the entry at +0x38 unbuilt (the constructor copies one
+                                               * in); its own defaults: +0x78 0, +0x80 0, the window flag +0xa0 1 */
+        uint8_t b78 = 9, ba0 = 9;
+        return gcmd_deploy()->ok && sread((uint64_t)(uintptr_t)cmd + 0x78, &b78, 1) && b78 == 0 && sq((uint64_t)(uintptr_t)cmd + 0x80, &d) &&
+               d == 0 && sread((uint64_t)(uintptr_t)cmd + 0xa0, &ba0, 1) && ba0 == 1;
+    }
     if (ct->spec->ctor == GCTOR_FLEET)
         return sq((uint64_t)(uintptr_t)cmd + ct->spec->f[1].off, &d) && d == 0 && sread((uint64_t)(uintptr_t)cmd + ct->spec->f[1].count_off, &n, 4) && n == 0;
     return gcmd_tmpl()->ok && sq((uint64_t)(uintptr_t)cmd + 0x28, &d) && d == gcmd_tmpl()->data_vt + (uint64_t)g_slide;
@@ -229,6 +281,7 @@ static int g_fresh(const cmd_type *ct, char *cmd) {
 
 static int g_build(job2_t *j, const cmd_type *ct, char *cmd, void *objp, uint64_t nullref) {
     if (ct->spec->ctor == GCTOR_FLEET) return g_build_fleet(j, ct, cmd);
+    if (ct->spec->ctor == GCTOR_AIR_DEPLOY) return g_build_deploy(j, ct, cmd);
     return g_build_tmpl(j, ct, cmd, objp, nullref);
 }
 
