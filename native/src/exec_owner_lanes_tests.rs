@@ -91,7 +91,9 @@ impl Tools for Game {
                              "output": {"efficiency": 50.0}},
                             {"entry_index": 1, "equipment_id": "eq_gun_1", "line_kind": "military",
                              "factory_counters": {"requested_factories_raw_signed": 5}, "output": {"efficiency": 80.0}}]}),
-                        "stockpile" => json!({"equipment": [{"archetype": "eq_rifle", "fielded_short": 900.0}]}),
+                        "stockpile" => json!({"equipment": [{"archetype": "eq_rifle", "fielded_short": 900.0,
+                            "cover_after_shortfall": 1500.0, "produced_per_day": 10.0}]}),
+                        "country" => json!({"fields": {"manpower": {"value": 100000.0}}}),
                         "clock" => continue,
                         _ => json!({}),
                     };
@@ -148,9 +150,11 @@ impl Tools for Game {
             "hoi4_research" => Ok(self.research()),
             "hoi4_division_templates" => Ok(json!({"templates": [
                 {"template": "Tank", "queued_lines": 0}, {"template": "Inf", "queued_lines": *self.lines.borrow()}]})),
-            "hoi4_supply" => Ok(json!({"divisions": [
-                {"id": 1, "template": "Inf"}, {"id": 2, "template": "Inf"}, {"id": 3, "template": "Inf"},
-                {"id": 4, "template": "Tank"}]})),
+            "hoi4_template_get" => Ok(json!({"templates": [
+                {"template": "Inf", "divisions_using_template": 3, "totals": {"training_days": 90.0,
+                    "manpower": 10000.0, "equipment_need": {"eq_rifle": 1000.0}}},
+                {"template": "Tank", "divisions_using_template": 1, "totals": {"training_days": 120.0,
+                    "manpower": 5000.0, "equipment_need": {"eq_tank": 100.0}}}]})),
             "hoi4_economy" => {
                 let idle = self.idle_civ();
                 Ok(json!({"player": "ZZA", "civilian_factories_idle": idle,
@@ -295,13 +299,14 @@ fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
             assert_eq!(g.calls("hoi4_economy"), 0, "{label}: a dormant lane read the economy");
         }
         assert!(!g.sent.borrow().iter().any(|o| o["tool"] == "hoi4_production_set"), "{label}");
-        // training: the plan's row where it has one, else by need (the most fielded template,
-        // one line with no land goal), deployed toward the danger or the capital
+        // training: the plan's row where it has one, else by need (the most fielded template, as
+        // many lines as its equipment allows: 1500 after the shortfall + 10 a day over its 90
+        // training days, 1000 a division), deployed toward the danger or the capital
         let train: Vec<Value> = g.sent.borrow().iter().filter(|o| o["tool"] == "hoi4_train").map(|o| o["args"].clone()).collect();
         let want = if label == "full" {
             json!({"template": "Inf", "count": 2, "deploy_state_id": 7})
         } else {
-            json!({"template": "Inf", "count": 1, "deploy_state_id": 9})
+            json!({"template": "Inf", "count": 2, "deploy_state_id": 9})
         };
         assert_eq!(train, vec![want], "{label}");
     }
@@ -341,4 +346,62 @@ fn a_construction_owner_without_its_room_read_says_why_each_game_day() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(quiet, 3, "one row a game day over 49 hours: {text}");
     assert!(faults >= 1, "the alert standing a day is a fault row: {text}");
+}
+
+fn inf(days: f64) -> Value {
+    json!({"template": "Inf", "totals": {"training_days": days, "manpower": 10000.0,
+        "equipment_need": {"infantry_equipment": 1000.0}}})
+}
+
+fn goal(est: u64, at: &str) -> Value {
+    json!({"kind": "force.land", "need": {"attack_divisions": {"est": est}}, "expect": at, "weight": 0.1})
+}
+
+/// Equipment binds: the stock left after the fielded divisions' shortfall and the line output by
+/// the date equip no division, so no line opens and the record names the equipment and that
+/// reinforcing the fielded divisions comes first.
+#[test]
+fn training_opens_no_line_the_equipment_cannot_fill_and_names_it() {
+    let now = crate::plan_predicate::date_hour("1939.1.1").unwrap();
+    let plan = json!({"_targets": [goal(80, "1939.9.1")]});
+    let stock = vec![json!({"archetype": "infantry_equipment", "stockpile": 1000.0,
+        "fielded_short": 700.0, "cover_after_shortfall": 300.0, "produced_per_day": 2.0})];
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e6), 40, 0, 0, None, now);
+    // 300 + 2 a day over 243 days = 786 < 1000 a division
+    assert_eq!(n.lines, 0, "{}", n.why);
+    assert!(n.why.contains("infantry_equipment equips 0") && n.why.contains("reinforcing"), "{}", n.why);
+    // with the lines making 10 a day the same date equips 2
+    let stock = vec![json!({"archetype": "infantry_equipment", "cover_after_shortfall": 300.0, "produced_per_day": 10.0})];
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e6), 40, 0, 0, None, now);
+    assert_eq!(n.lines, 2, "{}", n.why);
+    // manpower binds below the equipment
+    let n = training_need(&plan, &inf(90.0), &stock, Some(15000.0), 40, 0, 0, None, now);
+    assert_eq!(n.lines, 1, "{}", n.why);
+    assert!(n.why.contains("manpower"), "{}", n.why);
+}
+
+/// The date binds: a theatre nearer than the template's training time gets nothing started now;
+/// the next reachable theatre sets the goal and the horizon; with none ahead reachable, no line.
+#[test]
+fn training_takes_the_first_theatre_a_division_started_now_can_reach() {
+    let now = crate::plan_predicate::date_hour("1939.1.1").unwrap();
+    let stock = vec![json!({"archetype": "infantry_equipment", "cover_after_shortfall": 100000.0, "produced_per_day": 0.0})];
+    // only a theatre 10 days away, training takes 90 days
+    let plan = json!({"_targets": [goal(80, "1939.1.11")]});
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 40, 0, 0, None, now);
+    assert_eq!(n.lines, 0, "{}", n.why);
+    assert!(n.why.contains("date binds"), "{}", n.why);
+    // a later theatre is reachable: the gap to its goal decides (95 - 40 fielded - 5 queued)
+    let plan = json!({"_targets": [goal(80, "1939.1.11"), goal(95, "1939.9.1")]});
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 40, 5, 0, None, now);
+    assert_eq!(n.lines, 24, "the train order's bound below the gap of 50: {}", n.why);
+    let plan = json!({"_targets": [goal(50, "1939.1.11"), goal(60, "1939.9.1")]});
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 40, 5, 0, None, now);
+    assert_eq!(n.lines, 15, "{}", n.why);
+    assert!(n.why.contains("date binds the 50-division goal") && n.why.contains("the gap of 15"), "{}", n.why);
+    // past every date the largest goal stays a goal, not a gate: the spare equipment trains
+    let later = crate::plan_predicate::date_hour("1940.1.1").unwrap();
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 70, 0, 0, None, later);
+    assert_eq!(n.lines, 24, "{}", n.why);
+    assert!(n.why.contains("only the spare equipment trains"), "{}", n.why);
 }

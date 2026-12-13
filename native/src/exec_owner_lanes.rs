@@ -878,18 +878,23 @@ impl Lane for FactoriesLane {
 // ---------------------------------------------------------------------------------------------
 // Training
 
-/// The training queue, on the game's no_divisions_in_training alert: the plan's training rows
-/// first (template, queue or queue_from, when, cap, deploy_state, only_if_stockpile and the
-/// training_rules guard), as the tick lane read them; with no row, by need: the template most of
-/// the fielded divisions use, pulled toward the land force the route's targets expect (a goal:
-/// past it one line still trains), never against an empty stock the front lacks. Ready lines
-/// without a location (the deployment_ready alert) get the own state nearest the danger.
+/// The training queue, on the game's no_divisions_in_training alert. How many lines to open is
+/// computed, never a fixed number: the divisions that close the gap to the route's land force
+/// (a goal: past it, what the spare equipment allows still trains) by the date of the next
+/// theatre a division started now can still reach, bounded by what the stock left after the
+/// fielded divisions' shortfall plus the lines' output by that date can equip (the game
+/// reinforces first, so equipment the fielded divisions lack is not counted twice) and by the
+/// manpower. A line nobody can equip is not opened and the record names the equipment that binds.
+/// The plan's training rows come first (their queue, a date `when`, cap, deploy_state and
+/// only_if_stockpile), bounded by the same computation. Ready lines without a location (the
+/// deployment_ready alert) go to the own state nearest the danger, else the capital.
 #[derive(Default)]
 pub struct TrainingLane {
-    /// hoi4_division_templates (hour, body)
+    /// hoi4_division_templates (hour, body): the queued lines per template
     templates: Option<(GameHour, Value)>,
-    /// hoi4_supply (hour, body): the fielded divisions per template
-    supply: Option<(GameHour, Value)>,
+    /// hoi4_template_get (hour, body): per template its fielded divisions, training days,
+    /// manpower and equipment need
+    details: Option<(GameHour, Value)>,
     /// template -> hour the game refused it (it rests two days)
     held: HashMap<String, GameHour>,
     /// order id -> template
@@ -906,8 +911,8 @@ pub struct TrainingLane {
 const TRAIN_ALERT: &str = "no_divisions_in_training";
 const DEPLOY_ALERT: &str = "deployment_ready";
 const TEMPLATES_READ: &str = "hoi4_division_templates";
-const SUPPLY_READ: &str = "hoi4_supply";
-/// The most lines one train order queues.
+const DETAILS_READ: &str = "hoi4_template_get";
+/// The most lines one train order queues (the tool's bound).
 const TRAIN_MAX: u64 = 24;
 
 /// A training row's `when`, where the core can read it: no `when`, a date ("YYYY.MM.DD",
@@ -936,6 +941,143 @@ fn when_date_holds(when: &Value, now: GameHour) -> Option<bool> {
     }
 }
 
+/// The route's land force goals ahead: (estimated divisions, date), earliest first; and the
+/// largest estimate of all (the goal once every date has passed).
+fn land_goals(plan: &Value, now: GameHour) -> (Vec<(u64, GameHour)>, Option<u64>) {
+    let list = if plan["targets"].is_array() { &plan["targets"] } else { &plan["_targets"] };
+    let rows: Vec<(u64, Option<GameHour>)> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["kind"] == json!("force.land"))
+        .filter_map(|t| {
+            let est = t["need"]["attack_divisions"]["est"].as_u64()?;
+            Some((est, t["expect"].as_str().and_then(crate::plan_predicate::date_hour)))
+        })
+        .collect();
+    let mut ahead: Vec<(u64, GameHour)> = rows
+        .iter()
+        .filter_map(|(e, at)| at.filter(|a| *a > now).map(|a| (*e, a)))
+        .collect();
+    ahead.sort_by_key(|(_, at)| *at);
+    (ahead, rows.iter().map(|(e, _)| *e).max())
+}
+
+/// What training a template can do now: the lines to open and why, every bound named.
+#[derive(Debug, PartialEq)]
+pub struct TrainingNeed {
+    pub lines: u64,
+    pub why: String,
+}
+
+/// The lines of `template` (its hoi4_template_get row) to open now. `stock`: hoi4_stockpile rows;
+/// `manpower`: the country's available manpower; `fielded`, `queued`: all own divisions and lines;
+/// `queued_here`: the template's queued lines; `wanted`: a plan row's own queue gap, if any.
+#[allow(clippy::too_many_arguments)]
+pub fn training_need(
+    plan: &Value,
+    template: &Value,
+    stock: &[Value],
+    manpower: Option<f64>,
+    fielded: u64,
+    queued: u64,
+    queued_here: u64,
+    wanted: Option<u64>,
+    now: GameHour,
+) -> TrainingNeed {
+    let totals = &template["totals"];
+    let days = totals["training_days"].as_f64().filter(|d| *d > 0.0);
+    let name = template["template"].as_str().unwrap_or("?");
+    let (ahead, largest) = land_goals(plan, now);
+    let mut said: Vec<String> = Vec::new();
+    // the horizon: the first theatre a division started now is ready for
+    let (goal, horizon) = match days {
+        Some(t) => {
+            let reachable = ahead.iter().find(|(_, at)| (*at - now) as f64 / 24.0 >= t);
+            for (e, at) in ahead.iter().take_while(|g| Some(*g) != reachable) {
+                said.push(format!(
+                    "the date binds the {e}-division goal in {:.0} days (training takes {t:.0})",
+                    (*at - now) as f64 / 24.0
+                ));
+            }
+            match reachable {
+                Some((e, at)) => (Some(*e), (*at - now) as f64 / 24.0),
+                None if !ahead.is_empty() => {
+                    return TrainingNeed {
+                        lines: 0,
+                        why: format!("{name}: {}; nothing started now is ready by a theatre's date", said.join("; ")),
+                    };
+                }
+                None => (largest, t),
+            }
+        }
+        None => {
+            return TrainingNeed { lines: 0, why: format!("{name}: its training time is not read") };
+        }
+    };
+    let gap = goal.map(|g| g.saturating_sub(fielded + queued));
+    match (goal, gap) {
+        (Some(g), Some(0)) => said.push(format!("{fielded} fielded and {queued} queued meet the {g}-division goal: only the spare equipment trains")),
+        (Some(g), Some(n)) => said.push(format!("{n} short of the {g}-division goal by {horizon:.0} days")),
+        _ => said.push("no land force goal: the equipment decides".into()),
+    }
+    // the equipment by the horizon, after the fielded divisions' shortfall and the lines queued
+    let mut equip: Option<(u64, String)> = None;
+    for (archetype, per) in totals["equipment_need"].as_object().into_iter().flatten() {
+        let Some(per) = per.as_f64().filter(|p| *p > 0.0) else {
+            continue;
+        };
+        let Some(row) = stock.iter().find(|r| {
+            r["archetype"].as_str().is_some_and(|a| a == archetype || archetype.starts_with(a) || a.starts_with(archetype.as_str()))
+        }) else {
+            continue;
+        };
+        let cover = row["cover_after_shortfall"]
+            .as_f64()
+            .or_else(|| row["stockpile"].as_f64())
+            .unwrap_or(0.0);
+        let made = row["produced_per_day"].as_f64().unwrap_or(0.0).max(0.0);
+        let avail = cover + made * horizon - per * queued_here as f64;
+        let n = (avail / per).floor().max(0.0) as u64;
+        if equip.as_ref().is_none_or(|(m, _)| n < *m) {
+            let short = row["fielded_short"].as_f64().unwrap_or(0.0);
+            let reinforce = if short > 0.0 {
+                format!(", the fielded divisions lacking {short:.0} come first (reinforcing them is worth more than a new division)")
+            } else {
+                String::new()
+            };
+            equip = Some((n, format!("{archetype} equips {n}: {cover:.0} in stock after the shortfall + {made:.1} a day over {horizon:.0} days, {per:.0} a division{reinforce}")));
+        }
+    }
+    let by_men = match (manpower, totals["manpower"].as_f64().filter(|m| *m > 0.0)) {
+        (Some(have), Some(per)) => Some(((have / per).floor().max(0.0) as u64, format!("manpower {have:.0} equips {} at {per:.0} a division", (have / per).floor().max(0.0)))),
+        _ => None,
+    };
+    let mut lines = TRAIN_MAX;
+    let mut binding = format!("the train order's bound {TRAIN_MAX}");
+    let mut bound = |n: u64, why: String| {
+        if n < lines {
+            lines = n;
+            binding = why;
+        }
+    };
+    if let Some(n) = wanted {
+        bound(n, format!("the plan's row asks {n}"));
+    } else if let Some(n) = gap.filter(|n| *n > 0) {
+        bound(n, format!("the gap of {n}"));
+    }
+    if let Some((n, why)) = equip {
+        bound(n, why);
+    }
+    if let Some((n, why)) = by_men {
+        bound(n, why);
+    }
+    TrainingNeed {
+        lines,
+        why: format!("{name}: {lines} lines; bound by {binding}; {}", said.join("; ")),
+    }
+}
+
 impl TrainingLane {
     fn stale(r: &Option<(GameHour, Value)>, hour: GameHour, after: Option<GameHour>) -> bool {
         r.as_ref()
@@ -949,21 +1091,38 @@ impl TrainingLane {
             .find(|r| r["template"] == json!(template))
             .map(|r| r["queued_lines"].as_u64().unwrap_or(0))
     }
-    fn fielded(&self) -> HashMap<String, u64> {
-        let mut out = HashMap::new();
-        if let Some((_, s)) = &self.supply {
-            for d in s["divisions"].as_array().into_iter().flatten() {
-                if let Some(t) = d["template"].as_str() {
-                    *out.entry(t.to_string()).or_insert(0) += 1;
-                }
-            }
-        }
-        out
+    fn queued_all(&self) -> u64 {
+        self.templates.as_ref().map_or(0, |(_, t)| {
+            t["templates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["queued_lines"].as_u64())
+                .sum()
+        })
+    }
+    fn detail(&self, template: &str) -> Option<&Value> {
+        let (_, d) = self.details.as_ref()?;
+        d["templates"].as_array()?.iter().find(|r| r["template"] == json!(template))
+    }
+    fn fielded(&self, template: &str) -> u64 {
+        self.detail(template)
+            .and_then(|r| r["divisions_using_template"].as_u64())
+            .unwrap_or(0)
+    }
+    fn fielded_all(&self) -> u64 {
+        self.details.as_ref().map_or(0, |(_, d)| {
+            d["templates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["divisions_using_template"].as_u64())
+                .sum()
+        })
     }
     /// The first guard the stock does not meet (archetype -> least stock), else None.
     fn short(pic: &Picture, guards: &[(String, f64)]) -> Option<String> {
-        let stock = pic.get("stockpile")?;
-        let rows = stock["equipment"].as_array()?;
+        let rows = pic.get("stockpile")?["equipment"].as_array()?;
         for (key, least) in guards {
             let row = rows.iter().find(|r| {
                 r["archetype"] == json!(key)
@@ -977,39 +1136,18 @@ impl TrainingLane {
                 }
             }
         }
-        // no row: an archetype the fielded divisions lack and nothing of it in stock
-        if guards.is_empty() {
-            if let Some(r) = rows.iter().find(|r| {
-                r["fielded_short"].as_f64().is_some_and(|v| v > 0.0)
-                    && r["stockpile"].as_f64().is_some_and(|v| v <= 0.0)
-            }) {
-                return Some(format!(
-                    "{} is short at the front and none is in stock",
-                    r["archetype"].as_str().unwrap_or("?")
-                ));
-            }
-        }
         None
     }
-    fn guards(plan: &Value, row: Option<&Value>) -> Vec<(String, f64)> {
+    fn guards(plan: &Value, row: &Value) -> Vec<(String, f64)> {
         let mut out = Vec::new();
-        for source in [Some(&plan["training_rules"]), row] {
-            if let Some(m) = source.and_then(|v| v["only_if_stockpile"].as_object()) {
+        for source in [&plan["training_rules"], row] {
+            if let Some(m) = source["only_if_stockpile"].as_object() {
                 for (k, n) in m {
                     out.push((k.clone(), n.as_f64().unwrap_or(0.0)));
                 }
             }
         }
         out
-    }
-    /// The land force the route's targets expect (the largest estimate): a goal, never a gate.
-    fn force_goal(plan: &Value) -> Option<u64> {
-        let list = if plan["targets"].is_array() { &plan["targets"] } else { &plan["_targets"] };
-        list.as_array()?
-            .iter()
-            .filter(|t| t["kind"] == json!("force.land"))
-            .filter_map(|t| t["need"]["attack_divisions"]["est"].as_u64())
-            .max()
     }
     fn quiet(&mut self, d: &mut Decision, hour: GameHour, why: String) {
         if self.told.is_none_or(|t| hour - t >= DAY) {
@@ -1018,6 +1156,27 @@ impl TrainingLane {
                 "chose": {"id": "training"}, "why": why}));
         }
     }
+    fn need(&self, pic: &Picture, plan: &Value, template: &str, wanted: Option<u64>) -> Option<TrainingNeed> {
+        let row = self.detail(template)?;
+        let stock: Vec<Value> = pic
+            .get("stockpile")
+            .and_then(|s| s["equipment"].as_array().cloned())
+            .unwrap_or_default();
+        let manpower = pic.get("country").and_then(|c| {
+            c["fields"]["manpower"]["value"].as_f64().or(c["manpower"].as_f64())
+        });
+        Some(training_need(
+            plan,
+            row,
+            &stock,
+            manpower,
+            self.fielded_all(),
+            self.queued_all(),
+            self.queued(template).unwrap_or(0),
+            wanted,
+            pic.hour,
+        ))
+    }
 }
 
 impl Lane for TrainingLane {
@@ -1025,7 +1184,7 @@ impl Lane for TrainingLane {
         "training"
     }
     fn sections(&self) -> &[&'static str] {
-        &["alerts", "stockpile", "wars"]
+        &["alerts", "stockpile", "wars", "country"]
     }
     fn due(&self, pic: &Picture, _mem: &dyn Memory) -> bool {
         self.gate.asking(pic.hour)
@@ -1040,8 +1199,8 @@ impl Lane for TrainingLane {
         if Self::stale(&self.templates, pic.hour, self.waiting) {
             out.push((TEMPLATES_READ.to_string(), json!({})));
         }
-        if Self::stale(&self.supply, pic.hour, None) {
-            out.push((SUPPLY_READ.to_string(), json!({})));
+        if Self::stale(&self.details, pic.hour, None) {
+            out.push((DETAILS_READ.to_string(), json!({})));
         }
         out
     }
@@ -1063,8 +1222,8 @@ impl Lane for TrainingLane {
         if let Some(b) = pic.extra(TEMPLATES_READ, &json!({})) {
             self.templates = Some((h, b.clone()));
         }
-        if let Some(b) = pic.extra(SUPPLY_READ, &json!({})) {
-            self.supply = Some((h, b.clone()));
+        if let Some(b) = pic.extra(DETAILS_READ, &json!({})) {
+            self.details = Some((h, b.clone()));
         }
         for o in outcomes {
             if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) = (&o.result, self.sent.get(&o.id)) {
@@ -1098,12 +1257,11 @@ impl Lane for TrainingLane {
         if !alert_up(pic, TRAIN_ALERT) || self.waiting.is_some() {
             return d;
         }
-        if self.templates.is_none() {
-            self.quiet(&mut d, h, "nothing trains; no template read yet (hoi4_division_templates did not answer)".into());
+        if self.templates.is_none() || self.details.is_none() {
+            self.quiet(&mut d, h, "nothing trains; the template reads have not answered (hoi4_division_templates, hoi4_template_get)".into());
             return d;
         }
         let deploy_default = crate::plan_run::training_deploy_state(&wars);
-        let fielded = self.fielded();
         let rows: Vec<&Value> = match &plan["training"] {
             r @ Value::Object(_) => vec![r],
             Value::Array(a) => a.iter().filter(|v| v.is_object()).collect(),
@@ -1142,57 +1300,57 @@ impl Lane for TrainingLane {
                     why_not.push(format!("{template}: {have} lines queued, its queue is full"));
                     continue;
                 }
-                let mut count = (target - have).min(TRAIN_MAX);
+                let mut wanted = target - have;
                 if let Some(cap) = row["cap"].as_u64() {
-                    let n = fielded.get(&template).copied().unwrap_or(0);
+                    let n = self.fielded(&template);
                     let room = cap.saturating_sub(n + have);
-                    if self.supply.is_some() && room == 0 {
+                    if room == 0 {
                         why_not.push(format!("{template}: at its cap ({n} fielded + {have} queued >= {cap})"));
                         continue;
                     }
-                    if self.supply.is_some() {
-                        count = count.min(room);
-                    }
+                    wanted = wanted.min(room);
                 }
-                if let Some(short) = Self::short(pic, &Self::guards(plan, Some(row))) {
+                if let Some(short) = Self::short(pic, &Self::guards(plan, row)) {
                     why_not.push(format!("{template}: waits, {short}"));
                     continue;
                 }
+                let Some(need) = self.need(pic, plan, &template, Some(wanted)) else {
+                    why_not.push(format!("{template}: no template detail read"));
+                    continue;
+                };
+                if need.lines == 0 {
+                    why_not.push(need.why);
+                    continue;
+                }
                 let deploy = row["deploy_state"].as_i64().or(deploy_default);
-                pick = Some((template, count, deploy, "the plan's training row".into()));
+                pick = Some((template, need.lines, deploy, format!("the plan's training row; {}", need.why)));
                 break;
             }
         } else {
-            // by need: the template most fielded divisions use (the country's line division)
-            let mut names: Vec<(u64, String)> = self.templates.as_ref().map_or(Vec::new(), |(_, t)| {
+            // by need: the templates the fielded divisions use, most used first
+            let mut names: Vec<(u64, String)> = self.details.as_ref().map_or(Vec::new(), |(_, t)| {
                 t["templates"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|r| r["template"].as_str().map(str::to_string))
                     .filter(|n| !self.held.contains_key(n))
-                    .map(|n| (fielded.get(&n).copied().unwrap_or(0), n))
+                    .map(|n| (self.fielded(&n), n))
                     .collect()
             });
             names.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            match names.first() {
-                None => why_not.push("no template the game has not refused".into()),
-                Some((n, template)) => {
-                    let total: u64 = fielded.values().sum();
-                    let goal = Self::force_goal(plan);
-                    let gap = goal.map_or(0, |g| g.saturating_sub(total));
-                    // pulled toward the goal: about a line per ten divisions missing, one line past it
-                    let count = (gap / 10).clamp(1, 5);
-                    if let Some(short) = Self::short(pic, &Self::guards(plan, None)) {
-                        why_not.push(format!("{template}: waits, {short}"));
-                    } else {
-                        let why = match goal {
-                            Some(g) => format!("by need: {total} divisions fielded toward the route's {g} (a goal); {template} is the template {n} of them use"),
-                            None => format!("by need: no land force goal; {template} is the template {n} of the {total} fielded divisions use"),
-                        };
-                        pick = Some((template.clone(), count, deploy_default, why));
+            for (_, template) in names.iter().take(3) {
+                match self.need(pic, plan, template, None) {
+                    Some(need) if need.lines > 0 => {
+                        pick = Some((template.clone(), need.lines, deploy_default, format!("by need; {}", need.why)));
+                        break;
                     }
+                    Some(need) => why_not.push(need.why),
+                    None => why_not.push(format!("{template}: no template detail read")),
                 }
+            }
+            if names.is_empty() {
+                why_not.push("no template the game has not refused".into());
             }
         }
         let Some((template, count, deploy, why)) = pick else {
