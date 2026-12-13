@@ -29,6 +29,7 @@ pub mod exec_loop;
 pub mod exec_monitor;
 pub mod exec_pool;
 pub mod exec_rules;
+pub mod exec_enemy;
 pub mod owners;
 pub mod launch;
 pub mod learn;
