@@ -198,9 +198,14 @@ class FindingFixtures(unittest.TestCase):
         saving = snap("1940.06.01.00", politics={"political_power": 540.0, "affordable": law,
                                                  "saving_for": {"name": "war_economy", "cost": 600}})
         self.assertNotIn("political_power_unspent", codes(F.findings(saving, prev)))
-        # being spent (falling): not a finding
+        # falling but still above the price with the pick open: still a finding (stream 2, 1939.03.21:
+        # 793 -> 683 read as "being spent" and closed while the pick stayed open)
         spent = snap("1940.06.01.00", politics={"political_power": 400.0, "affordable": law})
-        self.assertNotIn("political_power_unspent", codes(F.findings(spent, prev)))
+        hit = [f for f in F.findings(spent, prev) if f["code"] == "political_power_unspent"]
+        self.assertIn("political power 400 banked, -80 in 14 days", hit[0]["text"])
+        # spent below every affordable price: not a finding
+        low = snap("1940.06.01.00", politics={"political_power": 120.0, "affordable": law})
+        self.assertNotIn("political_power_unspent", codes(F.findings(low, prev)))
         # nothing affordable and no game mark: not a finding
         none = snap("1940.06.01.00", politics={"political_power": 540.0})
         self.assertNotIn("political_power_unspent", codes(F.findings(none, prev)))

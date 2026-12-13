@@ -167,14 +167,15 @@ def political_power(snap, prev, have):
     back = lookback(snap, prev, 14)
     was = g(back, "politics", "political_power") if back is not None else None
     gain = None if was is None else pp - was
-    if gain is not None and gain <= 0:
-        return []  # being spent
+    # a fall in two weeks is no proof the power is used: stream 2 closed this as "used" on 1939.03.21 when
+    # 793 fell to 683 with the pick still open (683-693 in the game's own top bar that day); only the read
+    # of power below every affordable price (or the mark gone) closes it
     saving = pol.get("saving_for")
     if saving and (saving.get("cost") or 0) > pp:
         return []  # a costlier pick is being saved for
     what = (", ".join(f"{a.get('name')} ({a.get('cost')})" for a in affordable[:3]) if affordable
             else "the game marks " + " and ".join(marked))
-    trend = f", +{gain:.0f} in 14 days" if gain else ""
+    trend = f", {gain:+.0f} in 14 days" if gain else ""
     return [F("political_power_unspent", "medium",
               f"political power {pp:.0f} banked{trend} while something is affordable ({what}) and no "
               f"costlier pick is being saved for: unspent power buys nothing",
