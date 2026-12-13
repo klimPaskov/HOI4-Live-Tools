@@ -64,6 +64,24 @@ pub(super) fn politics_step(
         if !pick["when"].is_null() && !judge(state, tools, &pick["when"], now).is_true() {
             continue;
         }
+        // already in force (the save, an event or an earlier buy put it there): done, no order
+        if plan_manage::politics_pick_held(
+            state,
+            tools,
+            lease,
+            text(&pick["category"]),
+            &pick["slot"],
+            text(&pick["idea"]),
+            now,
+        ) {
+            state.done.insert(key.clone(), now);
+            plan_manage::note(
+                state,
+                "politics",
+                format!("{} already holds its seat: done without an order", text(&pick["idea"])),
+            );
+            continue;
+        }
         if political_power.is_none() {
             political_power = tools
                 .call("hoi4_economy", &json!({}))
@@ -129,3 +147,47 @@ pub(super) fn politics_step(
     plan_manage::politics_auto_step(state, tools, plan, lease, now)
 }
 
+
+#[cfg(test)]
+mod held_pick_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct Game {
+        calls: RefCell<Vec<(String, Value)>>,
+    }
+    impl Tools for Game {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls.borrow_mut().push((name.into(), args.clone()));
+            if args.get("request_id").is_some() {
+                return Ok(json!({"receipt": {"status": "Verified"}}));
+            }
+            Ok(match name {
+                "hoi4_politics_options" => json!({"slots": [
+                    {"slot": 0, "current": "adviser_a"}, {"slot": 1, "current": null}]}),
+                "hoi4_economy" => json!({"political_power": {"raw_signed": 40_000_000}}),
+                _ => json!({}),
+            })
+        }
+    }
+
+    #[test]
+    fn a_plan_pick_the_read_shows_held_is_done_without_an_order_and_the_next_pick_goes() {
+        let g = Game { calls: RefCell::new(Vec::new()) };
+        let plan = json!({"politics": [
+            {"id": "a", "category": "political_advisor", "slot": 0, "idea": "adviser_a", "cost": 150},
+            {"id": "b", "category": "political_advisor", "slot": 1, "idea": "adviser_b", "cost": 150}],
+            "politics_auto": false});
+        let mut state = State::default();
+        politics_step(&mut state, &g, &plan, "l", 60_787_800).unwrap();
+        let chosen: Vec<String> = g
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_politics_choose" && a.get("request_id").is_some())
+            .map(|(_, a)| a["idea"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(chosen, vec!["adviser_b"]);
+        assert!(state.done.contains_key("pol:id:a"));
+    }
+}

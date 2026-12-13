@@ -8896,6 +8896,43 @@ fn politics_listed(state: &mut State, category: &str, read: &Value, now: GameHou
     state.manage.pp_list_due.remove(category);
 }
 
+/// Whether a seat of `category` already holds `idea` (a plan pick the save or an earlier buy
+/// already put in force): from the latest listing, read (slots only, no window) when the
+/// category was not listed this game day. A pick held already is never sent (it cost one
+/// refused order each, "the slot already holds this idea").
+pub(super) fn politics_pick_held(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    category: &str,
+    seed: &Value,
+    idea: &str,
+    now: GameHour,
+) -> bool {
+    if category.is_empty() || idea.is_empty() {
+        return false;
+    }
+    let fresh = state
+        .manage
+        .pp_vacant
+        .get(category)
+        .is_some_and(|(at, _)| now - *at < DAY);
+    if !fresh {
+        let slot = seed.as_i64().unwrap_or(0);
+        if let Ok(read) = tools.call(
+            "hoi4_politics_options",
+            &json!({"category": category, "slot": slot, "slots_only": true, "lease_token": lease}),
+        ) {
+            politics_listed(state, category, &read, now);
+        }
+    }
+    state
+        .manage
+        .pp_listed
+        .get(category)
+        .is_some_and(|l| l.iter().any(|(_, h)| h == idea))
+}
+
 /// The holder the latest listing of `category` shows at `slot` (None: not listed).
 fn listed_holder<'a>(state: &'a State, category: &str, slot: i64) -> Option<&'a str> {
     state
