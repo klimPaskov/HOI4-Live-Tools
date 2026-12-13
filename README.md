@@ -211,6 +211,7 @@ credentials and personal paths never go into this repository.
 HOI4 Live Tools is free for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE): you may use
 it, change it and share it, with your changes, for any noncommercial purpose, as long as everyone who gets a copy
 also gets the licence and the Required Notice line. Commercial use is not permitted: selling the tool or a version of
-it, or running a paid or monetised service on it, needs the author's permission. Releases published before this
+it, or running a paid or monetised service on it, needs the author's permission. Monetised use, including monetised videos and streams made with the tool,
+counts as commercial use and needs the author's permission. Releases published before this
 licence was adopted (up to and including 1.5.0-beta.2) keep the licence they were published with. Third-party
 components keep their own licences; see [NOTICE](NOTICE).
