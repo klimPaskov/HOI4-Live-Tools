@@ -96,6 +96,10 @@ typedef struct {
      * `out` the batch's own timings. 0 when the batch could not run at all. */
     int (*post_many)(int n, const ipc_order *orders, char *frags, size_t fragcap, int *oks, int *unexplained, long id,
                      char *out, size_t outn);
+    /* c10 seat H: the producer (core/capture.h event ring): on = 0 stops it; ring /hoi4e-..., wake /hoi4w-... (named
+     * semaphore, optional), segment /hoi4c-... (capture each new hour, optional), every_ms the date check period */
+    int (*produce)(int on, const char *ring, const char *wake, const char *segment, int64_t every_ms, char *out, size_t n);
+    int (*produce_stats)(char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */

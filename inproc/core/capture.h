@@ -64,4 +64,32 @@ const char *cap_check(const cap_header *h, size_t mapped);
  * hour stamps (the caller does, around this call). */
 int cap_copy(uint8_t *seg, size_t mapped, cap_read_fn rd, uint8_t *scratch, size_t scratch_cap);
 
+/* The event ring (c10, CONTRACT v2 item 3): a second owner-only segment the runtime creates (/hoi4e-...). The module
+ * appends one 32-byte event per fact at its safe point (the main thread, between frames) and posts the runtime's named
+ * semaphore, so the runtime sleeps until something happened (nothing polls). Entry k holds sequence k (1-based) at
+ * index k % cap; an entry whose seq is not the one expected was overwritten (the reader counts it lost). */
+#define RING_MAGIC 0x31524548u /* "HER1" */
+typedef struct {
+    uint32_t magic, version, cap, pad;
+    uint64_t write_seq;     /* the last sequence written */
+    uint64_t lost_writes;   /* events the module could not append (never: kept for the layout) */
+} ring_header;
+typedef struct {
+    uint64_t seq;
+    uint32_t kind;
+    int32_t hour;           /* the game date (raw hours) when it happened */
+    uint64_t a, b;          /* by kind */
+} ring_event;
+enum {
+    EV_HOUR = 1,            /* a: the previous hour */
+    EV_DAY = 2,             /* a: the day number (hour / 24) */
+    EV_CAPTURE = 3,         /* a: the capture generation, b: changed chunks (the image is ready for this hour) */
+    EV_PAUSED = 4,
+    EV_RESUMED = 5,
+    EV_SPEED = 6            /* a: the new speed */
+};
+const char *ring_check(const ring_header *h, size_t mapped);
+/* Append one event; returns its sequence, 0 when the ring is invalid. */
+uint64_t ring_push(uint8_t *seg, size_t mapped, uint32_t kind, int32_t hour, uint64_t a, uint64_t b);
+
 #endif

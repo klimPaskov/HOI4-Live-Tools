@@ -581,6 +581,16 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 else if (!b->post_many) err = "post_many: not in this module";
                 else err = ipc_post_many(sg->str, b, p, rs, id, frag, sizeof frag, why, sizeof why, &ok);
             }
+            else if (!strcmp(op->str, "produce")) { /* c10 seat H: the producer and its event ring (reads only) */
+                const ipc_member *on = get(m, nm, "on"), *rg = get(m, nm, "ring"), *wk = get(m, nm, "wake"), *sg = get(m, nm, "segment"),
+                                 *ev = get(m, nm, "every_ms");
+                if (!on || !on->is_num || (on->num && (!rg || rg->is_num || !rg->str[0])) || (wk && wk->is_num) || (sg && sg->is_num) ||
+                    (ev && !ev->is_num))
+                    err = "produce: on (0 or 1), ring /hoi4e-..., optional wake /hoi4w-..., segment /hoi4c-..., every_ms";
+                else ok = b->produce ? b->produce((int)on->num, rg ? rg->str : "", wk ? wk->str : "", sg ? sg->str : "",
+                                                  ev ? ev->num : 5, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "produce_stats")) ok = b->produce_stats ? b->produce_stats(frag, sizeof frag) : 0;
             else if (!strcmp(op->str, "capture")) { /* c10 seat H: the coherent image capture (a pure read) */
                 const ipc_member *sg = get(m, nm, "segment");
                 if (!sg || sg->is_num || !sg->str[0]) err = "capture: segment, the shared-memory name /hoi4c-...";

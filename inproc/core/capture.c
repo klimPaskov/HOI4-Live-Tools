@@ -51,3 +51,25 @@ int cap_copy(uint8_t *seg, size_t mapped, cap_read_fn rd, uint8_t *scratch, size
     __atomic_add_fetch(&h->seq, 1, __ATOMIC_ACQ_REL); /* even: done */
     return 0;
 }
+
+const char *ring_check(const ring_header *h, size_t mapped) {
+    if (mapped < sizeof(ring_header)) return "ring smaller than its header";
+    if (h->magic != RING_MAGIC || h->version != 1) return "not an event ring of this version";
+    if (h->cap < 16 || h->cap > (1u << 20)) return "ring capacity out of bounds";
+    if (sizeof(ring_header) + (size_t)h->cap * sizeof(ring_event) > mapped) return "the ring is smaller than its capacity";
+    return NULL;
+}
+
+uint64_t ring_push(uint8_t *seg, size_t mapped, uint32_t kind, int32_t hour, uint64_t a, uint64_t b) {
+    ring_header *h = (ring_header *)seg;
+    if (ring_check(h, mapped)) return 0;
+    ring_event *e = (ring_event *)(seg + sizeof(ring_header));
+    uint64_t seq = __atomic_load_n(&h->write_seq, __ATOMIC_RELAXED) + 1;
+    ring_event *slot = &e[seq % h->cap];
+    __atomic_store_n(&slot->seq, 0, __ATOMIC_RELAXED); /* invalid while written */
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    slot->kind = kind; slot->hour = hour; slot->a = a; slot->b = b;
+    __atomic_store_n(&slot->seq, seq, __ATOMIC_RELEASE);
+    __atomic_store_n(&h->write_seq, seq, __ATOMIC_RELEASE);
+    return seq;
+}

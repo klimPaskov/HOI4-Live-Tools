@@ -27,6 +27,7 @@
 #include "../core/focus.h"
 #include "../core/capture.h"
 #include <sys/mman.h>
+#include <semaphore.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -4123,6 +4124,149 @@ out:
     jobcap_release(j);
 }
 
+/* ---- c10 seat H: the producer and the event ring (CONTRACT v2 items 1 and 3). A main-queue timer (no hook: the main
+ * queue runs between frames) reads the date every `every_ms`; at a safe point (forbid count 0) a new game hour appends
+ * EV_HOUR (and EV_DAY at a new day) to the runtime's event ring, captures the runtime's segment when one is given
+ * (EV_CAPTURE: the image of this hour is ready) and posts the runtime's named semaphore, so the runtime sleeps until
+ * the game moved. Pause and speed changes are events too. Reads only; writes only the runtime's two segments. */
+typedef struct {
+    int on;
+    dispatch_source_t timer;
+    uint8_t *ring; size_t ring_size;
+    uint8_t *cap; size_t cap_size;
+    sem_t *wake;
+    int32_t last_hour; int last_paused, last_speed, primed;
+    uint64_t ticks, unsafe_ticks, captures, events; uint32_t cap_us_max; uint64_t cap_us_sum;
+    char why[120];
+} producer_t;
+static producer_t g_prod;
+
+static void prod_event(uint32_t kind, int32_t hour, uint64_t a, uint64_t b) {
+    if (g_prod.ring && ring_push(g_prod.ring, g_prod.ring_size, kind, hour, a, b)) g_prod.events++;
+}
+
+static void prod_tick(void *ctx) {
+    (void)ctx;
+    if (!g_prod.on) return;
+    if (killed()) { g_prod.on = 0; snprintf(g_prod.why, sizeof g_prod.why, "kill switch"); return; }
+    g_prod.ticks++;
+    uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
+    int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
+    int32_t fc = -1;
+    if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4) || fc != 0) { g_prod.unsafe_ticks++; return; }
+    reads_t r;
+    if (!do_reads(&r) || !r.has_date) return;
+    int woke = 0;
+    if (!g_prod.primed) { g_prod.primed = 1; g_prod.last_hour = r.date; g_prod.last_paused = r.paused; g_prod.last_speed = r.speed; return; }
+    if (r.paused != g_prod.last_paused) { prod_event(r.paused ? EV_PAUSED : EV_RESUMED, r.date, 0, 0); g_prod.last_paused = r.paused; woke = 1; }
+    if (r.speed != g_prod.last_speed) { prod_event(EV_SPEED, r.date, (uint64_t)r.speed, 0); g_prod.last_speed = r.speed; woke = 1; }
+    if (r.date != g_prod.last_hour) {
+        int32_t was = g_prod.last_hour;
+        g_prod.last_hour = r.date;
+        prod_event(EV_HOUR, r.date, (uint64_t)(int64_t)was, 0);
+        if (r.date / 24 != was / 24) prod_event(EV_DAY, r.date, (uint64_t)(r.date / 24), 0);
+        if (g_prod.cap) {
+            uint32_t us = 0;
+            const char *bad = cap_do(g_prod.cap, g_prod.cap_size, &us);
+            if (!bad) {
+                const cap_header *h = (const cap_header *)g_prod.cap;
+                g_prod.captures++; g_prod.cap_us_sum += us; if (us > g_prod.cap_us_max) g_prod.cap_us_max = us;
+                prod_event(EV_CAPTURE, r.date, h->generation, h->ndirty);
+            } else snprintf(g_prod.why, sizeof g_prod.why, "capture: %s", bad);
+        }
+        woke = 1;
+    }
+    if (woke && g_prod.wake) sem_post(g_prod.wake);
+}
+
+static void prod_cancelled(void *ctx) { dispatch_semaphore_signal((dispatch_semaphore_t)ctx); }
+
+static void prod_stop(void) {
+    g_prod.on = 0; /* a tick already queued returns at once */
+    if (g_prod.timer) {
+        dispatch_source_t t = g_prod.timer;
+        g_prod.timer = NULL;
+        dispatch_semaphore_t gone = dispatch_semaphore_create(0);
+        dispatch_set_context(t, gone);
+        dispatch_source_set_cancel_handler_f(t, prod_cancelled);
+        dispatch_source_cancel(t);
+        /* the handler runs on the main queue: wait for it, so no tick uses a mapping we unmap below */
+        if (dispatch_semaphore_wait(gone, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC))) {
+            /* the main thread did not get to it (a long frame, a load): keep the mappings (a small leak) rather
+             * than unmap what a late tick might still touch; the next produce maps new ones */
+            g_prod.ring = NULL; g_prod.cap = NULL; g_prod.wake = NULL;
+            logj("\"event\":\"produce_stop_late\"");
+            return;
+        }
+        dispatch_release(t);
+        dispatch_release(gone);
+    }
+    g_prod.on = 0;
+    if (g_prod.ring) { munmap(g_prod.ring, g_prod.ring_size); g_prod.ring = NULL; }
+    if (g_prod.cap) { munmap(g_prod.cap, g_prod.cap_size); g_prod.cap = NULL; }
+    if (g_prod.wake) { sem_close(g_prod.wake); g_prod.wake = NULL; }
+}
+
+/* map one of the runtime's owner-only segments named /<prefix>... */
+static uint8_t *map_own_segment(const char *name, const char *prefix, size_t *size) {
+    size_t len = strlen(name), pl = strlen(prefix);
+    int good = len > pl && len < 40 && !strncmp(name, prefix, pl);
+    for (size_t i = 1; good && i < len; i++) good = isalnum((unsigned char)name[i]) || name[i] == '-';
+    if (!good) return NULL;
+    int fd = shm_open(name, O_RDWR, 0);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || st.st_uid != getuid() || (st.st_mode & 077) || st.st_size < 32 || st.st_size > (off_t)256 << 20) {
+        if (fd >= 0) close(fd);
+        return NULL;
+    }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return NULL;
+    *size = (size_t)st.st_size;
+    return (uint8_t *)m;
+}
+
+static int be_produce(int on, const char *ring, const char *wake, const char *segment, int64_t every_ms, char *out, size_t n) {
+    prod_stop();
+    if (!on) { snprintf(out, n, "\"producing\":false"); return 1; }
+    memset(&g_prod, 0, sizeof g_prod);
+    g_prod.ring = map_own_segment(ring, "/hoi4e-", &g_prod.ring_size);
+    if (!g_prod.ring || ring_check((const ring_header *)g_prod.ring, g_prod.ring_size)) {
+        prod_stop(); snprintf(out, n, "\"reason\":\"ring: not the user's own owner-only /hoi4e- segment, or not a ring\""); return 0;
+    }
+    if (segment && *segment) {
+        g_prod.cap = map_own_segment(segment, "/hoi4c-", &g_prod.cap_size);
+        if (!g_prod.cap || cap_check((const cap_header *)g_prod.cap, g_prod.cap_size)) {
+            prod_stop(); snprintf(out, n, "\"reason\":\"segment: not the user's own owner-only /hoi4c- capture segment\""); return 0;
+        }
+    }
+    if (wake && *wake) {
+        if (strncmp(wake, "/hoi4w-", 7) || strlen(wake) > 30) { prod_stop(); snprintf(out, n, "\"reason\":\"wake: a semaphore named /hoi4w-...\""); return 0; }
+        g_prod.wake = sem_open(wake, 0);
+        if (g_prod.wake == SEM_FAILED) { g_prod.wake = NULL; prod_stop(); snprintf(out, n, "\"reason\":\"wake: the semaphore does not exist\""); return 0; }
+    }
+    if (every_ms < 2 || every_ms > 1000) every_ms = 5;
+    g_prod.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!g_prod.timer) { prod_stop(); snprintf(out, n, "\"reason\":\"no timer\""); return 0; }
+    dispatch_source_set_event_handler_f(g_prod.timer, prod_tick);
+    dispatch_source_set_timer(g_prod.timer, dispatch_time(DISPATCH_TIME_NOW, 0), (uint64_t)every_ms * NSEC_PER_MSEC, NSEC_PER_MSEC);
+    g_prod.on = 1;
+    dispatch_resume(g_prod.timer);
+    snprintf(out, n, "\"producing\":true,\"every_ms\":%lld,\"capture\":%s,\"wake\":%s", (long long)every_ms,
+             g_prod.cap ? "true" : "false", g_prod.wake ? "true" : "false");
+    logj("\"event\":\"produce\",\"on\":true,\"every_ms\":%lld,\"capture\":%s", (long long)every_ms, g_prod.cap ? "true" : "false");
+    return 1;
+}
+
+/* the producer's counters (hello-free diagnostics for the bed) */
+static int be_produce_stats(char *out, size_t n) {
+    snprintf(out, n, "\"producing\":%s,\"ticks\":%llu,\"unsafe_ticks\":%llu,\"captures\":%llu,\"events\":%llu,\"capture_us_max\":%u,"
+             "\"capture_us_mean\":%.1f,\"why\":\"%s\"", g_prod.on ? "true" : "false", (unsigned long long)g_prod.ticks,
+             (unsigned long long)g_prod.unsafe_ticks, (unsigned long long)g_prod.captures, (unsigned long long)g_prod.events,
+             g_prod.cap_us_max, g_prod.captures ? (double)g_prod.cap_us_sum / (double)g_prod.captures : 0.0, g_prod.why);
+    return 1;
+}
+
 static int be_capture(const char *name, char *out, size_t n) {
     size_t len = strlen(name);
     int good = len > 7 && len < sizeof g_cap.name && !strncmp(name, "/hoi4c-", 7);
@@ -4172,7 +4316,7 @@ static void *ipc_thread(void *arg) {
         /* ---- seat T2 */
         be_navair_read,
         /* ---- c10 seat H */
-        be_capture, be_post_many};
+        be_capture, be_post_many, be_produce, be_produce_stats};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

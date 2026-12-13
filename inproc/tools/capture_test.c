@@ -75,6 +75,18 @@ int main(void) {
     printf("[bench] the same capture through vm_read_overwrite per chunk (the module's sread): %lld us\n", now_us() - t);
     CHECK(h->nread == n, "the mach read path reads them all");
     free(seg);
+    /* the event ring */
+    size_t rsz = sizeof(ring_header) + 16 * sizeof(ring_event);
+    uint8_t *ring = calloc(1, rsz);
+    ring_header *rh = (ring_header *)ring;
+    CHECK(ring_push(ring, rsz, EV_HOUR, 5, 4, 0) == 0, "an unset ring refuses an event");
+    rh->magic = RING_MAGIC; rh->version = 1; rh->cap = 16;
+    for (int k = 0; k < 20; k++) ring_push(ring, rsz, EV_HOUR, 100 + k, 99 + k, 0);
+    ring_event *ev = (ring_event *)(ring + sizeof(ring_header));
+    CHECK(rh->write_seq == 20 && ev[20 % 16].seq == 20 && ev[20 % 16].hour == 119 && ev[4 % 16].seq == 20 - 16 + 4 + 12,
+          "the ring keeps the last 16 events at seq % cap");
+    CHECK(ev[1].seq == 17 && ev[1].hour == 116 && ev[5].seq == 5, "an old slot was overwritten by its newer sequence, the others kept");
+    free(ring);
     printf(fails ? "capture_test: %d FAILED\n" : "capture_test: ALL PASS\n", fails);
     return fails != 0;
 }
