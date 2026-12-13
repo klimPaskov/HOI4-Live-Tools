@@ -53,6 +53,8 @@ def _subst(obj, member):
 def _when(cond, member):
     if not cond:
         return True
+    if cond.startswith("!"):
+        return not _when(cond[1:], member)
     if "=" in cond:
         k, v = cond.split("=", 1)
         return str(_get(member, k)) == v
@@ -65,11 +67,12 @@ def expand_family(fam, members):
         for t in fam["templates"]:
             if not _when(t.get("when"), mem):
                 continue
-            t2 = {k: v for k, v in t.items() if k not in ("when", "pins_if")}
+            t2 = {k: v for k, v in t.items() if k not in ("when", "pins_if", "anchors_if")}
             b = _subst(t2, mem)
-            for cond, extra in (t.get("pins_if") or {}).items():
-                if _when(cond, mem):
-                    b["pins"] = b.get("pins", []) + _subst(extra, mem)
+            for key, field in (("pins_if", "pins"), ("anchors_if", "anchors")):
+                for cond, extra in (t.get(key) or {}).items():
+                    if _when(cond, mem):
+                        b[field] = b.get(field, []) + _subst(extra, mem)
             b["family"] = fam["family"]
             out.append(b)
     return out
@@ -108,9 +111,12 @@ def load_bindings(root):
     return out
 
 
-def deps_of(b):
+def deps_of(b, fmt=None):
+    """Ids named by the anchors and pins of b (with fmt: only those that apply to that image format)."""
     ids = set()
     for item in list(b.get("anchors", [])) + list(b.get("pins", [])):
+        if fmt is not None and not applies(item, fmt):
+            continue
         for k in _REF_KEYS:
             v = item.get(k)
             if isinstance(v, str) and not v.startswith("0x") and "." in v and not (k == "value" and item["kind"] == "range"):
@@ -119,6 +125,10 @@ def deps_of(b):
             for v in item.get(k, []) or []:
                 if isinstance(v, str) and "." in v:
                     ids.add(v)
+        for k in ("references_id", "tail_jumps_to", "calls_id", "is_id"):
+            v = (item.get("filter") or {}).get(k)
+            if isinstance(v, str):
+                ids.add(v)
     ids.discard(b["id"])
     return ids
 
@@ -198,11 +208,11 @@ def resolve_one(R, b, results, stage2=None):
     fmt = getattr(R.img, "format", "macho")
     if not applies(b, fmt):
         return {"verdict": "not_applicable", "evidence": "this id exists only on %s images" % "/".join(b["formats"])}
-    dep_bad = [d for d in b["depends_on"]
-               if results.get(d, {}).get("verdict") in ("missing", "ambiguous", "not_applicable")]
+    live = deps_of(b, fmt) | (set(b["depends_on"]) - deps_of(b))  # written deps always count
+    dep_bad = [d for d in b["depends_on"] if d in live and results.get(d, {}).get("verdict") in ("missing", "ambiguous", "not_applicable")]
     if dep_bad:
         return {"verdict": "missing", "evidence": "dependency not resolved: " + ", ".join(dep_bad)}
-    dep_weak = [d for d in b["depends_on"] if results.get(d, {}).get("verdict") == "unpinned"]
+    dep_weak = [d for d in b["depends_on"] if d in live and results.get(d, {}).get("verdict") == "unpinned"]
     sets, notes, waits = [], [], False
     for a in b["anchors"]:
         if not applies(a, fmt):
@@ -265,7 +275,37 @@ def resolve_one(R, b, results, stage2=None):
         r["evidence"] = "; ".join(notes) + "; pins " + ", ".join(ok)
     if kind not in VALUE_KINDS:
         r["offset"] = h(v - R.img.base)
+    c = contract_for(b, fmt)
+    if c:
+        r["contract"] = c
     return r
+
+
+CONTRACTS = {
+    "object_or_null": "function(handle) -> the object of the class, or null (a typed resolver)",
+    "is_live_bool": "function(handle) -> whether the handle is a live object of the class; returns no object",
+    "owner_of_object": "function(object) -> the owning country of the object",
+    "sender_controls_check": "function(command, reference, sender) -> whether the sender controls the referenced object",
+    "type_id_constant": "a constant command type id (number)",
+    "vtable_slot_offset": "an offset inside a vtable (number)",
+}
+
+
+def contract_for(b, fmt):
+    """The calling contract of id b on images of format fmt ("contract": {"<format>" | "default": name}), or None.
+    Consumers (the module generator, a runtime adapter) must refuse an id whose contract is not the one they call."""
+    c = b.get("contract")
+    if not c:
+        return None
+    return c.get(fmt) or c.get("default")
+
+
+def require_contract(result, accepted):
+    """None when the result is usable by a consumer that calls one of the accepted contracts, else the reason."""
+    c = result.get("contract")
+    if c is None or c in accepted:
+        return None
+    return "contract %s, consumer calls %s" % (c, "/".join(sorted(accepted)))
 
 
 def _anchor_desc(a):

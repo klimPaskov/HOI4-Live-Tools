@@ -1035,7 +1035,11 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
         Ok(g) => Ok(g.as_ref()),
         Err(e) => Err(format!("{}: {}", e.code, e.message)),
     };
-    let stage_b = super::diplomacy_state::player_wars(process);
+    let mut stage_b = super::diplomacy_state::player_wars(process);
+    // F73: the intelligence ledger's own estimate and intel levels per enemy (the player's view, in-process read)
+    if let Ok(w) = stage_b.as_mut() {
+        super::inproc_intel::attach_wars(&mut w.json);
+    }
     let (war_enemies, wars_value) = match &stage_b {
         Ok(w) => (Some(&w.enemies), Ok(&w.json)),
         Err(e) => (None, Err(format!("{}: {}", e.code, e.message))),

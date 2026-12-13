@@ -124,6 +124,15 @@ const cmd_spec CMD2_SPECS[] = {
     {"orders2", "orders2.invasion_target", "CAddNavalInvasionTargetCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "12COrdersGroup", 3,
      {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"order_id", 0x2c, FK_I32, 0, 0x3036, 0, 1}, {"province", 0x30, FK_I32, 0, 0x2840, 0, 2}},
      OBJ2_NONE, 0},
+    /* F93: the naval invasion tool's first click with divisions chosen by id (no box selection). 1.20.1.0
+     * COrderSetInvasionSourceCommand exec 0x100948f10: order id 0 creates a NEW kind-3 (naval invasion) order of the
+     * group, writes the departure province at order +0xb8 and assigns the divisions (+0x38, count +0x44); an existing
+     * order id only moves its departure. +0x50 = "use a port" (the with-harbor button; the UI's byte +0x212); +0x30 (key
+     * 0x333d) is 0 from the invasion button (UI 0x1025b7638), kept at the factory's 0. Then invasion_target. */
+    {"orders2", "orders2.invasion_source", "COrderSetInvasionSourceCommand", 0x58, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "12COrdersGroup", 6,
+     {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"order_id", 0x2c, FK_I32, 0, 0x3036, 0, 1}, {"province", 0x34, FK_I32, 0, 0x2840, 0, 2},
+      {"harbor", 0x50, FK_U8, 0, 0x4d01, 0, 3}, {"linked", 0x30, FK_I32, 0, 0x333d, 0, 0, 1},
+      {"divisions", 0x38, FK_REF_ARRAY, 0x44, 0x28a3, 0}}, OBJ2_NONE, 0},
     /* engineer 106: the paradrop tool's first click (the departure air base province). 1.20.0.0 exec 0x10094bba0: order id 0
      * removes the group's kind-5 orders, creates a NEW kind-4 (paradrop) order, writes the source province at order +0xb8
      * and assigns the divisions; an existing order id only moves its source. Then paradrop_target and orders.execute. */
@@ -256,6 +265,51 @@ const cmd_spec CMD2_SPECS[] = {
      "N6NRaids13CRaidInstanceE", 1, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}}, OBJ2_NONE, 0},
     {"raids", "raids.cancel", "N6NRaids4NNet18CCancelRaidCommandE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
      "N6NRaids13CRaidInstanceE", 1, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}}, OBJ2_NONE, 0},
+    /* ---- seat T */
+    /* seat T (10 Dec): the rest of a raid instance's own buttons, the same instance command template
+     * (NRaids::NNet::CRaidInstanceCommand<T>: 0x30, the instance handle +0x24 / 0x4aef, the shared auth slot), each with
+     * ONE scalar +0x2c read from its serializer and "can do" on 1.20.1.0 (static, not live):
+     *   risk: CSetRaidRiskLevelCommand, i32 0x4afc (the risk level the planning view's slider sets; "can do": the
+     *         instance is not launched yet (state < 4));
+     *   auto_launch: CSetRaidAutoLaunchOption, i32 0x286c, factory default 3; "can do" refuses a value >= 5
+     *         ("invalid auto launch option");
+     *   auto_complete: CSetRaidAutoComplete, byte 0x2888. */
+    {"raids", "raids.risk", "N6NRaids4NNet24CSetRaidRiskLevelCommandE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N6NRaids13CRaidInstanceE", 2, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}, {"risk", 0x2c, FK_I32, 0, 0x4afc, 0, 1}}, OBJ2_NONE, 0},
+    {"raids", "raids.auto_launch", "N6NRaids4NNet24CSetRaidAutoLaunchOptionE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N6NRaids13CRaidInstanceE", 2, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}, {"option", 0x2c, FK_I32, 0, 0x286c, 3, 1}}, OBJ2_NONE, 0},
+    {"raids", "raids.auto_complete", "N6NRaids4NNet20CSetRaidAutoCompleteE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N6NRaids13CRaidInstanceE", 2, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}, {"enable", 0x2c, FK_U8, 0, 0x2888, 0, 1}}, OBJ2_NONE, 0},
+    /* ---- typed (seat T, 10 Dec; 1.20.1.0 static analysis, each row's writer, "can do" and execution read): the base
+     * game's settings that had no tool, one family so one live scenario turns them on together.
+     * cohesion: CSetOrderGroupCohesionTypeCommand 12189 (0x30): an own army or army group +0x24 (0x3f), the cohesion
+     *   index +0x2c (0xe1); "can do": the group resolves; execution: group +0x1a0 = index (and every child group of an
+     *   army group). The index is the position in NMilitary.PLAN_COHESION_WEIGHTS (flexible, balanced, rigid, immobile).
+     * (CSetCarrierStickyMissionAreaCommand 13713, a carrier's air base +0x24 / sticky byte +0x2c, is NOT a row: its owner
+     *   getter reads the carrier ship behind the base, a shape the authorisation scan does not prove yet.)
+     * line_convert: CSetProductionLineConvertCommand 14301 (0x30): an own production line +0x24 (0x2fb3), convert byte
+     *   +0x2c (0x2888): the line's "convert existing equipment" toggle.
+     * fleet_home: CSetFleetHomeBaseCommand 16738 (0x38): an own fleet +0x24 (0x3b34), the naval base's province +0x2c
+     *   (0x31f6), +0x30 (0x14d) also send the fleet's task forces there; execution: the province's naval base becomes
+     *   the fleet's home base.
+     * raid_priority: CSetCountryRaidsPriorityCommand 16737 (0x30): tag +0x24 (0x289a), priority +0x28 (0x8d); "can do":
+     *   tag > 0 and priority < 3; execution: the country's raid record +0x60 = priority. Object: the own CCountry.
+     * ground_crews: CMoreGroundCrewsCommand 14785 (0x30): tag +0x24 (0x289a), strategic region id +0x28 (0x2a4b), add 1 /
+     *   cancel 0 +0x2c (0x2c1): the air panel's "More Ground Crews" (AIR_MORE_GROUND_CREWS: command power for an
+     *   efficiency boost in a strategic region); "can do": country +0x444 > 0, a valid region (gs strategic regions
+     *   +0x2a8/+0x2b4), enough command power to add (+0x1b0 against the cost), a change from the region's current
+     *   setting. Object: the own CCountry. */
+    {"typed", "typed.cohesion", "CSetOrderGroupCohesionTypeCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "12COrdersGroup", 2, {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"cohesion", 0x2c, FK_I32, 0, 0xe1, 0, 1}}, OBJ2_NONE, 0},
+    {"typed", "typed.line_convert", "CSetProductionLineConvertCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "24CEquipmentProductionLine", 2, {{"line", 0x24, FK_REF, 0, 0x2fb3, 0}, {"convert", 0x2c, FK_U8, 0, 0x2888, 0, 1}}, OBJ2_NONE, 0},
+    {"typed", "typed.fleet_home", "CSetFleetHomeBaseCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "6CFleet", 3, {{"fleet", 0x24, FK_REF, 0, 0x3b34, 0}, {"province", 0x2c, FK_I32, 0, 0x31f6, 0, 1}, {"move", 0x30, FK_U8, 0, 0x14d, 0, 2}}, OBJ2_NONE, 0},
+    {"typed", "typed.raid_priority", "CSetCountryRaidsPriorityCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CCountry", 2,
+     {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"priority", 0x28, FK_I32, 0, 0x8d, 0, 1}}, OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
+    {"typed", "typed.ground_crews", "CMoreGroundCrewsCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CCountry", 3,
+     {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"region", 0x28, FK_I32, 0, 0x2a4b, 0, 1}, {"add", 0x2c, FK_U8, 0, 0x2c1, 0, 2}},
+     OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
     /* ---- holds (engineer 79, 24 Nov): the AREA DEFENCE order, as the battle-plan map tool posts it. Read from 1.20.0.0
      * and 1.19.4.1 (identical layout and code). The area button only arms the tool; each left click on a state posts
      * EditAreaDefenseState(group, order id, the state's id, settings) through the tool's own constructor (1.20 0x10094a330,
@@ -653,8 +707,156 @@ const cmd_spec CMD2_SPECS[] = {
      {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"provinces", 0x28, FK_I32_ARRAY, 0x34, 0x2840, 0},
       {"level", 0x40, FK_I32, 0, 0x6b, 1, 1}, {"mode", 0x44, FK_U8, 0, 0x8d, 2, 0, 1}},
      OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
+    /* ---- seat T3 */
+    /* seat T3, 10 Dec: strategic redeployment (the unit card's redeploy mode, then a right click on a province), read from
+     * 1.20.1.0. CStrategicRedeploymentCommand 13753 (0x48; factory 0x100b418d0, vtable 0x1035281d8) holds a unit action
+     * at +0x28 (type 0x364a): the division's handle +0x34 (0x289d), the destination province +0x3c (0x2840), a flag byte
+     * +0x40 (0x29f1; factory 1) and a kind +0x44 (0x37bc, written only when not 1; factory 1). The province helper
+     * 0x100b44730 in redeploy mode builds it through the action's constructor 0x100b2e150 (unit reference, the clicked
+     * province's id, flag 0, kind 2) once per selected division and posts it; so does this row (vals: province, 0, 2).
+     * Execution 0x100b2e410 resolves the handle and starts the redeployment; "can do" is the action's own check
+     * (0x100b2e750, the path); auth: the action's resolver, the division's owner, the sender controls it (AUTH_ACTION,
+     * the move command's shape). The command's serializer only forwards to the action's (read through that jump). */
+    {"typed_land", "typed_land.redeploy", "CStrategicRedeploymentCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 0, 0x28, "5CUnit", 4,
+     {{"unit", 0x34, FK_REF, 0, 0x289d, 0}, {"province", 0x3c, FK_I32, 0, 0x2840, 0, 1}, {"flag", 0x40, FK_U8, 0, 0x29f1, 1, 2},
+      {"kind", 0x44, FK_I32, 0, 0x37bc, 1, 3}},
+     OBJ2_NONE, 0, AUTH_ACTION},
+    /* seat T3, 10 Dec: railway guns, read from 1.20.1.0. A railway gun is a CUnit (RTTI 11CRailwayGun).
+     * railgun_order: CRailwayGunManualOrderCommand (0x48; factory 0x10098ed70, vtable 0x10351c798): the guns as a
+     *   CPdxArray of handles +0x28 count +0x34 (0x4d14), the target province +0x40 (0x2840; the factory leaves it
+     *   unwritten). Execution 0x10098d6b0: the province by id, then each gun's move virtual (slot 0x28) to it, as a
+     *   right click with the guns selected. Auth 0x10098da30: every gun resolves (0x10098ec70, cast to CRailwayGun) and
+     *   its owner is the sender. ONE command for all the guns.
+     * railgun_assign: CAssignRailwayGunToOrdersGroup (0x48; 0x10098ec00): the guns +0x28 count +0x34 (0x4d14), the
+     *   army's handle +0x40 (0x289d). Execution 0x10098c980: each gun not yet assigned (gun +0x420 empty) is given the
+     *   army (gun +0x420 = the army's railway-gun list, its owner +0x418) and added to that list (army reference
+     *   +0x18). The serializer writes the army first and takes both fields as arguments (read by the fields' ids). */
+    {"typed_land", "typed_land.railgun_order", "CRailwayGunManualOrderCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28,
+     "11CRailwayGun", 2, {{"guns", 0x28, FK_REF_ARRAY, 0x34, 0x4d14, 0}, {"province", 0x40, FK_I32, 0, 0x2840, 0, 1, -1}},
+     OBJ2_NONE, 1},
+    {"typed_land", "typed_land.railgun_assign", "CAssignRailwayGunToOrdersGroup", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28,
+     "11CRailwayGun", 2, {{"guns", 0x28, FK_REF_ARRAY, 0x34, 0x4d14, 0}, {"army", 0x40, FK_REF, 0, 0x289d, 0}},
+     OBJ2_ORDERS_GROUP, 1},
+    /* typed_land (seat T3, 10 Dec; 1.20.1.0 static analysis): land specials, one family so one scenario turns them on.
+     * scorched: CSetScorchedStateCommand (0x38; factory 1.20.1 0x10022fba0): tag +0x24 (0x289a), the state by POINTER +0x28
+     *   (written by its id +0x40 as 0x1b7), on/off +0x30 (0x2bdf; the factory's 0). "Can do": the state controlled by the
+     *   tag (or its ally), on: not yet in the controller's scorched list, the political power cost
+     *   (NPolitics.SCORCHED_EARTH_STATE_COST); execution: pays it and calls the country's list setter. Auth: the sender
+     *   controls the tag. Read-back: the country's scorched list (core/landspec.c).
+     * tactic: CSetPreferredTacticCommand (0x30; 0x10022fa70): tag +0x24 (0x2a02), the tactic by POINTER +0x28 (written by
+     *   its index as 0x4dc8); execution stores it into the country. Read-back: that field, the tactic's own name.
+     * leader_tactic: CSetArmyLeaderPreferredTacticCommand (0x38; 0x10022fac0): an own general's handle +0x24 (0x28b7), the
+     *   tactic +0x30 (0x4dc8); auth: the leader's owner (resolver casts to CArmyLeader) is the sender; execution stores it
+     *   into the leader. The tactic by name from the database the command's reader resolves it through. */
+    {"typed_land", "typed_land.scorched", "CSetScorchedStateCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "6CState", 3,
+     {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"state", 0x28, FK_PTR, 0, 0x1b7, 0}, {"on", 0x30, FK_U8, 0, 0x2bdf, 0, 1}},
+     OBJ2_NONE, 0, AUTH_TAG_PTR, "6CState"},
+    {"typed_land", "typed_land.tactic", "CSetPreferredTacticCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "13CCombatTactic", 2,
+     {{"tag", 0x24, FK_TAG, 0, 0x2a02, 0}, {"tactic", 0x28, FK_PTR, 0, 0x4dc8, 0}}, OBJ2_NONE, 0, AUTH_TAG_PTR, "13CCombatTactic"},
+    {"typed_land", "typed_land.leader_tactic", "CSetArmyLeaderPreferredTacticCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "11CArmyLeader", 2, {{"leader", 0x24, FK_REF, 0, 0x28b7, 0}, {"tactic", 0x30, FK_PTR2, 0, 0x4dc8, 0}},
+     OBJ2_PTR_EXACT, 0, AUTH_HANDLE, NULL, "13CCombatTactic"},
+    /* ---- seat T2 */
+    /* typed_navair (seat T2, 10 Dec; 1.20.1.0 static analysis: factory, serializer, "can do", execution): fleet and
+     * air wing settings that had no tool, one family so one live scenario turns them on together. Each read-back is the
+     * field the command's own execution stores (core/navair.c).
+     * engagement: CSetNavyEngagementCommand 13357 (0x48): the selected task forces +0x28/+0x34 (0x289e), the engagement
+     *   level +0x40 (0x342e; the index of the fleet panel's SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_<n+1>). "Can do": a
+     *   task force is listed. Execution, per task force not in a naval base's repair: level = max(asked, the mission's
+     *   minimum) stored into the task force (a strike force cannot hold fire). ONE command for the selection.
+     * underway: CNavySetUnderwayReplenishmentCommand 16467 (0x48): task forces +0x28/+0x34 (0x3b35), on/off +0x40 (0x402b);
+     *   execution: the task force's own setter (one byte store).
+     * auto_reinforce: CSetTaskForceAutoReinforcementCommand 15170 (0x48): task forces +0x28/+0x34 (0x3b35), on/off +0x40
+     *   (0x3b41); execution: the task force's own setter (one byte store), then a reinforcement pass when switched on.
+     * day_night: CStratAirDayNightCommand 12246 (0x30): an air wing +0x24 (0x2fb5), the period +0x2c (0x7c; the index of
+     *   the wing panel's AIRWING_MISSION_DAY / _NIGHT / _DAY_NIGHT key table); execution: one byte store into the wing.
+     * aggressiveness: CStratAirChangeAggressivnessCommand 13637 (0x30): an air wing +0x24 (0x2fb5), the level +0x2c
+     *   (0x2e92; the index into NAir.AGGRESSION_THRESHOLD, the strength below which the wing stops flying); execution:
+     *   one dword store into the wing. */
+    {"typed_navair", "typed_navair.engagement", "CSetNavyEngagementCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28, "10CTaskForce", 2,
+     {{"task_forces", 0x28, FK_REF_ARRAY, 0x34, 0x289e, 0}, {"level", 0x40, FK_I32, 0, 0x342e, 0, 1}}, OBJ2_NONE, 1},
+    {"typed_navair", "typed_navair.underway", "CNavySetUnderwayReplenishmentCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28, "10CTaskForce", 2,
+     {{"task_forces", 0x28, FK_REF_ARRAY, 0x34, 0x3b35, 0}, {"enable", 0x40, FK_U8, 0, 0x402b, 0, 1}}, OBJ2_NONE, 1},
+    {"typed_navair", "typed_navair.auto_reinforce", "CSetTaskForceAutoReinforcementCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28, "10CTaskForce", 2,
+     {{"task_forces", 0x28, FK_REF_ARRAY, 0x34, 0x3b35, 0}, {"enable", 0x40, FK_U8, 0, 0x3b41, 0, 1}}, OBJ2_NONE, 1},
+    {"typed_navair", "typed_navair.day_night", "CStratAirDayNightCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CAirWing", 2,
+     {{"wing", 0x24, FK_REF, 0, 0x2fb5, 0}, {"period", 0x2c, FK_I32, 0, 0x7c, 0, 1}}, OBJ2_NONE, 0},
+    {"typed_navair", "typed_navair.aggressiveness", "CStratAirChangeAggressivnessCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CAirWing", 2,
+     {{"wing", 0x24, FK_REF, 0, 0x2fb5, 0}, {"level", 0x2c, FK_I32, 0, 0x2e92, 0, 1}}, OBJ2_NONE, 0},
+    /* auto_home: CAutomateHomebaseForFleetCommand 10417 (0x30): a fleet +0x24 (0x3b34), on/off +0x2c (0x289b; the
+     * fleet panel's automatic home base toggle); execution: the fleet's own setter (compare, store, then a re-pick of the
+     * home base when switched on). */
+    {"typed_navair", "typed_navair.auto_home", "CAutomateHomebaseForFleetCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "6CFleet", 2,
+     {{"fleet", 0x24, FK_REF, 0, 0x3b34, 0}, {"enable", 0x2c, FK_U8, 0, 0x289b, 0, 1}}, OBJ2_NONE, 0},
+    /* wing_priority: CSetWingReinforcementPriorityCommand 12615 (0x30): an air wing +0x24 (0x3369, cast to CAirWing in
+     * "can do"), priority +0x2c (0x8d; "can do": 0 <= p < NCountry.REINFORCEMENT_AIRBASE_PRIORITY_COUNT); execution:
+     * the wing's own setter (store, then clamp to the count). */
+    {"typed_navair", "typed_navair.wing_priority", "CSetWingReinforcementPriorityCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CAirWing", 2,
+     {{"wing", 0x24, FK_REF, 0, 0x3369, 0}, {"priority", 0x2c, FK_I32, 0, 0x8d, 0, 1}}, OBJ2_NONE, 0},
+    /* reserve: CSetAsReserveFleetCommand 15172 (0x70), a whole fleet as the fleet panel's reserve button posts it for a
+     * fleet (UI 1.20.1 0x101dd8f42 -> constructor 0x100884670 (cmd, fleet, 0)): the fleet +0x24 (0x3b34); the task force
+     * list +0x30/+0x3c, the second list +0x48 and the destination +0x60 stay empty (no destination: the execution gathers
+     * the fleet's own task forces (0x10060d8e0) into a new reserve fleet), byte +0x68 the factory's 0. Auth: the fleet's
+     * owner first (then each listed task force's, none here). Read back: the task forces' mission code (RESERVE_FLEET).
+     * Selected task forces alone (UI 0x101dd8f81) are not posted: that auth also checks the empty fleet handle's owner. */
+    {"typed_navair", "typed_navair.reserve", "CSetAsReserveFleetCommand", 0x70, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "6CFleet", 1,
+     {{"fleet", 0x24, FK_REF, 0, 0x3b34, 0}}, OBJ2_NONE, 0},
 };
 const int CMD2_NSPECS = (int)(sizeof CMD2_SPECS / sizeof CMD2_SPECS[0]);
+
+/* F92: the families whose acts take the generic field rule (each seat adds only under its own anchor) */
+static const char *const FIELD_FAMILIES[] = {
+    /* ---- seat T */
+    "typed",
+    /* ---- seat T3 */
+    "typed_land",
+    /* ---- seat T2 */
+    "typed_navair",
+    /* ---- end of the field families */
+};
+
+int cmd2_fields_family(const cmd_spec *s) {
+    if (!s || s->build != BUILD_FIELDS || s->ctor != CTOR_NONE) return 0;
+    for (size_t i = 0; i < sizeof FIELD_FAMILIES / sizeof FIELD_FAMILIES[0]; i++)
+        if (!strcmp(s->family, FIELD_FAMILIES[i])) return 1;
+    return 0;
+}
+
+int cmd2_selection_array(const cmd_spec *s) {
+    if (!s || !s->one_cmd || s->build != BUILD_FIELDS) return 0;
+    int arr = 0;
+    for (int k = 0; k < s->nf; k++) if (s->f[k].kind == FK_REF_ARRAY) arr = 1;
+    if (!arr) return 0;
+    return !strcmp(s->family, "navy") || !strcmp(s->family, "ability") || cmd2_fields_family(s);
+}
+
+static int value_kind(uint8_t k) { return k == FK_I32 || k == FK_I64 || k == FK_U8; }
+
+int cmd2_fields_nvals(const cmd_spec *s) {
+    int m = 0;
+    for (int k = 0; k < s->nf; k++)
+        if (value_kind(s->f[k].kind) && s->f[k].vi > m) m = s->f[k].vi;
+    return m;
+}
+
+const char *cmd2_fields_args(const cmd_spec *s, int n, int nv, const int64_t *val, int64_t flag, int has_obj2, int has_provs,
+                             int has_divs) {
+    if (!cmd2_fields_family(s)) return "not a field-built family";
+    if (n < 1) return "at least one object";
+    if (flag || has_provs || has_divs) return "this op takes no flag, provs or divs";
+    if (s->obj2 == OBJ2_NONE && has_obj2) return "this op takes no obj2";
+    if (s->obj2 != OBJ2_NONE && !has_obj2) return "obj2: one hex address (the op's second object)";
+    if (nv != cmd2_fields_nvals(s)) return nv ? "vals: the wrong number of values for this op" : "vals: this op needs its values";
+    for (int k = 0; k < s->nf; k++) {
+        const cmd_field *f = &s->f[k];
+        if (!value_kind(f->kind) || f->vi < 1) continue;
+        if (f->vi > nv) return "vals: the wrong number of values for this op";
+        int64_t v = val[f->vi - 1];
+        if (f->kind == FK_U8 && v != 0 && v != 1) return "vals: an on/off value is 0 or 1";
+        if (f->kind == FK_I32 && (v < INT32_MIN || v > INT32_MAX)) return "vals: a value outside int32";
+    }
+    return NULL;
+}
 
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static int32_t rds32(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
@@ -1419,6 +1621,23 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
             o->controls_fn = o->auth_fn + 17 + (int64_t)(int32_t)c[1];
             o->conf |= C_AUTH;
         }
+        /* 1.20.2: the idea and decision commands' auth slot calls the same controls(cmd + TAG, sender) first and then
+         * checks the object itself (CAddIdeaCommand 0x1002083a0: lea rsi,[rdi+0x24]; mov rdx,rbx; call controls; then
+         * the idea's own state); CSelectDecisionCommand 0x100217ee0 keeps the tag address in r14. The sender is the
+         * slot's second argument (mov rbx, rsi). The game's own slot still runs every check at post time. */
+        unsigned nn = 0;
+        long q = (!(o->conf & C_AUTH) && (o->conf & C_SLOTS))
+                     ? pfind_at(im, o->auth_fn, 0x30, "48 89 f3 49 89 fe 48 8d 77 B 48 89 da e8 D", c, 4, &nn) : -1;
+        if (q >= 0 && c[0] == s->auth_off) {
+            o->controls_fn = o->auth_fn + (uint64_t)q + 18 + (int64_t)(int32_t)c[1];
+            if (in_text(im, o->controls_fn)) o->conf |= C_AUTH;
+        }
+        q = (!(o->conf & C_AUTH) && (o->conf & C_SLOTS))
+                ? pfind_at(im, o->auth_fn, 0x30, "48 89 f3 49 89 ff 4c 8d 77 B 4c 89 f6 48 89 da e8 D", c, 4, &nn) : -1;
+        if (q >= 0 && c[0] == s->auth_off) {
+            o->controls_fn = o->auth_fn + (uint64_t)q + 21 + (int64_t)(int32_t)c[1];
+            if (in_text(im, o->controls_fn)) o->conf |= C_AUTH;
+        }
         scan_cap vc;
         if ((o->conf & C_AUTH) && scan_class_vtable(im, s->obj_cast, &vc) && vc.value) { o->vt_obj = vc.value; o->conf |= C_RESOLVER; }
     } else if (s->auth_kind == AUTH_TAG) {
@@ -1473,10 +1692,32 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
     }
     if (o->conf & C_SLOTS) {
         int all = 1;
-        for (int i = 0; i < s->nf; i++) {
+        /* seat T3, 10 Dec: a serializer that only forwards to an embedded object's (push rbp; mov rbp, rsp; add rdi, B;
+         * pop rbp; jmp D: the strategic redeployment's unit action at +0x28) is read at its target, each field's offset
+         * taken relative to that object; a field before it cannot be there */
+        uint64_t wf = o->write_fn; uint32_t base = 0, tc[4];
+        const uint8_t *tb = scan_ptr(im, wf, 14);
+        if (tb && cmd_pmatch(tb, 14, "55 48 89 e5 48 83 c7 B 5d e9 D", tc, 4)) { base = tc[0]; wf = wf + 14 + (int64_t)(int32_t)tc[1]; }
+        /* seat T3, 10 Dec: a serializer that hands two fields to a writer as arguments (mov rax, rsi; mov rsi, [rdi + A];
+         * lea rdx, [rdi + B]; mov rdi, rax; pop rbp; jmp D: the railway-gun assignment): each field is proven by its offset
+         * among those two and its id written by the target */
+        uint32_t fa = 0, fb = 0; int args2 = 0;
+        const uint8_t *ab = scan_ptr(im, o->write_fn, 24);
+        if (ab && cmd_pmatch(ab, 24, "55 48 89 e5 48 89 f0 48 8b 77 B 48 8d 57 B 48 89 c7 5d e9 D", tc, 4)) {
+            fa = tc[0]; fb = tc[1]; args2 = 1; wf = o->write_fn + 24 + (int64_t)(int32_t)tc[2];
+        }
+        for (int i = 0; i < s->nf && args2; i++) {
+            const uint8_t *wb = scan_ptr(im, wf, 0x100);
+            int seen = 0;
+            for (size_t k = 0; wb && k + 5 <= 0x100 && !seen; k++) seen = wb[k] == 0xbe && rd32(wb + k + 1) == s->f[i].field_id;
+            if (!seen || (s->f[i].off != fa && s->f[i].off != fb)) all = 0;
+        }
+        for (int i = 0; i < s->nf && !args2; i++) {
+            if (s->f[i].off < base) { all = 0; break; }
+            uint16_t fo = (uint16_t)(s->f[i].off - base), fc = s->f[i].count_off ? (uint16_t)(s->f[i].count_off - base) : 0;
             int ok1 = (s->f[i].kind == FK_REF_ARRAY || s->f[i].kind == FK_I32_ARRAY)
-                          ? serial_has2(im, o->write_fn, s->f[i].field_id, s->f[i].count_off, s->f[i].off)
-                          : serial_has2(im, o->write_fn, s->f[i].field_id, s->f[i].off, s->f[i].count_off);
+                          ? serial_has2(im, wf, s->f[i].field_id, fc, fo)
+                          : serial_has2(im, wf, s->f[i].field_id, fo, fc);
             /* engineer 84: a scalar with count_off set lives inside an embedded object the serializer writes by that
              * object's address (an STraitId +0x28 holding its token at +0x30) */
             if (!ok1) all = 0;
@@ -2058,6 +2299,60 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
     scan_training_facts(im, stage2_find(t, "training.add_lines"), &t->diplo, &t->train); /* engineer 82 */
     scan_mio_facts(im, t, &t->mio); /* engineer 84 */
     scan_focus_facts(im, stage2_find(t, "picks.focus"), &t->focus); /* bridge c9 slice 2 */
+    /* ---- seat T */
+    { /* seat T, 10 Dec: the own raid instances (core/raids.c), from the three raid setting commands */
+        const cmd_type *rk = stage2_find(t, "raids.risk"), *al = stage2_find(t, "raids.auto_launch"), *ac = stage2_find(t, "raids.auto_complete");
+        uint64_t re = 0, ae = 0, ce = 0;
+        if (rk && (rk->conf & C_FACTORY)) scan_q(im, rk->vtable + 0x58, &re);
+        if (al && (al->conf & C_FACTORY)) scan_q(im, al->vtable + 0x58, &ae);
+        if (ac && (ac->conf & C_FACTORY)) scan_q(im, ac->vtable + 0x58, &ce);
+        scan_raid_facts(im, re, ae, ce, rk && (rk->conf & C_FACTORY) ? rk->valid_fn : 0, &t->raids);
+        if (t->raids.ok && t->raids.tok2str != t->mio.tok2str) { t->raids.ok = 0; strncat(t->raids.evidence, "; tok2str differs from the organisations'", sizeof t->raids.evidence - strlen(t->raids.evidence) - 1); }
+        /* the raid priority read-back: the priority command's execution stores its payload into the country's raid record */
+        const cmd_type *rp = stage2_find(t, "typed.raid_priority");
+        uint64_t pe = 0; const uint8_t *pc = NULL; int w = 0;
+        if (rp && (rp->conf & C_FACTORY) && scan_q(im, rp->vtable + 0x58, &pe) && (pc = scan_ptr(im, pe, 0x180)) &&
+            typed_store_after_load(pc, 0x180, 0x28, &t->raids.prio_off, &w) && w == 4) {}
+        else t->raids.prio_off = 0;
+    }
+    { /* seat T, 10 Dec: the typed family's read-backs, each from its own command's execution (core/typed.c) */
+        static const char *const ops[] = {"typed.cohesion", "typed.line_convert"};
+        static const uint32_t pay[] = {0x2c, 0x2c};
+        uint64_t ex[2] = {0, 0};
+        for (int i = 0; i < 2; i++) { const cmd_type *ct = stage2_find(t, ops[i]); if (ct && (ct->conf & C_FACTORY)) scan_q(im, ct->vtable + 0x58, &ex[i]); }
+        scan_typed_facts(im, ops, ex, pay, 2, &t->typed);
+        const cmd_type *gc = stage2_find(t, "typed.ground_crews");
+        if (gc && (gc->conf & C_FACTORY)) scan_crews_facts(im, gc->valid_fn, &t->typed.crews);
+    }
+    /* ---- seat T3 */
+    { /* seat T3, 10 Dec: the typed_land read-backs, each from its own command's execution (core/landspec.c) */
+        const cmd_type *sc = stage2_find(t, "typed_land.scorched"), *tc = stage2_find(t, "typed_land.tactic"),
+                       *lt = stage2_find(t, "typed_land.leader_tactic");
+        uint64_t se = 0, te = 0, le = 0, tr = 0;
+        if (sc && (sc->conf & C_FACTORY)) scan_q(im, sc->vtable + 0x58, &se);
+        if (tc && (tc->conf & C_FACTORY)) { scan_q(im, tc->vtable + 0x58, &te); scan_q(im, tc->vtable + pl->auth_slot + 0x18, &tr); } /* the reader: auth + 0x18 (0xb8 on 1.20.1, 0xc0 on 1.20.2) */
+        if (lt && (lt->conf & C_FACTORY)) scan_q(im, lt->vtable + 0x58, &le);
+        scan_land_facts(im, se, te, le, tr, &t->land);
+        const cmd_type *ab = stage2_find(t, "ability.trigger");
+        uint64_t ae = 0;
+        if (ab && (ab->conf & C_FACTORY)) scan_q(im, ab->vtable + 0x58, &ae);
+        scan_land_abilities(im, ae, &t->land);
+    }
+    /* ---- seat T2 */
+    { /* seat T2, 10 Dec: the typed_navair family's read-backs, each from its own command's execution (core/navair.c) */
+        static const char *const ops[] = {"typed_navair.engagement", "typed_navair.underway", "typed_navair.auto_reinforce",
+                                          "typed_navair.day_night", "typed_navair.aggressiveness", "typed_navair.auto_home", "typed_navair.wing_priority"};
+        enum { NOPS = (int)(sizeof ops / sizeof ops[0]) };
+        uint64_t ex[NOPS] = {0}; uint32_t pay[NOPS] = {0}, hint[NOPS] = {0};
+        for (int i = 0; i < NOPS; i++) {
+            const cmd_type *ct = stage2_find(t, ops[i]);
+            if (!ct || !(ct->conf & C_FACTORY)) continue;
+            scan_q(im, ct->vtable + 0x58, &ex[i]);
+            pay[i] = ct->spec->f[ct->spec->nf - 1].off; /* the row's last field is the value */
+            hint[i] = ct->target_hint;
+        }
+        scan_navair_facts(im, ops, ex, pay, hint, NOPS, &t->navair);
+    }
     on -= scan_trait_db(im, pl, (cmd_type *)stage2_find(t, "leader.learn_trait"), t); /* engineer 127 */
     on -= scan_faction_goals(im, pl, (cmd_type *)stage2_find(t, "faction.goal"), t); /* engineer 131 */
     on -= scan_cfocus_db(im, pl, (cmd_type *)stage2_find(t, "cfocus.set"), t); /* engineer 133 */

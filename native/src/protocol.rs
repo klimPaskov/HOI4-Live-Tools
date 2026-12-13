@@ -53,6 +53,8 @@ const STATE_READS: [(&str, &str, &str); 32] = [
     ("observe", "hoi4_observe", r#"{"since":0,"limit":200}"#),
 ];
 mod assignment_wait;
+#[cfg(test)]
+mod skill_route_tests;
 pub mod worker_events;
 mod worker_wait;
 pub struct Server {
@@ -94,6 +96,17 @@ pub trait Commands: Send + Sync {
         &self,
         _process: &dyn Process,
     ) -> Option<(std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> {
+        None
+    }
+    /// `hoi4_skill_run` with its steps sent through `call` (the server's own entry, review 1210 finding 6: each
+    /// step passes the visibility rule, the FAIR guard and the edited-save refusal); None when this adapter has
+    /// no skills.
+    fn skill_run(
+        &self,
+        _process: &dyn Process,
+        _args: &Value,
+        _call: &dyn Fn(&str, &Value) -> Result<Value>,
+    ) -> Option<Result<Value>> {
         None
     }
 }
@@ -152,7 +165,7 @@ fn session_kind(commands: Option<&dyn Commands>) -> crate::session_mode::Kind {
             return *kind;
         }
     }
-    let kind = crate::session_mode::of(path.as_deref()).kind;
+    let kind = crate::session_mode::kind_kept(path.as_deref());
     *seen = Some((path, Instant::now(), kind));
     kind
 }
@@ -294,6 +307,14 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         .as_array_mut()
         .unwrap()
         .push(crate::testplan::tool());
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::save_edit::tool());
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::sim::tool());
     // analytics-1209 patch A: the analytics reads, only when the runtime was given the interpreter
     if let Some(extra) = crate::analytics_bridge::tool_list() {
         if let Some(list) = value["tools"].as_array_mut() {
@@ -337,6 +358,12 @@ impl crate::testplan::Host for TestHost<'_> {
         let plan = self.commands?.plan_path()?;
         plan.parent().map(std::path::Path::to_path_buf)
     }
+    fn campaign(&self) -> bool {
+        self.commands.is_some_and(|c| {
+            crate::session_mode::of(c.plan_path().as_deref()).kind
+                == crate::session_mode::Kind::Campaign
+        })
+    }
 }
 /// Bounded whole-snapshot replacement for read-only construction tools, the same
 /// policy as action pre-input reads: only torn_read, at most four reads.
@@ -366,6 +393,13 @@ fn content(mut value: Value) -> Value {
     let mut items = vec![json!({"type":"text","text":serde_json::to_string(&value).unwrap()})];
     items.extend(images.into_iter().filter(|i| i["type"] == "image"));
     json!({ "content": items })
+}
+/// A tool answer with where its milliseconds went in `_meta.phases_ms` (crate::call_ms), outside the content.
+fn with_phases(mut result: Value, phases: Option<Value>) -> Value {
+    if let (Some(p), Some(o)) = (phases, result.as_object_mut()) {
+        o.insert("_meta".into(), json!({ "phases_ms": p }));
+    }
+    result
 }
 fn page_bounds(object: &serde_json::Map<String, Value>) -> Result<(usize, usize)> {
     let integer = |key: &str, default: u64, low: u64, high: u64| -> Result<usize> {
@@ -694,7 +728,22 @@ impl Server {
     /// In a campaign or a play session, arguments that ask for hidden state are refused before any read
     /// and answers are reduced to what the player's interface shows; test mode is unrestricted.
     fn call(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
-        if crate::visibility::class_of(name) != Some(crate::visibility::Class::Restricted) {
+        let class = crate::visibility::class_of(name);
+        // F80 (live zs c5): a test tool in a campaign is refused here, before any adapter or skill step runs it
+        if class == Some(crate::visibility::Class::Test) {
+            crate::session_mode::refuse_in_campaign(name, session_kind(commands))?;
+        }
+        // review 1210 finding 7: a tool with no class is refused outside TESTING (the most restricted default)
+        if class.is_none()
+            && !crate::analytics_bridge::is_analytics(name)
+            && crate::visibility::applies(session_kind(commands))
+        {
+            return Err(Error::new(
+                "unclassified_tool",
+                format!("{name} has no visibility class (visibility.rs POLICY); refused outside a testing session"),
+            ));
+        }
+        if class != Some(crate::visibility::Class::Restricted) {
             return self.call_unscoped(name, args, commands);
         }
         if !crate::visibility::applies(session_kind(commands)) {
@@ -728,7 +777,7 @@ impl Server {
             .ok_or_else(|| Error::new("invalid_arguments", "Tool arguments must be an object"))?;
         match name {
             "hoi4_capabilities" if object.is_empty() => Ok(
-                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"play","session_kinds":"play (default without a plan: the player's own view, test tools refused), testing (explicit: HOI4_TEST_MODE=1, session.json test_mode, or a plan with mode test; every tool and observation) and campaign (a standing plan; test tools allowed on request and marked); see hoi4_session","mod_qa":"testing session (switch it on: HOI4_TEST_MODE=1 or \"test_mode\": true in the run directory's session.json): hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
+                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"play","session_kinds":"play (default without a plan: the player's own view, test tools refused), testing (explicit: HOI4_TEST_MODE=1, session.json test_mode, or a plan with mode test; every tool and observation) and campaign (a standing plan; test tools refused: test_tool_not_in_campaign); see hoi4_session","mod_qa":"testing session (switch it on: HOI4_TEST_MODE=1 or \"test_mode\": true in the run directory's session.json): hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
             ),
             "hoi4_state_snapshot" => self.state_snapshot(object, commands),
             "hoi4_session"
@@ -884,8 +933,15 @@ impl Server {
                 own_focus::completion_snapshot(self.process()?, offset, limit)
             }
             "hoi4_focus_available" => {
+                // live F70 (-zq): an extra argument was answered "focuses must list 1 to 32 focus keys"
+                if let Some(bad) = object.keys().find(|k| k.as_str() != "focuses") {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        format!("Unexpected input argument {bad:?}; this tool takes: focuses"),
+                    ));
+                }
                 let focuses: Vec<String> = match object.get("focuses").and_then(Value::as_array) {
-                    Some(list) if object.len() == 1 && (1..=32).contains(&list.len()) => list
+                    Some(list) if (1..=32).contains(&list.len()) => list
                         .iter()
                         .map(|v| {
                             v.as_str()
@@ -1877,6 +1933,31 @@ impl Server {
                 let plain = save_plain_args(object)?;
                 self.call(name, &Value::Object(plain), commands)
             }
+            crate::save_edit::TOOL => {
+                // a testing tool that writes a marked copy: refused in PLAY, in a campaign and to automation before
+                // anything is read (visibility.rs class Test, session_mode.rs COPY_TOOLS)
+                let plan = commands.and_then(|c| c.plan_path());
+                let dir = plan
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default();
+                crate::session_mode::guard_test_tool(
+                    name,
+                    &Value::Object(object.clone()),
+                    &dir,
+                    plan.as_deref(),
+                    None,
+                )?;
+                // the run's own save folder (-userdir RUN/userdata); never a path relative to the server's folder
+                if !dir.is_absolute() {
+                    return Err(Error::new(
+                        "capability_unavailable",
+                        "hoi4_save_edit needs an owned run (its save folder RUN/userdata/save games); nothing was written",
+                    ));
+                }
+                crate::save_edit::call_in_run(&dir, object)
+            }
             crate::testplan::TOOL => {
                 // a testing tool: refused to a playing agent (PLAY) and to automation before anything runs
                 // (visibility.rs class Test, session_mode.rs RUNNING_TOOLS)
@@ -1901,22 +1982,68 @@ impl Server {
                     object,
                 )
             }
+            crate::sim::TOOL => crate::sim::call(
+                &TestHost {
+                    server: self,
+                    commands,
+                },
+                object,
+            ),
             _ if commands.is_some_and(|c| c.supports(name)) => {
                 let process = self.process.as_ref().ok_or_else(|| {
                     Error::new("capability_unavailable", "Owned process required for input")
                 })?;
                 let commands = commands.unwrap();
-                // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
-                // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
-                if crate::fair_guard::GUARDED_TOOLS.contains(&name)
-                    && crate::session_mode::of(commands.plan_path().as_deref()).kind
-                        == crate::session_mode::Kind::Campaign
-                {
-                    let run = crate::fair_guard::run_of(commands.plan_path().as_deref());
-                    if run.fair {
-                        let facts = commands.fair_facts(process.as_ref());
-                        crate::fair_guard::check(name, args, &run, facts.as_deref())?;
+                // LT-3: a campaign never plays on an edited save (save_edit.rs): every acting tool refuses
+                crate::call_ms::part("guards", || -> Result<()> {
+                    let kind = crate::session_mode::kind_kept(commands.plan_path().as_deref());
+                    if kind != crate::session_mode::Kind::Campaign {
+                        return Ok(());
                     }
+                    if let Some(dir) = commands
+                        .plan_path()
+                        .as_deref()
+                        .and_then(std::path::Path::parent)
+                    {
+                        crate::save_edit::refuse_in_campaign(dir)?;
+                    }
+                    // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
+                    // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
+                    if crate::fair_guard::GUARDED_TOOLS.contains(&name) {
+                        let run = crate::fair_guard::run_of(commands.plan_path().as_deref());
+                        if run.fair {
+                            let facts = commands.fair_facts(process.as_ref());
+                            crate::fair_guard::check(name, args, &run, facts.as_deref())?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                // seat G 10 Dec: an interface input with `verify` is proved from the game: each probe's read
+                // before and after goes through this server (the visibility rule applies to it), the
+                // adapter gets the input without `verify`, the receipt is Verified or Diverged
+                if name == "hoi4_ui_act" && args.get("verify").is_some() {
+                    let listed = commands.tools();
+                    let is_read = |tool: &str| {
+                        listed.iter().any(|t| {
+                            t["name"] == tool
+                                && t["inputSchema"]["properties"].get("lease_token").is_none()
+                        })
+                    };
+                    let read = |tool: &str, a: &Value| self.call(tool, a, Some(commands));
+                    let act = |a: &Value| commands.call(process.as_ref(), name, a);
+                    return crate::learn::verify::act_verified(args, &is_read, &read, &act);
+                }
+                // review 1210 finding 6: a skill's steps go through this server, never straight to the adapter
+                if name == "hoi4_skill_run" {
+                    let step = |tool: &str, a: &Value| self.call(tool, a, Some(commands));
+                    return commands
+                        .skill_run(process.as_ref(), args, &step)
+                        .unwrap_or_else(|| {
+                            Err(Error::new(
+                                "capability_unavailable",
+                                "hoi4_skill_run: this adapter runs no skills",
+                            ))
+                        });
                 }
                 commands.call(process.as_ref(), name, args)
             }
@@ -2064,31 +2191,37 @@ impl Server {
                     return Some(json!({"jsonrpc":"2.0","id":id,"result":v}));
                 }
                 let args = &args;
-                Ok(match self.call(name, args, commands) {
-                    Ok(v) => content(v),
-                    Err(mut e)
-                        if e.code == "invalid_date" && crate::calendar::wants_game_window() =>
-                    {
-                        // a testing session whose game calendar is not read yet (no initialize
-                        // reached it): read it now, the process was used by this call anyway
-                        resolve_game_calendar(
-                            self.process.as_ref().map(|p| p.as_ref() as &dyn Process),
-                        );
-                        if !crate::calendar::wants_game_window() {
-                            e.message.push_str(
+                let book = crate::call_ms::begin();
+                let answered = self.call(name, args, commands);
+                let phases = book.finish();
+                Ok(with_phases(
+                    match answered {
+                        Ok(v) => content(v),
+                        Err(mut e)
+                            if e.code == "invalid_date" && crate::calendar::wants_game_window() =>
+                        {
+                            // a testing session whose game calendar is not read yet (no initialize
+                            // reached it): read it now, the process was used by this call anyway
+                            resolve_game_calendar(
+                                self.process.as_ref().map(|p| p.as_ref() as &dyn Process),
+                            );
+                            if !crate::calendar::wants_game_window() {
+                                e.message.push_str(
                                 "; the loaded game's own calendar is now read (testing session): call again",
                             );
+                            }
+                            let mut v = content(json!({"error":e}));
+                            v["isError"] = json!(true);
+                            v
                         }
-                        let mut v = content(json!({"error":e}));
-                        v["isError"] = json!(true);
-                        v
-                    }
-                    Err(e) => {
-                        let mut v = content(json!({"error":e}));
-                        v["isError"] = json!(true);
-                        v
-                    }
-                })
+                        Err(e) => {
+                            let mut v = content(json!({"error":e}));
+                            v["isError"] = json!(true);
+                            v
+                        }
+                    },
+                    phases,
+                ))
             }
             _ => Err((-32601, "Method not found")),
         };

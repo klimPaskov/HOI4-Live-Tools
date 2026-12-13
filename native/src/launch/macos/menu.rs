@@ -1,0 +1,160 @@
+//! Menu mode (live F91, 10 Dec): a server started while the game shows its main menu has no
+//! in-game idler, so the input binding (window geometry from the in-game GUI) and the campaign
+//! clock cannot bind yet. Before, `--mac-input` exited with invalid_gui_geometry "In-game Mac
+//! idler required" and every tool call of the run was an error (zgo on -zu and zvr on -zv alike).
+//! Now the server comes up in menu mode: the interface reader answers (hoi4_ui_inspect, read-only:
+//! what the menu shows), every other tool is refused with `no_game_loaded`, and each call tries
+//! the full binding again, so once a game is loaded the same server serves every tool.
+use super::{learn_tools, MacClock};
+use crate::{
+    error::{Error, Result},
+    platform::Process,
+    protocol::Commands,
+};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
+
+/// Whether a failed binding means "no game loaded yet" (the main menu), not a real fault. Pure.
+pub fn no_game_yet(e: &Error) -> bool {
+    e.message.contains("In-game Mac idler required")
+        || (e.code == "invalid_gui_geometry" && e.message.contains("idler"))
+}
+
+pub struct MenuMode {
+    process: Arc<dyn Process + Send + Sync>,
+    directory: PathBuf,
+    bound: OnceLock<MacClock>,
+    why: Error,
+}
+
+impl MenuMode {
+    pub fn new(process: Arc<dyn Process + Send + Sync>, directory: &Path, why: Error) -> Self {
+        eprintln!(
+            "menu mode: {} ({}); the binding is tried again at each call",
+            why.message, why.code
+        );
+        MenuMode {
+            process,
+            directory: directory.to_path_buf(),
+            bound: OnceLock::new(),
+            why,
+        }
+    }
+    /// The full adapter once a game is loaded.
+    fn clock(&self) -> Option<&MacClock> {
+        if let Some(c) = self.bound.get() {
+            return Some(c);
+        }
+        match MacClock::bind(self.process.clone(), &self.directory) {
+            Ok(c) => {
+                let _ = self.bound.set(c);
+                eprintln!("menu mode ended: a game is loaded, every tool is served");
+                self.bound.get()
+            }
+            Err(e) if no_game_yet(&e) => None,
+            Err(e) => {
+                eprintln!("binding after the menu failed: {} ({})", e.message, e.code);
+                None
+            }
+        }
+    }
+    fn refused(&self, name: &str) -> Error {
+        Error::new(
+            "no_game_loaded",
+            format!(
+                "{name}: the game shows its menu (no game loaded: {}); only hoi4_ui_inspect answers until a game is loaded",
+                self.why.message
+            ),
+        )
+    }
+}
+
+/// The tool list in menu mode: the reader alone, until a game is loaded. Pure.
+pub fn menu_tools() -> Vec<Value> {
+    learn_tools::tools()
+        .into_iter()
+        .filter(|t| t["name"] == learn_tools::INSPECT)
+        .collect()
+}
+
+impl Commands for MenuMode {
+    fn tools(&self) -> Vec<Value> {
+        match self.clock() {
+            Some(c) => c.tools(),
+            None => menu_tools(),
+        }
+    }
+    fn supports(&self, name: &str) -> bool {
+        match self.clock() {
+            Some(c) => c.supports(name),
+            None => name == learn_tools::INSPECT,
+        }
+    }
+    fn call(&self, process: &dyn Process, name: &str, args: &Value) -> Result<Value> {
+        if let Some(c) = self.clock() {
+            return c.call(process, name, args);
+        }
+        if name != learn_tools::INSPECT {
+            return Err(self.refused(name));
+        }
+        let object = args
+            .as_object()
+            .ok_or_else(|| Error::new("invalid_arguments", "Tool arguments must be an object"))?;
+        let mut v = learn_tools::inspect(process, object, None)?;
+        v["menu_mode"] = json!(true);
+        Ok(v)
+    }
+    fn capabilities(&self) -> Value {
+        match self.clock() {
+            Some(c) => c.capabilities(),
+            None => {
+                json!({"menu_mode": true, "why": self.why.message, "tools": [learn_tools::INSPECT]})
+            }
+        }
+    }
+    fn plan_path(&self) -> Option<PathBuf> {
+        self.bound.get().and_then(|c| c.plan_path())
+    }
+    fn date_stop_status(&self) -> Option<Value> {
+        self.bound.get().and_then(|c| c.date_stop_status())
+    }
+    fn wait_events(&self) -> Option<Arc<crate::protocol::worker_events::Events>> {
+        self.bound.get().and_then(|c| c.wait_events())
+    }
+    fn fair_facts(&self, process: &dyn Process) -> Option<Arc<crate::fair_guard::Facts>> {
+        self.bound.get().and_then(|c| c.fair_facts(process))
+    }
+    fn test_content(&self, process: &dyn Process) -> Option<(PathBuf, Vec<(String, PathBuf)>)> {
+        self.bound.get().and_then(|c| c.test_content(process))
+    }
+    fn skill_run(
+        &self,
+        process: &dyn Process,
+        args: &Value,
+        call: &dyn Fn(&str, &Value) -> Result<Value>,
+    ) -> Option<Result<Value>> {
+        self.bound
+            .get()
+            .and_then(|c| c.skill_run(process, args, call))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_start_at_the_menu_is_menu_mode_with_the_reader_only() {
+        let at_menu = Error::new("invalid_gui_geometry", "In-game Mac idler required");
+        assert!(no_game_yet(&at_menu));
+        assert!(!no_game_yet(&Error::new(
+            "invalid_input_binding",
+            "Configured player differs"
+        )));
+        let tools = menu_tools();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], learn_tools::INSPECT);
+    }
+}

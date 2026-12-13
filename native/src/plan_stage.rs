@@ -145,7 +145,14 @@ fn failures(state: &State, plan: &Value, goals: &[Value], lost: &[i64]) -> Value
 struct Config {
     end_goal: String,
     retry: GameHour,
+    /// wall seconds the writer has to answer a request (`answer_minutes`)
+    answer_secs: u64,
 }
+
+/// Wall minutes the stage writer has to answer (J2c, 10 Dec 2026: request-1 answered after 10.4
+/// wall minutes, 30 game days at speed 2, after the leg had ended).
+const DEFAULT_ANSWER_MINUTES: f64 = 5.0;
+pub const STAGE_LATE: &str = "stage_late";
 
 /// The plan's `continuous` block; None when continuous planning is off.
 fn config(plan: &Value) -> Option<Config> {
@@ -164,6 +171,11 @@ fn config(plan: &Value) -> Option<Config> {
             .filter(|d| *d > 0)
             .unwrap_or(DEFAULT_RETRY_DAYS)
             * DAY,
+        answer_secs: (c["answer_minutes"]
+            .as_f64()
+            .filter(|m| *m > 0.0)
+            .unwrap_or(DEFAULT_ANSWER_MINUTES)
+            * 60.0) as u64,
     })
 }
 
@@ -172,6 +184,124 @@ fn stage_dir(plan_path: &Path) -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("stage")
+}
+
+/// The stage writer's heartbeat (RUN/stage/writer.json, rewritten every few seconds by
+/// `python -m hoi4_live.planner.stage RUN --watch`, also while it waits on a model).
+pub const WRITER_FILE: &str = "writer.json";
+/// A heartbeat older than this (wall seconds) is a dead writer.
+pub const WRITER_STALE_SECS: u64 = 120;
+/// The state key of a re-planning readiness failure already told (cleared when it is ready).
+const UNREADY_TOLD: &str = "replan:unready";
+/// The state key of the wall second (unix) of this run's first readiness check.
+const FIRST_CHECK: &str = "replan:first_wall";
+/// Wall seconds after the first readiness check in which a writer with no heartbeat yet is
+/// starting, not missing (J2f, 11 Dec 2026: the supervisor started the executor, then the writer
+/// 0.03 s later; the check at game hour 0 found no writer.json and woke the player).
+pub const WRITER_STARTUP_GRACE: i64 = 60;
+
+/// Why re-planning cannot work in this run, if it cannot (pure but for the heartbeat's age): only
+/// a campaign is judged (a test plan re-plans by hand); then continuous planning must be on, the
+/// plan file known, and the stage writer's heartbeat fresh (live zwo1-3, 10 Dec 2026: 116 revise
+/// duties each said "player woken (planning off)" and nothing named the cause once).
+pub(super) fn unready(plan: &Value, plan_path: Option<&Path>) -> Option<String> {
+    let (kind, _) = crate::session_mode::of_plan(Some(plan));
+    if kind != crate::session_mode::Kind::Campaign {
+        return None;
+    }
+    if config(plan).is_none() {
+        return Some(
+            "continuous planning is off in this campaign plan (continuous.enabled is not true): \
+             the plan is never revised while the game runs"
+                .into(),
+        );
+    }
+    let Some(path) = plan_path else {
+        return Some("no plan file: no stage can be requested".into());
+    };
+    let beat = stage_dir(path).join(WRITER_FILE);
+    let age = std::fs::metadata(&beat)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+        .map(|d| d.as_secs());
+    match age {
+        Some(a) if a <= WRITER_STALE_SECS => None,
+        Some(a) => Some(format!(
+            "the stage writer is dead (its heartbeat {} is {a} s old): no stage request is \
+             answered; restart python -m hoi4_live.planner.stage RUN --watch",
+            beat.display()
+        )),
+        None => Some(format!(
+            "the stage writer is not running (no heartbeat {}): no stage request is answered; \
+             start python -m hoi4_live.planner.stage RUN --watch",
+            beat.display()
+        )),
+    }
+}
+
+/// ONE loud readiness failure for re-planning: a wake and a feed row the first time [`unready`]
+/// names a cause, none again while the same cause stands; ready again clears it. Returns the
+/// cause.
+pub(super) fn unready_told(
+    state: &mut State,
+    plan: &Value,
+    plan_path: Option<&Path>,
+    now: GameHour,
+    starting: bool,
+) -> Option<String> {
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let first = *state.done.entry(FIRST_CHECK.into()).or_insert(wall);
+    let Some(why) = unready(plan, plan_path) else {
+        // ready again after a told failure: said once, so the feed's row does not stand alone
+        if state.done.remove(UNREADY_TOLD).is_some() {
+            state.done.insert("replan:ready_again".into(), now);
+            crate::watch::feed().note(
+                "replanning_ready",
+                false,
+                json!({"why": "the stage writer's heartbeat is fresh: re-planning works again",
+                    "game_hour": now}),
+            );
+        }
+        return None;
+    };
+    // a writer with no heartbeat yet in the run's first minute is starting (the run loop's own
+    // check; a revise duty that needs the writer now is told at once)
+    if starting
+        && why.starts_with("the stage writer is not running")
+        && wall - first < WRITER_STARTUP_GRACE
+    {
+        return Some(why);
+    }
+    if !state.done.contains_key(UNREADY_TOLD) {
+        state.done.insert(UNREADY_TOLD.into(), now);
+        crate::watch::feed().note(
+            "replanning_unready",
+            true,
+            json!({"why": why.clone(), "game_hour": now}),
+        );
+        wake(
+            state,
+            "stage",
+            "replanning_unready".into(),
+            format!(
+                "RE-PLANNING IS NOT READY: {why}. Revise duties of this run are told here once."
+            ),
+            json!({"why": why.clone()}),
+        );
+    }
+    Some(why)
+}
+
+/// Wall seconds since a file was last written (None: no file).
+fn wall_age(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+        .map(|d| d.as_secs())
 }
 
 fn file(dir: &Path, kind: &str, n: u64) -> PathBuf {
@@ -303,6 +433,26 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
             state.stage.rest_until = Some(now + cfg.retry);
         } else if file(&dir, "applied", n).exists() {
             state.stage.open = None;
+        } else if let Some(age) = wall_age(&file(&dir, "request", n))
+            .filter(|a| *a > cfg.answer_secs)
+            .filter(|_| !state.done.contains_key(&format!("stage:late:{n}")))
+        {
+            // THE ANSWER HAS A BOUND: past it the executor's own rules act (they never waited);
+            // said once, and the late answer still goes in while its base is the plan in force
+            state.done.insert(format!("stage:late:{n}"), now);
+            crate::watch::feed().note(
+                STAGE_LATE,
+                true,
+                json!({"seq": n, "wall_minutes": age / 60, "bound_minutes": cfg.answer_secs / 60,
+                    "game_hour": now}),
+            );
+            wake(
+                state,
+                "stage",
+                format!("stage_late:{n}"),
+                format!("The next stage (request {n}) is unanswered after {} wall minutes (bound {}): the executor's own rules act meanwhile; the answer is applied when it comes only if the plan it was built on is still in force.", age / 60, cfg.answer_secs / 60),
+                json!({"seq": n, "wall_seconds": age}),
+            );
         } else if state
             .stage
             .open_since
@@ -518,17 +668,22 @@ pub(super) fn apply_pending(state: &mut State, plan_path: &Path, now: GameHour) 
     };
     match outcome {
         Ok((version, keys)) => {
+            // request to applied, in wall minutes (the answer's bound is measured by it)
+            let minutes =
+                wall_age(&file(&dir, "request", seq)).map(|s| (s as f64 / 6.0).round() / 10.0);
             let _ = write_json(
                 &file(&dir, "applied", seq),
                 &json!({"seq": seq, "game_hour": now, "summary": summary, "keys": keys,
-                    "kept_as": format!("plans/plan.v{version}.json")}),
+                    "kept_as": format!("plans/plan.v{version}.json"),
+                    "request_to_applied_minutes": minutes}),
             );
             let brief = candidate["brief_changed"] == json!(true);
             crate::watch::feed().note(
                 PLAN_REVISED,
                 true,
                 json!({"seq": seq, "version": version + 1, "summary": summary,
-                    "brief_changed": brief, "game_hour": now}),
+                    "brief_changed": brief, "game_hour": now,
+                    "request_to_applied_minutes": minutes}),
             );
             wake(
                 state,
@@ -604,6 +759,89 @@ mod tests {
 
     fn read(path: &Path) -> Value {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// Re-planning's readiness (coordinator 9, 10 Dec): a campaign without continuous planning, or
+    /// with no or a dead stage writer, is named once; a test plan is not judged; ready clears it.
+    #[test]
+    fn replanning_unready_is_named_once_by_its_cause() {
+        let dir = run_dir("unready");
+        let path = write_plan(&dir, &json!({}));
+        let off = json!({});
+        assert!(unready(&off, Some(&path))
+            .unwrap()
+            .contains("continuous planning is off"));
+        assert_eq!(
+            unready(&json!({"_validator": {"mode": "test"}}), Some(&path)),
+            None
+        );
+        let on = json!({"continuous": {"enabled": true}});
+        assert!(unready(&on, Some(&path)).unwrap().contains("not running"));
+        std::fs::create_dir_all(dir.join("stage")).unwrap();
+        let beat = dir.join("stage").join(WRITER_FILE);
+        std::fs::write(&beat, "{}").unwrap();
+        assert_eq!(unready(&on, Some(&path)), None);
+        let old =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(WRITER_STALE_SECS + 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&beat)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(unready(&on, Some(&path)).unwrap().contains("dead"));
+        let mut state = State::default();
+        for h in 0..5 {
+            assert!(unready_told(&mut state, &off, Some(&path), h, false).is_some());
+        }
+        let wakes = |s: &State| {
+            s.gave_up
+                .iter()
+                .filter(|w| w["reason"] == json!("replanning_unready"))
+                .count()
+        };
+        assert_eq!(wakes(&state), 1);
+        std::fs::write(&beat, "{}").unwrap();
+        assert_eq!(unready_told(&mut state, &on, Some(&path), 6, false), None);
+        assert!(unready_told(&mut state, &off, Some(&path), 7, false).is_some());
+        assert_eq!(wakes(&state), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// J2f (11 Dec 2026, R-q8): supervisor.log 'ready' 1796945832.894 (executor on), then
+    /// 'stage_writer' 1796945832.924; the feed's first row said "the stage writer is not running"
+    /// and the player was woken, though writer.json beat to the end (last 1796946123). In the
+    /// start-up grace no heartbeat is not told; a told failure that clears says so.
+    #[test]
+    fn j2f_a_starting_writer_is_not_missing_and_a_cleared_failure_is_said() {
+        let dir = run_dir("startup");
+        let path = write_plan(&dir, &json!({}));
+        let on = json!({"continuous": {"enabled": true}});
+        let mut state = State::default();
+        let wakes = |s: &State| {
+            s.gave_up
+                .iter()
+                .filter(|w| w["reason"] == json!("replanning_unready"))
+                .count()
+        };
+        assert!(unready_told(&mut state, &on, Some(&path), 0, true).is_some());
+        assert_eq!(wakes(&state), 0, "the writer is starting");
+        std::fs::create_dir_all(dir.join("stage")).unwrap();
+        std::fs::write(dir.join("stage").join(WRITER_FILE), "{}").unwrap();
+        assert_eq!(unready_told(&mut state, &on, Some(&path), 1, true), None);
+        assert!(
+            !state.done.contains_key("replan:ready_again"),
+            "nothing was told"
+        );
+        // past the grace with no heartbeat: told once, and cleared aloud when it beats
+        std::fs::remove_file(dir.join("stage").join(WRITER_FILE)).unwrap();
+        *state.done.get_mut(FIRST_CHECK).unwrap() -= WRITER_STARTUP_GRACE + 1;
+        assert!(unready_told(&mut state, &on, Some(&path), 2, true).is_some());
+        assert_eq!(wakes(&state), 1);
+        std::fs::write(dir.join("stage").join(WRITER_FILE), "{}").unwrap();
+        assert_eq!(unready_told(&mut state, &on, Some(&path), 3, true), None);
+        assert_eq!(state.done.get("replan:ready_again"), Some(&3));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -708,6 +946,55 @@ mod tests {
             .gave_up
             .iter()
             .any(|a| a["reason"] == "plan_revised:1"));
+    }
+
+    /// THE ANSWER'S BOUND (coordinator 9, 10 Dec; J2c: request-1 answered after 10.4 wall
+    /// minutes, after the leg had ended): past `answer_minutes` the run is told once that the
+    /// executor's own rules act; the late answer is still applied on its base, and the applied
+    /// record carries the request-to-applied minutes.
+    #[test]
+    fn a_late_answer_is_told_once_and_still_applied_on_its_base_with_its_minutes() {
+        let dir = run_dir("late");
+        let plan = json!({"continuous": {"enabled": true, "answer_minutes": 2},
+            "goals": [{"id": "g1", "done": "phase:p1"}]});
+        let path = write_plan(&dir, &plan);
+        let mut state = state_for(&path, "p1");
+        step(&mut state, &Reads, &plan, 100);
+        let request = dir.join("stage/request-1.json");
+        assert!(request.exists());
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&request)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        for h in 0..4 {
+            step(&mut state, &Reads, &plan, 101 + h);
+        }
+        let late = |s: &State| {
+            s.gave_up
+                .iter()
+                .filter(|a| a["reason"] == "stage_late:1")
+                .count()
+        };
+        assert_eq!(late(&state), 1);
+        assert_eq!(state.stage.open, Some(1));
+        let base = std::fs::read(&path).unwrap();
+        let keys = json!({"goals": [{"id": "g1", "done": "phase:p1"},
+            {"id": "g2", "done": "capitulated:XXX", "by": "1943.1.1"}]});
+        std::fs::write(
+            dir.join("plan.stage.json"),
+            serde_json::to_vec(&candidate(1, &base, keys)).unwrap(),
+        )
+        .unwrap();
+        apply_pending(&mut state, &path, 120);
+        let applied = read(&dir.join("stage/applied-1.json"));
+        let minutes = applied["request_to_applied_minutes"]
+            .as_f64()
+            .unwrap_or(0.0);
+        assert!((6.5..8.0).contains(&minutes), "{applied}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

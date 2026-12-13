@@ -283,6 +283,11 @@
           "minimum": 1,
           "description": "game days a refused or unanswered stage rests before it is asked for again (default 30)"
         },
+        "answer_minutes": {
+          "type": "number",
+          "minimum": 1,
+          "description": "wall minutes the stage writer has to answer a request (plan_stage.rs answer_minutes, default 5): past it the run is told once that the executor's own rules act; a late answer is still applied while the plan it was built on is in force; the writer's model call is bounded by the same minutes"
+        },
         "lost_share": {
           "type": "number",
           "minimum": 0,
@@ -1198,6 +1203,7 @@
             "war": {"type": "integer", "minimum": 1, "maximum": 3},
             "wait": {"type": "integer", "minimum": 1, "maximum": 4},
             "far": {"type": "integer", "minimum": 1, "maximum": 5},
+            "floor": {"type": "integer", "minimum": 1, "maximum": 5, "description": "the lowest speed the step-span bound may ask for (default 2): in the war and peace phases, while the executor's longest step of the last 3 game days spans more than a game day at the phase's speed, the rule asks for the highest speed at or above the floor at which it spans a day or less, and says so (plan_speed.rs span_bound)"},
             "alone": {"type": "boolean", "description": "no human is in the game (an unattended harness): only then may the rule set speed 5; default false (a human may be present: only the human chooses 5)"}
           }
         }
@@ -3742,10 +3748,16 @@
               },
               "superiority": {
                 "x-owner": "text",
-                "type": "boolean"
+                "type": "boolean",
+                "description": "true: the operation's start (its ready mark, and its execute at war) waits while the enemy fighters last seen over one of `regions` out-size ours there by air_situation.fighter_ratio (1.5), for at most max_wait_days (plan_operation/air_gate.rs)"
               },
               "cas": {
                 "type": "boolean"
+              },
+              "max_wait_days": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "the sky gate's bound from the operation's date (default: planning_gate's, else weather_gate's, else the operation's patience); past it the attack starts under the sky it has"
               }
             },
             "additionalProperties": false,
@@ -5700,7 +5712,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "every XP spend per branch in order: templates, doctrines, designs, officer-corps spirits, exercises (lint templates.xp). The executor runs army entries with purpose exercise (plan_seams.rs: start at peace once `when` holds with hoi4_army_exercise, stop at war; gap register training.exercises), and pays the spends in this order (plan_xp.rs): a template edit, design, officer corps spirit or doctrine waits while an entry listed before it is due (its `when` holds without its own xp clause), not done and not resting after a refusal, and leaves that entry's cost in the pool; a spend not listed comes after every listed one",
+      "description": "every XP spend per branch in order: templates, doctrines, designs, officer-corps spirits, exercises (lint templates.xp). The executor runs army entries with purpose exercise (plan_seams.rs: an entry starts its armies at peace once `when` holds with hoi4_army_exercise and stops them when a war starts; gap register training.exercises. Exercises are not a peace-only matter: the exercise lane, plan_seams.rs, keeps every division that is not in use and below the training maximum exercising in peace and at war where supply and equipment allow, and stops the armies an operation will use in time for their organisation), and pays the spends in this order (plan_xp.rs): a template edit, design, officer corps spirit or doctrine waits while an entry listed before it is due (its `when` holds without its own xp clause), not done and not resting after a refusal, and leaves that entry's cost in the pool; a spend not listed comes after every listed one",
       "x-owner": "executor"
     },
     "stockpile_targets": {
@@ -8083,6 +8095,7 @@
     "war": {
       "type": "object",
       "properties": {
+        "why": {"type": "string", "description": "why the war is fought this way (the lint asks for it when strike or land_orders depart from the default); text for people, never read by the executor"},
         "abort_patience_days": {
           "type": "integer",
           "minimum": 1,
@@ -8878,6 +8891,7 @@
       "items": {
         "type": "object",
         "properties": {
+          "closes_pocket": {"type": "string", "x-owner": "lint", "description": "the pocket this target closes (its neck: the ring is cut when it falls), in words, e.g. the enemy armies that entered the Low Countries. The lint prices a victory point by its route and supply; the value of a pocket is not in that price, so a row that names its pocket is not ranked against a cheaper skipped point (conquest.vp_selection reports it as info)"},
           "id": {
             "$ref": "#/definitions/id"
           },

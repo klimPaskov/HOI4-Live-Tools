@@ -1,6 +1,6 @@
 # Tool reference
 
-Generated from the server's registry (`python -m hoi4_live docs`). Coordinates are game client pixels; `lock` says whether the tool takes the shared desktop lock (`acting`: for the whole call, `self`: only for its acting part, `none`: read-only). Test-only tools are open in testing mode (the default); in a campaign a test tool marks the run.
+Generated from the server's registry (`python -m hoi4_live docs`). Coordinates are game client pixels; `lock` says whether the tool takes the shared desktop lock (`acting`: for the whole call, `self`: only for its acting part, `none`: read-only). Test-only tools are open in testing mode (the default); in a campaign every test tool is refused (test_tool_not_in_campaign).
 
 ## Session and safety
 
@@ -14,6 +14,7 @@ _lock: acting_
 |---|---|---|---|---|
 | `debug` | boolean |  | false | launch with -debug |
 | `wait_menu` | boolean |  | true |  |
+| `allow_user_dir_mismatch` | boolean |  | false | launch even when the game's user folder (a -userdir= argument, else gameDataPath in launcher-settings.json) is not the folder this server reads |
 | `restart` | boolean |  | false | quit a running game first |
 | `prepare_dlc` | boolean |  | false | copy launcher-v2.sqlite and dlc_signature into the run's user folder first (see hoi4_prepare); hoi4_shutdown puts the folder back |
 | `timeout_s` | integer |  | 900 |  |

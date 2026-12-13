@@ -110,9 +110,11 @@ def _session(raw, ov):
             "clean_run": s.get("clean_run"),
             "test_marks": len(marks),
             "test_mark_tools": sorted({m.get("tool") for m in marks if isinstance(m, dict) and m.get("tool")}),
+            # LT-3: the loaded save is an edited copy (hoi4_save_edit): never clean campaign evidence
+            "edited_save": s.get("edited_save"),
         }
     return {"mode": ov.get("default_mode"), "rules": None, "session_known": False,
-            "clean_run": None, "test_marks": None, "test_mark_tools": []}
+            "clean_run": None, "test_marks": None, "test_mark_tools": [], "edited_save": None}
 
 
 def _politics(raw):

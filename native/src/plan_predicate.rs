@@ -84,6 +84,12 @@
 //!                               unknown otherwise (done before the run or not visible) readable
 //!   stock:<equipment>           pieces in store beyond what the own divisions lack: hoi4_stockpile
 //!                               cover_after_shortfall of the archetype (or variant) row  readable
+//!   resource:<name>             strategic resource balance per day (oil, aluminium, rubber, tungsten,
+//!                               steel, chromium, coal): hoi4_resources resources.<name>.balance
+//!                               (available for production - needed by the lines; < 0 is short) readable
+//!   air_room:<region>           free aircraft room of the own air bases in strategic region <id>:
+//!                               hoi4_air air_bases[] with region.id, sum of free (capacity -
+//!                               aircraft stationed); 0 when the region has no own base  readable
 //!   var:<name>                  unknown: no tool reads scenario variables (audit W1-18)
 //!   bop:<id>                    hoi4_country_status balances_of_power[].value of the balance
 //!                               whose id is <id> (-1..1); an inactive balance is unknown
@@ -92,6 +98,10 @@
 //!                               field own_dominance (0..1: the player's and friends' share of the
 //!                               region's naval dominance; the region is controlled at
 //!                               NDefines.NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO, 0.6)
+//!   air_superiority:<region>    hoi4_air_regions air_superiority[] row of strategic region <id>,
+//!                               field superiority_pct / 100 (0..1: the player's side's share of
+//!                               the region's air power, the region window's bar); unknown while
+//!                               the bar is not shown (no air power either side) or not read
 //!   naval_intel:<TAG>           hoi4_wars wars.wars[] row of the war with TAG, field own_naval_intel
 //!                               (0..1, the navy figure of TAG's intel ledger; under
 //!                               NIntel.NAVAL_DOMINANCE_INTEL_LOW, 0.4, dominance against TAG is
@@ -257,6 +267,8 @@ const ATOMS: &[(&str, Kind, bool)] = &[
     ("xp", Kind::Number, true),
     ("stockpile_days", Kind::Number, true),
     ("stock", Kind::Number, true),
+    ("resource", Kind::Number, true),
+    ("air_room", Kind::Number, true),
     ("divisions", Kind::Number, true),
     ("mastery", Kind::Number, true),
     ("banked_mastery", Kind::Number, true),
@@ -264,6 +276,7 @@ const ATOMS: &[(&str, Kind, bool)] = &[
     ("bop", Kind::Number, true),
     ("mission_days", Kind::Number, true),
     ("naval_dominance", Kind::Ratio, true),
+    ("air_superiority", Kind::Ratio, true),
     ("naval_intel", Kind::Ratio, true),
     ("at_peace_conference", Kind::Flag, false),
     ("at_war_with", Kind::Flag, true),
@@ -744,11 +757,24 @@ impl<'a> Ctx<'a> {
     /// A read tool's reply, made at most once per context (a failed read stays failed).
     pub fn read(&mut self, name: &str, args: &Value) -> Option<&Value> {
         let tools = self.tools;
-        self.cache
-            .reads
-            .entry(format!("{name} {args}"))
-            .or_insert_with(|| tools.call(name, args).ok())
-            .as_ref()
+        let key = format!("{name} {args}");
+        if !self.cache.reads.contains_key(&key) {
+            match tools.call(name, args) {
+                Ok(v) => {
+                    self.cache.reads.insert(key.clone(), Some(v));
+                }
+                // R-q12 (J2k, 11 Dec 2026): a read the tick's budget cut is no answer: it is
+                // not remembered (the next look reads again) and the atom says so
+                Err(e) if e.code == "tick_budget" => {
+                    self.note_unknown(name, "read cut by the tick's budget (read again next tick)");
+                    return None;
+                }
+                Err(_) => {
+                    self.cache.reads.insert(key.clone(), None);
+                }
+            }
+        }
+        self.cache.reads.get(&key).and_then(Option::as_ref)
     }
     /// Atoms (as written) that evaluated unknown, with the reason.
     pub fn unknown(&self) -> &BTreeMap<String, String> {
@@ -1036,6 +1062,38 @@ fn status_field(ctx: &mut Ctx, field: &str) -> Read<f64> {
     })
 }
 
+/// THE OWN STATES' TABLE ANSWERS `controls_state` (coordinator 9, 11 Dec 2026, R-q21: J2p's
+/// strategy judged 36 controls_state atoms by one hoi4_states read each, 0.2 s a read in the
+/// supervisor's flow, 10 s a judgement): the player's own table (`{query: <me>}`, read once a
+/// tick and shared with the other atoms) lists every state the player owns or controls with its
+/// controller, so a state in it is controlled when its controller is the player and a state
+/// not in it is not controlled. None when the table is unread or may be cut at its limit (the
+/// state's own read decides then).
+fn own_table_controls(ctx: &mut Ctx, me: &str, id: i64) -> Read<Option<bool>> {
+    let args = json!({"query": me});
+    let Some(read) = ctx.read("hoi4_states", &args) else {
+        // a read the tick's budget cut is not remembered: the atom is unknown this tick (the
+        // state's own read would cost another call the budget has not got)
+        if !ctx.cache.reads.contains_key(&format!("hoi4_states {args}")) {
+            return Err("hoi4_states read cut by the tick's budget".into());
+        }
+        return Ok(None);
+    };
+    let Some(rows) = read["states"].as_array() else {
+        return Ok(None);
+    };
+    if rows.len() >= OWN_TABLE_LIMIT || read["truncated"] == json!(true) {
+        return Ok(None);
+    }
+    Ok(Some(
+        rows.iter()
+            .find(|r| r["state_id"].as_i64() == Some(id))
+            .is_some_and(|r| r["controller"].as_str() == Some(me)),
+    ))
+}
+/// hoi4_states' default row limit: a table this long may be cut.
+const OWN_TABLE_LIMIT: usize = 200;
+
 /// The hoi4_states row of one state id.
 fn state_row(ctx: &mut Ctx, id: i64) -> Read<Value> {
     let read = ctx
@@ -1165,6 +1223,38 @@ fn sea_dominance(ctx: &mut Ctx, region: i64) -> Read<f64> {
         Some(v) => Ok(v.max(0.0)),
         None => Err(format!(
             "hoi4_fleets sea region {region} has no own_dominance"
+        )),
+    }
+}
+
+/// The player's side's air superiority over strategic region `region` (0..1), as the region
+/// window's bar shows it: hoi4_air_regions `air_superiority[]` (`superiority_pct`, shown when
+/// either side flies there).
+fn air_superiority(ctx: &mut Ctx, region: i64) -> Read<f64> {
+    let read = ctx
+        .read("hoi4_air_regions", &json!({}))
+        .ok_or("hoi4_air_regions unreadable")?;
+    air_superiority_of(read, region)
+}
+
+/// [`air_superiority`] on a read (pure; the air rule reads the same field).
+pub(crate) fn air_superiority_of(read: &Value, region: i64) -> Read<f64> {
+    let Some(rows) = read["air_superiority"].as_array() else {
+        return Err(format!(
+            "hoi4_air_regions reads no air superiority ({})",
+            read["air_superiority_error"]["message"]
+                .as_str()
+                .unwrap_or("field missing")
+        ));
+    };
+    let row = rows
+        .iter()
+        .find(|r| r["region_id"].as_i64() == Some(region))
+        .ok_or_else(|| format!("air region {region} not listed by hoi4_air_regions"))?;
+    match row["superiority_pct"].as_f64() {
+        Some(v) if row["shown"] != json!(false) => Ok((v / 100.0).clamp(0.0, 1.0)),
+        _ => Err(format!(
+            "air region {region}: no superiority bar (no air power on either side there)"
         )),
     }
 }
@@ -1442,6 +1532,34 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
                 .ok_or("hoi4_stockpile unreadable")?;
             spare_stock(read, arg).map(Reading::Number)
         }
+        "resource" => {
+            if arg.is_empty() {
+                return Err("resource needs a resource name (oil, rubber, ...)".into());
+            }
+            let read = ctx
+                .read("hoi4_resources", &json!({}))
+                .ok_or("hoi4_resources unreadable")?;
+            num(
+                read["resources"][arg]["balance"].as_f64(),
+                &format!("hoi4_resources lists no balance for {arg}"),
+            )
+        }
+        "air_room" => {
+            let id = id_arg(atom)?;
+            let read = ctx
+                .read("hoi4_air", &json!({}))
+                .ok_or("hoi4_air unreadable")?;
+            let bases = read["air_bases"]
+                .as_array()
+                .ok_or("hoi4_air lists no air bases")?;
+            Ok(Reading::Number(
+                bases
+                    .iter()
+                    .filter(|b| b["region"]["id"].as_i64() == Some(id))
+                    .filter_map(|b| b["free"].as_f64())
+                    .sum(),
+            ))
+        }
         "var" => Err("no tool reads scenario variables (audit W1-18)".into()),
         "bop" => {
             let read = ctx
@@ -1463,6 +1581,7 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
         }
         "mission_days" => Err("hoi4_decisions_list reports no mission timers (audit W1-18)".into()),
         "naval_dominance" => sea_dominance(ctx, id_arg(atom)?).map(Reading::Number),
+        "air_superiority" => air_superiority(ctx, id_arg(atom)?).map(Reading::Number),
         "naval_intel" => war_ratio(
             ctx,
             &tag_arg(atom)?,
@@ -1610,7 +1729,11 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
         }
         "controls_state" => {
             let me = ctx.me()?;
-            let row = state_row(ctx, id_arg(atom)?)?;
+            let id = id_arg(atom)?;
+            if let Some(held) = own_table_controls(ctx, &me, id)? {
+                return Ok(Reading::Flag(held));
+            }
+            let row = state_row(ctx, id)?;
             Ok(Reading::Flag(
                 row["controller"].as_str() == Some(me.as_str()),
             ))
@@ -1682,6 +1805,35 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
 
 #[cfg(test)]
 mod tests {
+
+    /// R-q12 (J2k, 11 Dec 2026): inv_weser_oslo 'waits: when unknown' from the declaration to
+    /// 05.18: a read the tick's budget cut was remembered as unreadable. A cut read is not
+    /// remembered: the next look reads again and the condition holds.
+    #[test]
+    fn r_q12_a_read_cut_by_the_tick_budget_is_read_again_not_remembered() {
+        struct CutFirst(std::cell::Cell<bool>);
+        impl Tools for CutFirst {
+            fn call(&self, name: &str, _args: &Value) -> crate::error::Result<Value> {
+                if name == "hoi4_states" && !self.0.replace(true) {
+                    return Err(crate::error::Error::new("tick_budget", "cut"));
+                }
+                Ok(match name {
+                    "hoi4_overview" => json!({"player": "GER"}),
+                    _ => json!({"states": [{"state_id": 5, "controller": "GER"}]}),
+                })
+            }
+        }
+        let tools = CutFirst(std::cell::Cell::new(false));
+        let mut ctx = Ctx::new(&tools, 0);
+        let when = json!("controls_state:5");
+        assert_eq!(check(&when, &mut ctx), Truth::Unknown);
+        assert!(ctx
+            .unknown()
+            .values()
+            .any(|w| w.contains("cut by the tick's budget")));
+        assert_eq!(check(&when, &mut ctx), Truth::True);
+    }
+
     use super::*;
     use std::cell::RefCell;
 
@@ -1763,7 +1915,10 @@ mod tests {
                         "victory_points": [{"province": 2, "victory_points": 5, "controller": "ETH"}],
                         "provinces_held_by_others": [{"province": 1, "controller": "ITA"}]}],
                         "victory_points": {"share_held_by_others": 0.75}},
-                    "ITA": {"states": [{"state_id": 1, "owner": "ITA", "controller": "ITA"}]},
+                    // the player's table lists the states it owns or controls (550 and 551 held)
+                    "ITA": {"states": [{"state_id": 1, "owner": "ITA", "controller": "ITA"},
+                        {"state_id": 550, "owner": "ETH", "controller": "ITA"},
+                        {"state_id": 551, "owner": "ETH", "controller": "ITA"}]},
                     "AUS": {"states": []}
                 }),
             ),
@@ -1932,6 +2087,25 @@ mod tests {
             eval(&f, json!("stock:artillery_equipment > 0")),
             Truth::Unknown
         );
+    }
+
+    #[test]
+    fn resource_balance_and_air_room_are_read() {
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_resources",
+            json!({"resources": {"rubber": {"balance": -48.0}, "oil": {"balance": 12.0}}}),
+        );
+        f.replies.insert(
+            "hoi4_air",
+            json!({"air_bases": [{"region": {"id": 208}, "free": 300}, {"region": {"id": 208}, "free": 100},
+                                  {"region": {"id": 5}, "free": 900}]}),
+        );
+        assert_eq!(eval(&f, json!("resource:rubber < 0")), Truth::True);
+        assert_eq!(eval(&f, json!("resource:oil >= 10")), Truth::True);
+        assert_eq!(eval(&f, json!("resource:coal > 0")), Truth::Unknown);
+        assert_eq!(eval(&f, json!("air_room:208 >= 400")), Truth::True);
+        assert_eq!(eval(&f, json!("air_room:7 > 0")), Truth::False);
     }
 
     #[test]
@@ -2108,6 +2282,39 @@ mod tests {
             Truth::Unknown
         );
     }
+    /// THE AIR-SUPERIORITY GATE ON THE BRIDGE'S READ (coordinator 9, 10 Dec; vision item 6):
+    /// a plan gate `air_superiority:<region> >= x` (an operation phase's or a landing's `when`)
+    /// is judged from hoi4_air_regions as the bridge answers it (`air_superiority[]` rows,
+    /// attach_superiority): below the figure it holds, at it it goes, no bar is unknown.
+    #[test]
+    fn air_superiority_gates_read_the_bridges_region_bar() {
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_air_regions",
+            json!({"regions": [{"region_id": 37, "air_superiority": {"region_id": 37,
+                "shown": true, "superiority_pct": 45.0}}],
+                "air_superiority": [
+                    {"region_id": 37, "shown": true, "superiority_pct": 45.0},
+                    {"region_id": 38, "shown": true, "superiority_pct": 75.0},
+                    {"region_id": 39, "shown": false, "superiority_pct": null, "no_wings": true}]}),
+        );
+        assert_eq!(eval(&f, json!("air_superiority:37 >= 0.6")), Truth::False);
+        assert_eq!(eval(&f, json!("air_superiority:38 >= 0.6")), Truth::True);
+        assert_eq!(eval(&f, json!("air_superiority:39 >= 0.6")), Truth::Unknown);
+        assert_eq!(eval(&f, json!("air_superiority:40 >= 0.6")), Truth::Unknown);
+        f.replies.insert(
+            "hoi4_air_regions",
+            json!({"regions": [], "air_superiority": null,
+                "air_superiority_error": {"code": "x", "message": "torn read"}}),
+        );
+        let mut ctx = Ctx::new(&f, date_hour("1936.05.01").unwrap());
+        assert_eq!(
+            check(&json!("air_superiority:37 >= 0.6"), &mut ctx),
+            Truth::Unknown
+        );
+        assert!(ctx.unknown()["air_superiority:37 >= 0.6"].contains("torn read"));
+    }
+
     #[test]
     fn naval_dominance_and_intel_wait_for_the_sea_region_read() {
         let mut f = game();

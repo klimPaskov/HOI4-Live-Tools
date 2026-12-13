@@ -93,6 +93,10 @@
   "CMapIconManagerImpl.array.size+0x18": [
    "launch//macos//airui.rs"
   ],
+  "CNavyLeader+0xd78": [
+   "launch//macos//navair.rs",
+   "launch//macos//naval.rs"
+  ],
   "COperativeLeader+0x20": [
    "launch//macos//intel_live.rs"
   ],
@@ -119,6 +123,12 @@
    "launch//macos//decisions.rs",
    "launch//macos//deployment.rs",
    "launch//macos//design_ui.rs"
+  ],
+  "CStrategicAir+0xe0": [
+   "launch//macos//airread.rs"
+  ],
+  "CStrategicRegion+0x58": [
+   "launch//macos//airread.rs"
   ],
   "CTechnology.template+0x8": [
    "launch//macos//research.rs"
@@ -245,6 +255,9 @@
   ]
  },
  "image": {
+  "0x3717c28": [
+   "launch//macos//invasion_gates.rs"
+  ],
   "0x372bec0": [
    "production_lines//output.rs"
   ]

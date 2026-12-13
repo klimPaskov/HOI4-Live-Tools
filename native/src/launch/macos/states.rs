@@ -65,8 +65,19 @@ fn parse_names(text: &str) -> Vec<(i32, String)> {
     out
 }
 
+/// State names as the screen shows them: the loaded language's state_names file (the Find box,
+/// the peace conference and the state lists show these), English when that language has none.
 pub(super) fn names(dir: &Path) -> Result<Vec<(i32, String)>> {
-    let text = std::fs::read_to_string(dir.join("localisation/english/state_names_l_english.yml"))
+    let lang = super::loc::language();
+    let own = super::loc::language_files(dir, &lang)
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("state_names_l_"))
+        });
+    let path = own.unwrap_or_else(|| dir.join("localisation/english/state_names_l_english.yml"));
+    let text = std::fs::read_to_string(path)
         .map_err(|_| Error::new("map_data_unavailable", "State names unreadable"))?;
     Ok(parse_names(&text))
 }

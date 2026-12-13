@@ -75,7 +75,7 @@ pub(super) fn admiral_object(objs: &NavyObjects, name: &str) -> Option<u64> {
 fn post(ch: &mut Channel, req: Result<serde_json::Value>, what: &str) -> Routed {
     match req.and_then(|r| ch.post_raw(r)) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

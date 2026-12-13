@@ -26,6 +26,18 @@ def _load(p):
         return json.load(f)
 
 
+def load_map(path):
+    """A migration map; one naming `same_code_of` (scripts/game_migrate.py same-code) takes the base map's tables,
+    which lies in the same folder, and keeps its own identity (as scripts/macos_build_variant.py reads it)."""
+    m = _load(path)
+    base = m.get("same_code_of")
+    if base:
+        b = load_map(os.path.join(os.path.dirname(os.path.abspath(path)), base))
+        b.update({k: v for k, v in m.items() if k != "same_code_of"})
+        m = b
+    return m
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("result")
@@ -34,7 +46,7 @@ def main(argv=None):
     ap.add_argument("--src", help="native/src: files holding an uncovered key as a literal become disabled")
     a = ap.parse_args(argv)
     res = _load(a.result)
-    tpl = _load(a.template)
+    tpl = load_map(a.template)
     binfo = res["binary"]
     image, how = {}, {}
     for i, r in res["bindings"].items():
@@ -73,8 +85,10 @@ def main(argv=None):
         "status": "generated from binding ids (scripts/bindings/to_migration_map.py); static, not proven live",
         "image": image,
         "unresolved_image": uncovered,
-        "fields_default": tpl.get("fields_default", "identity"),
-        "fields": tpl.get("fields", {}),
+        # fields come from the build's own layout table (native/layouts/macos-<build>.json), never from the
+        # template's build (JV1b, 11 Dec 2026: a carried "unchanged" field block hid the 1.20.2 moves)
+        "fields_default": "table",
+        "fields": {},
         "variant": dict(tpl.get("variant") or {}, disabled=disabled),
     }
     with open(a.out, "w") as f:

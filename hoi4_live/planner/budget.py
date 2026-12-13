@@ -20,11 +20,18 @@ class Budget:
         since = self.clock() - self.limits["window"]
         return [c for c in self.calls if c["t"] >= since]
 
-    def allow(self, escalated=False):
-        """(True, "") or (False, why)."""
+    def allow(self, escalated=False, critical=False):
+        """(True, "") or (False, why). A critical update (a failing operation, a checkpoint, a war change) is
+        never refused for the call ceiling while calls of the window went to cheaper updates (J3b: six calls on
+        blocked orders and checkpoint notes in the first minutes held every war update of the leg): it may use
+        the calls the cheaper ones took, once each."""
         w = self._window()
         if len(w) >= self.limits["max_calls"]:
-            return False, "%d model calls in the last hour (ceiling %d)" % (len(w), self.limits["max_calls"])
+            cheap = sum(1 for c in w if not c.get("critical"))
+            dear = sum(1 for c in w if c.get("critical"))
+            if not critical or dear >= cheap:
+                return False, "%d model calls in the last hour (ceiling %d)" % (len(w), self.limits["max_calls"])
+            return True, ""
         secs = sum(c["seconds"] for c in w)
         if secs >= self.limits["max_seconds"]:
             return False, "%.0f s of model time in the last hour (ceiling %d)" % (secs, self.limits["max_seconds"])
@@ -36,9 +43,9 @@ class Budget:
                 self.limits["max_escalations"], self.limits["max_escalations"])
         return True, ""
 
-    def record(self, seconds, tokens=0, escalated=False, role=None, ok=True):
+    def record(self, seconds, tokens=0, escalated=False, role=None, ok=True, critical=False):
         self.calls.append({"t": self.clock(), "seconds": float(seconds or 0), "tokens": int(tokens or 0),
-                           "escalated": bool(escalated), "role": role, "ok": ok})
+                           "escalated": bool(escalated), "role": role, "ok": ok, "critical": bool(critical)})
 
     def summary(self):
         hours = max((self.clock() - self.started) / 3600.0, 1e-9)

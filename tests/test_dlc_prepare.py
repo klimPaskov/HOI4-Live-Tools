@@ -245,6 +245,13 @@ class Status(Folders):
 class ToolLevel(Folders):
     """hoi4_prepare, hoi4_launch prepare_dlc and hoi4_shutdown on a real Session with temp folders."""
 
+    def setUp(self):
+        super().setUp()
+        # the installed game on this machine names its own user folder; these tests use scratch folders
+        patcher = mock.patch.object(session_tools.process, "user_dir_check", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def make_session(self, mode="test"):
         cfg = config.load(overrides={"mode": mode, "user_dir": self.target, "dlc_source_dir": self.source,
                                      "lock": {"path": os.path.join(self.tmp.name, "t.lock"), "wait_seconds": 1},
@@ -310,6 +317,39 @@ class ToolLevel(Folders):
         session = self.make_session(mode="campaign")
         with self.assertRaises(ModeRefused):
             session_tools._apply_dlc(session)
+
+    def test_a_user_folder_mismatch_refuses_the_launch_unless_allowed(self):
+        mismatch = {"warning": "different folder.", "game_reads": "A", "server_reads": "B"}
+        session = self.make_session()
+        session.window = mock.Mock()
+        session.window.find.return_value = False
+        session.platform = mock.Mock()
+        base = {"restart": False, "debug": False, "wait_menu": False, "timeout_s": 60, "prepare_dlc": False}
+        p1, p2 = self.patches()                # no running game on the machine that runs the tests
+        with p1, p2, mock.patch.object(session_tools.process, "user_dir_check", return_value=mismatch),                 mock.patch.object(session_tools.process, "crash_dirs", return_value=set()),                 mock.patch.object(session_tools.process, "launch", side_effect=ToolError("no exe")) as launch:
+            with self.assertRaises(ToolError) as cm:
+                session_tools.hoi4_launch(session, dict(base))
+            self.assertEqual(cm.exception.details["error"], "user_dir_mismatch")
+            self.assertEqual(cm.exception.details["game_reads"], "A")
+            launch.assert_not_called()
+            with self.assertRaises(ToolError) as cm:                     # allowed: it gets as far as the launch
+                session_tools.hoi4_launch(session, dict(base, allow_user_dir_mismatch=True))
+            self.assertEqual(str(cm.exception), "no exe")
+            launch.assert_called_once()
+
+    def test_a_restart_with_a_user_folder_mismatch_leaves_the_game_running(self):
+        mismatch = {"warning": "different folder.", "game_reads": "A", "server_reads": "B"}
+        session = self.make_session()
+        session.window = mock.Mock()
+        session.window.find.return_value = True
+        args = {"restart": True, "debug": False, "wait_menu": False, "timeout_s": 60, "prepare_dlc": False}
+        with mock.patch.object(session_tools.process, "user_dir_check", return_value=mismatch), \
+                mock.patch.object(session_tools.process, "running_pids", return_value=[7]), \
+                mock.patch.object(session_tools.menu, "quit_to_desktop") as quit_game:
+            with self.assertRaises(ToolError) as cm:
+                session_tools.hoi4_launch(session, args)
+        self.assertEqual(cm.exception.details["error"], "user_dir_mismatch")
+        quit_game.assert_not_called()
 
     def test_a_failed_launch_puts_the_folder_back(self):
         session = self.make_session()

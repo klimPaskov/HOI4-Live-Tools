@@ -122,7 +122,7 @@ pub(super) fn take(ch: &mut Channel, law: &Law) -> Routed {
             reply,
             "this law now (political power, the law's own conditions)",
         ),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

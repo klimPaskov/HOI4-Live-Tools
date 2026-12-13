@@ -71,6 +71,9 @@ use crate::error::Result;
 use serde_json::{json, Value};
 
 const RULE: &str = "speed";
+/// The game hour of the last tick that ended at its budget with due rows not reached (plan_run.rs
+/// `run`): heavy work for this rule for a game day.
+pub(super) const DUE_CUT: &str = "spdw:due_cut";
 /// How often the phase is read (game hours): a declaration is seen within a quarter of a day.
 const READ_HOURS: GameHour = 6;
 /// A loss, an own state lost or a planned war declared counts this long (a game week).
@@ -123,7 +126,7 @@ const LOAD_SHARE: f64 = 1.0;
 const LOAD_WINDOW: GameHour = 14 * 24;
 
 /// Real milliseconds a game day lasts at game speed `speed` (1-5): measured, else the default.
-fn day_ms(state: &State, speed: i64) -> f64 {
+pub(super) fn day_ms(state: &State, speed: i64) -> f64 {
     state
         .done
         .get(&format!("spdw:dayms:{speed}"))
@@ -260,7 +263,10 @@ pub(super) fn war_reason(
     // a dated declaration from DECLARE_LEAD before its day until it is out: the opening is war
     // work (t1939l, 24 Nov 2026: the rule went 3 -> 4 "with only minor work due" eight days after
     // the Polish declaration's date while one slow step held the war's start)
-    if let Some(tag) = dated_declaration_near(plan, &at_war, now) {
+    if let Some(tag) = dated_declarations(plan, &at_war, now, declare_lead(state), DECLARE_TAIL)
+        .into_iter()
+        .find(|tag| !held_past_its_date(state, plan, tag, now))
+    {
         return Some(format!("the declaration on {tag} is due"));
     }
     let declared: Vec<&String> = planned
@@ -371,14 +377,91 @@ pub(super) const DECLARE_LEAD: GameHour = 3 * 24;
 /// How long after its date a declaration not yet out still counts as due (game hours).
 const DECLARE_TAIL: GameHour = 30 * 24;
 
+/// The longest lead a dated declaration counts as war work: the executor's longest action of the
+/// last week (the real seconds one step kept it, `Round::work_days`) as the game hours it spans
+/// at speed 3, so the slower war speed is set before the step that could run past the date
+/// begins; never under DECLARE_LEAD nor over DECLARE_LEAD_MAX. J2e (11 Dec 2026): the rule set
+/// speed 3 on 04.03 (the date 04.09 six days off), the next step ran 61 s, 11 game days at speed
+/// 3, and the next tick found Denmark and Norway due on 04.15.
+pub(super) fn declare_lead(state: &State) -> GameHour {
+    step_span(state, 3).clamp(DECLARE_LEAD, DECLARE_LEAD_MAX)
+}
+
+/// The real seconds of the executor's longest action or whole tick of the last week.
+fn longest_step_secs(state: &State) -> f64 {
+    state.round.longest_step(state.last_hour, 7)
+}
+
+/// The game hours the longest recent action spans at game speed `speed` (1-5).
+pub(super) fn step_span(state: &State, speed: i64) -> GameHour {
+    (longest_step_secs(state) * 1000.0 / day_ms(state, speed) * 24.0).ceil() as GameHour
+}
+
+/// THE STEP'S SPAN BOUNDS THE SPEED (coordinator 9, 11 Dec 2026, after J2e: one 61-second step
+/// ran 04.02 to 04.14 at speed 3): every dated piece of work (a declaration, a pocket, own soil)
+/// is seen once a step, so a step may span at most a game day. The highest speed at or under
+/// `game` at which the longest recent step spans a game day or less, never under the plan's
+/// `speed.floor` (default 2); with the reason when it lowers.
+pub(super) fn span_bound(
+    state: &State,
+    plan: &Value,
+    game: i64,
+    phase: &str,
+    now: GameHour,
+) -> (i64, Option<String>) {
+    // the wait and far phases run minor picks through 4 and 5 by design (owner, 4 Dec 2026);
+    // dated work is war and peace work
+    if !matches!(phase, "war" | "peace") {
+        return (game, None);
+    }
+    let recent = state.round.longest_step(now, SPAN_DAYS);
+    let span = |speed: i64| (recent * 1000.0 / day_ms(state, speed) * 24.0).ceil() as GameHour;
+    // AT WAR AND NEAR A DATED COMMITMENT THE FLOOR IS SPEED 1 (coordinator 9, 11 Dec 2026, R-q21:
+    // the floor was 2, the war's own speed, so the bound could never lower the speed it was
+    // built for; J2p's ticks spanned 26-100 game hours at speed 2 through Denmark's and Norway's
+    // day and no speed order was ever sent): a player lowers the speed for the few days around a
+    // declaration; never a pause. The plan's `speed.floor` still rules when it is written.
+    let near = super::plan_affairs::next_dated_day(state, plan, now)
+        .is_some_and(|d| d.saturating_sub(now) <= DATED_NEAR)
+        || super::plan_affairs::dated_due(state, plan, now);
+    let floor = plan["speed"]["floor"]
+        .as_i64()
+        .filter(|f| (1..=5).contains(f))
+        // at war counts whatever the phase reads: a war with no land front reads as peace work
+        // (J2p's gate, 04.18: 'speed 1 -> 2 with heavy peace work' at war with ENG and FRA)
+        // in peace never under 3 (the owner, 11 Dec 2026: "2 speed should not be even used
+        // before ww2"): a slow step in peace leaves work a few days later, nothing compounds
+        .unwrap_or(if phase == "war" || near || state.war_active {
+            1
+        } else {
+            3
+        });
+    let mut speed = game;
+    while speed > floor && span(speed) > 24 {
+        speed -= 1;
+    }
+    (speed < game)
+        .then(|| {
+            format!(
+            "; one step of {recent:.0} s spans {} game hours at speed {game}: speed {speed} ({} game hours a step)",
+            span(game),
+            span(speed)
+        )
+        })
+        .map_or((game, None), |why| (speed, Some(why)))
+}
+/// The game days of steps `span_bound` weighs.
+const SPAN_DAYS: GameHour = 3;
+/// How near a dated declaration lowers `span_bound`'s floor to speed 1 (game hours).
+const DATED_NEAR: GameHour = 10 * 24;
+/// The longest lead `declare_lead` gives (game hours).
+const DECLARE_LEAD_MAX: GameHour = 14 * 24;
+
 /// The target of a planned declaration (`diplomacy` rows with action `declare`) whose earliest
 /// date clause lies within DECLARE_LEAD ahead of `now` or up to DECLARE_TAIL behind it, while the
 /// target is not at war with us yet. Pure.
-pub(super) fn dated_declaration_near(
-    plan: &Value,
-    at_war: &[String],
-    now: GameHour,
-) -> Option<String> {
+#[cfg(test)]
+fn dated_declaration_near(plan: &Value, at_war: &[String], now: GameHour) -> Option<String> {
     dated_declarations(plan, at_war, now, DECLARE_LEAD, DECLARE_TAIL)
         .into_iter()
         .next()
@@ -386,6 +469,28 @@ pub(super) fn dated_declaration_near(
 
 /// The targets of the planned declarations whose latest date clause lies within `lead` game
 /// hours ahead of `now` or up to `tail` behind it, the targets in `at_war` left out. Pure.
+/// A declaration past its date that the executor has not found possible (its other clauses do
+/// not hold, `dipready:` unset): no war is coming, so it is no war work (S1936, 11 Dec 2026: the
+/// rule went 3 -> 2 on 1939.08.30 "the declaration on POL is due" while the declaration was held
+/// for Czechoslovakia first).
+fn held_past_its_date(state: &State, plan: &Value, tag: &str, now: GameHour) -> bool {
+    list(plan, "diplomacy").iter().any(|row| {
+        if row["action"].as_str() != Some("declare") || row["target"].as_str() != Some(tag) {
+            return false;
+        }
+        let mut at: Vec<GameHour> = Vec::new();
+        date_clauses(&row["when"], &mut at);
+        let Some(day) = at.into_iter().max() else {
+            return false;
+        };
+        let key = match row["id"].as_str() {
+            Some(id) => format!("dipready:dip:id:{id}"),
+            None => format!("dipready:dip:declare_war:{tag}"),
+        };
+        now > day && !state.done.contains_key(&key)
+    })
+}
+
 pub(super) fn dated_declarations(
     plan: &Value,
     at_war: &[String],
@@ -497,15 +602,24 @@ pub(super) fn decide(
     if paused || human {
         return Decision::Keep;
     }
+    // DYNAMIC INSIDE A PHASE (the owner, S1936, 11 Dec 2026: "why is it at 2 speed right now?
+    // ... fix the dynamic time management"): the rule's remembered speed of the phase is what it
+    // chose then, never what it must restore now. Its speed follows what it wants now (the step's
+    // span lifted, the plan changed): a speed raised to it is adopted, a stale one is not put
+    // back (the 01.01 span bound's 2 was restored on 07.07 after the speed had been raised to 3)
     match set {
         None if current == want_internal => Decision::Holds,
         None => Decision::Set(want_internal),
-        Some(s) if s == current => Decision::Keep,
+        Some(s) if s == current && current == want_internal => Decision::Keep,
+        // the rule's own speed while it wants another now
+        Some(s) if s == current => Decision::Set(want_internal),
+        // raised or lowered to what the rule wants now: adopted
+        Some(_) if current == want_internal => Decision::Holds,
         // changed while the game ran at the rule's speed: a human chose it
         Some(s) if before == Some((s, true)) => Decision::Human,
         // changed across a pause or before the rule saw it run (a launcher's unpause, its
-        // start speed): the rule's speed again
-        Some(s) => Decision::Set(s),
+        // start speed): the rule's speed now
+        Some(_) => Decision::Set(want_internal),
     }
 }
 
@@ -573,12 +687,16 @@ pub(super) fn step(
         .copied()
         .filter(|d| now / 24 - d < HEAVY_WINDOW / 24)
         .collect();
-    // STARVED LANES HOLD THE RULE'S SPEED (COORDINATOR 6, 6 Dec 2026: c11s rose to 4-5 'in a
-    // stretch without heavy work' with 49 lanes starved): work the executor has not reached is
-    // work under way; while any pass lane is starved the speed never rises, and 4 or 5 drops back
-    // to the phase's speed at once
+    // S1936 (owner, 11 Dec 2026: "why is the game speed at 3 at peace work?"): starved lanes held
+    // 3 through the whole peace ('50 lanes starved'); a slow executor is no reason to keep the
+    // game slow when nothing is due. Speed 3 holds only while a tick really ended at its budget
+    // with rows fallen due and not reached (DUE_CUT, set by the runner), within the last day.
     let starved = super::starved_lanes(state, now);
-    let heavy_sustained = preparing || window.len() >= HEAVY_DAYS || starved > 0;
+    let due_cut = state
+        .done
+        .get(DUE_CUT)
+        .is_some_and(|at| now.saturating_sub(*at) < 24);
+    let heavy_sustained = preparing || window.len() >= HEAVY_DAYS || due_cut;
     // a human in the game (multiplayer, a human host, or a speed a human chose in this run):
     // only the human may choose speed 5. The executor is alone only when the plan says so
     // (`speed.alone`, set by an unattended harness) and no human's speed change was seen.
@@ -632,8 +750,8 @@ pub(super) fn step(
     };
     // why a faster speed is not taken now (the hold's reason, logged at every hold: bu193c ran
     // at 3 from 09.01 to 11.27 with no line saying why)
-    let held_by = if starved > 0 {
-        "lanes are starved (the executor has not reached their work)"
+    let held_by = if due_cut {
+        "a tick ended at its budget with due rows not reached"
     } else if !calm.dwell_over {
         "the chosen speed holds its dwell (14 game days and 90 real seconds since the last change)"
     } else if calm.heavy_sustained {
@@ -654,7 +772,7 @@ pub(super) fn step(
             state.done.insert("spdw:changed_real".into(), real);
         }
     }
-    let game = wanted(plan, phase);
+    let (game, slowed) = span_bound(state, plan, wanted(plan, phase), phase, now);
     let want = game - 1;
     let set = phase_set(state);
     let human = state.done.contains_key("spd:human");
@@ -682,13 +800,14 @@ pub(super) fn step(
             }
         ),
     };
+    let against = against + slowed.as_deref().unwrap_or("");
     let mut decision = decide(current, paused, want, set, human, before);
     // the run's own player set this speed through the server (an unpause at its brief's speed):
     // an agent of the system, not a human at the keyboard; the rule's speed again (t1939m,
     // 24 Nov 2026: the player unpaused at game speed 3 on 30 August, the rule took it for a
     // human's choice and kept speed 3 through the declaration it wanted at speed 2)
     if decision == Decision::Human && agent_speed_recent() {
-        decision = Decision::Set(set.unwrap_or(want));
+        decision = Decision::Set(want);
     }
     if matches!(decision, Decision::Keep | Decision::Holds) {
         let line = format!(
@@ -749,7 +868,8 @@ thread_local! {
 }
 #[cfg(test)]
 fn real_secs() -> i64 {
-    REAL.with(|r| r.get())
+    // the tick-level gate's simulated wall clock, when it runs one
+    super::sim_wall_now().map_or_else(|| REAL.with(|r| r.get()), |s| 1_000_000 + s as i64)
 }
 
 #[cfg(test)]
@@ -783,6 +903,118 @@ mod tests {
             dated_declaration_near(&plan, &["POL".into()], may - 24).as_deref(),
             Some("HOL")
         );
+    }
+
+    /// J2e (11 Dec 2026, run c9q-J2e-leg-v3): at war with FRA and ENG since the save, the rule set
+    /// speed 3 on 1940.04.03 with Denmark's and Norway's date (04.09) six days off; the steps
+    /// before had kept the executor 46, 38 and 27 s at 5.5 s a game day (spdw:dayms:3 5485), and
+    /// the next step's 61 s ran to 04.15. The lead is the longest step's span: war work already.
+    #[test]
+    fn j2e_a_dated_declaration_is_war_work_one_longest_step_ahead() {
+        let plan = json!({"diplomacy": [{"action": "declare", "target": "DEN",
+            "when": {"all": [{"all": ["date >= 1940.4.9", "capitulated:POL"]}]}}]});
+        let start = super::super::date_hour("1940.4.1").unwrap();
+        let at = super::super::date_hour("1940.4.3").unwrap() + 7;
+        let mut state = State::default();
+        state.done.insert("spdw:dayms:3".into(), 5485);
+        let w = wars(&["FRA", "ENG"], &[]);
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, at),
+            None,
+            "no step measured: the fixed lead"
+        );
+        state.round.work_day(start, 45.9);
+        state.round.work_day(start + 1, 37.8);
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, at).as_deref(),
+            Some("the declaration on DEN is due")
+        );
+        assert!(declare_lead(&state) >= 8 * 24);
+        // never past the cap
+        state.round.work_day(start + 24, 1000.0);
+        assert_eq!(declare_lead(&state), DECLARE_LEAD_MAX);
+    }
+
+    #[test]
+    fn a_declaration_held_past_its_date_is_no_war_work() {
+        let plan = json!({"diplomacy": [{"id": "dow_pol", "action": "declare", "target": "POL",
+            "when": {"all": ["date >= 1939.9.1", "controls_state:75"]}}]});
+        let at = super::super::date_hour("1939.9.5").unwrap();
+        let mut state = State::default();
+        let w = wars(&[], &[]);
+        assert_eq!(war_reason(&mut state, &plan, &w, None, at), None);
+        // found possible: the war is coming
+        state.done.insert("dipready:dip:id:dow_pol".into(), at - 24);
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, at).as_deref(),
+            Some("the declaration on POL is due")
+        );
+        // before the date the lead still counts
+        let mut state = State::default();
+        let before = super::super::date_hour("1939.8.31").unwrap();
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, before).as_deref(),
+            Some("the declaration on POL is due")
+        );
+    }
+
+    /// J2f (11 Dec 2026, bins/v1201-c9int-zzf): the ticks before 04.03.10 kept the executor
+    /// 43.8, 43.0, 28.2 and 19.6 s (native.stderr [step]) while their taken orders summed to
+    /// about 20 s; at 04.03.10 the rule went to speed 3 for 'heavy peace work' and the next tick
+    /// ran to 04.12.09 over Denmark's day (04.09). The lead is the whole tick: 43.8 s is 8 game
+    /// days at speed 3 (spdw:dayms:3 5446), so 04.03.10 is war work.
+    #[test]
+    fn j2f_the_declarations_lead_is_the_whole_tick() {
+        let plan = json!({"diplomacy": [{"action": "declare", "target": "DEN",
+            "when": {"all": [{"all": ["date >= 1940.4.9", "capitulated:POL"]}]}}]});
+        let start = super::super::date_hour("1940.4.1").unwrap() + 1;
+        let at = super::super::date_hour("1940.4.3").unwrap() + 10;
+        let mut state = State::default();
+        state.done.insert("spdw:dayms:3".into(), 5446);
+        state.round.work_day(start, 19.0);
+        let w = wars(&["FRA", "ENG"], &[]);
+        for (h, secs) in [
+            (0, 43.797),
+            (0, 43.038),
+            (0, 28.151),
+            (36, 19.586),
+            (57, 10.662),
+        ] {
+            state.round.step_took(start + h, secs);
+        }
+        state.last_hour = at;
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, at).as_deref(),
+            Some("the declaration on DEN is due")
+        );
+        assert_eq!(declare_lead(&state), 194);
+    }
+
+    /// J2e (11 Dec 2026): the step of 04.02.13 kept the executor 61 s, 11 game days at speed 3
+    /// (spdw:dayms:3 5485): the rule asks for the lower speed and says why; a 2-second step
+    /// leaves the phase's speed.
+    #[test]
+    fn j2e_a_step_spanning_more_than_a_game_day_lowers_the_speed() {
+        let mut state = State::default();
+        state.done.insert("spdw:dayms:3".into(), 5485);
+        let start = super::super::date_hour("1940.4.2").unwrap();
+        state.round.work_day(start, 2.0);
+        let at = start + 11;
+        assert_eq!(span_bound(&state, &json!({}), 3, "peace", at), (3, None));
+        state.round.work_day(start, 61.4);
+        // in peace never under 3 (the owner, S1936: "2 speed should not be even used before
+        // ww2"); at war the bound lowers
+        assert_eq!(span_bound(&state, &json!({}), 3, "peace", at), (3, None));
+        let (speed, why) = span_bound(&state, &json!({}), 3, "war", at);
+        assert_eq!(speed, 1);
+        assert!(why.unwrap().contains("spans 269 game hours at speed 3"));
+        // the plan's floor; the wait phase's minor picks; a step older than SPAN_DAYS
+        assert_eq!(
+            span_bound(&state, &json!({"speed": {"floor": 3}}), 3, "peace", at).0,
+            3
+        );
+        assert_eq!(span_bound(&state, &json!({}), 4, "wait", at).0, 4);
+        assert_eq!(span_bound(&state, &json!({}), 3, "peace", at + 5 * 24).0, 3);
     }
 
     fn wars(enemies: &[&str], borders: &[&str]) -> Value {
@@ -1271,10 +1503,11 @@ mod tests {
         assert!(!st.done.contains_key("spd:phase:far"));
     }
 
-    /// COORDINATOR 6, 6 Dec 2026 (c11s: speed 4-5 with 49 lanes starved): a starved pass lane
-    /// drops 5 to the phase's speed at once and no faster speed is taken while it starves.
+    /// S1936 (owner, 11 Dec 2026: "why is the game speed at 3 at peace work?"): starved lanes no
+    /// longer hold 3 ('50 lanes starved' all peace); a tick that ended at its budget with due rows
+    /// not reached does, for a game day.
     #[test]
-    fn starved_lanes_hold_the_rule_speed_and_drop_five_at_once() {
+    fn only_a_tick_cut_with_due_work_holds_three_not_starved_lanes() {
         const DAY: GameHour = 24;
         let alone = json!({"speed": {"alone": true}});
         let t0 = 1000 * 365 * DAY;
@@ -1287,28 +1520,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(out.contains("speed 3 -> 5"), "{out}");
-        // the trade lane, seen 31 days ago, never turned: starved
+        // the trade lane, seen 31 days ago, never turned: starved, and 5 holds
         st.sched.pass_names.insert("trade");
         st.sched.fair_seen.insert("trade", t0);
-        let out = step(&mut st, &tools, &alone, "l", t0 + 31 * DAY)
+        assert!(step(&mut st, &tools, &alone, "l", t0 + 31 * DAY)
+            .unwrap()
+            .is_none());
+        assert!(st.done.contains_key("spd:phase:far"));
+        // a tick ended at its budget with due rows not reached: 3 at once
+        st.done.insert(DUE_CUT.into(), t0 + 32 * DAY);
+        let out = step(&mut st, &tools, &alone, "l", t0 + 32 * DAY + 6)
             .unwrap()
             .unwrap();
-        assert!(
-            out.contains("speed 5 -> 3") && out.contains("1 lane(s) starved"),
-            "{out}"
-        );
-        // starved for two months more: 3 throughout
-        for day in 32..90 {
-            set_real(10_000 + day * 1000);
-            assert!(step(&mut st, &tools, &alone, "l", t0 + day * DAY)
-                .unwrap()
-                .is_none());
-        }
-        assert!(st.done.contains_key("spd:phase:peace"));
-        // served: the faster speed again after the dwell
-        st.sched.turns.insert("trade", t0 + 90 * DAY);
+        assert!(out.contains("speed 5 -> 3"), "{out}");
+        // a day later, nothing due unfinished: faster again after the dwell
         set_real(1_000_000);
-        let out = step(&mut st, &tools, &alone, "l", t0 + 91 * DAY)
+        let out = step(&mut st, &tools, &alone, "l", t0 + 60 * DAY)
             .unwrap()
             .unwrap();
         assert!(out.contains("speed 3 -> "), "{out}");
@@ -1536,6 +1763,21 @@ mod tests {
         assert_eq!(
             decide(2, false, 1, Some(1), false, Some((1, false))),
             Decision::Set(1)
+        );
+        // S1936 (11 Dec 2026): the phase's remembered speed 2 (internal 1, the 01.01 span
+        // bound's) while the rule now wants 3 (internal 2): it raises, never restores the 2
+        assert_eq!(
+            decide(1, false, 2, Some(1), false, Some((1, true))),
+            Decision::Set(2)
+        );
+        // raised to 3 by the run's own player: adopted, not put back to 2
+        assert_eq!(
+            decide(2, false, 2, Some(1), false, Some((1, true))),
+            Decision::Holds
+        );
+        assert_eq!(
+            decide(2, false, 2, Some(1), false, Some((1, false))),
+            Decision::Holds
         );
     }
 }

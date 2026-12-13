@@ -490,7 +490,7 @@
    "source": "--list-tools"
   },
   "hoi4_army_abilities": {
-   "description": "Read-only, no input: the commander abilities of the running game (common/abilities, mods included): per ability its command power cost per day (for each battalion group the game's tooltip names), duration, cooldown, whether a field marshal may use it, its unit modifiers, and its worth in each situation (prepare_attack: planning speed; reinforce: reinforce rate; attack, attack_river, attack_fort: attack and breakthrough plus the river's or fort's own bonus; defend: defence and dig-in; short_supply: days without supply), with the drawback named (more strength lost, no retreat, less attack); best_by_situation picks the highest gain per command power without a drawback among the abilities with no country condition (an ability whose allowed names a focus, flag or tag lists it in country_requires and is never picked: those conditions are not checked here); the current command power from the top bar. With `trigger` (an ability key) and `leaders` (1..32 of our generals or field marshals by name, hoi4_commanders) it USES the ability: ONE army-card command for those leaders through the in-process module's ability family (HOI4_BACKEND=inprocess with ability opted in until S41-ABILITY; no mouse path, so without the family it is refused not_yet_built, nothing sent); request_id and lease_token are then required. A key outside common/abilities is invalid_arguments and a name outside our leaders unknown_leader, both before any post; the game's own check decides the rest (the ability allowed for these leaders, command power, cooldown) and its refusal is the reply (refused_by_game_check, nothing posted). The ability's running state is not read back yet: the module's posted count is the verdict.",
+   "description": "Read-only, no input: the commander abilities of the running game (common/abilities, mods included): per ability its command power cost per day (for each battalion group the game's tooltip names), duration, cooldown, whether a field marshal may use it, its unit modifiers, and its worth in each situation (prepare_attack: planning speed; reinforce: reinforce rate; attack, attack_river, attack_fort: attack and breakthrough plus the river's or fort's own bonus; defend: defence and dig-in; short_supply: days without supply), with the drawback named (more strength lost, no retreat, less attack); best_by_situation picks the highest gain per command power without a drawback among the abilities with no country condition (an ability whose allowed names a focus, flag or tag lists it in country_requires and is never picked: those conditions are not checked here); the current command power from the top bar. With `trigger` (an ability key) and `leaders` (1..32 of our generals or field marshals by name, hoi4_commanders) it USES the ability: ONE army-card command for those leaders through the in-process module's ability family (HOI4_BACKEND=inprocess with ability opted in until S41-ABILITY; no mouse path, so without the family it is refused not_yet_built, nothing sent); request_id and lease_token are then required. A key outside common/abilities is invalid_arguments and a name outside our leaders unknown_leader, both before any post; the game's own check decides the rest (the ability allowed for these leaders, command power, cooldown) and its refusal is the reply (refused_by_game_check, nothing posted). Verified when the country's running abilities (the module's read of the list the game's own start appends to) show a new entry after the post; an ability without a duration, or a build without that read, ends Unconfirmed on the posted count.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1570,7 +1570,7 @@
    "source": "--list-tools"
   },
   "hoi4_check_trigger": {
-   "description": "Evaluate a trigger in the running game for a country and answer true or false per top-level condition, with the unmet ones named. Each condition is asked through the console as `eval_effect [scope = { ]if = { limit = { <condition> } log = \"<tag> TRUE\" else = { log = \"<tag> FALSE\" } }`, and the answer is read from game.log (the log effect writes there); nothing else in the game changes. `trigger` is the conditions as written in a script, with or without an outer `limit = { }`. A condition longer than the console takes is reported as too long (split it yourself). Only top-level conditions are asked: a false OR/AND/scope block is not yet explained by its children here (the Python server does that). Also returns the console's reply image and new error.log lines. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Evaluate a trigger in the running game for a country and answer true or false per top-level condition, with the unmet ones named. Each condition is asked through the console as `eval_effect [scope = { ]if = { limit = { <condition> } log = \"<tag> TRUE\" else = { log = \"<tag> FALSE\" } }`, and the answer is read from game.log (the log effect writes there); nothing else in the game changes. `trigger` is the conditions as written in a script, with or without an outer `limit = { }`. A condition longer than the console takes is reported as too long (split it yourself). Only top-level conditions are asked: a false OR/AND/scope block is not yet explained by its children here (the Python server does that). Also returns the console's reply image and new error.log lines. Testing tool: open in a testing session (the default); in a campaign (fair or meta) it is refused (test_tool_not_in_campaign) and changes nothing. Campaign automation never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1629,7 +1629,7 @@
    "source": "--list-tools"
   },
   "hoi4_console": {
-   "description": "Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Whether the console is open is read from the screen before (an open console is not toggled again) and after (the close is checked). Returns what was typed, the console's reply as an image (its output area, captured after the last command and saved under the run folder), the new error.log and game.log lines, and (in a campaign) the run mark. keep_open leaves the console open. Characters: letters, digits, space and _ . , - = + : ; ' \" / \\ | ( ) [ ] { } < > ! ? @ # % & * (a quote inside a script string is written \\\", as in a script file). Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Whether the console is open is read from the screen before (an open console is not toggled again) and after (the close is checked). Returns what was typed, the console's reply as an image (its output area, captured after the last command and saved under the run folder), the new error.log and game.log lines, and (in a campaign) the run mark. keep_open leaves the console open. Characters: letters, digits, space and _ . , - = + : ; ' \" / \\ | ( ) [ ] { } < > ! ? @ # % & * (a quote inside a script string is written \\\", as in a script file). Testing tool: open in a testing session (the default); in a campaign (fair or meta) it is refused (test_tool_not_in_campaign) and changes nothing. Campaign automation never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -2666,7 +2666,7 @@
    "source": "--list-tools"
   },
   "hoi4_diplomacy_countries": {
-   "description": "Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.",
+   "description": "Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies), capitulated (the game's own flag, public through the capitulation news; null with capitulated_reason where unreadable) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -2839,7 +2839,7 @@
    "source": "--list-tools"
   },
   "hoi4_economy_detail": {
-   "description": "Own economy detail from game memory (no input, no lease, never pauses): current economy, trade and conscription law ids with their modifiers, the country's aggregated modifier table (named where identified: consumer_goods_expected_value, min_export, conscription, fuel_gain_factor, research_speed_factor, arms factory speed), civilian factory consumers (consumer goods raw count, free civilians), industry total as on the top bar, fuel stock/capacity/gain factor. Trade deals, trade-civilian usage, exact stability/war support, manpower pool, PP daily gain, factory output modifier and fuel days left are null with reasons. Every block states validated true/false.",
+   "description": "Own economy detail from game memory (no input, no lease, never pauses): current economy, trade and conscription law ids with their modifiers, active_ideas (every active idea id: laws, national spirits and the idea tokens of hired advisors and high-command seats) with idea_slots {id: {slot, group, character, advisor} for an advisor or staff seat (common/characters), else {category, and slot and group when the category is a slot of the politics view's groups in common/idea_tags; advisor true for a slot of research_production or military_staff that is not a law: designers and concerns such as krupp} (common/ideas)}, the country's aggregated modifier table (named where identified: consumer_goods_expected_value, min_export, conscription, fuel_gain_factor, research_speed_factor, arms factory speed), civilian factory consumers (consumer goods raw count, free civilians), industry total as on the top bar, fuel stock/capacity/gain factor. Trade deals, trade-civilian usage, exact stability/war support, manpower pool, PP daily gain, factory output modifier and fuel days left are null with reasons. Every block states validated true/false.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -2886,7 +2886,7 @@
    "source": "--list-tools"
   },
   "hoi4_eval_effect": {
-   "description": "Execute an inline effect through the console: `eval_effect <scope> = { <effect> }`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Execute an inline effect through the console: `eval_effect <scope> = { <effect> }`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign (fair or meta) it is refused (test_tool_not_in_campaign) and changes nothing. Campaign automation never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -3109,7 +3109,7 @@
    "source": "--list-tools"
   },
   "hoi4_fire_event": {
-   "description": "Fire an event through the console: `event <id> [TAG]`; then the open event windows are read (hoi4_events: title, text, options). Returns them with new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Fire an event through the console: `event <id> [TAG]`; then the open event windows are read (hoi4_events: title, text, options). Returns them with new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign (fair or meta) it is refused (test_tool_not_in_campaign) and changes nothing. Campaign automation never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -3465,7 +3465,7 @@
    "source": "--list-tools"
   },
   "hoi4_fleets": {
-   "description": "Own navy read from game memory (no panel, no input, never pauses): fleets, task forces (location: port province, state and strategic region; ship count by type; summed strength and percent; mission code and name: hold, patrol, strike_force, convoy_raiding, convoy_escort, training, reserve, invasion_support; admiral is per fleet) and per fleet the admiral and the assigned sea regions (fleet area of operation) and, with ships:true, every ship (id, name, type, hull, design/variant, strength, max strength, max organisation, experience, morale). Filter by fleet or task-force name with `fleet`. Morale and experience fields are validated:false; fuel, supply and current organisation are not mapped. sea_regions (naval dominance per sea region) is not yet built: always null with sea_regions_reason. naval_headquarters: own naval headquarters (count, vacant, per headquarters its index, handle and admiral or null when vacant), read as the game's own AI walks them; validated:false until compared with the headquarters roster live (reason instead when not read).",
+   "description": "Own navy read from game memory (no panel, no input, never pauses): fleets, task forces (location: port province, state and strategic region; ship count by type; summed strength and percent; mission code and name: hold, patrol, strike_force, convoy_raiding, convoy_escort, training, reserve, invasion_support; admiral is per fleet) and per fleet the admiral and the assigned sea regions (fleet area of operation) and, with ships:true, every ship (id, name, type, hull, design/variant, strength, max strength, max organisation, experience, morale). Filter by fleet or task-force name with `fleet`. Morale and experience fields are validated:false; fuel, supply and current organisation are not mapped. sea_regions (with the in-process module): naval dominance per strategic sea region as the region's dominance tooltip computes it (the game's own functions, nothing posted): region_id, name, own_dominance (the tooltip's control ratio 0..1: the player's and friends' share of own + enemy side dominance; null when neither side has any), own_side_dominance, enemy_side_dominance, controlled (own_dominance >= dominance_controlled_threshold, NDefines DOMINANCE_CONTROLLED_THRESHOLD_RATIO), contested_by_enemy, own_current and own_target (the player's own record: dominance now and where it is heading); land regions are left out. Without the module sea_regions is null with sea_regions_reason. straits: every strait and canal rule of map/adjacency_rules.txt for the player: rule, controllers of its required provinces, level (contested, enemy, friend or neutral, chosen as the file's header says the game chooses: contested when two controllers are at war with each other, enemy when one is at war with the player, friend when one is the player, a faction member, overlord, subject or gives the player military access, else neutral), allowed {army, navy, submarine, trade} at that level, passages (adjacencies.csv from, to, through) and may_be_closed_by_script (the flags an is_disabled trigger tests; not evaluated), script_gated (true when a script trigger can change the outcome) and allowed_is_final (false when script_gated or a required province's controller was unread: no gate may treat allowed as final then). naval_headquarters: own naval headquarters (count, vacant, per headquarters its index, handle and admiral or null when vacant), read as the game's own AI walks them; validated:false until compared with the headquarters roster live (reason instead when not read).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -3865,6 +3865,140 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_invasion_gates": {
+   "description": "Read-only: each own naval invasion order (kind 3) with what the game's own readiness test reads: convoys_reserved, preparation_days_done, can_transfer (the game's cached test: every assigned division at the source province, every sea region of the path controlled by our side, no blocked strait), executing, source and landing province; convoys_needed and preparation_days_needed are null (the game computes them with modifiers; the order tooltip shows them). debug_skip_dominance_check is the console toggle that skips the dominance test: false in any campaign (hoi4_naval_invasion refuses while it is true). 1.20 builds only (not_mapped elsewhere); validated:false until compared with the tooltip live.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_land_special": {
+   "description": "Act on a land special with the game's own command (the button's), through the in-process module's typed_land family (HOI4_BACKEND=inprocess with typed_land opted in until S-TYPED passes; there is no mouse path, otherwise not_yet_built and nothing is sent). action scorched_earth (state, on): the state view's scorched-earth toggle on an own controlled state (costs political power when set). action tactic (tactic): the country's preferred combat tactic. action general_tactic (general, tactic): one own general's preferred tactic; the game lets a general choose once (only while he has none, skill at general_skill_required), so a general who already chose is refused action_disabled and none_tactic is refused for a general. action redeploy (divisions: 1..32 own division ids as hoi4_armies lists them, province): strategic redeployment, the unit card's redeploy mode and a right click on the province, one command per division as the game posts it; verified when every division marches there (its movement path ends there) or stands there. action railway_gun_order (guns: own railway gun ids from section railway_guns, province): the guns move there, ONE command as with the guns selected; verified the same way. action railway_gun_assign (guns, army): the guns join an own army (the army card's railway-gun assignment); verified when each gun reads that army. Tactic keys come from the running game's own tactic list (hoi4_land_specials section tactics). Typed refusals before any post: target_unknown (lists the tactics), definition_unavailable, nothing_to_change (the game already reads it), action_disabled, invalid_arguments; the game's own check decides the rest (refused_by_game_check: e.g. not enough political power, a state we do not control). Journalled; verified from the game's own value after the command (the scorched list, the stored tactic).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "enum": [
+       "scorched_earth",
+       "tactic",
+       "general_tactic",
+       "redeploy",
+       "railway_gun_order",
+       "railway_gun_assign"
+      ],
+      "type": "string"
+     },
+     "army": {
+      "maxLength": 128,
+      "type": "string"
+     },
+     "divisions": {
+      "items": {
+       "maxLength": 64,
+       "type": "string"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "type": "array"
+     },
+     "general": {
+      "maxLength": 128,
+      "type": "string"
+     },
+     "guns": {
+      "items": {
+       "maxLength": 64,
+       "type": "string"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "type": "array"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "on": {
+      "type": "boolean"
+     },
+     "province": {
+      "maximum": 100000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "state": {
+      "maximum": 4095,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "tactic": {
+      "maxLength": 96,
+      "type": "string"
+     }
+    },
+    "required": [
+     "action",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_land_specials": {
+   "description": "Read-only: land specials and strategic weapons as the player sees them. section paradrop (army, from_state = the departure air base's state, target_province): the paradrop pre-flight, every check the game's own paradrop asks, before any order is drawn: transports (idle wings at the base whose equipment allows the paradrop mission, from common/units/equipment; planes against NAir.MIN_PLANE_COUNT_PARADROP; busy transports listed with their missions), range (flat-map distance of the drop against the longest idle transport range), air_superiority (the player's own region bar in each strategic region crossed, estimated along the straight line, against NCountry.PARADROP_AIR_SUPERIORITY_RATIO; a region without air activity is not judged), divisions_at_base (only divisions standing at the base province count; the order marches the rest there), drop_province_enemy_held, preparation (the game's, after the order). status is the drop's read-back: the army's paradrop orders (id, executing, divisions), divisions at_base, landed (standing in the drop province) and in_transit_or_air. Each check carries ok/have/need and a remedy; blocking lists what stops the drop now, order_blocking what hoi4_paradrop refuses before posting; ready_to_drop when nothing blocks. section scorched_earth (states: 1..32 state ids): whether we have scorched each (the game's own list, in-process module), and the political power each costs (NPolitics.SCORCHED_EARTH_STATE_COST). section tactics (generals: optional names): the combat tactics the running game defines (its own tactic database, mods alike), the country's preferred tactic and each named general's; none_tactic names the game's null tactic (no preferred tactic: action tactic with it clears the country's), general_skill_required the define a general's skill must reach to choose. section railway_guns: every own railway gun (id, the province it stands in, where it moves, its army). Pure read; no lease.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "army": {
+      "maxLength": 128,
+      "type": "string"
+     },
+     "from_state": {
+      "maximum": 4095,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "generals": {
+      "items": {
+       "maxLength": 128,
+       "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
+     },
+     "section": {
+      "enum": [
+       "paradrop",
+       "scorched_earth",
+       "tactics",
+       "railway_guns"
+      ],
+      "type": "string"
+     },
+     "states": {
+      "items": {
+       "maximum": 4095,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "maxItems": 32,
+      "type": "array"
+     },
+     "target_province": {
+      "maximum": 100000,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_legibility": {
    "description": "Legibility of the units on screen for viewers (pure read, no lease, no input). op=icons: every division-template SYMBOL the game and loaded mods offer (GFX_div_templ_<id>), each with what it shows and its unit-type meaning (described by eye for vanilla; a mod's undescribed pictures come back with described:false and appear in the image for you to describe) plus a contact sheet image (10 per row, in the order listed). op=find {query}: a picture by description or id (\"skull\", \"palm beach\", \"crossed swords\", \"31\"): resolved, or the equal candidates, or the nearest, with their image. op=map {styles?: {template: style}}: per own template the counter the game draws (its highest-priority battalion), its unit type, the symbol the rule gives it (meaning first, never random: the largest template of a type keeps the default type counter, others of the same type take that type's own pictures, else the name tells them apart; a picture of another type is never used; a style such as elite/shock/guards/special or the type itself may be named per template) and the armies and army groups still carrying the game's numbered default names. op=apply {template, symbol?}: the symbol for one template (by the rule, or an explicit id; a picture of another unit type is refused as symbol_wrong_type): answers symbol_command_not_mapped until the game's symbol command is mapped (names: hoi4_template_rename, hoi4_army_rename). op=show {region?}: the map plus a screenshot of the game window so you can see the result.",
    "inputSchema": {
@@ -4212,8 +4346,65 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_navair_setting": {
+   "description": "Change one setting of OUR task force or air wing with the game's own command (the panel button's), through the in-process module's typed_navair family (HOI4_BACKEND=inprocess with typed_navair opted in until S-TYPED passes; no mouse path, otherwise not_yet_built, nothing sent). setting engagement (target a task force: name, \"fleet / task force\" or address; value the rule index; the game keeps a mission's minimum, e.g. a strike force always engages: reported raised_by_game), underway or auto_reinforce (task force; true/false), auto_home (target a fleet: name or address; true/false), home_base (fleet; value the province of one of our naval bases; posted through the typed family), reserve (target a fleet; value true: the whole fleet becomes a reserve fleet, as the fleet panel's button; leaving reserve is another mission), hq_admiral (target a naval headquarters: index or address; value one of our admirals by name or address; posted through the navyhq family), day_night (target an air wing; value the period index), aggressiveness (air wing; value the level index), wing_priority (air wing; value 0..REINFORCEMENT_AIRBASE_PRIORITY_COUNT-1). Typed refusals before any post: target_unknown (lists ours), target_ambiguous, nothing_to_change, definition_unavailable, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the game's own value after the command (the field the command's execution writes).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "setting": {
+      "enum": [
+       "engagement",
+       "underway",
+       "auto_reinforce",
+       "auto_home",
+       "home_base",
+       "hq_admiral",
+       "day_night",
+       "aggressiveness",
+       "wing_priority",
+       "reserve"
+      ],
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     },
+     "value": {
+      "type": [
+       "integer",
+       "boolean",
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "setting",
+     "target",
+     "value",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_navair_settings": {
+   "description": "Read-only: our task forces' and air wings' settings that hoi4_navair_setting changes, as the game holds them now, through the in-process module (our own objects only). task_forces: each (\"fleet / task force\", address) with engagement (rule index), underway (replenishment 1/0) and auto_reinforce (1/0); fleets: each with auto_home (automatic home base 1/0), home_base (the home port's province) and reserve (every task force on the reserve mission); naval_headquarters: each (index, address) with hq_admiral (the admiral it holds, null = vacant); wings: each with day_night (period index), aggressiveness (index) and wing_priority (reinforcement priority). choices: the running game's options: engagement rules from its localisation (SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_<n>, value n-1), periods (day, night, day and night), aggressiveness levels from NAir.AGGRESSION_THRESHOLD (a wing flies while its strength is at least that share), home_base: our naval bases' provinces, hq_admiral: our admirals. A null value: no read-back on this build. unavailable says why when the module is not loaded.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_naval_invasion": {
-   "description": "UNVALIDATED (no live test yet): Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. One deliberate order per call: target_province names the landing province (aimed first); an aim the game does not keep leaves no order, so the next coastal provinces nearest it are tried, at most 6 (aims_missed in the receipt). Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, divisions_not_isolated, army_location_unknown, invalid_target; while driving selection_mismatch, button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state, read again after the drawing is left with Escape (an order the game did not keep is order_not_kept, or before_war_not_taken for a pre-war order). The preparation is not read from memory: the army card's plan button shows it. Result has validated:false.",
+   "description": "UNVALIDATED (no live test yet): Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it, the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. Named `divisions` (ids from hoi4_armies, standing in one state) never go by screen boxes: the game's own commands take them by id (in-process module, family orders2): per army they belong to, one new naval invasion order with exactly those divisions from the source state's naval base, landing on target_province (else the target state's lowest coastal province); with_harbor sets the order's port flag; settled when every army holds its order (in_process_unavailable when the module does not serve orders2; invasion_refused when the game's own check refuses). One deliberate order per call: target_province names the landing province (aimed first); an aim the game does not keep leaves no order, so the next coastal provinces nearest it are tried, at most 6 (aims_missed in the receipt). Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, army_location_unknown, invalid_target; while driving button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state, read again after the drawing is left with Escape (an order the game did not keep is order_not_kept, or before_war_not_taken for a pre-war order). The preparation is not read from memory: the army card's plan button shows it. Result has validated:false.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -4433,7 +4624,7 @@
    "source": "--list-tools"
   },
   "hoi4_officer_corps": {
-   "description": "Live-verified read (pp18, pp23, 17 Nov 2026) and pick (fk1, 18 Nov 2026: army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot button's rect, selected, taken: a spirit shown in the slot) and closes it, changing nothing. With slot \"VIEW:INDEX\" (e.g. \"army:0\") it also opens that slot's spirit window and returns its title and the spirits offered (index, name, cost in the branch's experience, entry rect); the window closes with the view. With slot and spirit (a name the window shows) it picks that spirit: clicks its entry and verifies the slot shows a spirit it did not show before (taken_before/taken_after; Diverged otherwise, e.g. too little experience). Refusals while driving: slot_missing, spirit_unknown (lists the spirits offered). Results carry verification gui_only.",
+   "description": "Live-verified read (pp18, pp23, 17 Nov 2026) and pick (fk1, 18 Nov 2026: army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot button's rect, selected, taken: a spirit shown in the slot) and closes it, changing nothing. With slot \"VIEW:INDEX\" (e.g. \"army:0\") it also opens that slot's spirit window and returns its title and the spirits offered (index, name, cost in the branch's experience, entry rect); the window closes with the view. With slot and spirit (a name the window shows) it picks that spirit: clicks its entry and verifies the slot shows a spirit it did not show before (taken_before/taken_after; Diverged otherwise, e.g. too little experience). Refusals while driving: slot_missing, spirit_unknown (lists the spirits offered), slot_taken (the slot already holds a spirit; before the click). Results carry verification gui_only.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -4614,7 +4805,7 @@
    "source": "--list-tools"
   },
   "hoi4_paradrop": {
-   "description": "Drop an own army's paratroopers from an own air base onto a province with the game's own battle-plan commands (in-process module, family orders2): the paradrop tool's source click (a new paradrop order with the divisions; the game removes the army's area-defence orders), its target click, then the plan bar's execute (execute:false leaves the order drawn). `from_state` names the state of the departure air base (an own air base). `division_ids` limits the drop to those divisions of the army (ids as hoi4_armies lists them; default: all its divisions; the game drops only what can drop). The game's own checks decide: paratrooper divisions, transport planes within range of the target, the air superiority the paradrop needs (PARADROP_AIR_SUPERIORITY_RATIO); a refused drop is reported (paradrop_refused). Refused before any post: army_unknown, air_base_unknown, paradrop_unvalidated (off unless HOI4_BACKEND=inprocess until its live session S21-PARADROP passes), in_process_unavailable. Verified when the army has a paradrop order with the read-back order id (executing when asked).",
+   "description": "Drop an own army's paratroopers from an own air base onto a province with the game's own battle-plan commands (in-process module, family orders2): the paradrop tool's source click (a new paradrop order with the divisions; the game removes the army's area-defence orders), its target click, then the plan bar's execute (execute:false leaves the order drawn). `from_state` names the state of the departure air base (an own air base). `division_ids` limits the drop to those divisions of the army (ids as hoi4_armies lists them; default: all its divisions; the game drops only what can drop). The game's own checks decide: paratrooper divisions, transport planes within range of the target, the air superiority the paradrop needs (PARADROP_AIR_SUPERIORITY_RATIO); a refused drop is reported (paradrop_refused). Refused before any post: army_unknown, air_base_unknown, paradrop_preflight (the pre-flight of hoi4_land_specials section paradrop: too few idle transport planes at the base for NAir.MIN_PLANE_COUNT_PARADROP, or the drop beyond their range; the whole pre-flight rides in the reply as preflight), paradrop_unvalidated (off unless HOI4_BACKEND=inprocess until its live session S21-PARADROP passes), in_process_unavailable. Verified when the army has a paradrop order with the read-back order id (executing when asked).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -4827,7 +5018,7 @@
    "source": "--list-tools"
   },
   "hoi4_plan_probe": {
-   "description": "Read, for each battle-plan order of the named armies or army groups (the player's own, from memory, no input), the engine fields that decide where a new offensive attaches (COrderNewFrontCommand, 1.20.1 exec 0x100942a60, attach list 0x100903760): id, kind, the order's group (+0x38, by name), attach_byte (+0x269: 0 = the order itself is the attach point, else the orders named by attach_ids are), attach_ids (+0x270, count +0x27c), split (+0x340, a root's divide-among-armies flag), front_section (+0x230), divisions and children (depth 3). macOS 1.20.x layout; refused elsewhere. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Read, for each battle-plan order of the named armies or army groups (the player's own, from memory, no input), the engine fields that decide where a new offensive attaches (COrderNewFrontCommand, 1.20.1 exec 0x100942a60, attach list 0x100903760): id, kind, the order's group (+0x38, by name), attach_byte (+0x269: 0 = the order itself is the attach point, else the orders named by attach_ids are), attach_ids (+0x270, count +0x27c), split (+0x340, a root's divide-among-armies flag), front_section (+0x230), divisions and children (depth 3). macOS 1.20.x layout; refused elsewhere. Testing tool: open in a testing session (the default); in a campaign (fair or meta) it is refused (test_tool_not_in_campaign) and changes nothing. Campaign automation never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -4867,6 +5058,29 @@
     },
     "required": [
      "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_pockets": {
+   "description": "Read-only, no input: enemy land cut off from its supply, from what the player sees (province controllers and the supply hubs / naval bases standing on the map; no enemy supply or division data, which the game hides). `enemy`: the tags of the enemy side (the country and those fighting with it). The side's provinces are joined over land contact and walkable straits; an area is supplied when it holds a province of an enemy capital state, a supply hub or a naval base (ports are assumed open: `port_assumed_open` counts those areas); every other area is a pocket: provinces, province_ids (up to 64), states, touches_port. Access rights and allied supply through third countries are not known to the rule.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "enemy": {
+      "items": {
+       "maxLength": 3,
+       "minLength": 3,
+       "type": "string"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "enemy"
     ],
     "type": "object"
    },
@@ -5160,6 +5374,58 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_raid": {
+   "description": "One of OUR raids (id from hoi4_raids): action launch (needs PREPARED), cancel, risk (value LOW/MEDIUM/HIGH), auto_launch (value VERY_LOW..VERY_HIGH: the success level at which the game launches it) or auto_complete (value true/false). action priority (no raid): our country's raid priority, value 0..2 (the panel's priority; the game's own range), posted through the typed family and verified from the module's raid read (priority). Each is the raid panel's own command through the in-process module's raids family (HOI4_BACKEND=inprocess with raids opted in until S23-RAID passes; no mouse path, otherwise not_yet_built, nothing sent). Typed refusals before any post: raid_unknown (lists our raids), raid_not_prepared, raid_in_progress, raid_ended, nothing_to_change, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the module's raid read (launch: IN_PROGRESS or ENDED; cancel: ENDED or gone; a setting: the new value).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "enum": [
+       "launch",
+       "cancel",
+       "risk",
+       "auto_launch",
+       "auto_complete",
+       "priority"
+      ],
+      "type": "string"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "raid": {
+      "pattern": "^(0x)?[0-9a-fA-F]+$",
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "value": {
+      "type": [
+       "string",
+       "boolean",
+       "integer"
+      ]
+     }
+    },
+    "required": [
+     "action",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_raids": {
+   "description": "Read-only, no input: raids (Götterdämmerung). The raid types and categories of the running game's files (common/raids, mods included): per type its category, days to prepare, command power, target kinds, unit requirements, essential equipment, DLC and launch conditions; per category its intel source, free targeting, DLC and availability. And our country's raid priority (priority, 0..2, null when not read on this build) and our OWN raids as the in-process module reads them (own_raids: id, type, phase NONE/ASSEMBLING/PREPARING/PREPARED/IN_PROGRESS/ENDED, risk LOW/MEDIUM/HIGH, auto_launch VERY_LOW..VERY_HIGH, auto_complete); own_raids_unavailable says why when the module is not loaded. No other country's raids are read. Use the ids with hoi4_raid. Raid creation is not built yet (the raid panel's Create).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_railway_build": {
    "description": "Queue ONE railway with the game's railway construction mode: Shift+Click on a start node (a supply hub, naval base or the capital; the game builds the shortest path re-using existing railways) and a click on the target province. Give the start as `from_province` or `from_state` (its supply hub or naval base from the map files) and the target as `to_province` or `to_state` (its supply hub, else its largest victory point). Both ends are checked live before any input: the start must be an own railway node now (a supply hub or naval base read from the game, or the capital) and both ends own-controlled. `from_nearest_node:true` replaces a missing start, or one that is no own node, with the own railway node the network already feeds (capital, port, hub with a railway) nearest to the target over own-controlled land (the game re-uses existing railways, so the line is the same); the result says start_replaced. `to_nearest_node:true` makes the target the own railway node nearest to the given province (a railway feeds a hub, the hub feeds the provinces around it; a railway to a plain province only helps as part of the way to a hub); the result says target_node_for_province. `leg:true` (with a start) lets the target lie beyond own control: the way from the start to the target over land is computed from the map files (railways of map/railways.txt preferred, as the game re-uses them) and the railway goes to the last province of its own-controlled run from the start, so a plan names the two ends and the railway follows the front one leg at a time; the result says leg_of; refusals leg_built (every province of the own part of the way already has a railway: the next leg waits for more land), railway_complete (the whole way has one) and no_way. The receipt is journaled under request_id (Verified when the own construction queue holds one more line or one more railway level; a retry of the same id settles, it never clicks again). Typed refusals before input: not_a_railway_node and end_not_controlled (both name the nearest own node), route_not_controlled (own-controlled land does not join the start and the target: names the states on the way the player does not control; with from_nearest_node:true the start is replaced by an own node the target reaches instead), no_node_reachable (no own node reaches the target over own land: use a port, trucks or a hub), no_node_in_state, province_not_in_state, unknown_state. railway_not_queued after the clicks means the game refused the path (often: it already stands or is queued at its highest level). With the module's railway family (HOI4_BACKEND=inprocess with railway opted in, until its live session passes) the railway goes by command instead of the mouse: the path is drawn over own-controlled land (existing railways preferred), cut to the provinces that still need work, and posted as the construction view's own railway command; `level` (that route only) builds to that level, else to the level of the railway at the start (at least 1), never above the game's NSupply.MAX_RAILWAY_LEVEL. Verified then names the line the game queued (detail.queued: 'queued: level N (from M) from province A to B, k provinces'); refused_by_game_check is the game's own refusal of the path; railway_queued (a queued line already covers the way), railway_complete and no_way are refusals before input. The railway's cost per level is the rail_way building's in common/buildings; railways carry supply from the capital to far fronts.",
    "inputSchema": {
@@ -5435,6 +5701,51 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_save_edit": {
+   "description": "TEST SETUPS ONLY (testing session; refused in PLAY, in a campaign and to automation). Edits one value of a plain-text save on a COPY: the original (a file name in the run's save folder) is opened read-only and hashed before and after (original.unchanged); the copy is EDITED_<name>_<n>.hoi4 beside it (never an overwrite) and is marked by its name, a comment line at its end, a sidecar <copy>.edit.json and a line in save_edits.jsonl. An edited save is never clean campaign evidence: a campaign whose loaded save is marked refuses every action (edited_save_in_campaign) and the run is marked (test_marks.jsonl). path: key/key/... from the top of the save, each key once in its block (else ambiguous_path or path_not_found); edits: [{path, value}] instead puts up to 16 values on one copy. value: a number for a number (three decimals when the old one had a point), a string for text. list: instead a block's path (\"\" for the top) returns its keys and scalar values, writing nothing. Binary or compressed saves are refused (binary_save_unsupported): save with save_as_binary=no.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "edits": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "value": {}
+       },
+       "required": [
+        "path",
+        "value"
+       ],
+       "type": "object"
+      },
+      "maxItems": 16,
+      "minItems": 1,
+      "type": "array"
+     },
+     "list": {
+      "type": "string"
+     },
+     "path": {
+      "type": "string"
+     },
+     "save": {
+      "type": "string"
+     },
+     "value": {},
+     "why": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "save"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_screenshot": {
    "description": "Screenshot of the owned game window: the whole client area, a rectangle [x, y, width, height] in game pixels (1920x1080 frame), or a named panel (\"console\": the console's output area, found by its frame). The full-size PNG is saved under the run folder (screenshots/) and its path returned; the image itself comes back in the answer, no wider than max_width (default 960, 0 = full size). Also says whether the console is open. Pure read: no lease, no input, never pauses, never a run mark. Use it to review the interface and attach the file to a finding.",
    "inputSchema": {
@@ -5473,7 +5784,7 @@
    "test_tool": "reading"
   },
   "hoi4_session": {
-   "description": "Which kind of session this is. PLAY (the default: no standing plan and test mode off): ordinary actions work, observation shows only what the player's own interface shows (other countries' hidden state is refused or reduced with reason hidden_by_fog), the console-style test tools refuse (test_mode_required), no FAIR/META rule is checked. TESTING (switched on explicitly: HOI4_TEST_MODE=1, \"test_mode\": true in the run directory's session.json, or a plan with mode \"test\"): every tool and every observation is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, test_mode (on, source, the switches), clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.",
+   "description": "Which kind of session this is. PLAY (the default: no standing plan and test mode off): ordinary actions work, observation shows only what the player's own interface shows (other countries' hidden state is refused or reduced with reason hidden_by_fog), the console-style test tools refuse (test_mode_required), no FAIR/META rule is checked. TESTING (switched on explicitly: HOI4_TEST_MODE=1, \"test_mode\": true in the run directory's session.json, or a plan with mode \"test\"): every tool and every observation is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools refuse (test_tool_not_in_campaign: no console, effects, events, save edits or test plans in a campaign, fair or meta), and a run directory that was ever a testing session is marked (test_marks.jsonl) and is never a clean FAIR/META run. Returns session, rules, plan, test_mode (on, source, the switches), clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -5485,8 +5796,271 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_setting": {
+   "description": "Change one base-game setting of OUR objects with the game's own command (the button's), through the in-process module's typed family (HOI4_BACKEND=inprocess with typed opted in until S-TYPED passes; no mouse path, otherwise not_yet_built, nothing sent). setting cohesion: target an army or army group (name or address from hoi4_settings), value the cohesion index; line_convert: target a production line (equipment key or address), value true/false; ground_crews: target a strategic air region id, value true (buy the air panel's More Ground Crews there: command power for an efficiency boost) / false (cancel). Typed refusals before any post: target_unknown (lists ours), target_ambiguous, nothing_to_change, definition_unavailable, invalid_arguments; the game's own check decides the rest (refused_by_game_check: e.g. not enough command power). Journalled; verified from the game's own value after the command (the field the command's execution writes, or the game's ground-crew lookup).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "setting": {
+      "enum": [
+       "cohesion",
+       "line_convert",
+       "ground_crews"
+      ],
+      "type": "string"
+     },
+     "target": {
+      "type": [
+       "string",
+       "integer"
+      ]
+     },
+     "value": {
+      "type": [
+       "integer",
+       "boolean"
+      ]
+     }
+    },
+    "required": [
+     "setting",
+     "target",
+     "value",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_settings": {
+   "description": "Read-only: the base game's per-object settings that hoi4_setting changes, as the game holds them now, through the in-process module (our own objects only). groups_cohesion: each of our armies and army groups with its battle-plan cohesion index; cohesion_choices: how many the running game defines (NMilitary.PLAN_COHESION_WEIGHTS, mods alike; the last never moves units). lines_convert: each production line's 'convert existing equipment' toggle (1/0). ground_crews (with regions: up to 32 strategic air region ids): whether we keep the air panel's More Ground Crews in each. unavailable says why when the module is not loaded.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "regions": {
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 32,
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_sim": {
+   "description": "Mathematical answers from the loaded game's and mods' files (no input, no lease, never pauses; constants read from the files at run time, never typed in). op division: exact division statistics of a template: width, HP, organisation, soft/hard/air attack, defence, breakthrough, armour, piercing, hardness, speed, supply, fuel, manpower, training days, IC and equipment need. template: an own template's name (read live with our held equipment, technologies and doctrines), a template of `country`'s history files by name, or {regiments: [[unit,..],..] or {unit: n}, support: [..]}. Battalion = per-piece stats of its needed equipment x (1 + own factor) x (1 + technology/doctrine factors); the division sums, organisation is the mean of every sub-unit, armour and piercing weight the best battalion by the defines NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE. versus: \"seen\" (the enemy templates our own battles showed, from their files), {armor, piercing} or {template, country}: the piercing tiers both ways (NMilitary.PIERCING_THRESHOLDS) and, when ours is below full damage, the cheapest fixes the files offer (a support company or battalion our technologies unlock, or the technology of a better gun). op battle: two sides on a terrain hour by hour in expected values (the hit, dice and piercing rules of the 1.20.1 reconstruction, every constant from the defines): the winner and hour, HP, organisation and IC lost, the first hour's damage with its spread, what is not modelled. op check: our own battles (hoi4_battles) predicted at first sight and scored after 6 hours against the damage the game counts, with the model health per mechanic (SUSPECT when 3 of the last 10 miss the band). op search: the template for a stated operation chosen by computation: versus (\"seen\" or {template, country}), terrain (a key or {key: share}: each terrain's own width), role, constraints; every layout of one or two line battalion types our technologies unlock within the designer's columns and rows, support companies added by gain per IC, scored in expected-value battles that fill each terrain's width (R = enemy organisation share lost / ours), the Pareto frontier of frontage IC against R with a record id to cite in a plan row. op records: the run's records (status, kind, mechanic, limit). The division answer is six lines: result, cost, versus, uncertainty (what is not modelled or needs an experiment), provenance (file-group hashes) and a record id; detail:true adds the numbers.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "attacker": {
+      "description": "battle: {template (own name or layout; with country: that country's history template), country, n, strength and org (shares, default 1), planning, attack, defence (extra factors, named in the answer)}",
+      "type": "object"
+     },
+     "constraints": {
+      "description": "search: {width: [min, max], max_ic (per division), supply_max, units: [allowed line and support sub-units]}",
+      "type": "object"
+     },
+     "country": {
+      "description": "a tag: its history start (technologies, doctrines, designs) and its history templates",
+      "pattern": "^[A-Z][A-Z0-9]{2}$",
+      "type": "string"
+     },
+     "defender": {
+      "description": "battle: as attacker",
+      "type": "object"
+     },
+     "detail": {
+      "description": "add the full numbers",
+      "type": "boolean"
+     },
+     "directions": {
+      "maximum": 4,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "doctrines": {
+      "description": "grand and sub doctrines (replaces the state's)",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 100,
+      "type": "array"
+     },
+     "equipment": {
+      "description": "archetype -> equipment key or a history design name (default: the newest variant the technologies enable)",
+      "type": "object"
+     },
+     "fort": {
+      "maximum": 10,
+      "minimum": 0,
+      "type": "number"
+     },
+     "game_dir": {
+      "description": "the game folder (default: the running game's)",
+      "type": "string"
+     },
+     "hours": {
+      "maximum": 1440,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "incumbent": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "object"
+       }
+      ],
+      "description": "search: the template to beat (own name, or a layout)"
+     },
+     "kind": {
+      "description": "records: prediction, observation, finding",
+      "type": "string"
+     },
+     "limit": {
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "mechanic": {
+      "description": "records: a mechanic tag prefix, e.g. land.org_damage",
+      "type": "string"
+     },
+     "mods": {
+      "description": "mod folders in load order (default: the running game's enabled mods)",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "op": {
+      "enum": [
+       "division",
+       "battle",
+       "check",
+       "records",
+       "search"
+      ],
+      "type": "string"
+     },
+     "record": {
+      "description": "append the answer to the run folder's sim/records.jsonl (default true when a run folder exists)",
+      "type": "boolean"
+     },
+     "rewards": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "enum": [
+         "all"
+        ],
+        "type": "string"
+       }
+      ],
+      "description": "doctrine mastery rewards: names, or \"all\""
+     },
+     "river": {
+      "enum": [
+       "none",
+       "small",
+       "large"
+      ],
+      "type": "string"
+     },
+     "role": {
+      "description": "search: our side in the battles (default attack)",
+      "enum": [
+       "attack",
+       "defend"
+      ],
+      "type": "string"
+     },
+     "state": {
+      "description": "held: our live technologies, doctrines and equipment (default for an own template); start: the country's history files",
+      "enum": [
+       "held",
+       "start"
+      ],
+      "type": "string"
+     },
+     "status": {
+      "description": "records: filter by status",
+      "type": "string"
+     },
+     "techs": {
+      "description": "technologies (replaces the state's)",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 2000,
+      "type": "array"
+     },
+     "template": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "type": "string"
+       },
+       {
+        "type": "object"
+       }
+      ],
+      "description": "own template name, a history template name with country, or {regiments, support}"
+     },
+     "terrain": {
+      "description": "battle: a land terrain key of the loaded common/terrain (width, support width, the attacker's attack modifier)",
+      "type": "string"
+     },
+     "top": {
+      "description": "search: frontier points shown",
+      "maximum": 20,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "versus": {
+      "anyOf": [
+       {
+        "enum": [
+         "seen"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "object"
+       }
+      ],
+      "description": "\"seen\": the largest armour and piercing of the enemy templates our own battles showed (hoi4_battles, resolved from their history files; FAIR), {armor, piercing} numbers, or {template, country} from the files (in a campaign only these: fair.hidden_intel)"
+     },
+     "width": {
+      "description": "battle: the battle width when no terrain is given",
+      "type": "number"
+     }
+    },
+    "required": [
+     "op"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_skill_list": {
-   "description": "Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set) and the current mod set. No input. Example: {}",
+   "description": "Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set, typed_tool_candidate: it holds and is used often, report it for a typed tool) and the current mod set. No input. Example: {}",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -5517,7 +6091,7 @@
    "source": "--list-tools"
   },
   "hoi4_skill_run": {
-   "description": "Run a saved skill: checks it may run here (not retired or stale, learned on this game version and mod set unless revalidate:true), that its required windows and widgets are on screen (a missing one marks it stale and refuses), runs its steps through the ordinary tools with this lease, then its verify checks; the run is counted in the skill file. A skill with reversible:false needs confirm_irreversible:true. Typed refusals: skill_not_found, skill_refused, skill_stale, irreversible_needs_confirmation, invalid_arguments (a missing parameter); skill_step_failed names the step. Example: {\"name\": \"open_caps_trade\", \"args\": {}, \"request_id\": \"r2\", \"lease_token\": \"...\"}",
+   "description": "Run a saved skill: a new skill is a candidate until one run with trial:true passes its verify checks (that run admits it; routine runs and the plan executor refuse candidates); checks it may run here (not retired or stale, learned on this game version and mod set unless revalidate:true), that its required windows and widgets are on screen (a missing one marks it stale and refuses), runs its steps through the ordinary tools with this lease, then its verify checks; the run is counted in the skill file. A skill with reversible:false needs confirm_irreversible:true. Typed refusals: skill_not_found, skill_refused, skill_stale, irreversible_needs_confirmation, invalid_arguments (a missing parameter); skill_step_failed names the step. Example: {\"name\": \"open_caps_trade\", \"args\": {}, \"request_id\": \"r2\", \"lease_token\": \"...\"}",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -5540,6 +6114,10 @@
      },
      "revalidate": {
       "type": "boolean"
+     },
+     "trial": {
+      "description": "run a candidate (a skill not yet proven) to prove it",
+      "type": "boolean"
      }
     },
     "required": [
@@ -5552,7 +6130,7 @@
    "source": "--list-tools"
   },
   "hoi4_skill_save": {
-   "description": "Keep something that worked as a named skill (a plain JSON file in the learned/skills folder, one per skill, readable and editable): name, purpose, parameters, the windows/widgets that must be on screen before it starts (requires), its steps (tool calls; \"{param}\" in a string is replaced by the run's argument; leave out request_id and lease_token), the proofs that it worked (verify), cost and whether one click can undo it (reversible). The game version and mod set are stamped on it. Refused with what to fix: invalid_skill; skill_exists (replace:true overwrites). Example: {\"skill\": {\"name\": \"open_caps_trade\", \"purpose\": \"Open the mod's caps trade panel\", \"steps\": [{\"tool\": \"hoi4_ui_act\", \"args\": {\"widget\": \"topbar/caps_button\"}}], \"verify\": [{\"check\": \"window_opens\", \"id\": \"caps_window\"}], \"cost\": \"nothing\", \"reversible\": true}}",
+   "description": "Keep something that worked as a named skill (a plain JSON file in the learned/skills folder, one per skill, readable and editable): name, purpose, parameters, the windows/widgets that must be on screen before it starts (requires), its steps (tool calls; \"{param}\" in a string is replaced by the run's argument; leave out request_id and lease_token), the proofs that it worked (verify, at least one: window_opens / window_closes / widget_changes with an id, or read_changes with a read tool, its args, a dotted path and expect / contains / direction), cost and whether one click can undo it (reversible). The game version and mod set are stamped on it. It is saved as a candidate: one hoi4_skill_run with trial:true whose verify checks hold admits it. Refused with what to fix: invalid_skill; skill_exists (replace:true overwrites). Example: {\"skill\": {\"name\": \"open_caps_trade\", \"purpose\": \"Open the mod's caps trade panel\", \"steps\": [{\"tool\": \"hoi4_ui_act\", \"args\": {\"widget\": \"topbar/caps_button\"}}], \"verify\": [{\"check\": \"window_opens\", \"id\": \"caps_window\"}], \"cost\": \"nothing\", \"reversible\": true}}",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -5627,6 +6205,9 @@
         "items": {
          "additionalProperties": false,
          "properties": {
+          "args": {
+           "type": "object"
+          },
           "check": {
            "enum": [
             "window_opens",
@@ -5634,6 +6215,9 @@
             "widget_changes",
             "read_changes"
            ],
+           "type": "string"
+          },
+          "contains": {
            "type": "string"
           },
           "direction": {
@@ -5644,6 +6228,7 @@
            ],
            "type": "string"
           },
+          "expect": {},
           "id": {
            "type": "string"
           },
@@ -5659,13 +6244,15 @@
          ],
          "type": "object"
         },
+        "minItems": 1,
         "type": "array"
        }
       },
       "required": [
        "name",
        "purpose",
-       "steps"
+       "steps",
+       "verify"
       ],
       "type": "object"
      }
@@ -5891,7 +6478,7 @@
    "source": "--list-tools"
   },
   "hoi4_states": {
-   "description": "States in one memory read (no interface input). A state id as the query answers that one state: owner, controller, victory_points [{province, value, controller}] highest first, and provinces [{province, controller, is_port, coastal, terrain, victory_points, x, z}]. A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level, resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.",
+   "description": "States in one memory read (no interface input). A state id as the query answers that one state: owner, controller, victory_points [{province, value, controller}] highest first, and provinces [{province, controller, is_port, coastal, terrain, victory_points, x, z}]. A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level (building supply_node or naval_base reads the PROVINCE buildings: each row then carries buildings.<key> = hubs / summed port levels and province_buildings.<key> = {province: level}), resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6470,7 +7057,7 @@
    "source": "--list-tools"
   },
   "hoi4_ui_act": {
-   "description": "One ordinary input on a widget by its id from hoi4_ui_inspect, then what changed: `changed` (windows opened or closed, widgets shown, hidden, enabled, disabled, new text) and `state_changed` (political power, stability, war support, manpower, factories, resources, alerts with their deltas). Refused before any input: widget_not_found / widget_ambiguous (with candidates), widget_forbidden (console and debug controls), widget_hidden, widget_disabled, widget_without_rectangle; irreversible_needs_confirmation when the files say the click spends something or cannot be undone (pass confirm_irreversible:true only when you mean it); dialog_needs_answer_flag for a pop-up's buttons (answer_dialog:true). action: click (default), right_click, shift_click, ctrl_click, hover (rest the cursor on it), scroll_up, scroll_down; times repeats a click (1-10). When it worked, keep it with hoi4_skill_save. Example: {\"widget\": \"topbar/decisionview_button\", \"action\": \"click\", \"request_id\": \"r1\", \"lease_token\": \"...\"}",
+   "description": "One ordinary player input, then what changed. WHERE: `widget` (an id from hoi4_ui_inspect), or `target` on the map by id: {\"province\": N}, {\"state\": N}, {\"strategic_region\": N} (also sea_zone), {\"air_base\": STATE}, with unit:true to aim at the unit counter there; or one division of a stack, {\"division\": \"TYPE:TOKEN\"} as hoi4_armies lists it: its army's card opens the division list, the list scrolls to its row, a click selects it alone (the receipt is the game's selection), then order it with a map target and right_click; the camera is brought there with the game's Find view (or the arrow keys for a sea zone) and the point is taken from the live camera, never from fixed coordinates; refused with target_covered when an open window lies over it. WHAT (action): click (default), right_click, shift_click, ctrl_click, hover, scroll_up, scroll_down, drag / right_drag (with drag_to: a widget id or a map target), key (with key: \"ctrl+f\", \"escape\", \"w\", \"f3\"; a window's shortcut from hoi4_ui_inspect search), type (with text, into the edit box named by widget or the one with the keyboard focus). The console key, Space and the speed keys are refused (the clock is hoi4_time's). PROOF: `verify` {\"tool\": a read, \"args\": {...}, \"path\": dotted path of one value, then one of \"expect\": value, \"contains\": text, \"direction\": up|down|any} (or a list of up to 4): the read before and after the input decides the receipt, Verified or Diverged (refused verify_failed); without verify the receipt only says the input Reached the game. Answer: receipt, map (target, province, state, screen point), changed (windows opened or closed, widgets shown, hidden, enabled, new text), state_changed (political power, stability, war support, manpower, factories, resources, alerts with deltas), verify. Refused before any input: widget_not_found / widget_ambiguous (with candidates), widget_forbidden (console and debug controls), widget_hidden, widget_disabled, widget_without_rectangle, invalid_target, target_not_on_screen, target_covered; irreversible_needs_confirmation (confirm_irreversible:true only when you mean it); dialog_needs_answer_flag for a pop-up's buttons (answer_dialog:true). When it worked, keep it with hoi4_skill_save. Example: {\"widget\": \"caps_window/buy_button\", \"verify\": {\"tool\": \"hoi4_country_status\", \"path\": \"fields.political_power.value\", \"direction\": \"down\"}, \"confirm_irreversible\": true, \"request_id\": \"r1\", \"lease_token\": \"...\"}; on the map: {\"target\": {\"state\": 64}, \"verify\": {\"tool\": \"hoi4_ui_inspect\", \"path\": \"windows.state_view.visible\", \"expect\": true}, \"request_id\": \"r2\", \"lease_token\": \"...\"} (a wrong path is answered with the paths near it)",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6483,7 +7070,11 @@
        "ctrl_click",
        "hover",
        "scroll_up",
-       "scroll_down"
+       "scroll_down",
+       "drag",
+       "right_drag",
+       "key",
+       "type"
       ],
       "type": "string"
      },
@@ -6493,10 +7084,52 @@
      "confirm_irreversible": {
       "type": "boolean"
      },
+     "drag_to": {
+      "description": "for drag/right_drag: a widget id (string) or a map target (object)"
+     },
+     "key": {
+      "description": "for action key: a letter, digit, punctuation, escape, return, tab, backspace, delete, home, end, up/down/left/right or f1-f12, optionally ctrl+, shift+ or alt+",
+      "maxLength": 20,
+      "type": "string"
+     },
      "lease_token": {
       "type": "string"
      },
      "request_id": {
+      "type": "string"
+     },
+     "target": {
+      "additionalProperties": false,
+      "description": "a map target by id: exactly one of province, state, strategic_region (sea_zone), air_base (a state id); unit:true aims at the unit counter; or division (a hoi4_armies division id) alone",
+      "properties": {
+       "air_base": {
+        "type": "integer"
+       },
+       "division": {
+        "maxLength": 40,
+        "type": "string"
+       },
+       "province": {
+        "type": "integer"
+       },
+       "sea_zone": {
+        "type": "integer"
+       },
+       "state": {
+        "type": "integer"
+       },
+       "strategic_region": {
+        "type": "integer"
+       },
+       "unit": {
+        "type": "boolean"
+       }
+      },
+      "type": "object"
+     },
+     "text": {
+      "description": "for action type",
+      "maxLength": 64,
       "type": "string"
      },
      "times": {
@@ -6504,6 +7137,9 @@
       "maximum": 10,
       "minimum": 1,
       "type": "integer"
+     },
+     "verify": {
+      "description": "a read probe or a list of up to 4: {tool, args?, path, expect? | contains? | direction?}"
      },
      "wait_ms": {
       "default": 700,
@@ -6519,7 +7155,6 @@
      }
     },
     "required": [
-     "widget",
      "request_id",
      "lease_token"
     ],
@@ -6528,7 +7163,7 @@
    "source": "--list-tools"
   },
   "hoi4_ui_inspect": {
-   "description": "Read-only: every open window and its widgets from the game's interface memory, for panels no other tool knows (a mod's own mechanics, a new DLC). Each widget has a stable `id` (the path of .gui element names, e.g. \"topbar/decisionview_button\"; `#n` numbers repeated names, `#n` below a grid numbers its entries), `kind` (button, icon, text, container, grid, ...), `at` [x,y,w,h] on screen when known, `enabled:false` when the game greys it out, `text` for text boxes, and `script`: what the game's and the mod's interface files say (tooltip text, the scripted effect a mod's button runs, what it spends, what cannot be undone). Pass `window` (a window id or a widget id) to read one panel; `all:true` adds hidden widgets. No input, no lease, never pauses. Example: {\"window\": \"topbar\"}",
+   "description": "Read-only: every open window and its widgets from the game's interface memory, for panels no other tool knows (a mod's own mechanics, a new DLC). Each widget has a stable `id` (the path of .gui element names, e.g. \"topbar/decisionview_button\"; `#n` numbers repeated names, `#n` below a grid numbers its entries), `kind` (button, icon, text, container, grid, ...), `at` [x,y,w,h] on screen when known, `enabled:false` when the game greys it out, `text` for text boxes, and `script`: what the game's and the mod's interface files say (tooltip text, the scripted effect a mod's button runs, what it spends, what cannot be undone). Pass `window` (a window id or a widget id) to read one panel; `all:true` adds hidden widgets. DISCOVERY: `search` (words, e.g. \"raid\" or \"railway gun\") reads the interface files of the loaded game and mods instead: the windows, buttons and texts whose name, tooltip or text holds every word, each with its file, localised tooltip, its shortcut, the button that opens its window (opened_by), a mod's scripted interface and effect, and the keybinds whose action matches; it works for windows that are not open. PROBE: a window that is open on screen but missing here (a mod's scripted window the game keeps in its own manager, a menu a right click opened) is found with `probe:true` (a bounded read-only search from the game's interface objects; `names`: the window names wanted, from search; `save:true` keeps the route of each named window found, and the ordinary reading includes it from then on, source \"scripted\"). REACH: `reach:true` (alone) before trusting this route in a mod: every window the loaded mods' interface files define, seen now (with the shown controls that have no rectangle), kept (a probe route), needing the probe when open (a scripted window with no parent), or not open. No input, no lease, never pauses. Example: {\"window\": \"topbar\"} or {\"search\": \"raid\"} or {\"probe\": true, \"names\": [\"trade_ledger_window\"], \"save\": true}",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6545,6 +7180,32 @@
       "maximum": 3000,
       "minimum": 20,
       "type": "integer"
+     },
+     "names": {
+      "description": "with probe: window names wanted",
+      "items": {
+       "maxLength": 100,
+       "type": "string"
+      },
+      "maxItems": 20,
+      "type": "array"
+     },
+     "probe": {
+      "description": "search game memory (read-only) for open windows outside the window lists",
+      "type": "boolean"
+     },
+     "reach": {
+      "description": "given alone: which windows of the loaded mods the reader sees, which need the probe, which controls have no rectangle",
+      "type": "boolean"
+     },
+     "save": {
+      "description": "with probe and names: keep the routes found",
+      "type": "boolean"
+     },
+     "search": {
+      "description": "words to find in the interface files (windows, buttons, tooltips, keybinds); given alone",
+      "maxLength": 100,
+      "type": "string"
      },
      "window": {
       "description": "a window id from an earlier reading, or a widget id to read only that subtree",
@@ -6749,7 +7410,7 @@
    "source": "--list-tools"
   },
   "hoi4_wars": {
-   "description": "Rows of occupied_own_states, threatened_own_states and enemy_held_adjacent_states carry enemy_divisions: the enemy divisions the player's map shows standing in that state (in a province we control or bordering one; never what fog hides; 0 = none seen, null = not read) and enemy_seen_at (the game date). Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files (strait crossings of adjacencies.csv count as borders: land units attack over them). Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1, with _limit and _basis) comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); the naval intel against each enemy (wars[].own_naval_intel) is not yet built and always null with a reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).",
+   "description": "Rows of occupied_own_states, threatened_own_states and enemy_held_adjacent_states carry enemy_divisions: the enemy divisions the player's map shows standing in that state (in a province we control or bordering one; never what fog hides; 0 = none seen, null = not read) and enemy_seen_at (the game date). Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files (strait crossings of adjacencies.csv count as borders: land units attack over them). Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1 of the surrender limit, with _limit and _basis): with the in-process module the war view's own functions give progress and limit (the limit with every modifier, e.g. an idea that lowers it), the formula's values kept beside as _formula and _limit_formula; without the module it comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); with the in-process module, each war row carries the intelligence ledger's own view of that enemy, the game's functions as the ledger calls them (nothing posted): enemy_army_estimate {has_intel, divisions_low, divisions_high, ledger_text: the ledger's 'Total Number of Divisions' range, NO_INTEL below the intel it needs; the game's own noise, never the true count} and own_intel {civilian, army, navy, air} (0..1), own_naval_intel = the navy one; without the module these stay null with enemy_army_estimate_reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6773,7 +7434,7 @@
    "source": "--list-tools"
   },
   "hoi4_weather": {
-   "description": "Read-only, no input (the game's files; the date from memory unless given): the weather and ground an offensive or an air mission meets, per strategic region, as the map's own weather tables make it likely on a day of the year (an estimate, not the live weather of a province). Name `regions` (strategic region ids, as hoi4_air_regions lists them), `states` or `provinces` (mapped to their region); optional `date` (Y.M.D) or `day_of_year`, and `days` (horizon, default 30). Per region: mud chance, ground snow (none/medium/high), phenomenon chances, temperature bands, the expected modifiers (army_attack_factor, army_speed_factor, army_attack_speed_factor, breakthrough_factor, supply_factor, attrition, winter_attrition, air_mission_efficiency ...), the worst attack factor in the horizon, and when bad ground (mud more likely than not, or medium/high ground snow) clears or starts. Every number comes from map/strategicregions, common/weather.txt and the weather_* static modifiers of the running game (a mod's files win).",
+   "description": "Read-only, no input (the game's files; the date from memory unless given): the weather and ground an offensive or an air mission meets, per strategic region, as the map's own weather tables make it likely on a day of the year (an estimate, not the live weather of a province). Name `regions` (strategic region ids, as hoi4_air_regions lists them), `states` or `provinces` (mapped to their region); optional `date` (Y.M.D) or `day_of_year`, and `days` (horizon, default 30). Per region: mud chance, ground snow (none/medium/high), phenomenon chances, temperature bands, the expected modifiers (army_attack_factor, army_speed_factor, army_attack_speed_factor, breakthrough_factor, supply_factor, attrition, winter_attrition, air_mission_efficiency ...), the worst attack factor in the horizon, and when bad ground (mud more likely than not, or medium/high ground snow) clears or starts. Every number comes from map/strategicregions, common/weather.txt and the weather_* static modifiers of the running game (a mod's files win). Today's live weather (macOS 1.20): each region row's `live` {phenomenon (none, rain_light, rain_heavy, snow, blizzard, sandstorm), mud_share of its provinces, temperature_c [min, max]} and `live_provinces` for the provinces named, read from the game's weather manager as the province tooltip shows it; `live_error` says why when it cannot be read.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

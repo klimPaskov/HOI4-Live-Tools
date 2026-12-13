@@ -13,11 +13,21 @@ static const caps_fields FIELDS[] = {
     {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0 0c4f macOS", 0x428, 0x47c, 0x4d8, 0x679, 0x10371ced0, 24},
     /* 1.20.1.0 724a: the code of 1.20.0.0 in place (scripts/game_migrate.py same-code: no image value touched) */
     {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0 724a macOS", 0x428, 0x47c, 0x4d8, 0x679, 0x10371ced0, 24},
+    /* 1.20.2.0 1ca0: code moved (75 MB, +39 KB); fields unchanged (no field binding changed); the tag array root by the
+     * chained migration map (native/layouts/migrations/macos-DFA875A5-to-AA9181B3.json, signature, medium) */
+    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0 1ca0 macOS", 0x428, 0x47c, 0x4d8, 0x679, 0x1037260d0, 24},
+    /* 1.20.3.0 open beta e297: code moved, a new linker layout (classic external relocations); fields unchanged (no
+     * field binding changed); the tag array root by the chained map (macos-DFA875A5-to-A7252CC4, signature, medium),
+     * the same +0x28 from the scanned tactic database as on 1.20.2 */
+    {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 e297 macOS (open beta)", 0x428, 0x47c, 0x4d8, 0x679, 0x10387ad90, 24},
 };
 
 int caps_resolve(const scan_image *im, caps_table *t) {
     memset(t, 0, sizeof *t);
     int ok = 0;
+    scan_intel_ledger(im, &t->intel[0], &t->intel[1], &t->intel[2]);
+    scan_surrender(im, &t->surrender[0], &t->surrender[1]);
+    scan_naval_dominance(im, &t->dominance[0], &t->dominance[1], &t->dominance[2]); /* F73: optional, never counted in resolved */
     ok += scan_post_function(im, &t->cap[CAP_POST]);
     ok += scan_queue_root(im, t->cap[CAP_POST].ok ? t->cap[CAP_POST].value : 0, &t->cap[CAP_QUEUE_ROOT]);
     scan_command_factory(im, "CSetResearchCommand", &t->cap[CAP_RESEARCH_FACTORY], &t->cap[CAP_RESEARCH_VTABLE],
@@ -79,7 +89,8 @@ int caps_resolve(const scan_image *im, caps_table *t) {
         char why[200];
         if (!(ct->conf & C_TYPEID) || bind_type_id(im->uuid, ct->spec->cls, ct->type_id, why, sizeof why)) continue;
         ct->conf &= ~(unsigned)C_TYPEID;
-        if (ct->ok) { ct->ok = 0; on--; }
+        /* review 1210 S3-5: the catalog rows (the last ndyn) are not in scan_stage2's count: only hand-written rows count */
+        if (ct->ok) { ct->ok = 0; if (i < t->st2.n - t->st2.ndyn) on--; }
         snprintf(ct->evidence, sizeof ct->evidence, "%s", why);
     }
     c->ok = t->st2.common.ok; c->value = (uint64_t)on; c->extra = (uint64_t)t->st2.n;

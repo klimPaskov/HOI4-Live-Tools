@@ -552,6 +552,49 @@ pub(super) fn war_relations(r: &Reader<'_>, image: u64, w: &World) -> Result<Vec
     Ok(out)
 }
 
+/// The player's diplomatic standing as an adjacency rule sees it (map/adjacency_rules.txt header): the player, the
+/// countries counted as friends (the player, faction members, overlord and subjects, and every country giving the
+/// player military access) and every pair of countries at war (by pointer identity of the war relations).
+pub(super) struct Standing {
+    pub(super) me: i32,
+    pub(super) friends: BTreeSet<i32>,
+    pub(super) war_pairs: Vec<(i32, i32)>,
+}
+
+pub(super) fn standing(r: &Reader<'_>, image: u64) -> Result<Standing> {
+    let w = world(r, image)?;
+    let me = w.player_tag;
+    let (rels, _) = relations_of(r, image, w.player_country)?;
+    let mut friends = BTreeSet::from([me]);
+    for x in &rels {
+        match x.kind {
+            Kind::Subject => {
+                friends.insert(if x.a == me { x.b } else { x.a });
+            }
+            // first may enter second: the second gives the first access
+            Kind::MilitaryAccess if x.a == me => {
+                friends.insert(x.b);
+            }
+            _ => {}
+        }
+    }
+    for f in factions(r, image, &w)? {
+        if f.members.contains(&me) {
+            friends.extend(f.members.iter().copied());
+        }
+    }
+    let war_pairs = all_war_holders(r, image, &w)?
+        .into_values()
+        .filter(|h| h.len() == 2)
+        .map(|h| (h[0], h[1]))
+        .collect();
+    Ok(Standing {
+        me,
+        friends,
+        war_pairs,
+    })
+}
+
 pub(super) struct Names<'a> {
     r: &'a Reader<'a>,
     image: u64,
@@ -601,15 +644,10 @@ pub(super) struct PlayerWars {
 
 // Surrender progress (wars[].enemy_surrender_progress, own_surrender_progress): surrender.rs, the game's own formula.
 
-/// Naval intel is per target country (0..1), the figure on the navy tab (`navy_tab_frame`, text
-/// `intel`) of the intel ledger in the country's diplomacy view (interface/countryintelledger.gui).
-/// Under NDefines.NIntel.NAVAL_DOMINANCE_INTEL_LOW the player's naval dominance against that
-/// country is scaled down, to NAVAL_DOMINANCE_INTEL_LOW_DOMINANCE_MIN_PENALTY at or below
-/// NAVAL_DOMINANCE_INTEL_LOW_DOMINANCE_PENALTY_START. Not located in memory yet: the war row field
-/// stays null with this reason (gap register navy.dominance_intel_read); the plan predicate
-/// `naval_intel:<TAG>` reads `wars[].own_naval_intel` and stays unknown while it is null.
+/// Naval intel is per target country (0..1), the figure on the navy tab of the intel ledger. hoi4_wars fills it from
+/// the in-process module's ledger read (inproc_intel.rs, F73); this reason stays only when that read is not made.
 const NAVAL_INTEL_NOT_MAPPED: &str =
-    "not_mapped: the player's naval intel against the country is not located in memory yet";
+    "not_read: the player's naval intel comes from the in-process module's ledger read (hoi4_wars)";
 
 fn goal_json(names: &mut Names<'_>, g: &Goal, expiry: &HashMap<String, i64>) -> Value {
     json!({"type":g.kind,"attacker":names.who(g.attacker),"target":names.who(g.target),
@@ -747,7 +785,7 @@ fn wars_value(
             .filter(|g| g.target == enemy || g.attacker == enemy)
             .map(|g| goal_json(&mut names, g, &HashMap::new()))
             .collect();
-        let mut row = json!({"enemy":names.who(enemy),"started":date_json(rel.start),
+        let mut row = json!({"enemy":names.who(enemy),"enemy_tag_id":enemy,"started":date_json(rel.start),
             "relation_id":format!("0x{:x}",rel.ptr),
             "war_goals_involving_enemy":related,
             "attacker":null,"defender":null,"sides_reason":"offset_not_validated",
@@ -1172,7 +1210,7 @@ pub(super) fn war_joiners(process: &dyn Process, target: &str) -> Result<Vec<Str
 }
 
 pub(super) fn countries_tool() -> Value {
-    json!({"name":"hoi4_diplomacy_countries","description":"Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":64},"relation":{"type":"string","maxLength":48},"faction":{"type":"string","maxLength":64},"only_with_states":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}})
+    json!({"name":"hoi4_diplomacy_countries","description":"Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies), capitulated (the game's own flag, public through the capitulation news; null with capitulated_reason where unreadable) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":64},"relation":{"type":"string","maxLength":48},"faction":{"type":"string","maxLength":64},"only_with_states":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}})
 }
 
 pub(super) fn countries(
@@ -1298,11 +1336,17 @@ pub(super) fn countries(
             }
             // engineer 145: the ruling party's ideology group, as the diplomacy view shows it for any country
             let ideology = super::intel_live::ruling_ideology(r, *country).ok();
-            rows.push(
-                json!({"tag":code,"name":name,"states":states,"is_player":*tag == me,
+            let mut row = json!({"tag":code,"name":name,"states":states,"is_player":*tag == me,
                 "faction":faction,"overlord":overlord,"ideology":ideology,"at_war_with":at_war_with,
-                "relations_with_player":with_me}),
-            );
+                "relations_with_player":with_me});
+            // live F72 (-zq): the game's own capitulated flag (public: the capitulation news), as hoi4_wars reads it
+            if let (Some(o), Value::Object(c)) = (
+                row.as_object_mut(),
+                super::surrender::capitulated_value(r, Some(*country), "capitulated"),
+            ) {
+                o.extend(c);
+            }
+            rows.push(row);
         }
         let total = rows.len();
         Ok((

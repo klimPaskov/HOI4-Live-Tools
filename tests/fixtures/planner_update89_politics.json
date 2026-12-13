@@ -1,0 +1,680 @@
+{
+ "why": "c9q-S1936 update 89 (11 Dec stream, game 1940.01.14): the packet, the model's answer and the executor's last politics report; plan politics rows trimmed to id/idea/cost/slot/category/when and why's first 160 chars",
+ "packet": {
+  "triggers": [
+   {
+    "id": "horizon_low:politics",
+    "kind": "horizon_low",
+    "class": "detail",
+    "why": "the executor reports political power with nothing to buy (day 708212)"
+   }
+  ],
+  "state": {
+   "date": "1940.01.14",
+   "player": "GER",
+   "wars": [],
+   "pp": 653.2,
+   "pp_gain": 1.69,
+   "civ_idle": 0,
+   "slots": 5,
+   "researching": [
+    "advanced_machine_tools",
+    "concentrated_industry3",
+    "engines_3",
+    "advanced_radio",
+    "excavation3"
+   ],
+   "focus": "GER_fate_of_czechoslovakia",
+   "phase": null,
+   "shortages": {},
+   "fill_low": {
+    "Legion Condor": {
+     "day": 708140,
+     "fill": 0.705,
+     "short": [
+      "light_tank_chassis"
+     ]
+    },
+    "Legion Condor II": {
+     "day": 708140,
+     "fill": 0.713,
+     "short": [
+      "light_tank_chassis"
+     ]
+    },
+    "Panzergruppe Ost": {
+     "day": 708140,
+     "fill": 0.667,
+     "short": [
+      "medium_tank_chassis"
+     ]
+    }
+   },
+   "armies": {
+    "Army 1": {
+     "divisions": 19,
+     "planning": 0.0,
+     "executing": false,
+     "states": {
+      "64": 1,
+      "65": 18
+     }
+    },
+    "Mitte Brandenburg": {
+     "divisions": 24,
+     "planning": 0.0,
+     "executing": false,
+     "states": {
+      "64": 24
+     }
+    },
+    "Legion Condor II": {
+     "divisions": 1,
+     "planning": 0.0,
+     "executing": false,
+     "states": {
+      "63": 1
+     },
+     "fill": 0.713
+    },
+    "Legion Condor": {
+     "divisions": 1,
+     "planning": 0.0,
+     "executing": false,
+     "states": {
+      "63": 1
+     },
+     "fill": 0.705
+    },
+    "Army 4": {
+     "divisions": 17,
+     "planning": 0.0,
+     "executing": false,
+     "states": {
+      "64": 11,
+      "68": 6
+     }
+    },
+    "Army 2": {
+     "divisions": 9,
+     "planning": 0.0,
+     "executing": false,
+     "states": {
+      "64": 9
+     }
+    },
+    "Army 3": {
+     "divisions": 9,
+     "planning": 0.0,
+     "executing": false,
+     "states": {
+      "64": 9
+     }
+    },
+    "Army 5": {
+     "divisions": 8,
+     "planning": 0.0,
+     "executing": false,
+     "states": {
+      "64": 8
+     }
+    },
+    "Armee Süd": {
+     "divisions": 46,
+     "planning": 0.557,
+     "executing": false,
+     "states": {
+      "63": 8,
+      "66": 15,
+      "67": 10,
+      "68": 13
+     }
+    },
+    "Panzergruppe Ost": {
+     "divisions": 3,
+     "planning": 0.0,
+     "executing": false,
+     "states": {
+      "66": 3
+     },
+     "fill": 0.667
+    }
+   },
+   "lines": {
+    "medium_tank_chassis_1": 24,
+    "support_equipment_1": 7,
+    "infantry_equipment_1": 15,
+    "artillery_equipment_1": 10,
+    "ship_hull_heavy_2": 2,
+    "ship_hull_submarine_2": 7,
+    "motorized_equipment_1": 37
+   },
+   "focuses_done": 24,
+   "research_done_recent": [
+    "tech_engineers",
+    "tech_field_hospital",
+    "tech_logistics_company",
+    "tech_maintenance_company",
+    "tech_military_police",
+    "tech_mountaineers",
+    "tech_recon",
+    "tech_signal_company",
+    "tech_support",
+    "tech_trucks"
+   ]
+  },
+  "horizons": {
+   "research": {
+    "days": 2453.0,
+    "low": false,
+    "why": "61 planned techs left (game files) over 5 slots = 2453 days; low-water 60"
+   },
+   "focus": {
+    "days": 1673.0,
+    "low": false,
+    "why": "39 planned focuses left (game files) = 1673 days; low-water 35"
+   },
+   "politics": {
+    "days": null,
+    "low": true,
+    "why": "the executor reports political power with nothing to buy (day 708212)"
+   },
+   "production": {
+    "days": null,
+    "low": false,
+    "why": "no equipment family reported short"
+   },
+   "construction": {
+    "days": null,
+    "low": false,
+    "why": "no idle civilian factories reported"
+   },
+   "army": {
+    "days": null,
+    "low": false,
+    "why": "183 of 183 victory-point targets not held"
+   }
+  },
+  "menus": {
+   "politics": {
+    "need": "a use for 653.2 PP (gain 1.69/day)",
+    "options": []
+   }
+  }
+ },
+ "answer": {
+  "summary": "no change",
+  "reason": "politics menu has no options for the 653.2 PP, so nothing can be chosen from a menu; ledger shows no failed politics item to fix",
+  "escalated": false,
+  "ops": []
+ },
+ "wake_player": {
+  "date": "1940.01.09.18",
+  "detail": {
+   "code": "wake_player",
+   "reason": "political_power_idle",
+   "evidence": {
+    "offers": [],
+    "order": [
+     "government:3 waits: its when does not hold",
+     "government:1 holds limited_exports: nothing the order ranks above it is free (the seats' holders, read from memory; its window is not opened)",
+     "research_production:5 holds GER_wolfram_von_richthofen: nothing the order ranks above it is free (the seats' holders, read from memory; its window is not opened)",
+     "military_staff:1 holds GER_erich_raeder: nothing the order ranks above it is free (the seats' holders, read from memory; its window is not opened)",
+     "military_staff:3 holds GER_ferdinand_schorner: nothing the order ranks above it is free (the seats' holders, read from memory; its window is not opened)",
+     "military_staff:4 holds GER_erwin_rommel; nothing better enabled: kept until its holder, an order of ours in military_staff or a focus, decision or war moves",
+     "military_staff:5 holds nothing: nothing the order ranks above it is free (the seats' holders, read from memory; its window is not opened)",
+     "research_production:0 unreadable: read again in 17 days",
+     "research_production:2 unreadable: read again in 17 days",
+     "research_production:3 unreadable: read again in 17 days",
+     "research_production:4 unreadable: read again in 17 days",
+     "by value: nothing the 641 free power pays is worth more than what the seats hold (each option valued against its seat's holder); 0 seats read, 2 kept: a seat is read again when its holder, an order of ours in its category, the power reaching a better option's price or a focus, decision or war for a shut option moves; 12 seats due but not read this step (one seat window a step, only for a pick the window-free facts foresee or a gated look); 12 seats' offers cannot be known without their windows (never read, their holder changed or an order of ours took a seat of their category): one is looked at only each time the free power grows by 25 since the last look found nothing (next at 649 free power, 641 now)"
+    ],
+    "picks": [
+     "tot_economic_mobilisation not held (its when does not hold)",
+     "service_by_requirement not held (its when does not hold)",
+     "GER_reinhard_heydrich not held (its when does not hold)"
+    ],
+    "political_power": 641.0,
+    "reserve": 0.0
+   }
+  }
+ },
+ "plan": {
+  "politics_auto": {
+   "cap": 400,
+   "threshold": 100,
+   "enabled": true,
+   "order": [
+    {
+     "category": "government",
+     "cost": 150,
+     "ideas": [
+      "GER_walther_funk"
+     ],
+     "slot": 3,
+     "when": {
+      "all": [
+       "focus_completed:GER_around_maginot",
+       "date >= 1939.9.1"
+      ]
+     }
+    },
+    {
+     "category": "government",
+     "cost": 150,
+     "ideas": [
+      "limited_exports",
+      "autarkic_economy",
+      "free_trade"
+     ],
+     "slot": 1,
+     "when": "focus_completed:GER_autarky_efforts"
+    },
+    {
+     "category": "research_production",
+     "cost": 150,
+     "ideas": [
+      "GER_wolfram_von_richthofen"
+     ],
+     "slot": 5,
+     "when": "date >= 1936.9.1"
+    },
+    {
+     "category": "military_staff",
+     "cost": 100,
+     "ideas": [
+      "GER_erich_raeder"
+     ],
+     "slot": 1,
+     "when": "date >= 1938.10.1"
+    },
+    {
+     "category": "military_staff",
+     "cost": 100,
+     "ideas": [
+      "GER_ferdinand_schorner"
+     ],
+     "slot": 3,
+     "when": "date >= 1937.3.1"
+    },
+    {
+     "category": "military_staff",
+     "cost": 100,
+     "ideas": [
+      "GER_werner_von_fritsch"
+     ],
+     "slot": 4,
+     "when": "date >= 1937.10.1"
+    },
+    {
+     "category": "military_staff",
+     "cost": 200,
+     "ideas": [
+      "GER_erwin_rommel"
+     ],
+     "slot": 5,
+     "when": {
+      "all": [
+       "focus_completed:GER_adopt_new_panzer_doctrine",
+       "date >= 1938.4.1"
+      ]
+     }
+    },
+    {
+     "category": "research_production",
+     "cost": 150,
+     "ideas": [
+      "GER_daimler_benz"
+     ],
+     "slot": 0,
+     "when": "date >= 1937.6.1"
+    },
+    {
+     "category": "research_production",
+     "cost": 150,
+     "ideas": [
+      "GER_arado_flugzeugwerke"
+     ],
+     "slot": 2,
+     "when": "date >= 1938.1.1"
+    },
+    {
+     "category": "research_production",
+     "cost": 150,
+     "ideas": [
+      "GER_carl_walther"
+     ],
+     "slot": 3,
+     "when": "date >= 1938.7.1"
+    },
+    {
+     "category": "research_production",
+     "cost": 150,
+     "ideas": null,
+     "slot": 4,
+     "when": "date >= 1939.1.1"
+    }
+   ]
+  },
+  "politics": [
+   {
+    "id": "pol_law_free_trade",
+    "idea": "free_trade",
+    "cost": 150,
+    "slot": 1,
+    "category": "government",
+    "when": {
+     "all": [
+      "focus_completed:GER_remilitarize_the_rhineland",
+      "date >= 1936.2.1"
+     ]
+    },
+    "why": "e160 b8 PP BY VALUE (evaluators/focus.py pp_sinks + SinkContext, factory-years a year held per point): rank 2, 0.078 (factory and dockyard output, construction)"
+   },
+   {
+    "id": "pol_adv_schacht",
+    "idea": "GER_hjalmar_schacht",
+    "cost": 75,
+    "slot": 3,
+    "category": "government",
+    "when": {
+     "all": [
+      "focus_completed:GER_reorganize_the_wehrmacht",
+      "date >= 1936.5.1"
+     ]
+    },
+    "why": "e160 b8 PP BY VALUE (evaluators/focus.py pp_sinks + SinkContext, factory-years a year held per point): rank 1 of 67 sinks, 0.114 factory-years a year per PP (pr"
+   },
+   {
+    "id": "pol_chief_army_keitel",
+    "idea": "GER_wilhelm_keitel",
+    "cost": 100,
+    "slot": 0,
+    "category": "military_staff",
+    "when": "date >= 1936.1.1",
+    "why": "e160 b8 PP BY VALUE (evaluators/focus.py pp_sinks + SinkContext, factory-years a year held per point): rank 4, 0.058 (Beck 0.075 is the one above it in the same"
+   },
+   {
+    "id": "pol_air_chief_hermann_goring",
+    "idea": "GER_hermann_goring",
+    "cost": 100,
+    "slot": 2,
+    "category": "military_staff",
+    "when": {
+     "all": [
+      "focus_completed:GER_reorganize_the_wehrmacht",
+      "date >= 1936.5.1"
+     ]
+    },
+    "why": "plan 233 K3 (builder 234, e234/AIR-STATE.md): hired by politics[] order from Reorganize the Wehrmacht, not by politics_auto: politics_auto picks only above the "
+   },
+   {
+    "id": "pol_adv_ribbentrop",
+    "idea": "GER_joachim_von_ribbentrop",
+    "cost": 50,
+    "slot": 4,
+    "category": "government",
+    "when": {
+     "all": [
+      "focus_completed:GER_reorganize_the_wehrmacht",
+      "date >= 1937.2.4"
+     ]
+    },
+    "why": "e160 b8 PP BY VALUE (evaluators/focus.py pp_sinks + SinkContext, factory-years a year held per point): unvalued (justify war goal time; the declarations need it"
+   },
+   {
+    "id": "pol_law_war_economy",
+    "idea": "war_economy",
+    "cost": 150,
+    "slot": 2,
+    "category": "government",
+    "when": {
+     "all": [
+      "focus_completed:GER_reorganize_the_wehrmacht",
+      "war_support >= 0.5"
+     ]
+    },
+    "why": "e160 b8 PP BY VALUE (evaluators/focus.py pp_sinks + SinkContext, factory-years a year held per point): rank 11, 0.014 (the focus Autarky Efforts set it for free"
+   },
+   {
+    "id": "pol_concern_krupp",
+    "idea": "krupp",
+    "cost": 150,
+    "slot": 4,
+    "category": "research_production",
+    "when": "date >= 1936.1.1",
+    "why": "e160 b8 PP BY VALUE (evaluators/focus.py pp_sinks + SinkContext, factory-years a year held per point): rank 16, 0.003 by the evaluator, which values a research "
+   },
+   {
+    "id": "pol_adv_seldte",
+    "idea": "GER_franz_seldte",
+    "cost": 150,
+    "slot": 5,
+    "category": "government",
+    "when": "date >= 1936.1.1",
+    "why": "e160 b8 PP BY VALUE (evaluators/focus.py pp_sinks + SinkContext, factory-years a year held per point): not open until GER_reinstated_nazi_leadership (files) | e"
+   },
+   {
+    "id": "pol_law_total_mobilisation",
+    "idea": "tot_economic_mobilisation",
+    "cost": 150,
+    "slot": 2,
+    "category": "government",
+    "when": {
+     "all": [
+      "focus_completed:GER_danzig_or_war",
+      "war_support >= 0.8",
+      {
+       "any": [
+        "at_war_with:BEL",
+        "at_war_with:ENG",
+        "at_war_with:FRA",
+        "at_war_with:HOL",
+        "at_war_with:LUX",
+        "at_war_with:POL",
+        "at_war_with:SOV"
+       ]
+      }
+     ]
+    },
+    "why": "e160 b8 PP BY VALUE (evaluators/focus.py pp_sinks + SinkContext, factory-years a year held per point): rank 9, 0.021; the files allow it only at war | b7 (plan "
+   },
+   {
+    "id": "pol_law_extensive_conscription",
+    "idea": "extensive_conscription",
+    "cost": 150,
+    "slot": 0,
+    "category": "government",
+    "when": {
+     "all": [
+      "war_support > 0.2"
+     ]
+    },
+    "why": "plan 233 L1 (A9): the game's own gate only (war_support > 0.2; common/ideas: conscription +0.05, no factory, dockyard or construction penalty, training time +10"
+   },
+   {
+    "id": "pol_law_service_by_requirement",
+    "idea": "service_by_requirement",
+    "cost": 150,
+    "slot": 0,
+    "category": "government",
+    "when": {
+     "all": [
+      "war_support >= 0.6",
+      {
+       "any": [
+        {
+         "all": [
+          "date >= 1936.1.1",
+          "date < 1936.12.31",
+          "manpower < 10439"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1936.12.31",
+          "date < 1937.7.1",
+          "manpower < 10439"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1937.7.1",
+          "date < 1938.3.31",
+          "manpower < 10439"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1938.3.31",
+          "date < 1938.6.30",
+          "manpower < 10439"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1938.6.30",
+          "date < 1938.9.29",
+          "manpower < 10439"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1938.9.29",
+          "date < 1938.12.29",
+          "manpower < 10439"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1938.12.29",
+          "date < 1939.3.30",
+          "manpower < 10439"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1939.3.30",
+          "date < 1939.6.29",
+          "manpower < 10439"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1939.6.29",
+          "date < 1939.9.28",
+          "manpower < 10439"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1939.9.28",
+          "date < 1939.12.28",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1939.12.28",
+          "date < 1940.3.29",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1940.3.29",
+          "date < 1940.9.27",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1940.9.27",
+          "date < 1940.12.27",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1940.12.27",
+          "date < 1941.1.30",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1941.1.30",
+          "date < 1941.3.28",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1941.3.28",
+          "date < 1941.6.27",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1941.6.27",
+          "date < 1941.9.26",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1941.9.26",
+          "date < 1941.12.26",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1941.12.26",
+          "date < 1942.3.27",
+          "manpower < 48911"
+         ]
+        },
+        {
+         "all": [
+          "date >= 1942.3.27",
+          "manpower < 48911"
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "why": "e160 b8 PP BY VALUE (evaluators/focus.py pp_sinks + SinkContext, factory-years a year held per point): rank 65, -0.059 (-10% factories): only when the pool is b"
+   },
+   {
+    "id": "pol_adv_heydrich",
+    "idea": "GER_reinhard_heydrich",
+    "cost": 150,
+    "slot": 4,
+    "category": "government",
+    "when": {
+     "all": [
+      "capitulated:POL",
+      "date >= 1939.11.1"
+     ]
+    },
+    "why": "263 patch 25b (coordinator 14:04): Heydrich replaces Seldte after Poland: trait GER_reich_security_main_office_director_lar: resistance_growth -0.05 (occupied P"
+   }
+  ]
+ },
+ "decisions_alert": {
+  "date": "1939.07.14.17",
+  "detail": {
+   "reason": "alert:decisions_available",
+   "message": "game alert decisions_available has stayed 410 game days although the decisions step was nudged; decisions: wanted, waiting for the game or its rule: GER_guns_before_butter; never-take rules: GER_cancel_mefos, GER_exploit_the_gombos_treaty; left by value (worth zero or less in factory-years for this country): improved_worker_conditions (value -8.5: consumer_goods_factor +0.1 for 180 days (-7.6), industrial_capacity_factory -0.1 for 180 days (-3.9), stability_weekly +0.005 for 180 days (+3.0)); anti_democratic_raids (value -0.9: stability_weekly +0.007 for 120 days (+3.1), stability -0.1 (-3.1), war_support -0.12000000000000001 (-0.9)); enabled, no plan entry, no value read from their effects (the player's judgement): HOL_demand_increased_dutch_trade_with_germany, DEN_increase_trade_with_denmark, DEN_cancel_trade_with_denmark, GER_northern_state_development, GER_eastern_state_development, GER_southern_state_development, ban_communist_party, institute_press_censorship_fascist_state, infrastructure_building_slot, AUS_develop_bleiberger_mines; the panel is not reopened: nothing that could make a pending decision takeable moved since its last read: GER_guns_before_butter (absent; nothing that shows it changes in play)",
+   "evidence": {
+    "alert": "decisions_available",
+    "frame": 42,
+    "seen_since_hour": 60780447,
+    "todo": "decisions can be taken: hoi4_decisions_list"
+   }
+  }
+ }
+}

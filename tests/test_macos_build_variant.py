@@ -20,7 +20,11 @@ def mapping(**variant):
                 image={'0x35089d8': dict(new='0x350ce78', confidence='high', how='vtable'),
                        '0x372afc0': dict(new='0x3730150', confidence='medium', how='global'),
                        '0x2460fb0': dict(new='0x2464000', confidence='low', how='guess')},
-                fields_default='identity', variant=v)
+                fields_default='table', variant=v)
+
+
+TABLE = dict(build_id=NEW, image={}, fields={'C': {'0x10': '0x18', '0x20': '0x28', '0x40': '0x40'}},
+             confidence=dict(fields={'C': {'0x10': 'high', '0x20': 'medium', '0x40': 'filled'}}))
 
 
 CRATE = {
@@ -35,6 +39,8 @@ CRATE = {
     'src/shared.rs': 'const LINE: u64 = 0x35089d8;\n',
     'src/platform/macos.rs': f'pub const BUILD_UUID: &str = "{OLD}";\npub const SHA256: &str = "{OLD_SHA}";\n',
     'tests/fixture.rs': 'const X: u64 = 0x35089d8;\n',
+    'src/xlayout.rs': f'const T: &str = include_str!("../layouts/macos-{NEW}.json");\n',
+    f'layouts/macos-{NEW}.json': json.dumps(TABLE),
 }
 
 
@@ -55,6 +61,18 @@ class VariantTest(unittest.TestCase):
         mp.write_text(json.dumps(m), encoding='utf-8')
         rc = V.main([str(mp), '--src', str(root), '--out', str(tmp / 'out'), '--report', str(tmp / 'r.json'), '--no-bindings-check'])
         return rc, tmp / 'out' / 'native', json.loads((tmp / 'r.json').read_text(encoding='utf-8'))
+
+    def test_the_key_build_constant_is_never_rewritten(self):
+        # JV1d (11 Dec): the 1.20.2 runtime had xlayout::MACOS_KEY_BUILD rewritten to its own id, so every field
+        # read at its 1.19.4.1 offset, no field was noted and no read was recorded
+        xl = (f'const T: &str = include_str!("../layouts/macos-{NEW}.json");\n'
+              f'pub(crate) const MACOS_KEY_BUILD: &str = "{OLD}";\n'
+              f'pub(crate) const MACOS_OTHER: &str = "{OLD}";\n')
+        rc, out, _ = self.generate(mapping(), {'src/xlayout.rs': xl})
+        self.assertEqual(rc, 0)
+        text = (out / 'src/xlayout.rs').read_text(encoding='utf-8')
+        self.assertIn(f'MACOS_KEY_BUILD: &str = "{OLD}"', text)
+        self.assertIn(f'MACOS_OTHER: &str = "{NEW}"', text)       # any other macOS id line still follows the build
 
     def test_rewrites_macos_literals_and_identity_only(self):
         rc, out, report = self.generate(mapping())
@@ -143,7 +161,73 @@ class VariantTest(unittest.TestCase):
         self.assertEqual(V.main([str(mp), '--verify', str(out.parent)]), 1)
 
 
+class FieldCheckTest(VariantTest):
+    KEYS = dict(classes={'C': dict(offsets=['0x10', '0x30', '0x40', '0x8'], declared=['launch/macos/x.rs:3'])})
+
+    def test_carry_follows_the_runtime_rules(self):
+        f, c = TABLE['fields'], TABLE['confidence']['fields']
+        self.assertEqual(V.carry(f, c, 'C', '0x10'), ('verified', '0x18'))
+        self.assertEqual(V.carry(f, c, 'C', '0x40'), ('unverified', '0x40'))
+        self.assertEqual(V.carry(f, c, 'C', '0x14'), ('unverified', '0x1c'))
+        self.assertEqual(V.carry(f, c, 'C', '0x30'), ('refused', None))
+        self.assertEqual(V.carry(f, c, 'D', '0x30'), ('unverified', '0x30'))
+        self.assertEqual(V.carry({'E': {'0x8': '0x8'}}, {}, 'E', '0x30'), ('class_unmoved', '0x30'))
+        # a filled entry of a class none of whose fields moved reads as the class does (JV1d)
+        self.assertEqual(V.carry({'E': {'0x8': '0x8'}}, {'E': {'0x8': 'filled'}}, 'E', '0x8'), ('class_unmoved', '0x8'))
+
+    def test_unverified_or_refused_fields_are_never_clean(self):
+        root, _ = self.crate()
+        problems, s = V.field_check(mapping(), root, keys=self.KEYS)
+        self.assertEqual(problems, [])
+        # 0x10 matched; 0x40 a filled entry; 0x30 and 0x8 lie where the class moved with no bracket
+        self.assertEqual((s['verified'], s['unverified'], s['refused']), (1, 1, 2))
+        self.assertEqual(s['refused_keys'], ['C+0x30', 'C+0x8'])
+        self.assertFalse(s['clean'])
+        problems, s = V.field_check(mapping(), root, keys=dict(classes={'C': dict(offsets=['0x10'])}))
+        self.assertTrue(s['clean'])
+
+    def test_a_map_field_the_build_table_contradicts_stops_the_build(self):
+        m = mapping()
+        m['fields'] = {'C': {'0x10': dict(new='0x10', confidence='unchanged')}}
+        root, _ = self.crate()
+        problems, _ = V.field_check(m, root, keys=self.KEYS)
+        self.assertEqual(len(problems), 1)
+        self.assertIn('C+0x10', problems[0])
+        m = mapping()
+        m['fields_default'] = 'identity'
+        self.assertTrue(V.field_check(m, root, keys=self.KEYS)[0])
+
+    def test_a_build_without_its_table_or_not_read_by_the_runtime_stops_the_build(self):
+        root, _ = self.crate({'src/xlayout.rs': '// nothing\n'})
+        problems, _ = V.field_check(mapping(), root, keys=self.KEYS)
+        self.assertTrue(any('does not read' in p for p in problems))
+        (root / 'layouts' / f'macos-{NEW}.json').unlink()
+        self.assertTrue(V.field_check(mapping(), root, keys=self.KEYS)[0])
+
+    def test_check_refuses_a_not_clean_build_unless_accepted(self):
+        root, tmp = self.crate({'src/launch/macos/x.rs': (
+            'const C: Class = Class::new("C", 0);\nfn f(abi: StringAbi) { fld(abi, &C, 0x30); }\n')})
+        mp = tmp / 'map.json'
+        mp.write_text(json.dumps(mapping()), encoding='utf-8')
+        base = [str(mp), '--src', str(root), '--check', '--no-bindings-check']
+        _, s = V.field_check(mapping(), root)
+        if s['refused'] or s['unverified']:
+            self.assertEqual(V.main(base), 1)
+            self.assertEqual(V.main(base + ['--accept-unverified-fields']), 0)
+
+
 class CommittedMapTest(unittest.TestCase):
+    def test_the_1_20_2_and_beta_maps_agree_with_their_build_tables_and_are_not_clean(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        for short in ('AA9181B3', 'A7252CC4'):
+            m = V.load_map(root / f'native/layouts/migrations/macos-DFA875A5-to-{short}.json')
+            problems, s = V.field_check(m, root / 'native')
+            self.assertEqual(problems, [], short)
+            self.assertFalse(s['clean'], short)
+            # JV1b: the wing name moved by 8 on 1.20.2 and the beta; the map says so
+            self.assertEqual(m['fields']['CAirWing']['0x938']['new'], '0x940', short)
+            self.assertEqual(s['estimated_image'], [], short)
+
     def test_every_macos_literal_of_the_sources_maps_to_1_20(self):
         root = pathlib.Path(__file__).resolve().parents[1]
         m = json.loads((root / 'native/layouts/migrations/macos-DFA875A5-to-ED135FE5.json').read_text(encoding='utf-8'))
@@ -225,6 +309,33 @@ class BindingsCrossCheck(unittest.TestCase):
         m['to'] = dict(m['to'], sha256='c' * 64)
         ok, msgs = V.bindings_cross_check(m, ROOT / 'native')
         self.assertFalse(ok)
+
+
+
+class ReaderBuildTest(unittest.TestCase):
+    """F-JV1 (10 Dec): a runtime built for the 1.20.2 map read 1.20.1 (parallel builds shared one target dir); the
+    build refuses a binary whose reader build is not the map's target."""
+
+    MAP = {'to': {'build_id': 'AA9181B3-50A3-3503-86DE-218522A08B7A', 'game_version': '1.20.2.0'}}
+
+    def report(self, reader):
+        return {'reader_build': reader, 'builds': [{'build_id': 'B8BF4554-DC8D-3381-B277-9F4E6230CBA5'},
+                                                   {'build_id': 'AA9181B3-50A3-3503-86DE-218522A08B7A'}]}
+
+    def test_the_maps_target_passes(self):
+        ok, msg = V.reader_build_check(self.report('AA9181B3-50A3-3503-86DE-218522A08B7A'), self.MAP)
+        self.assertTrue(ok, msg)
+
+    def test_another_build_or_none_fails(self):
+        for reader in ('B8BF4554-DC8D-3381-B277-9F4E6230CBA5', None):
+            ok, msg = V.reader_build_check(self.report(reader), self.MAP)
+            self.assertFalse(ok)
+            self.assertIn('READER BUILD MISMATCH', msg)
+
+    def test_a_binary_that_cannot_answer_fails(self):
+        ok, msg = V.verify_binary('/nonexistent/hoi4-live-native', self.MAP)
+        self.assertFalse(ok)
+        self.assertIn('UNREAD', msg)
 
 
 if __name__ == '__main__':

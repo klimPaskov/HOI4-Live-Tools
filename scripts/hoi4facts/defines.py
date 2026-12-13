@@ -123,9 +123,17 @@ class Defines:
         t = self.table()
         if key in t:
             return [(key, t[key])]
-        short = [(k, r) for k, r in t.items() if k.split(".")[-1] == key]
+        # the short-key index, built once per table (find was a full scan per call: 506 a lint)
+        idx = getattr(self, "_short", None)
+        if idx is None or idx[0] is not t:
+            by = {}
+            for k, r in t.items():
+                by.setdefault(k.split(".")[-1], []).append((k, r))
+            idx = (t, {k: sorted(v) for k, v in by.items()})
+            self._short = idx
+        short = idx[1].get(key)
         if short:
-            return sorted(short)
+            return list(short)
         up = key.upper()
         return sorted((k, r) for k, r in t.items() if up in k.upper())
 

@@ -29,6 +29,7 @@ class LaunchPreflightTests(unittest.TestCase):
         s.window.find.return_value = False
         s.cfg = type('Config', (dict,), {})(s.cfg)
         s.cfg.user_dir = 'unused'
+        s.cfg.game_dir = None
         s.platform.preflight_game_launch.side_effect = CapabilityUnavailable('input','macos','desktop is locked')
         args={'restart':False,'debug':False,'wait_menu':False,'timeout_s':60}
         with patch.object(session_tools.process,'running_pids',return_value=[]), \

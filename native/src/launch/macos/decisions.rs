@@ -50,7 +50,7 @@ pub(super) fn costs_from(entries: &[crate::script::Entry]) -> HashMap<String, f6
 }
 
 /// The political power `key` costs (common/decisions of the running game), None when unknown.
-fn cost(process: &dyn Process, key: &str) -> Option<f64> {
+pub(super) fn cost(process: &dyn Process, key: &str) -> Option<f64> {
     let dir = super::mgmt::game_dir(process).ok()?;
     crate::script::cached(&dir, "decision_costs", |d| {
         costs_from(&crate::script::parse_dir(&d.join("common/decisions")))
@@ -71,7 +71,7 @@ fn effects(process: &dyn Process, key: &str) -> Option<Value> {
 }
 
 /// Raw engine units per political power point (economy.rs FIXED).
-const PP_UNITS: f64 = 100_000.0;
+pub(super) const PP_UNITS: f64 = 100_000.0;
 
 struct Ui {
     manager: u64,
@@ -377,7 +377,7 @@ pub(super) fn take(
     }
     let title = row.targeted.then_some(row.title.as_str());
     if !row.targeted && in_process(row.decision)? {
-        return wait_taken(process, &before, key, title, pp_before);
+        return wait_taken(process, &before, key, title, pp_before, cost(process, key));
     }
     // Glide the row into the list area in one movement, only while the panel is open
     // (a row not laid out yet is searched downwards one event at a time).
@@ -427,7 +427,7 @@ pub(super) fn take(
     super::ui::accept_command_until(process, keys, |r, i| {
         Ok(taken(&rows(r, i)?, &before, key, title))
     })?;
-    wait_taken(process, &before, key, title, pp_before)
+    wait_taken(process, &before, key, title, pp_before, cost(process, key))
 }
 
 /// Proof: political power spent, a timer started or the entry left the list (within 3 s).
@@ -437,10 +437,15 @@ fn wait_taken(
     key: &str,
     title: Option<&str>,
     pp_before: i64,
+    cost: Option<f64>,
 ) -> Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    // C12: a fall of political power proves this decision only when it is its own cost (another spend in the
+    // window would otherwise prove it); the cost unknown, only the decision view proves it
+    let cost_raw = cost.map(|c| (c * PP_UNITS).round() as i64);
     loop {
-        if political_power(process)? < pp_before
+        let fall = pp_before - political_power(process)?;
+        if cost_raw.is_some_and(|c| c > 0 && fall * 100 >= c * 99)
             || read(process, |r, i| Ok(taken(&rows(r, i)?, before, key, title)))?
         {
             return Ok(());

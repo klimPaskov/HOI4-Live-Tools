@@ -535,7 +535,8 @@ pub(super) fn choose(
     // A confirmation appears only for some picks: stop waiting for it once the idea shows.
     super::ui::accept_command_until(process, keys, taken)?;
     wait(process, "idea taken", taken)?;
-    dismiss(process, keys, |r, i| Ok(!window_open(r, i)?));
+    // the pick closes the list by itself: an Escape on its fade paused the game
+    super::ui::dismiss_after_pick(process, keys, |r, i| Ok(!window_open(r, i)?));
     Ok(())
 }
 

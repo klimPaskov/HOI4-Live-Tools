@@ -32,6 +32,8 @@ pub(super) fn install_dir(exe: &str) -> Result<PathBuf> {
 /// localisation files follow the mods the game itself loaded.
 pub(super) fn game_dir(exe: &str) -> Result<PathBuf> {
     let install = install_dir(exe)?;
+    // the texts read from this folder follow the game's own language (loc.rs)
+    super::loc::note_game(exe);
     Ok(super::modlayer::content_dir(&install, exe).unwrap_or(install))
 }
 
@@ -400,7 +402,7 @@ pub(super) fn air_base_positions(dir: &Path) -> Result<std::sync::Arc<HashMap<i3
 pub(super) fn parse_region_provinces(text: &str) -> Vec<i32> {
     parse_state_provinces(text)
 }
-type RegionMap = HashMap<i32, i32>;
+pub(super) type RegionMap = HashMap<i32, i32>;
 /// Region holding most of a state's provinces: (region id, provinces in it, provinces).
 pub(super) type StateRegions = HashMap<i32, (i32, usize, usize)>;
 /// Province -> strategic region id, read once per install (map/strategicregions/N-Name.txt).

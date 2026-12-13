@@ -60,6 +60,10 @@ pub struct Element {
     pub file: String,
     pub tooltip_key: Option<String>,
     pub text_key: Option<String>,
+    /// The key the .gui binds to this button (`shortcut = "q"`), as the game writes it.
+    pub shortcut: Option<String>,
+    /// `size = { x = .. y = .. }` in the file (an edit box's box size), when given.
+    pub size: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -87,6 +91,8 @@ pub struct GuiIndex {
     pub by_name: HashMap<String, Element>,
     /// scripted window name -> its scripted interface.
     pub scripted: HashMap<String, ScriptedGui>,
+    /// keybinds/*.txt: action name -> its keys (primary first).
+    pub keybinds: Vec<(String, Vec<String>)>,
 }
 
 /// Short kind of a `.gui` element type key.
@@ -139,6 +145,14 @@ impl GuiIndex {
             file: file.to_string(),
             tooltip_key: text(fields, "pdx_tooltip").or_else(|| text(fields, "tooltip")),
             text_key: text(fields, "text").or_else(|| text(fields, "buttonText")),
+            shortcut: text(fields, "shortcut"),
+            size: match fields.find_val("size") {
+                Some(Val::Block(b)) => match (b.number("x"), b.number("y")) {
+                    (Some(x), Some(y)) if x > 0.0 && y > 0.0 => Some((x as i32, y as i32)),
+                    _ => None,
+                },
+                _ => None,
+            },
         };
         let root_name = root.unwrap_or(&name).to_string();
         self.by_window
@@ -238,6 +252,9 @@ impl GuiIndex {
             if !b.irreversible.is_empty() {
                 out.insert("irreversible".into(), json!(b.irreversible));
             }
+            if b.enabled_trigger {
+                out.insert("enabled_trigger".into(), json!(true));
+            }
         }
         (!out.is_empty()).then_some(Value::Object(out))
     }
@@ -252,6 +269,196 @@ impl GuiIndex {
         keys.sort();
         keys.dedup();
         keys
+    }
+}
+
+impl GuiIndex {
+    /// Add the bindings of one `keybinds/*.txt` file (`action = { primary = "s" secondary = ... }`).
+    pub fn add_keybinds(&mut self, source: &str) {
+        for top in script::parse(source) {
+            let Val::Block(fields) = &top.val else {
+                continue;
+            };
+            let keys: Vec<String> = ["primary", "secondary"]
+                .iter()
+                .filter_map(|k| text(fields, k))
+                .collect();
+            if !keys.is_empty() {
+                self.keybinds.retain(|(a, _)| a != &top.key);
+                self.keybinds.push((top.key.clone(), keys));
+            }
+        }
+    }
+
+    /// Every localisation key the search reads (tooltips and texts of every element).
+    pub fn text_keys(&self) -> std::collections::HashSet<String> {
+        self.by_window
+            .values()
+            .flat_map(|e| [e.tooltip_key.clone(), e.text_key.clone()])
+            .flatten()
+            .collect()
+    }
+
+    /// Discovery: where in the interface files (the game's and every enabled mod's) a word appears:
+    /// windows and elements by name, tooltip or text (localised by `loc`), scripted interfaces by
+    /// name or effect, keybinds by action. Each hit says its window, element, kind, file, the
+    /// localised tooltip/text, the element's own shortcut and how to open the window when a
+    /// shortcut or a button elsewhere is known. All words must match (case ignored). Pure.
+    pub fn search(&self, query: &str, loc: &HashMap<String, String>, limit: usize) -> Value {
+        let words: Vec<String> = query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .filter(|w| !w.is_empty())
+            .collect();
+        let all = |hay: &str| {
+            let h = hay.to_lowercase();
+            words.iter().all(|w| h.contains(w.as_str()))
+        };
+        let localised = |k: &Option<String>| k.as_ref().and_then(|k| loc.get(k)).cloned();
+        // buttons that open a window: a button named after the window ("<window>_button",
+        // "<window>_tab") anywhere else in the files. The stem drops "country" and "view"/"_window"
+        // (live zgv, 10 Dec: "countrydecisionview" is opened by topbar "decisionview_button");
+        // close, glow, alert and background parts are never openers; the shortest name wins.
+        let opener = |window: &str| -> Option<Value> {
+            let lower = window.to_lowercase();
+            let bare = lower
+                .trim_end_matches("_window")
+                .trim_end_matches("view")
+                .trim_end_matches('_');
+            let stems: Vec<&str> = [
+                bare,
+                bare.trim_start_matches("country").trim_start_matches('_'),
+            ]
+            .into_iter()
+            .filter(|s| s.len() >= 3)
+            .collect();
+            let skip = [
+                "close", "glow", "alert", "_bg", "shortcut", "timeout", "amount",
+            ];
+            // a mod's opener window: "open_<window>" holding an "open..." button (World News:
+            // open_newspaper_window/button_window/open_button opens newspaper_window; live F85)
+            let mut opener_windows: Vec<&(String, String)> = self
+                .by_window
+                .iter()
+                .filter(|((w, n), e)| {
+                    let (w, n) = (w.to_lowercase(), n.to_lowercase());
+                    w != lower
+                        && e.kind == "button"
+                        && w.contains("open")
+                        && n.contains("open")
+                        && !skip.iter().any(|k| n.contains(k))
+                        && stems.iter().any(|s| w.contains(s))
+                })
+                .map(|(k, _)| k)
+                .collect();
+            opener_windows.sort_by_key(|(w, n)| (w.len(), n.len(), w.clone(), n.clone()));
+            if let Some((w, n)) = opener_windows.first() {
+                let e = &self.by_window[&(w.clone(), n.clone())];
+                return Some(json!({"button": format!("{w}/{n}"), "shortcut": e.shortcut}));
+            }
+            let mut found: Vec<(usize, &(String, String), &Element)> = self
+                .by_window
+                .iter()
+                .filter(|((w, n), e)| {
+                    let n = n.to_lowercase();
+                    w != window
+                        && e.kind == "button"
+                        && !skip.iter().any(|k| n.contains(k))
+                        && stems.iter().any(|s| n.contains(s))
+                })
+                .map(|(k, e)| (k.1.len(), k, e))
+                .collect();
+            found.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            found
+                .first()
+                .map(|(_, (w, n), e)| json!({"button": format!("{w}/{n}"), "shortcut": e.shortcut}))
+        };
+        let mut hits: Vec<(u8, Value)> = Vec::new();
+        let mut keys: Vec<&(String, String)> = self.by_window.keys().collect();
+        keys.sort();
+        for key in keys {
+            let (window, name) = key;
+            let e = &self.by_window[key];
+            let tip = localised(&e.tooltip_key);
+            let txt = localised(&e.text_key);
+            let hay = format!(
+                "{window} {name} {} {} {} {}",
+                tip.as_deref().unwrap_or(""),
+                txt.as_deref().unwrap_or(""),
+                e.tooltip_key.as_deref().unwrap_or(""),
+                e.text_key.as_deref().unwrap_or("")
+            );
+            if !all(&hay) {
+                continue;
+            }
+            let rank = if window == name {
+                0
+            } else if e.kind == "button" {
+                1
+            } else {
+                2
+            };
+            let mut hit =
+                json!({"window": window, "element": name, "kind": e.kind, "file": e.file});
+            if let Some(t) = tip {
+                hit["tooltip"] = json!(t.chars().take(200).collect::<String>());
+            }
+            if let Some(t) = txt {
+                hit["text"] = json!(t.chars().take(120).collect::<String>());
+            }
+            if let Some(k) = &e.shortcut {
+                hit["shortcut"] = json!(k);
+            }
+            if window == name {
+                if let Some(o) = opener(window) {
+                    hit["opened_by"] = o;
+                }
+            }
+            if let Some(g) = self.scripted.get(window) {
+                hit["scripted_gui"] = json!(g.name);
+                if let Some(b) = g.buttons.get(name) {
+                    hit["effect"] = json!(b.effect);
+                }
+            }
+            hits.push((rank, hit));
+        }
+        let mut names: Vec<&String> = self.scripted.keys().collect();
+        names.sort();
+        for w in names {
+            let g = &self.scripted[w];
+            let effects: Vec<&String> = g.buttons.values().map(|b| &b.effect).collect();
+            let hay = format!(
+                "{} {} {}",
+                g.name,
+                g.window_name,
+                effects
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            if all(&hay) {
+                hits.push((
+                    0,
+                    json!({"scripted_gui": g.name, "window": g.window_name,
+                    "context": g.context_type, "parent": g.parent,
+                    "buttons": g.buttons.keys().collect::<std::collections::BTreeSet<_>>()}),
+                ));
+            }
+        }
+        let bindings: Vec<Value> = self
+            .keybinds
+            .iter()
+            .filter(|(a, _)| all(&a.replace('_', " ")) || all(a))
+            .take(20)
+            .map(|(a, k)| json!({"action": a, "keys": k}))
+            .collect();
+        hits.sort_by_key(|h| h.0);
+        let total = hits.len();
+        json!({"query": query, "found": total,
+            "hits": hits.into_iter().take(limit).map(|h| h.1).collect::<Vec<_>>(),
+            "keybinds": bindings,
+            "note": "From the interface files of the loaded game and mods. A window opens with its opened_by button (hoi4_ui_act widget) or its shortcut (hoi4_ui_act action key); a keybind is pressed with action key. Then hoi4_ui_inspect {\"window\": ...} gives the live widget ids."})
     }
 }
 
@@ -348,6 +555,14 @@ pub fn load(content: &Path) -> GuiIndex {
             index.add_scripted(&String::from_utf8_lossy(&bytes));
         }
     }
+    let mut binds = Vec::new();
+    files(&content.join("keybinds"), "txt", &mut binds, 0);
+    binds.sort();
+    for path in binds {
+        if let Ok(bytes) = std::fs::read(&path) {
+            index.add_keybinds(&String::from_utf8_lossy(&bytes));
+        }
+    }
     index
 }
 
@@ -433,5 +648,100 @@ mod tests {
             .note("caps_window", "caps_window/caps_grid", "caps_grid", &loc)
             .is_none());
         assert_eq!(button_of("buy_button_shift_click"), "buy_button");
+    }
+
+    #[test]
+    fn search_finds_windows_buttons_and_keys_by_name_tooltip_and_keybind() {
+        let mut i = index();
+        i.add_gui(
+            r#"guiTypes = { containerWindowType = { name = "topbar"
+                buttonType = { name = "caps_window_button" shortcut = "alt+c" pdx_tooltip = "CAPS_OPEN_TT" } } }"#,
+            "interface/topbar.gui",
+        );
+        i.add_keybinds(
+            "railway_guns_select_half = { primary = \"s\" }\nresearch_open = { primary = \"w\" }",
+        );
+        let loc = HashMap::from([
+            ("CAPS_BUY_TT".to_string(), "Buy Water for caps".to_string()),
+            (
+                "CAPS_OPEN_TT".to_string(),
+                "Open the caps trade".to_string(),
+            ),
+        ]);
+        assert!(i.text_keys().contains("CAPS_BUY_TT"));
+        // by the localised tooltip, not the element name
+        let r = i.search("water", &loc, 10);
+        assert_eq!(r["hits"][0]["element"], "buy_button");
+        assert_eq!(r["hits"][0]["tooltip"], "Buy Water for caps");
+        assert_eq!(r["hits"][0]["effect"], "buy_button_click");
+        // the window itself, with the button and shortcut that open it
+        let r = i.search("caps window", &loc, 50);
+        let win = r["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["element"] == "caps_window")
+            .unwrap();
+        assert_eq!(win["opened_by"]["button"], "topbar/caps_window_button");
+        assert_eq!(win["opened_by"]["shortcut"], "alt+c");
+        // the scripted interface and the keybinds
+        assert!(r["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["scripted_gui"] == "caps_panel" && h["buttons"].is_array()));
+        let r = i.search("railway gun", &loc, 10);
+        assert_eq!(r["keybinds"][0]["action"], "railway_guns_select_half");
+        assert_eq!(r["keybinds"][0]["keys"][0], "s");
+        assert_eq!(i.search("zzz nothing", &loc, 10)["found"], 0);
+    }
+
+    #[test]
+    fn a_country_view_is_opened_by_the_topbar_button_named_without_country() {
+        let mut ix = GuiIndex::default();
+        ix.add_gui(
+            r#"guiTypes = {
+                containerWindowType = { name = "topbar"
+                    buttonType = { name = "decisionview_button" }
+                    buttonType = { name = "decision_view_alert_glow" }
+                    buttonType = { name = "decisionview_close_button" } }
+                containerWindowType = { name = "countrydecisionview" buttonType = { name = "close_button" } } }"#,
+            "interface/x.gui",
+        );
+        let v = ix.search("countrydecisionview", &HashMap::new(), 10);
+        let win = v["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["element"] == "countrydecisionview")
+            .unwrap();
+        assert_eq!(win["opened_by"]["button"], "topbar/decisionview_button");
+    }
+
+    #[test]
+    fn a_mods_open_window_is_the_opener_of_its_window() {
+        let mut ix = GuiIndex::default();
+        ix.add_gui(
+            r#"guiTypes = {
+                containerWindowType = { name = "open_newspaper_window_lar"
+                    containerWindowType = { name = "button_window"
+                        buttonType = { name = "open_button" } buttonType = { name = "close_button" } } }
+                containerWindowType = { name = "open_newspaper_window"
+                    containerWindowType = { name = "button_window"
+                        buttonType = { name = "open_button" } buttonType = { name = "close_button" } } }
+                containerWindowType = { name = "newspaper_window" buttonType = { name = "close_button" } } }"#,
+            "interface/newspaper_mod.gui",
+        );
+        let v = ix.search("newspaper_window", &HashMap::new(), 10);
+        let win = v["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["element"] == "newspaper_window")
+            .unwrap();
+        assert_eq!(
+            win["opened_by"]["button"],
+            "open_newspaper_window/open_button"
+        );
     }
 }

@@ -45,6 +45,31 @@ ACTED = "the owning lane's verified orders did not make it go: the remedy did no
 REFUSED = "the owning lane's orders on it were refused: no remedy ran"
 HIGH = "high severity and past its deadline"
 EVERY = (ACTED, REFUSED, HIGH)    # asked per issue: no sibling cooldown, no lane bundle
+# Told on onset (D19, 10 Dec): an own state the enemy holds is escalated the game day it is seen, not when its
+# deadline passes (live round zr: the own-soil packet came 11th-12th in the stream, 7 to 9 game days late), and
+# again only when its facts change, never by the calendar. Each such issue is its own escalation (no family
+# cooldown: a second lost state is not covered by the first one's answer).
+ONSET = ("own_state_enemy_held", "war_losing")
+ONSET_WHY = "own soil lost: told on onset"
+ONSET_WHYS = {"own_state_enemy_held": ONSET_WHY, "war_losing": "war being lost (war value below 0): told on onset"}
+FACTS_WHY = "facts changed"
+# Order of the escalations raised at one read: own soil first, then by severity, then by issue age.
+RANK = {"own_state_enemy_held": 0, "war_losing": 1}
+SEV_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def rank(issue):
+    """Sort key of an escalation candidate: own-soil loss first, then high, medium, low, then the older issue."""
+    fam = R.family(issue.get("code"))
+    return (RANK.get(fam, len(RANK)), SEV_RANK.get(issue.get("severity"), 3), str(issue.get("id")))
+
+
+def facts(issue, open_same=1):
+    """What a repeat of an onset escalation must see changed (D19): the issue's text (who holds the state), how many
+    issues of its condition are open (the count of lost states), its severity and its grown measures."""
+    measure = sorted((k, v) for k, v in (issue.get("numbers") or {}).items()
+                     if k in WORSE_KEYS and isinstance(v, (int, float)) and not isinstance(v, bool))
+    return (str(issue.get("text") or ""), int(open_same or 0), str(issue.get("severity")), tuple(measure))
 
 
 def allowed_responses(issue):
@@ -54,13 +79,61 @@ def allowed_responses(issue):
     return tools
 
 
-def build_packet(issue, recent=(), lessons=(), trend=None, date=None):
-    """One page for a small model: built by code, self-contained."""
+def war_lines(issue, wars):
+    """The war value lines a wake carries (RUN/war_value.jsonl, hoi4_live/analytics/war_value.py): the war of the
+    issue's enemy, or every war for an issue of the war lane; [] otherwise."""
+    if not wars:
+        return []
+    subj = str(issue.get("subject") or "")
+    known = sorted((r["value"], t) for t, r in wars.items() if isinstance(r.get("value"), (int, float)))
+    # the issue's own war, else the war lane's three worst wars that have a value
+    tags = [subj] if subj in wars else ([t for _v, t in known[:3]] if issue.get("lane") == "war" else [])
+    out = []
+    for tag in tags:
+        r = wars[tag]
+        comp = ", ".join(f"{k} {v:+.2f}" for k, v in sorted((r.get("components") or {}).items()))
+        out.append(f"WAR VALUE {tag} on {r.get('date')}: "
+                   + ("unknown (" + ", ".join(r.get("missing") or []) + ")" if r.get("value") is None else
+                      f"{r['value']:+.2f} (-1 losing .. +1 winning; trend {r.get('trend')}; {comp})"))
+    return out
+
+
+# the owner's principles' domain of an escalation, by the issue's lane (hoi4_live/planner/principles.py DOMAINS)
+LANE_DOMAINS = (("air", "air"), ("navy", "navy"), ("ship", "navy"), ("dockyard", "navy"), ("convoy", "navy"),
+                ("logistic", "logistics"), ("supply", "logistics"), ("research", "research"), ("doctrine", "research"),
+                ("diplomacy", "diplomacy"), ("faction", "diplomacy"), ("volunteer", "diplomacy"),
+                ("command", "command"), ("army_group", "command"), ("war", "land"), ("arm", "land"),
+                ("formation", "land"), ("production", "economy"), ("construction", "economy"), ("trade", "economy"),
+                ("factor", "economy"), ("resource", "economy"), ("stockpile", "economy"), ("equipment", "economy"),
+                ("balance", "economy"))
+PRINCIPLES_PER_PACKET = 3
+
+
+def principle_domain(issue):
+    lane = str(issue.get("lane") or "")
+    return next((d for key, d in LANE_DOMAINS if key in lane), "strategy")
+
+
+def principles_for(issue, store):
+    """The admitted principles of the issue's domain, then the strategy ones, at most PRINCIPLES_PER_PACKET (J2c,
+    10 Dec 2026: 20 principles in the lookback digest, none in 26 escalation packets)."""
+    if not store:
+        return []
+    from ..planner import principles as pr
+    rows = pr.for_packet(store, (principle_domain(issue), "strategy"), limit=50)
+    want = (principle_domain(issue), "strategy")
+    return [r for r in rows if r.get("domain") in want][:PRINCIPLES_PER_PACKET]
+
+
+def build_packet(issue, recent=(), lessons=(), trend=None, date=None, wars=None, principles=()):
+    """One page for a small model: built by code, self-contained. `wars` {TAG: the last war value row}: the wake
+    carries the same number the judge and the post-mortem read."""
     alts = R.ALTERNATIVES.get(issue.get("code"), [])
     lines = [
         f"ESCALATION {issue['id']} at {date or issue.get('last_seen')}: {issue['class']} / {issue['code']} "
         f"({issue['severity']})",
         f"WHAT: {issue['text'][:400]}",
+        *war_lines(issue, wars),
         f"SINCE: {issue.get('first_seen')} (deadline {issue.get('deadline')}: {issue.get('deadline_reason', '')[:160]})",
         f"STATE: {issue.get('state')}; owner lane {issue.get('lane') or '-'}; orders of that lane naming it: "
         f"{issue.get('acts', 0)} ({sum(1 for t in issue.get('tried') or [] if str(t).startswith('ok'))} verified, the "
@@ -87,6 +160,8 @@ def build_packet(issue, recent=(), lessons=(), trend=None, date=None):
         lines.append("RECENT: " + str(r)[:200])
     for le in list(lessons)[:3]:
         lines.append(f"LESSON {le['id']} (confidence {le.get('confidence', 0):.2f}): {le.get('statement', '')[:220]}")
+    for p in list(principles)[:PRINCIPLES_PER_PACKET]:
+        lines.append(f"PRINCIPLE {p['id']} [{p['domain']}]: {str(p['principle'])[:220]} Why: {str(p['why'])[:160]}")
     lines.append("ALLOWED RESPONSES (answer with ONE JSON object, nothing else):")
     tools = allowed_responses(issue)
     if tools:
@@ -161,6 +236,8 @@ class Escalator:
         self.conditions = {}     # condition (code family) -> what was last seen of it
         self.worse_seen = set()  # issue ids whose responder outcome `worse` was news already
         self.standing = 0        # escalation events held back as standing conditions
+        self.facts_sent = {}     # onset issue id -> the facts its last escalation carried (D19)
+        self.war_values = None   # () -> {TAG: last war value row}; the monitor sets it (its Recorder)
 
     def news(self, event, issue, open_same=1):
         """Why this event is news, or None for a standing condition. News is a condition's first
@@ -207,6 +284,11 @@ class Escalator:
         hold, an issue no executor lane owns, or one the owning lane left past twice its deadline."""
         if not issue.get("escalate", True) or issue["class"] not in TIER1_CLASSES or issue.get("lane") == "gate":
             return None
+        if R.family(issue.get("code")) in ONSET:
+            if event in ("open", "recurred"):
+                return ONSET_WHYS.get(R.family(issue.get("code")), ONSET_WHY)
+            if event in ("overdue", "stale", "acted_no_effect") and issue["id"] in self.facts_sent:
+                return FACTS_WHY   # sent again only if consider() finds its facts changed
         if event == "recurred" and issue.get("recurrences", 0) >= 3 and issue.get("was_overdue"):
             # a flicker (a slot idle for an hour at a read) recurs too; a recurrence that also
             # outlived its deadline is a remedy that does not hold
@@ -238,10 +320,20 @@ class Escalator:
             return "the owning lane did not act by twice its deadline"
         return None
 
-    def consider(self, event, issue, date, at_war=None):
+    def consider(self, event, issue, date, at_war=None, open_same=1):
         why = "responder outcome worse" if event == "worse" else self.trigger(event, issue)
         if not why:
             return None
+        if R.family(issue.get("code")) in ONSET:
+            seen = facts(issue, open_same)
+            last = self.facts_sent.get(issue["id"])
+            if last is not None and last == seen:
+                return None   # D19: the same facts are never sent twice, whatever the calendar says
+            if last is not None:
+                changed = [n for n, a, b in zip(("holder", "lost states", "severity", "measures"), last, seen) if a != b]
+                why = f"{FACTS_WHY}: {', '.join(changed)}"
+            self.facts_sent[issue["id"]] = seen
+            return self._send(event, issue, date, at_war, why, every=True)
         year = (date or "?")[:4]
         code = R.family(issue.get("code"))
         last = self.last_by_code.get(code)
@@ -265,6 +357,12 @@ class Escalator:
             return rec
         if not every and last is not None and days is not None and days - last < COOLDOWN_DAYS:
             return None  # the same kind was escalated lately: its answer covers this one too
+        return self._send(event, issue, date, at_war, why, every)
+
+    def _send(self, event, issue, date, at_war, why, every):
+        year = (date or "?")[:4]
+        code = R.family(issue.get("code"))
+        days = game_days(date) if date else None
         if self.used.get(year, 0) >= self.per_year:
             self._write({"date": date, "id": issue["id"], "key": issue["key"], "tier": 1, "why": why,
                          "skipped": "budget for the game year used"})
@@ -273,7 +371,7 @@ class Escalator:
         if every:
             self.asked.add(issue["id"])
         # Tier 2 (the strong model) for a high-severity issue past its deadline, Tier 1 for the rest
-        tier = 2 if issue.get("severity") == "high" and event == "overdue" else 1
+        tier = 2 if issue.get("severity") == "high" and (event == "overdue" or code in ONSET) else 1
         if days is not None:
             self.last_by_code[code] = days
         lessons = []
@@ -282,7 +380,18 @@ class Escalator:
                                          cause=(issue.get("numbers") or {}).get("code"), at_war=at_war)
         rel = [r for r in self.recent if issue.get("tool") and issue["tool"] in r or
                (issue.get("lane") and issue["lane"] in r)]
-        packet = build_packet(issue, rel, lessons, date=date)
+        wars = None
+        if self.war_values is not None:
+            try:
+                wars = self.war_values()
+            except (OSError, ValueError):
+                wars = None
+        store = getattr(self.lessons, "root", None) or os.environ.get("HOI4_LIVE_LEARNED")
+        try:
+            principles = principles_for(issue, store)
+        except (OSError, ValueError):
+            principles = []
+        packet = build_packet(issue, rel, lessons, date=date, wars=wars, principles=principles)
         issue["packet"] = packet[:1200]
         os.makedirs(os.path.join(self.out, "escalations"), exist_ok=True)
         path = os.path.join(self.out, "escalations", f"{issue['id']}-{(date or '').replace('.', '')}.md")
@@ -292,6 +401,7 @@ class Escalator:
             self.lane_packets[issue.get("lane") or ""] = (days, issue["id"], path)
         rec = {"date": date, "id": issue["id"], "key": issue["key"], "tier": tier, "why": why,
                "packet_chars": len(packet), "packet_tokens_est": len(packet) // 4, "lessons": [x["id"] for x in lessons],
+               "principles": [p["id"] for p in principles],
                "delivered": "player wake (issues_open.json packet)"}
         if self.live and self.answer_cmd:
             rec.update(self._ask(packet, issue))

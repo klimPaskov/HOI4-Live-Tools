@@ -109,5 +109,7 @@ int orders_free_divisions(const orders_facts *f, orders_rd rd, uint64_t parent, 
  * bound to (front handle, section) (its id, 0 none): the read-backs of assign/unassign and new_root */
 int32_t orders_holder(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t group, uint64_t div);
 int32_t orders_root_on(const orders_facts *of, const fronts_facts *ff, orders_rd rd, uint64_t vt, uint64_t group, uint64_t front_handle,
-                       int32_t section);
+                       int32_t section, const int32_t *old, int nold);
+/* review 1210 S1-1: the ids of the group's top orders before a post (-1: unreadable or more than max) */
+int orders_top_ids(const orders_facts *of, orders_rd rd, uint64_t vt, uint64_t group, int32_t *ids, int max);
 #endif

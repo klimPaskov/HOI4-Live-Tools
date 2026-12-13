@@ -131,6 +131,8 @@ class MachO:
             self._read_trie(*trie)
         self._dysymtab = dysymtab
         self._symtab = symtab
+        self.sha = hashlib.sha256(data).hexdigest()
+        self.extrel_applied = self._apply_external_relocations(symtab, dysymtab)
         self.stub_names = self._read_stubs(symtab, dysymtab)
 
     # -- load commands -------------------------------------------------------------------------------------------
@@ -144,6 +146,39 @@ class MachO:
             end = strtab.find(b"\0", n_strx)
             name = strtab[n_strx:end].decode("ascii", "replace")
             self.symbols.append((name, n_value, n_type, n_sect))
+
+    def _apply_external_relocations(self, symtab, dysymtab):
+        """Images linked without dyld info (1.20.3 open beta: no LC_DYLD_INFO, no chained fixups, not PIE) bind
+        through the classic external relocations: a pointer to a weak or exported symbol (typeinfo names, many
+        typeinfos and vtables) holds only its addend on disk. Where the symbol is defined in this image, the
+        in-memory copy gets the value dyld writes (symbol + addend); imports stay as they are. The file is not
+        touched. x86_64: r_address counts from the first writable segment."""
+        if not symtab or not dysymtab:
+            return 0
+        extreloff, nextrel = dysymtab[14], dysymtab[15]
+        if not nextrel:
+            return 0
+        symoff, nsyms = symtab[0], symtab[1]
+        rbase = next((s[1] for s in self.segments if s[5] & 2), None)
+        if rbase is None:
+            return 0
+        d = bytearray(self.data)
+        n = 0
+        for i in range(nextrel):
+            r_address, info = struct.unpack_from("<iI", d, extreloff + 8 * i)
+            symnum, pcrel, length, extern, rtype = info & 0xFFFFFF, (info >> 24) & 1, (info >> 25) & 3, (info >> 27) & 1, info >> 28
+            if not extern or pcrel or length != 3 or rtype != 0 or symnum >= nsyms:
+                continue
+            _strx, n_type, n_sect, _desc, n_value = struct.unpack_from("<IBBhQ", d, symoff + 16 * symnum)
+            if (n_type & 0x0E) != 0x0E or not n_sect:  # only symbols defined in a section of this image
+                continue
+            off = self.file_offset(rbase + r_address)
+            if off is None or off + 8 > len(d):
+                continue
+            struct.pack_into("<Q", d, off, (struct.unpack_from("<Q", d, off)[0] + n_value) & 0xFFFFFFFFFFFFFFFF)
+            n += 1
+        self.data = bytes(d)
+        return n
 
     def _read_function_starts(self, dataoff, datasize):
         d = self.data
@@ -220,7 +255,7 @@ class MachO:
 
     # -- queries ---------------------------------------------------------------------------------------------------
     def sha256(self):
-        return hashlib.sha256(self.data).hexdigest()
+        return self.sha
 
     def section_of(self, addr):
         i = bisect.bisect_right(self._sec_starts, addr) - 1
@@ -307,7 +342,8 @@ def load(path):
         import elf
         return elf.ELF(data, path)
     if data[:2] == b"MZ":
-        raise FormatError("PE images are not supported by stage 1 yet (see BINDINGS-CROSS-OS design note)")
+        import pe
+        return pe.PE(data, path)
     m = MachO(data, path)
     if m.chained_fixups:
         raise FormatError("chained-fixup images store encoded pointers; stage 1 needs a fixup decoder first")

@@ -5,6 +5,7 @@
  * the byte patterns still match, and posting must still be off with "unsupported_build". */
 #include "../core/policy.h"
 #include "../core/bindings.h"
+#include "../core/cmd2.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,7 +44,7 @@ static void gate(const char *label, const caps_table *t, const char *uuid, int w
 
 int main(int argc, char **argv) {
     caps_table t; all_stage1(&t);
-    check("the verified builds are the field table's builds", POST_BUILDS_COUNT == 3);
+    check("the verified builds are the field table's builds", POST_BUILDS_COUNT == 5);
     for (int i = 0; i < POST_BUILDS_COUNT; i++) {
         char why[160];
         check(POST_BUILDS[i].version, policy_build(POST_BUILDS[i].uuid, why, sizeof why) == &POST_BUILDS[i]);
@@ -85,6 +86,51 @@ int main(int argc, char **argv) {
     int ev = -1;
     for (int i = 0; i < IPC_ALLOWED_COUNT; i++) if (!strcmp(IPC_ALLOWED[i], "events")) ev = i;
     check("events: not live-passed, so OFF under auto", ev > 0 && IPC_LIVE_PASSED[ev] == 0);
+    /* F92 (live J1, 10 Dec): every act of the field-built families (seats T, T3, T2) WITH its values, through the rule the
+     * module's post applies (cmd2_fields_args, called from macos/module.c be_post2; tools/post_rules.py proves the call
+     * comes before the generic "this op takes no vals" rule). On 8de65c5f the post fell to that rule and refused them all. */
+    {
+        static const char *const fams[] = {"typed", "typed_land", "typed_navair"};
+        for (size_t fi = 0; fi < sizeof fams / sizeof fams[0]; fi++) {
+            int rows = 0, accepted = 0, refusals = 0, with_vals = 0;
+            for (int r = 0; r < CMD2_NSPECS; r++) {
+                const cmd_spec *sp = &CMD2_SPECS[r];
+                if (strcmp(sp->family, fams[fi])) continue;
+                rows++;
+                if (!cmd2_fields_family(sp)) continue;
+                int64_t v[16] = {0}; int nv = cmd2_fields_nvals(sp);
+                for (int k = 0; k < nv && k < 16; k++) v[k] = 1;
+                int o2 = sp->obj2 != OBJ2_NONE;
+                const char *w = cmd2_fields_args(sp, 1, nv, v, 0, o2, 0, 0);
+                if (!w) accepted++; else printf("  %s refused: %s\n", sp->op, w);
+                if (nv) with_vals++;
+                /* the refusals: a missing value, one too many, on/off outside 0/1, a flag, divs, obj2 the other way */
+                int ok = (nv == 0 || cmd2_fields_args(sp, 1, nv - 1, v, 0, o2, 0, 0) != NULL) &&
+                         cmd2_fields_args(sp, 1, nv + 1, v, 0, o2, 0, 0) != NULL && cmd2_fields_args(sp, 1, nv, v, 1, o2, 0, 0) != NULL &&
+                         cmd2_fields_args(sp, 1, nv, v, 0, o2, 0, 1) != NULL && cmd2_fields_args(sp, 1, nv, v, 0, !o2, 0, 0) != NULL;
+                for (int k = 0; k < sp->nf; k++)
+                    if (sp->f[k].kind == FK_U8 && sp->f[k].vi > 0) {
+                        int64_t b[16]; memcpy(b, v, sizeof b); b[sp->f[k].vi - 1] = 2;
+                        if (!cmd2_fields_args(sp, 1, nv, b, 0, o2, 0, 0)) ok = 0;
+                    }
+                refusals += ok;
+            }
+            /* F92b (live J3): a one-command row with a handle array carries the selection (else an empty task force list) */
+            int arrays = 0, filled = 0;
+            for (int r = 0; r < CMD2_NSPECS; r++) {
+                const cmd_spec *sp = &CMD2_SPECS[r];
+                if (strcmp(sp->family, fams[fi]) || !sp->one_cmd) continue;
+                for (int k = 0; k < sp->nf; k++) if (sp->f[k].kind == FK_REF_ARRAY) { arrays++; filled += cmd2_selection_array(sp); break; }
+            }
+            char nm[200];
+            snprintf(nm, sizeof nm, "F92b %s: every one-command handle-array row (%d) carries the checked objects", fams[fi], arrays);
+            check(nm, filled == arrays);
+            snprintf(nm, sizeof nm, "F92 %s: all %d acts accepted with their values by the post's field rule (%d take values)", fams[fi], rows, with_vals);
+            check(nm, rows > 0 && accepted == rows && with_vals > 0);
+            snprintf(nm, sizeof nm, "F92 %s: a wrong value count, flag, divs, obj2 or on/off value is refused", fams[fi]);
+            check(nm, refusals == rows);
+        }
+    }
     if (argc > 1) {
         int fd = open(argv[1], O_RDONLY); struct stat st;
         if (fd < 0 || fstat(fd, &st)) { perror(argv[1]); return 2; }

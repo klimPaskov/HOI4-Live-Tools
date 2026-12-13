@@ -112,6 +112,39 @@ class PacketAndGates(unittest.TestCase):
         again = stage.packet("RUN", REQUEST, PLAN, {}, errors=["goal x: by 1940.1.1 is not after today"])
         self.assertIn("previous patch was refused", again)
 
+    def test_the_packet_and_the_model_call_fit_the_answers_bound(self):
+        # J2c (10 Dec 2026): request-1 carried a 33 KB wars read and a 21 KB countries read, the prompt was 41 KB,
+        # the strategist ran the full revision at xhigh for 12.3 wall minutes against a 5-minute bound
+        request = dict(REQUEST, state={
+            "hoi4_wars": {"wars": [{"id": i, "rows": ["x" * 200] * 8} for i in range(20)]},
+            "hoi4_diplomacy_countries": {"countries": [{"tag": "T%02d" % i, "notes": "y" * 300} for i in range(70)]}})
+        plan = dict(PLAN, operations=[{"id": "op_%d" % i, "why": "z" * 600} for i in range(60)])
+        text = stage.packet("RUN", request, plan, {"mode": "fair", "tag": "GER"}, budget_minutes=5)
+        self.assertLessEqual(len(text), stage.PACKET_CHARS)
+        self.assertIn("Answer within 5 wall minutes", text)
+        again = stage.packet("RUN", request, plan, {}, errors=["goal x: by 1940.1.1 is not after today"])
+        self.assertLessEqual(len(again), stage.PACKET_CHARS)
+        self.assertIn("goal x: by 1940.1.1", again)
+        quick = stage.StageProposer("/tools", timeout=300).argv("/w")
+        self.assertIn("quick", quick)
+        self.assertEqual(quick[quick.index("--effort") + 1], stage.QUICK_EFFORT)
+        full = stage.StageProposer("/tools", timeout=stage.FULL_MINUTES * 60).argv("/w")
+        self.assertIn("full", full)
+        self.assertNotIn("--effort", full)
+
+    def test_the_owners_principles_lead_the_packets_lookback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            learned = os.path.join(tmp, "learned")
+            run = os.path.join(tmp, "run")
+            os.makedirs(learned)
+            os.makedirs(run)
+            with open(os.path.join(learned, "principles.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "P07", "principle": "an invented rule", "why": "an invented cause",
+                                    "domain": "land", "source": "note", "since": "2026-12-01"}) + "\n")
+            text = stage.packet(run, REQUEST, PLAN, {"mode": "fair", "tag": "GER"})
+        self.assertIn("## The owner's principles", text)
+        self.assertIn("(P07)", text)
+
     def test_a_good_stage_passes_and_keeps_every_row(self):
         candidate, errors = stage.evaluate(PLAN, GOOD, facts())
         self.assertEqual(errors, [])

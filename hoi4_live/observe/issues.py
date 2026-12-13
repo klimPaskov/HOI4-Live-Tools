@@ -42,6 +42,7 @@ from . import issue_rules as R
 from .runlogs import date_of_days, game_days
 
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
+CLOSED_ROWS = 200   # issues_open.json `closed`: the latest closes the executor judges its steps by
 OPEN_ROWS = 60   # issues_open.json rows beyond the top severity class (that class is never cut)
 QUIET_DAYS = 14          # a log issue not seen again for two game weeks is taken as gone
 DUP_WINDOW = 7           # identical verified orders within a game week are duplicates
@@ -103,6 +104,7 @@ class Detector:
         self.at_war = False
         self.listeners = []                   # fn(event, issue)
         self.lessons = None                   # a LessonStore: each issue carries its best lesson
+        self.recent_closed = deque(maxlen=CLOSED_ROWS)  # issues_open.json `closed`: the latest closes
         self.counts = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))
         self.pending = []
         # log state
@@ -222,6 +224,8 @@ class Detector:
         if closure.is_closed(it):
             return
         it["state"], it["cause"], it["resolved_at"] = outcome, cause, self.date
+        self.recent_closed.append({"id": it["id"], "key": it["key"], "outcome": outcome, "cause": cause,
+                                   "date": self.date})
         self._emit(outcome, it, why=why, cause=cause, acted=it["acts"] > 0, tried=it["tried"][-3:])
 
     def _set_date(self, date):
@@ -480,6 +484,16 @@ class Detector:
             out.append(key)
         return out
 
+    def _checkpoint_numbers(self, cp):
+        """The executor's gauge of a missed checkpoint: its rows not holding at the last judgement
+        (plan_state strategy.checkpoint_unmet: [not holding, rows]); the executor's measure of a
+        checkpoint_missed step reads `unmet` (plan_oblige.rs GAUGES): fewer is better."""
+        musts = cp.get("must") or []
+        row = ((self.plan_state.get("strategy") or {}).get("checkpoint_unmet") or {}).get(cp["id"])
+        if isinstance(row, list) and len(row) > 1 and all(isinstance(x, int) for x in row[:2]):
+            return {"unmet": row[0], "conditions": row[1]}
+        return {"conditions": len(musts) if isinstance(musts, list) else 1}
+
     def _checkpoint_met(self, cp_id, hour=None):
         """The executor settled the checkpoint met (plan_state strategy.checkpoints: [hour, true])."""
         done = ((self.plan_state.get("strategy") or {}).get("checkpoints") or {})
@@ -526,6 +540,7 @@ class Detector:
                 self.raise_issue(key, "checkpoint_missed",
                                  f"checkpoint {cp['id']} (by {cp['by']}: {', '.join(map(str, cp.get('must') or []))[:120]}) "
                                  f"is past and not met; the plan says: {cp.get('else') or 'nothing'}", "high",
+                                 self._checkpoint_numbers(cp),
                                  subject=cp["id"], lane=R.checkpoint_lane(cp.get("must")))
                 out.append(key)
         out.extend(self._doctrine_done_not_held(snap))
@@ -886,9 +901,13 @@ class Detector:
             "issues": [dict({k: i.get(k) for k in ("id", "key", "code", "class", "severity", "lane", "tool", "actor",
                                                     "first_seen", "deadline", "deadline_days", "deadline_reason",
                                                     "overdue", "state",
-                                                    "text", "lesson", "packet", "answer", "no_effect")},
+                                                    "text", "lesson", "packet", "answer", "no_effect",
+                                                    "numbers")},
                             cause=(i.get("numbers") or {}).get("code"))
-                       for i in rows]}, ensure_ascii=False, indent=1))
+                       for i in rows],
+            # the executor judges a step whose issue left the open rows by the monitor's word (plan_oblige.rs
+            # closes); without `numbers` above its gauges read nothing (every Source::Issue measure was unknown)
+            "closed": list(self.recent_closed)}, ensure_ascii=False, indent=1))
         _atomic(os.path.join(self.out, "issues_counts.json"), json.dumps(self.count_table(), indent=1))
         _atomic(os.path.join(self.out, "ISSUES.md"), self.render())
 

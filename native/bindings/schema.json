@@ -22,7 +22,7 @@
               "description": "runtime source files, command operations (command:<op>) or capabilities (command-post, events) that need this id; a tool is supported on a build only when all its ids are pinned"},
     "evidence": {"type": "object", "properties": {
       "level": {"enum": ["static-confirmed", "static-plausible", "live-verified"]},
-      "build": {"type": "string", "description": "build id (Mach-O UUID, ELF build-id, PE timestamp+size) the level was reached on"},
+      "build": {"type": "string", "description": "build id (Mach-O UUID, ELF GNU build id, PE CodeView PDB GUID and age) the level was reached on"},
       "note": {"type": "string"}}},
     "legacy": {"type": "object", "properties": {
       "layout_key": {"type": "string", "description": "the canonical image key of native/layouts this id produces"},
@@ -30,18 +30,24 @@
     "known": {"description": "a value known from another source (e.g. a live scan), compared, never used to resolve"},
     "formats": {"type": "array", "items": {"enum": ["macho", "elf", "pe"]},
                 "description": "the id exists only on these image formats (e.g. the Cocoa video driver); elsewhere its verdict is not_applicable and its tools do not wait for it. Anchors and pins may carry the same field: they then run only on those formats"},
+    "contract": {"type": "object", "additionalProperties": false,
+                 "properties": {"default": {"$ref": "#/definitions/contract"}, "macho": {"$ref": "#/definitions/contract"},
+                                "elf": {"$ref": "#/definitions/contract"}, "pe": {"$ref": "#/definitions/contract"}},
+                 "description": "how a consumer may use the value, per image format (default for the others). The result carries the contract of its build; a consumer refuses an id whose contract is not the one it calls (engine.require_contract), e.g. the Windows resolvers are validity checks that return no object"},
     "family": {"type": "string"},
     "group": {"type": "string"}
    }
   },
+  "contract": {"enum": ["object_or_null", "is_live_bool", "owner_of_object", "sender_controls_check", "type_id_constant",
+                        "vtable_slot_offset"]},
   "anchor": {
    "type": "object",
    "required": ["kind"],
    "properties": {"kind": {"enum": [
      "rtti", "typeinfo", "symbol", "string_ref", "near_string", "pointer_beside_string",
      "slot", "slot_of", "const_slot", "const_return", "callee", "common_callee", "common_caller",
-     "referrers", "data_ref", "code_ref", "vcall_after", "store_field", "stage2"]}},
-   "description": "rtti {name, base_path?}; typeinfo {name}; symbol {name}; string_ref {text}; near_string {text, target?, max_distance?, direction?}; pointer_beside_string {text, offset, target?}; slot {vtable, slot: slot id}; slot_of {vtable, function}; const_slot {vtable}; const_return {function | vtable+slot}; callee {function, nth, calls?, after?, filter?}; common_callee {functions? vtables? own_slots?, filter?, pick?}; common_caller {callees, exclude?, filter?, pick?}; referrers {target, exclude_slots_of?, filter?, pick {index, count}}; data_ref {function, nth, section?}; code_ref {function, pick | nth}; vcall_after {function, global, nth}; store_field {function, value_of}; stage2 {} (answered by the private hook)"
+     "referrers", "data_ref", "code_ref", "vcall_after", "store_field", "tls_offset", "tls_index", "tls_block_offset", "stored_after_construction", "stage2"]}},
+   "description": "rtti {name, base_path?}; typeinfo {name}; symbol {name}; string_ref {text}; near_string {text, target?, max_distance?, direction?}; pointer_beside_string {text, offset, target?}; slot {vtable, slot: slot id}; slot_of {vtable, function}; const_slot {vtable}; const_return {function | vtable+slot}; callee {function, nth, calls?, after?, depth? (2: also the calls of each direct callee), filter?}; common_callee {functions? vtables? own_slots?, filter?, pick?}; common_caller {callees, exclude?, filter?, pick?}; referrers {target, exclude_slots_of?, filter?, pick {index, count}}; data_ref {function, nth, section?}; code_ref {function, pick | nth}; vcall_after {function, global, nth}; store_field {function, value_of}; stage2 {} (answered by the private hook)"
   },
   "pin": {
    "type": "object",
@@ -51,7 +57,7 @@
      "references", "reaches", "referenced_by", "referenced_by_slot", "references_typeinfo", "references_rtti_contains",
      "references_string_contains", "references_section", "co_referenced_with_string", "returns_constant_of",
      "is_constant_return", "vtable_size_at_least", "aligned", "range", "calls_import", "called_by", "calls",
-     "max_size", "is_slot_of", "equals", "in_vtable"]}}
+     "max_size", "is_slot_of", "equals", "in_vtable", "single_tail_jump_to_referrer_of", "co_called_with", "is_tls_index", "within_tls_block", "registered_with"]}}
   },
   "ids_file": {
    "type": "object", "required": ["schema", "group", "bindings"],
@@ -60,7 +66,7 @@
   },
   "family_file": {
    "type": "object", "required": ["schema", "family", "members", "templates"],
-   "description": "Templates expanded once per member. '{var}' is replaced by text, '{=var}' by the member's value (numbers, lists); 'when' (var or var=value) selects templates; 'pins_if' adds pins when a member flag is set.",
+   "description": "Templates expanded once per member. '{var}' is replaced by text, '{=var}' by the member's value (numbers, lists); 'when' (var, !var or var=value) selects templates; 'pins_if' and 'anchors_if' add pins and anchors when a member condition (same forms) holds.",
    "properties": {"schema": {"const": "hoi4-bindings-family/1"}, "members": {"type": "string"},
                   "templates": {"type": "array"}}
   },
@@ -76,7 +82,8 @@
                      "value": {"type": "string"}, "offset": {"type": "string"}, "evidence": {"type": "string"},
                      "waits": {"const": "stage2"}, "kind": {"type": "string"}, "layout_key": {"type": "string"}}}},
     "tools": {"type": "object"},
-    "layout_image": {"type": "object", "description": "canonical layout key -> image-relative offset, pinned ids only"}
+    "layout_image": {"type": "object", "description": "canonical layout key -> image-relative offset, pinned ids only"},
+    "function_ranges": {"type": "object", "description": "pinned function id -> {start, end, how}: image-relative [start, end); how is fde (ELF unwind record, exact) or next_start (Mach-O, up to the next function start)"}
    }
   }
  },

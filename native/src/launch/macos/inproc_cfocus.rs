@@ -206,7 +206,7 @@ pub(super) fn reached(active: Option<&str>, ask: &Ask) -> bool {
 fn post(ch: &mut Channel, req: Value, what: &str) -> Routed {
     match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

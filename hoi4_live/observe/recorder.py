@@ -229,7 +229,7 @@ class Recorder:
         write_atomic(path, json.dumps(snap, ensure_ascii=False, separators=(",", ":")))
         record_snapshot(None, snap, {"unix": snap.get("utc"), "date": snap["date"]}, run_dir=self.run_dir, path=path)
         write_atomic(os.path.join(self.run_dir, "SITREP.txt"),
-                     sitrep.render(snap, self.prev, self.run_name))
+                     sitrep.render(snap, self.prev, self.run_name, run_dir=self.run_dir))
         self.prev.append(snap)
         del self.prev[:-self.keep]
         self.last_date = snap["date"]

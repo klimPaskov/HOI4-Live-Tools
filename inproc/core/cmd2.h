@@ -28,6 +28,13 @@
 #include "cmd.h"
 #include "orders.h"
 #include "armies.h"
+/* ---- seat T */
+#include "raids.h" /* seat T, 10 Dec */
+#include "typed.h" /* seat T, 10 Dec */
+/* ---- seat T3 */
+#include "landspec.h" /* seat T3, 10 Dec */
+/* ---- seat T2 */
+#include "navair.h" /* seat T2, 10 Dec */
 
 enum { FK_I32 = 1, FK_U8, FK_REF, FK_REF_ARRAY, FK_I32_ARRAY /* a CPdxArray<int> (province ids) */,
        /* engineer 74 (24 Nov): a 64-bit scalar (a fixed-point range end) and a raw handle the module took from a checked
@@ -429,7 +436,14 @@ typedef struct {
     training_facts train;     /* engineer 82: the Train click's "can train" */
     mio_facts mio;            /* engineer 84: the organisations */
     focus_facts focus;
-    army_facts army;          /* bridge c9 slice 4: the own armies read (core/armies.c) */        /* bridge c9 slice 2: why a national focus cannot start */
+    army_facts army;          /* bridge c9 slice 4: the own armies read (core/armies.c) */
+    /* ---- seat T */
+    raid_facts raids;         /* seat T, 10 Dec: the own raid instances (core/raids.c) */
+    typed_facts typed;        /* seat T, 10 Dec: the typed family's read-backs (core/typed.c) */        /* bridge c9 slice 2: why a national focus cannot start */
+    /* ---- seat T3 */
+    land_facts land; /* the typed_land read-backs (core/landspec.c) */
+    /* ---- seat T2 */
+    navair_facts navair; /* the typed_navair read-backs (core/navair.c) */
     /* engineer 127: the leader trait database (CLearnTraitCommand's reader): the GOT slot holding the database pointer's
      * address, the trait list (data, count; entry 0 is the lookup's fallback) and a trait's token */
     uint64_t trait_got;
@@ -470,6 +484,18 @@ typedef struct {
 
 extern const cmd_spec CMD2_SPECS[];
 extern const int CMD2_NSPECS;
+/* F92 (10 Dec): the request rule of the field-built families that have no branch of their own in the module's post
+ * (typed, typed_land, typed_navair): vals are exactly the row's value fields (FK_I32 / FK_I64 / FK_U8 with vi > 0, the
+ * highest vi = the count; FK_U8 0 or 1, FK_I32 within int32), no flag, provs or divs, obj2 exactly when the row has a
+ * second object. cmd2_fields_family: 1 when the row's family takes this rule. cmd2_fields_args: NULL = accepted, else the
+ * reason. Both the module's post (macos/module.c be_post2) and the offline gate test call these. */
+int cmd2_fields_family(const cmd_spec *s);
+/* F92b (live J3): 1 when ONE command carries the whole selection in its handle array (FK_REF_ARRAY): the checked objects'
+ * handles fill the array (navy, ability, and the field families' one-command rows such as typed_navair.engagement) */
+int cmd2_selection_array(const cmd_spec *s);
+int cmd2_fields_nvals(const cmd_spec *s);
+const char *cmd2_fields_args(const cmd_spec *s, int n, int nv, const int64_t *val, int64_t flag, int has_obj2, int has_provs,
+                             int has_divs);
 
 int scan_stage2_common(const scan_image *im, const post_layout *pl, uint64_t gs_global, stage2_common *out);
 int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_common *c, const cmd_spec *s, cmd_type *out);

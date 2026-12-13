@@ -129,9 +129,18 @@ pub(super) fn expect(
     if is_object(r, address, vtable, image)? {
         Ok(())
     } else {
+        // JV1c: name the vtable found and the one wanted (image-relative), so a record shows the wrong hop
+        let found = if address == 0 {
+            0
+        } else {
+            r.u64(address)?.wrapping_sub(image)
+        };
         Err(Error::new(
             "invalid_object",
-            format!("{what} has an unexpected type"),
+            format!(
+                "{what} has an unexpected type (at 0x{address:x}: vtable +0x{found:x}, wanted +0x{:x})",
+                img(r.string_abi(), vtable)?
+            ),
         ))
     }
 }
@@ -193,7 +202,13 @@ pub(super) fn stats(r: &Reader<'_>, variant: u64) -> Result<Map<String, Value>> 
     let mut out = Map::new();
     let abi = r.string_abi();
     for (name, offset) in STATS {
-        let value = fixed_at(r, variant + fld(abi, &VARIANT, offset)?)?;
+        // R-q20: a stat this build's table cannot place is left out and noted refused, never the whole read
+        let at = match fld(abi, &VARIANT, offset) {
+            Ok(o) => o,
+            Err(e) if e.code == "unsupported_field" => continue,
+            Err(e) => return Err(e),
+        };
+        let value = fixed_at(r, variant + at)?;
         if value != 0.0 {
             out.insert(name.to_string(), json!(value));
         }

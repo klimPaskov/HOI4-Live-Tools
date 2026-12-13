@@ -14,7 +14,10 @@
 //!     put into the width, so two small ones fight worse than one full one (game fact:
 //!     COMBAT_STACKING_* and the combat width rules); or
 //!   - it uses the width worse in both ways that matter: less defence AND less attack per width
-//!     than its reference (the equipment-stat estimate of hoi4_template_get, validated:false).
+//!     than its reference, from the exact division statistics `hoi4_sim op=division` computes
+//!     from the loaded files with our held equipment, technologies and doctrines (the
+//!     equipment-stat estimate of hoi4_template_get, validated:false, is no longer used; a
+//!     template the sim cannot answer is judged by width alone).
 //!
 //! A weak template whose combat battalion kinds the reference also has is CONVERTED in place
 //! (`hoi4_template_edit allow_in_use`): its divisions keep their men, the battalions the two
@@ -82,14 +85,15 @@ fn width(row: &Value) -> f64 {
     row["totals"]["width"].as_f64().unwrap_or(0.0)
 }
 
-/// (defence, attack) per width from the equipment-stat estimate; None without one.
+/// (defence, attack) per width from the exact division statistics (`division_stats`, added by
+/// [`with_exact_stats`] from hoi4_sim); None without them.
 fn per_width(row: &Value) -> Option<(f64, f64)> {
     let w = width(row);
-    let est = &row["equipment_stats_estimate"];
-    if w <= 0.0 || !est.is_object() {
+    let st = &row["division_stats"];
+    if w <= 0.0 || !st.is_object() {
         return None;
     }
-    let get = |k: &str| est[k].as_f64().unwrap_or(0.0);
+    let get = |k: &str| st[k].as_f64().unwrap_or(0.0);
     Some((
         get("defense") / w,
         (get("soft_attack") + get("hard_attack")) / w,
@@ -181,7 +185,9 @@ pub(super) fn weak_templates(read: &Value, plan: &Value) -> Vec<Verdict> {
             if d < rd && a < ra {
                 why.push(format!(
                     "uses its width worse: defence {d:.1} and attack {a:.1} per width against \
-                     {rd:.1} and {ra:.1} (estimate)"
+                     {rd:.1} and {ra:.1} (exact, hoi4_sim {} against {})",
+                    text(&row["division_record"]),
+                    text(&reference["division_record"])
                 ));
             }
         }
@@ -200,6 +206,123 @@ pub(super) fn weak_templates(read: &Value, plan: &Value) -> Vec<Verdict> {
             reference: rname.to_string(),
             why: why.join("; "),
         });
+    }
+    out
+}
+
+/// The template read with each fielded template's exact statistics from `hoi4_sim op=division`
+/// (`division_stats`, `division_record`), computed from the loaded files with our held
+/// equipment, technologies and doctrines. A template the sim refuses keeps no statistics (it is
+/// then judged by width alone) and its reason is returned for the note.
+pub(super) fn with_exact_stats(tools: &dyn Tools, read: &Value) -> (Value, Vec<String>) {
+    let mut out = read.clone();
+    let mut faults = Vec::new();
+    if let Some(rows) = out["templates"].as_array_mut() {
+        for row in rows.iter_mut().filter(|r| used(r) > 0 && width(r) > 0.0) {
+            match tools.call(
+                "hoi4_sim",
+                &json!({"op": "division", "template": row.clone(), "detail": true}),
+            ) {
+                Ok(a) if a["stats"].is_object() => {
+                    row["division_stats"] = a["stats"].clone();
+                    row["division_record"] = a["record"].clone();
+                }
+                Ok(_) => faults.push(format!("{}: no statistics", text(&row["template"]))),
+                Err(e) => faults.push(format!("{}: {}", text(&row["template"]), e.code)),
+            }
+        }
+    }
+    (out, faults)
+}
+
+/// The armour check of the fielded templates against the enemy our own battles have shown
+/// (`hoi4_sim` versus "seen": the enemy templates of our battles resolved from their history
+/// files, FAIR): one call per template that matters (the main template, by divisions, and every
+/// armoured one), then [`gap_rows`]. Empty while nothing seen resolves.
+pub(super) fn armour_gap(tools: &dyn Tools, read: &Value) -> Vec<String> {
+    let fielded: Vec<&Value> = list(read, "templates")
+        .iter()
+        .filter(|r| used(r) > 0 && width(r) > 0.0)
+        .collect();
+    let main = fielded
+        .iter()
+        .max_by_key(|r| used(r))
+        .map(|r| text(&r["template"]).to_string());
+    let mut answers = Vec::new();
+    for r in fielded {
+        let name = text(&r["template"]).to_string();
+        let armoured = r["division_stats"]["armor"]
+            .as_f64()
+            .is_some_and(|a| a > 0.0);
+        if Some(&name) != main.as_ref() && !armoured {
+            continue;
+        }
+        let Ok(a) = tools.call(
+            "hoi4_sim",
+            &json!({"op": "division", "template": r.clone(), "versus": "seen", "detail": true, "record": false}),
+        ) else {
+            // nothing seen yet (or no files): no row
+            return Vec::new();
+        };
+        answers.push((
+            name,
+            used(r),
+            a["stats"]["versus"].clone(),
+            a["record"].clone(),
+        ));
+    }
+    gap_rows(main.as_deref(), &answers)
+}
+
+/// The rows of the armour check; pure. The main template loses damage when its piercing tier
+/// against the largest armour seen is below full; an armoured template loses its armour when the
+/// largest piercing seen reaches full damage against it. Each row names the cheapest fixes hoi4_sim
+/// found in the files.
+pub(super) fn gap_rows(main: Option<&str>, answers: &[(String, u64, Value, Value)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, n, v, rec) in answers {
+        let (Some(ot), Some(tt), Some(full)) = (
+            v["our_tier"].as_f64(),
+            v["their_tier"].as_f64(),
+            v["full"].as_f64(),
+        ) else {
+            continue;
+        };
+        if Some(name.as_str()) == main && ot < full {
+            let fixes: Vec<String> = list(v, "fixes")
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{} (piercing {}, tier {}, IC {:+.1} per division)",
+                        text(&f["change"]),
+                        f["piercing"],
+                        f["tier"],
+                        f["ic_added"].as_f64().unwrap_or(0.0)
+                    )
+                })
+                .collect();
+            out.push(format!(
+                "{name} ({n} divisions): piercing {} against armour {} of {}: {ot} of our damage{} (hoi4_sim {})",
+                v["our_piercing"],
+                v["enemy_armor"],
+                text(&v["enemy_armor_from"]),
+                if fixes.is_empty() {
+                    "; no fix in the unlocked units or the next guns: research or design a gun".to_string()
+                } else {
+                    format!("; cheapest fixes: {}", fixes.join("; "))
+                },
+                text(rec)
+            ));
+        }
+        if v["our_armor"].as_f64().is_some_and(|a| a > 0.0) && tt >= full {
+            out.push(format!(
+                "{name} ({n} divisions): armour {} is pierced by {} of {}: its armour bonus is lost; a heavier hull or armour upgrade (hoi4_sim {})",
+                v["our_armor"],
+                v["enemy_piercing"],
+                text(&v["enemy_piercing_from"]),
+                text(rec)
+            ));
+        }
     }
     out
 }
@@ -272,6 +395,17 @@ pub(super) fn formations_step(
         return Ok(None);
     }
     let read = tools.call("hoi4_template_get", &json!({}))?;
+    let (read, faults) = with_exact_stats(tools, &read);
+    if !faults.is_empty() {
+        super::plan_manage::note(
+            state,
+            "formations_stats",
+            format!(
+                "hoi4_sim gave no statistics (judged by width only): {}",
+                faults.join("; ")
+            ),
+        );
+    }
     let verdicts = weak_templates(&read, plan);
     if verdicts.is_empty() {
         state.skip(now, "formations", "read", 7 * DAY);
@@ -368,7 +502,8 @@ mod tests {
         json!({"template": name, "divisions_using_template": n, "composition": composition,
             "columns": columns, "support": ["engineer", "artillery"],
             "totals": {"width": w},
-            "equipment_stats_estimate": {"defense": def, "soft_attack": atk, "hard_attack": 0.0}})
+            "division_stats": {"defense": def, "soft_attack": atk, "hard_attack": 0.0},
+            "division_record": format!("d-{name}")})
     }
 
     fn germany() -> Value {
@@ -451,5 +586,226 @@ mod tests {
             ]
         );
         assert_eq!(support, vec!["engineer", "artillery"]);
+    }
+
+    /// (template, defence, soft attack, hard attack, record) as hoi4_sim answered.
+    type SimRow = (&'static str, f64, f64, f64, &'static str);
+    /// (template, divisions, composition, width, estimate: defence, soft, hard)
+    type Recorded<'a> = (&'a str, u64, &'a [(&'a str, u64)], f64, [f64; 3]);
+
+    /// t1939h (1.20.0, 1939 bookmark, 9 Nov runs): the recorded hoi4_template_get rows with their
+    /// equipment_stats_estimate, and what hoi4_sim op=division answers for the same rows on the
+    /// 1.20.0 files (sim::tests::recorded_template_get_rows_match_exactly printed these; width,
+    /// HP, manpower and need matched the rows exactly). The estimate summed each battalion's
+    /// main equipment fully and gave the Panzer-Division 87 soft and 116.7 hard attack; the exact
+    /// numbers are 32.4 and 6.2. With the estimate the motorised and cavalry formations were
+    /// measured against the Panzer-Division; with the exact numbers the Infanterie-Division is the
+    /// best reference per width, and the estimate no longer changes any verdict.
+    fn t1939h() -> (Value, Vec<SimRow>) {
+        // template, divisions, composition, width, estimate (defence, soft, hard)
+        let rows: [Recorded; 9] = [
+            (
+                "Infanterie-Division",
+                83,
+                &[("infantry", 9)],
+                18.0,
+                [291.0, 116.0, 17.0],
+            ),
+            (
+                "Gebirgs-Division",
+                3,
+                &[("mountaineers", 9)],
+                18.0,
+                [280.0, 90.0, 15.0],
+            ),
+            (
+                "Fallschirmjäger-Division",
+                1,
+                &[("paratrooper", 5)],
+                10.0,
+                [140.0, 45.0, 7.5],
+            ),
+            (
+                "Infanterie-Division (mot.)",
+                4,
+                &[("motorized", 9)],
+                18.0,
+                [319.0, 125.0, 18.5],
+            ),
+            (
+                "Leichte Division",
+                4,
+                &[("light_armor", 1), ("motorized", 4)],
+                10.0,
+                [172.8, 64.5, 36.3],
+            ),
+            (
+                "Panzer-Division",
+                7,
+                &[("light_armor", 4), ("motorized", 3)],
+                14.0,
+                [159.2, 87.0, 116.7],
+            ),
+            (
+                "SS-Regiment",
+                3,
+                &[("motorized", 3)],
+                6.0,
+                [95.0, 53.0, 6.5],
+            ),
+            (
+                "Kavallerie-Brigade",
+                1,
+                &[("cavalry", 3)],
+                6.0,
+                [112.0, 36.0, 6.0],
+            ),
+            (
+                "Sicherungs-Division",
+                16,
+                &[("infantry", 9)],
+                18.0,
+                [252.0, 81.0, 13.5],
+            ),
+        ];
+        let templates: Vec<Value> = rows
+            .iter()
+            .map(|(n, d, comp, w, e)| {
+                let mut r = row(n, *d, comp, *w, 0.0, 0.0);
+                r.as_object_mut().unwrap().remove("division_stats");
+                r.as_object_mut().unwrap().remove("division_record");
+                r["equipment_stats_estimate"] =
+                    json!({"defense": e[0], "soft_attack": e[1], "hard_attack": e[2]});
+                r
+            })
+            .collect();
+        // hoi4_sim op=division: defence, soft, hard attack, record
+        let sim = vec![
+            ("Infanterie-Division", 288.3, 98.5, 16.0, "d-85d20c5df9d5"),
+            ("Gebirgs-Division", 282.8, 85.5, 15.0, "d-87f664e86610"),
+            (
+                "Fallschirmjäger-Division",
+                140.0,
+                45.0,
+                7.5,
+                "d-e294aeb2a70e",
+            ),
+            (
+                "Infanterie-Division (mot.)",
+                313.8,
+                99.4,
+                16.1,
+                "d-33be5fb20cbb",
+            ),
+            ("Leichte Division", 168.3, 41.4, 7.7, "d-190871ddb689"),
+            ("Panzer-Division", 140.3, 32.4, 6.2, "d-f381e4d5a60e"),
+            ("SS-Regiment", 89.5, 40.0, 5.5, "d-a50d4086981c"),
+            ("Kavallerie-Brigade", 98.0, 27.9, 4.7, "d-8dff37996ee1"),
+            ("Sicherungs-Division", 252.0, 81.0, 13.5, "d-4355041b00cc"),
+        ];
+        (json!({"templates": templates}), sim)
+    }
+
+    struct Sim(Vec<SimRow>);
+    impl Tools for Sim {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            assert_eq!(name, "hoi4_sim");
+            assert_eq!(args["op"], json!("division"));
+            let t = text(&args["template"]["template"]);
+            let (_, d, s, h, rec) = self.0.iter().find(|x| x.0 == t).copied().unwrap();
+            Ok(json!({"stats": {"defense": d, "soft_attack": s, "hard_attack": h}, "record": rec}))
+        }
+    }
+
+    #[test]
+    fn the_t1939h_decision_is_made_from_exact_statistics_and_the_estimate_is_gone() {
+        let (read, sim) = t1939h();
+        let plan = json!({"training": [{"template": "Panzer-Division"}, {"template": "Infanterie-Division"},
+            {"template": "Gebirgs-Division"}],
+            "templates": [{"name": "Infanterie-Division"}, {"name": "Sicherungs-Panzer-Abteilung"},
+                {"name": "Gebirgs-Division"}, {"name": "Sicherungs-Division"}, {"name": "Panzer-Division"}],
+            "formations": {"act": true, "keep": ["Sicherungs-Panzer-Abteilung"]}});
+        // without exact statistics only the width rule judges (the estimate is not read)
+        let bare = weak_templates(&read, &plan);
+        assert!(bare
+            .iter()
+            .all(|v| v.why.starts_with("small") && !v.why.contains("per width")));
+        let (exact, faults) = with_exact_stats(&Sim(sim.clone()), &read);
+        assert!(faults.is_empty());
+        let v = weak_templates(&exact, &plan);
+        let by = |n: &str| v.iter().find(|x| x.template == n).cloned().unwrap();
+        // the paratroopers: less defence and attack per width than the infantry, from the sim
+        let fj = by("Fallschirmjäger-Division");
+        assert_eq!(
+            (fj.action.clone(), fj.reference.as_str()),
+            (Action::Disband, "Infanterie-Division")
+        );
+        assert!(
+            fj.why
+                .contains("exact, hoi4_sim d-e294aeb2a70e against d-85d20c5df9d5"),
+            "{}",
+            fj.why
+        );
+        assert!(
+            fj.why
+                .contains("defence 14.0 and attack 5.2 per width against 16.0 and 6.4"),
+            "{}",
+            fj.why
+        );
+        // the estimate put the Panzer-Division's attack at 203.7 (14.5 per width) and made it the
+        // reference of the motorised and cavalry formations; the exact 38.6 does not
+        for n in ["SS-Regiment", "Kavallerie-Brigade"] {
+            assert_eq!(by(n).reference, "Infanterie-Division", "{n}");
+        }
+        // the estimate changes nothing any more
+        let mut wild = exact.clone();
+        for r in wild["templates"].as_array_mut().unwrap() {
+            r["equipment_stats_estimate"] =
+                json!({"defense": 1.0, "soft_attack": 999.0, "hard_attack": 999.0});
+        }
+        assert_eq!(weak_templates(&wild, &plan), v);
+        // kept: the motorised infantry and the light division use their width as well
+        assert!(v.iter().all(
+            |x| x.template != "Infanterie-Division (mot.)" && x.template != "Leichte Division"
+        ));
+    }
+
+    /// The versus detail hoi4_sim gives (sim::tests::a_tank_division_seen_in_our_battle_...):
+    /// the main template under full damage names its fixes; a tank template pierced loses its
+    /// armour; a template at full both ways gives no row.
+    #[test]
+    fn the_armour_gap_names_the_main_template_and_pierced_tanks() {
+        let v = |ot: f64, tt: f64, armor: f64| {
+            json!({"our_tier": ot, "their_tier": tt, "full": 1.0, "our_piercing": 8.4,
+            "our_armor": armor, "enemy_armor": 42.0, "enemy_armor_from": "FRA/Division Cuirassee (battle 4411, 1940-05-14)",
+            "enemy_piercing": 30.0, "enemy_piercing_from": "FRA/Division Cuirassee (battle 4411, 1940-05-14)",
+            "fixes": [{"change": "add support company anti_tank", "piercing": 43.6, "tier": 1.0, "ic_added": 30.0}]})
+        };
+        let rows = gap_rows(
+            Some("Infanterie-Division"),
+            &[
+                (
+                    "Infanterie-Division".into(),
+                    84,
+                    v(0.5, 1.0, 0.0),
+                    json!("d-1"),
+                ),
+                ("Panzer-Division".into(), 6, v(1.0, 1.0, 16.0), json!("d-2")),
+                (
+                    "Leichte Division".into(),
+                    3,
+                    v(0.5, 0.5, 40.0),
+                    json!("d-3"),
+                ),
+            ],
+        );
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].starts_with("Infanterie-Division (84 divisions): piercing 8.4 against armour 42.0 of FRA/Division Cuirassee"));
+        assert!(rows[0].contains("cheapest fixes: add support company anti_tank (piercing 43.6, tier 1.0, IC +30.0 per division)"));
+        assert!(
+            rows[1].starts_with("Panzer-Division (6 divisions): armour 16.0 is pierced by 30.0")
+        );
+        // nothing below full: no row
+        assert!(gap_rows(Some("A"), &[("A".into(), 9, v(1.0, 0.5, 0.0), json!("d"))]).is_empty());
     }
 }

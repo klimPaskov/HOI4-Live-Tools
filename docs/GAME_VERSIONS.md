@@ -18,6 +18,8 @@ reads every build that has a table in `native/layouts/` (1.20.1.0 today).
 | Windows | 1.20.0.0 (checksum 0c4f) | CodeView `3A4878DC2F3A481EA5375E5943C5541C1` | vtables only (164 of 168); no attachment yet | supported |
 | macOS | 1.20.0.0 (checksum 0c4f) | Mach-O UUID `ED135FE5-CDA8-38E8-8835-3F7381B79974` | its own runtime binary, generated from the migration map ([below](#macos-120-a-generated-runtime-per-build)); live self-check passed 24 Nov 2026 | |
 | macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed 27 Nov 2026 (reads, input, save, in-process module); the current build and **the one the released macOS runtime reads** | |
+| macOS | 1.20.2.0 (checksum 1ca0) | Mach-O UUID `AA9181B3-50A3-3503-86DE-218522A08B7A` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-AA9181B3.json` (code moved; [HOI4_1_20_2_UPDATE.md](HOI4_1_20_2_UPDATE.md)); offline checks pass, the live self-check is pending | |
+| macOS | 1.20.3.0 open beta (checksum e297) | Mach-O UUID `A7252CC4-F9B2-3529-9F4A-48228933AE29` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-A7252CC4.json` (code moved, a new linker layout, a Metal renderer; [HOI4_1_20_3_UPDATE.md](HOI4_1_20_3_UPDATE.md)); offline checks pass, the live self-check is pending | |
 | Linux | 1.20.0.0 (checksum 0c4f) | GNU build ID `71806afa707a46fb72f0738a719c3f1c3f5e2e42` | no longer accepted; its table (generated and moved from 1.19.4.1) was checked live on 24 Nov 2026 and moved to 1.20.1.0 | not available |
 | Linux | 1.20.1.0 (checksum 724a) | GNU build ID `8e7ff8b3de4402d28ada7f7c976e7464e1fbe458` | supported: the generated table joined with the 1.20.0.0 table moved by matched code (every image address unchanged); the current build | not available |
 | Windows | 1.20.1.0 (checksum 724a) | CodeView `BF781FCA70344BAC96568ED624D0FAE81` | vtables only (164 of 179), at the same addresses as 1.20.0.0; core game and army layouts read live on 1.20.0.0, not yet re-checked; no release attachment | supported |
@@ -136,7 +138,9 @@ them and the migration map, so both builds stay supported side by side and nothi
 The generator copies the crate and replaces every production macOS image literal (vtables, globals,
 functions, code addresses, strings and Objective-C ivar offsets in macOS code, and the canonical keys of
 `variant.shared_key_files`) by the map's 1.20 value, and the build identity (Mach-O UUID, SHA-256 and
-`builds::READER_BUILD`). Field offsets stay (`fields_default: identity`). It accepts only entries of
+`builds::READER_BUILD`). Field offsets are not rewritten: the runtime reads them through the build's own layout
+table (`native/layouts/macos-<build>.json`, `scripts/game_migrate.py migrate` against that build's binary; see
+"Fields on other macOS builds" below). It accepts only entries of
 confidence `high` or `medium`; an unresolved or `low` literal stops it, unless the map lists that file in
 `variant.disabled` with a reason: then that literal becomes an address in `memory::DISABLED_BASE`, which
 the Reader refuses as `layout_disabled` with the reason (also in `--supported-builds`), so the module
@@ -202,6 +206,34 @@ literal is still an old key. The same check runs on its own:
 
 Build scripts run it before cargo, so a variant with a 1.19.4.1 address left in production code never
 compiles. Flag values and offsets that fall in the image range go in `variant.not_image`.
+
+### Fields on other macOS builds
+
+JV1b (11 Dec 2026): the 1.20.2 and beta maps carried every field as "unchanged" (`fields_default: identity`), but
+on 1.20.2 several classes moved by 8 bytes (`CAirWing`, `CShip`, `CStrategicRegion`, `CSubUnitDefinition`,
+`CEquipmentType`, `CEquipmentVariant`; the beta also `CInGameIdler` by 24 and `CNationalFocusView` by 144). The
+1.20.2 runtime then read wings, fleets, regions and supply at the 1.19.4.1 offsets: lists came back empty and the
+reads said nothing.
+
+Now:
+
+- **Runtime:** `xlayout::fld` on macOS returns the key on the key build (1.19.4.1) and otherwise reads the build's
+  layout table (`macos_field`). An entry of confidence high or medium is *verified* (a function matched on the
+  build's binary reads it). A key of a class whose mapped fields all kept their offsets is read as is (*class_unmoved*). A `filled` entry, a key of a class with no mapped field, or a key bracketed by two mapped
+  neighbours with one delta is *unverified*: read, and noted. A key of a class that moved, with no such evidence,
+  is *refused* (`unsupported_field`). A read whose answer holds an empty top-level list, and that went through an
+  unverified or refused field, answers `unsupported_field` naming the fields, never `[]`.
+- **Maps:** `fields` come from the build's layout table (`fields_default: table`); a key the table lacks is
+  `unverified` with no value.
+- **Check:** `scripts/macos_build_variant.py MAP --check` stops (exit 1) when:
+  - the build's table is missing, names another build, or is not read by `xlayout.rs`;
+  - the map's `fields` contradict the table;
+  - the map says `identity`.
+
+  The summary is `clean` only with nothing unverified, refused or estimated (a neighbour-delta image value that
+  production code uses). Otherwise it prints `NOT CLEAN` with the keys per module. `--check` then exits 1 unless
+  `--accept-unverified-fields` is given.
+- **Test:** `xlayout::every_macos_build_reads_its_own_field_table` fails for a supported macOS build without its table.
 
 ### Planned: one binary for every build
 

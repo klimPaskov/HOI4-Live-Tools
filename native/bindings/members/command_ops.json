@@ -7,7 +7,8 @@
    "class": "CTriggerAbilityCommand",
    "resolver": {
     "nth": 1,
-    "typed": true
+    "typed": true,
+    "target": "11CUnitLeader"
    },
    "owner": {
     "size_max": 64
@@ -23,7 +24,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CAirWing"
    },
    "owner": {
     "size_max": 64
@@ -39,7 +41,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CAirWing"
    },
    "owner": {
     "size_max": 64
@@ -50,7 +53,8 @@
    "class": "CStratAirTransferCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CAirWing"
    },
    "owner": {
     "size_max": 64
@@ -66,7 +70,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CAirWing"
    },
    "owner": {
     "size_max": 64
@@ -82,7 +87,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CAirWing"
    },
    "owner": {
     "size_max": 64
@@ -98,7 +104,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CAirWing"
    },
    "owner": {
     "size_max": 64
@@ -114,7 +121,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CAirWing"
    },
    "owner": {
     "size_max": 64
@@ -130,7 +138,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CAirWing"
    },
    "owner": {
     "size_max": 64
@@ -141,7 +150,8 @@
    "class": "CStratAirSplitCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CAirWing"
    },
    "owner": {
     "size_max": 64
@@ -161,7 +171,8 @@
    "class": "CSetProductionLinePlacementCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "22CGeneralProductionLine"
    },
    "owner": {
     "size_max": 64
@@ -172,7 +183,8 @@
    "class": "CRemoveConstructionCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "22CGeneralProductionLine"
    },
    "owner": {
     "size_max": 64
@@ -462,7 +474,8 @@
    "class": "COrderSetTrainingCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -473,7 +486,8 @@
    "class": "N9NFactions30CFactionAttachScientistCommandE",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "10CCharacter"
    },
    "owner": {
     "size_max": 64
@@ -484,7 +498,8 @@
    "class": "N9NFactions25CAddFactionProgramCommandE",
    "resolver": {
     "nth": 1,
-    "typed": true
+    "typed": true,
+    "target": "N8NProject8CProgramE"
    },
    "owner": {
     "size_max": 64
@@ -500,7 +515,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -511,7 +527,8 @@
    "class": "CLearnTraitCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "11CUnitLeader"
    },
    "owner": {
     "size_max": 64
@@ -522,7 +539,8 @@
    "class": "CSetIndustrialManufacturerCommand",
    "resolver": {
     "nth": 1,
-    "typed": true
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
    },
    "owner": {
     "size_max": 64
@@ -549,7 +567,8 @@
    "class": "CNavalMissionAddRegionCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "6CFleet"
    },
    "owner": {
     "size_max": 128
@@ -560,7 +579,8 @@
    "class": "CSetFleetCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "6CFleet"
    },
    "owner": {
     "size_max": 128
@@ -571,7 +591,8 @@
    "class": "CSetFleetLeaderCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "6CFleet"
    },
    "owner": {
     "size_max": 128
@@ -582,7 +603,8 @@
    "class": "CMergeNaviesCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "10CTaskForce"
    },
    "owner": {
     "size_max": 64
@@ -593,7 +615,8 @@
    "class": "CNavalMissionSetTypeCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "10CTaskForce"
    },
    "owner": {
     "size_max": 64
@@ -604,7 +627,8 @@
    "class": "CNavalMissionRemoveRegionCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "6CFleet"
    },
    "owner": {
     "size_max": 128
@@ -615,7 +639,8 @@
    "class": "CAssignAdmiralToNavyHeadquarter",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "11CUnitLeader"
    },
    "owner": {
     "size_max": 64
@@ -626,7 +651,8 @@
    "class": "COrderDeleteCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -637,7 +663,8 @@
    "class": "COrderExecuteCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -653,7 +680,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -669,7 +697,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -680,7 +709,8 @@
    "class": "COrderAssignCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -691,7 +721,8 @@
    "class": "COrderEditRootCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -702,7 +733,8 @@
    "class": "COrderNewFallbackCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -713,7 +745,8 @@
    "class": "CAddNavalInvasionTargetCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -724,7 +757,20 @@
    "class": "COrderNewRootCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "orders2.invasion_source",
+   "class": "COrderSetInvasionSourceCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -735,7 +781,8 @@
    "class": "COrderSetParadropSourceCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -746,7 +793,8 @@
    "class": "COrderSetParadropTargetCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -762,7 +810,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -773,7 +822,8 @@
    "class": "COrderUnassignCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -802,7 +852,8 @@
    "class": "CAddProductionLineFactoriesCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
    },
    "owner": {
     "size_max": 64
@@ -813,7 +864,8 @@
    "class": "CRemoveProductionLineCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
    },
    "owner": {
     "size_max": 64
@@ -833,7 +885,8 @@
    "class": "CChangeProductionLinePriorityCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "15CProductionLine"
    },
    "owner": {
     "size_max": 64
@@ -844,7 +897,8 @@
    "class": "CAttachScientistCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "N8NProject8CProgramE"
    },
    "owner": {
     "size_max": 64
@@ -855,7 +909,8 @@
    "class": "CStartProjectCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "N8NProject8CProgramE"
    },
    "owner": {
     "size_max": 64
@@ -866,7 +921,8 @@
    "class": "CStopProjectCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "N8NProject8CProjectE"
    },
    "owner": {
     "size_max": 64
@@ -877,7 +933,8 @@
    "class": "CUnattachScientistCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "10CCharacter"
    },
    "owner": {
     "size_max": 64
@@ -888,7 +945,32 @@
    "class": "CPromoteUnitLeaderCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "11CUnitLeader"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.auto_complete",
+   "class": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.auto_launch",
+   "class": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
    },
    "owner": {
     "size_max": 64
@@ -899,7 +981,8 @@
    "class": "N6NRaids4NNet18CCancelRaidCommandE",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
    },
    "owner": {
     "size_max": 64
@@ -910,7 +993,20 @@
    "class": "N6NRaids4NNet19CExecuteRaidCommandE",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.risk",
+   "class": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
    },
    "owner": {
     "size_max": 64
@@ -930,7 +1026,8 @@
    "class": "CAddConveyorLineCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
    },
    "owner": {
     "size_max": 64
@@ -941,7 +1038,8 @@
    "class": "CCreateConveyorCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "27CReferencedDivisionTemplate"
    },
    "owner": {
     "size_max": 64
@@ -952,7 +1050,8 @@
    "class": "CDeployConveyorCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
    },
    "owner": {
     "size_max": 64
@@ -963,7 +1062,8 @@
    "class": "CSetConveyorLocationCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
    },
    "owner": {
     "size_max": 64
@@ -974,7 +1074,8 @@
    "class": "CRemoveConveyorCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
    },
    "owner": {
     "size_max": 64
@@ -985,7 +1086,91 @@
    "class": "CSetConveyorSeriesCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "27CMilitaryDeploymentConveyor"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.cohesion",
+   "class": "CSetOrderGroupCohesionTypeCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.fleet_home",
+   "class": "CSetFleetHomeBaseCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.line_convert",
+   "class": "CSetProductionLineConvertCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_land.leader_tactic",
+   "class": "CSetArmyLeaderPreferredTacticCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CArmyLeader"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_land.railgun_assign",
+   "class": "CAssignRailwayGunToOrdersGroup",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CRailwayGun"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_land.railgun_order",
+   "class": "CRailwayGunManualOrderCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CRailwayGun"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_land.redeploy",
+   "class": "CStrategicRedeploymentCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": false
    },
    "owner": {
     "size_max": 64
@@ -1001,7 +1186,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CTheatre"
    },
    "owner": {
     "size_max": 64
@@ -1012,7 +1198,8 @@
    "class": "CDeleteOrderGroupCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -1028,7 +1215,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -1044,7 +1232,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -1060,7 +1249,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "8CTheatre"
    },
    "owner": {
     "size_max": 64
@@ -1076,7 +1266,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -1092,7 +1283,8 @@
    },
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
    },
    "owner": {
     "size_max": 64
@@ -1103,7 +1295,104 @@
    "class": "COrderAssignCommand",
    "resolver": {
     "nth": 0,
-    "typed": true
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.engagement",
+   "class": "CSetNavyEngagementCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.underway",
+   "class": "CNavySetUnderwayReplenishmentCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.auto_reinforce",
+   "class": "CSetTaskForceAutoReinforcementCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.day_night",
+   "class": "CStratAirDayNightCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.aggressiveness",
+   "class": "CStratAirChangeAggressivnessCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.auto_home",
+   "class": "CAutomateHomebaseForFleetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.wing_priority",
+   "class": "CSetWingReinforcementPriorityCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.reserve",
+   "class": "CSetAsReserveFleetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
    },
    "owner": {
     "size_max": 64

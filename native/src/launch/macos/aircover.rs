@@ -136,6 +136,16 @@ pub(super) fn wing_row(
 /// A wing within this factor of its design range of a region counts as reaching it (range bonuses are not read).
 pub(super) const RANGE_SLACK: f64 = 1.1;
 
+/// review 1210 S2-6, coordinator 9 (10 Dec): the bound on range bonuses the reach does not read. The game's own rule
+/// (1.20.1, binary-read: the wing range 0x100050270): range = the wing's range (+0x4c0) x (1 + the country's modifier
+/// 5, air_range_factor + the commander's modifier 5 when it has one, and then the country's modifier 0x72 too) / the map
+/// scale. The modifier store (country +0x560, CPdxModifier::GetValue) has no reader here yet, so the factor itself is
+/// not read. This bound is its stated ceiling: in the vanilla 1.20.1 files every air_range_factor source is one entry
+/// of 0.03-0.25 (aces, country leaders, doctrines, ideas, focuses, dynamic modifiers), so a stack of the few a country
+/// holds stays under +0.5. Beyond RANGE_SLACK but within this factor the mission is posted and the game's own region
+/// check answers; beyond it the refusal stands. Replace by the read factor once the modifier store is read.
+pub(super) const RANGE_BONUS_BOUND: f64 = 1.5;
+
 /// One wing as the mission reach sees it: name, its base province, its air range (km).
 pub(super) struct ReachWing<'a> {
     pub name: &'a str,
@@ -167,6 +177,7 @@ pub(super) fn mission_reach(
     let mut in_range = Vec::new();
     let mut out = Vec::new();
     let mut unknown = Vec::new();
+    let mut maybe = Vec::new();
     let rows: Vec<Value> = wings
         .iter()
         .map(|w| {
@@ -177,7 +188,12 @@ pub(super) fn mission_reach(
             // range, so the read never refuses what the game would accept
             match (nearest, w.range_km) {
                 (Some(d), Some(r)) if d <= r * RANGE_SLACK => in_range.push(w.name),
-                (Some(_), Some(_)) => out.push(w),
+                (Some(d), Some(r)) => {
+                    if d <= r * RANGE_BONUS_BOUND {
+                        maybe.push(w.name);
+                    }
+                    out.push(w)
+                }
                 _ => unknown.push(w.name),
             }
             json!({"wing": w.name, "base_state": w.base_state, "range_km": w.range_km, "coverage": share,
@@ -232,6 +248,7 @@ pub(super) fn mission_reach(
         "in_range": in_range,
         "out_of_range": out.iter().map(|w| w.name).collect::<Vec<_>>(),
         "range_unknown": unknown,
+        "within_bonus_bound": maybe,
         "rebase_to": rebase.into_iter().map(|r| r.1).take(5).collect::<Vec<_>>(),
         "rebase_full": full_bases.into_iter().map(|r| r.1).take(5).collect::<Vec<_>>(),
         "rebase_none": none_why,
@@ -352,6 +369,8 @@ mod reach_tests {
         assert_eq!(v["in_range"], json!(["near"]));
         assert_eq!(v["out_of_range"], json!(["far"]));
         assert_eq!(v["range_unknown"], json!(["blind"]));
+        // review 1210 S2-6: 1000 km against 300 is beyond any bonus bound: no "may reach"
+        assert_eq!(v["within_bonus_bound"], json!([]));
         assert_eq!(v["wings"][1]["nearest_km"], json!(1000.0));
         assert_eq!(v["rebase_to"][0]["state_id"], json!(6));
         assert_eq!(v["rebase_to"][0]["covers"], json!(["far"]));

@@ -34,6 +34,7 @@ pub(super) fn read<T>(
     let mut attempt = 0;
     loop {
         process.begin_snapshot()?;
+        crate::xlayout::trail_restart();
         let r = Reader::new(process);
         match f(&r, process.image_base()) {
             Err(e)
@@ -49,6 +50,9 @@ pub(super) fn read<T>(
             }
             result => {
                 process.check()?;
+                if let Err(e) = &result {
+                    crate::xlayout::note_failed_read(e);
+                }
                 return result;
             }
         }
@@ -1374,6 +1378,20 @@ pub(super) fn escape_close<T: PartialEq>(
     )?;
     close_menu(process, keys)
 }
+/// After a pick that closes its own view: Escape only when the view is still open after
+/// `ESCAPE_WAIT` (see `pause_guard::closes_on_its_own`); best effort.
+pub(super) fn dismiss_after_pick(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    closed: impl Fn(&Reader<'_>, u64) -> Result<bool>,
+) {
+    let shut = crate::pause_guard::closes_on_its_own(crate::pause_guard::ESCAPE_WAIT, &mut || {
+        read(process, |r, i| closed(r, i))
+    });
+    if !matches!(shut, Ok(true)) {
+        dismiss(process, keys, closed);
+    }
+}
 /// Press Escape (at most three times) until `closed` holds; best effort, used
 /// to leave the UI tidy after the game refuses a target.
 pub(super) fn dismiss(
@@ -1522,5 +1540,36 @@ mod tests {
         assert!(e.message.contains("1 still shown"));
         assert!(e.message.contains("classes unreadable"));
         assert!(e.message.contains("no event window read as open"));
+    }
+
+    #[test]
+    fn a_failed_read_on_a_moved_build_keeps_its_hops() {
+        struct Bad;
+        impl crate::memory::ReadMemory for Bad {
+            fn read(&self, _: u64, n: usize) -> Result<Vec<u8>> {
+                Ok(vec![0xff; n])
+            }
+            fn string_abi(&self) -> crate::memory::StringAbi {
+                crate::memory::StringAbi::LibCxx
+            }
+        }
+        impl Process for Bad {
+            fn image_base(&self) -> u64 {
+                0x100000000
+            }
+            fn check(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let aa = "AA9181B3-50A3-3503-86DE-218522A08B7A";
+        let (r, failed) = crate::xlayout::with_read_record(aa, || {
+            read(&Bad, |r, _| r.string_bounded(0x7000_0000, 64))
+        });
+        assert_eq!(r.unwrap_err().code, "invalid_string");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(
+            !failed[0]["hops"].as_array().unwrap().is_empty(),
+            "{failed:?}"
+        );
     }
 }

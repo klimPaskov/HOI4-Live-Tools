@@ -22,6 +22,25 @@ const GAME: (u32, u32) = (1920, 1080);
 const ATTACH_WAIT: Duration = Duration::from_millis(2500);
 
 /// The army object `wing` is attached to (0 when none).
+/// The journal's settle (live -zq matrix: hoi4_air_attach took request_id but was never journalled): per wing whether
+/// its attached-army link names `army`'s object now; Err when the army is unknown.
+pub(super) fn linked(
+    process: &dyn Process,
+    wings: &[String],
+    army: &str,
+) -> Result<Vec<(String, bool)>> {
+    let target = super::armies::army_address(process, army)?;
+    Ok(wings
+        .iter()
+        .map(|w| {
+            (
+                w.clone(),
+                link(process, w).map(|l| l == target).unwrap_or(false),
+            )
+        })
+        .collect())
+}
+
 fn link(process: &dyn Process, wing: &str) -> Result<u64> {
     read(process, |r, i| {
         let w = super::airact::own_wing(r, i, wing)?

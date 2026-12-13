@@ -13,6 +13,10 @@ const post_build POST_BUILDS[] = {
      "offline scan expectations (inproc/test_offline.sh); live sessions in docs/dev/LIVE_VALIDATION_QUEUE.md"},
     {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0 724a macOS",
      "offline scan expectations (inproc/test_offline.sh); live run live1206b (112 of 112 types resolved)"},
+    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0 1ca0 macOS",
+     "offline scan expectations (inproc/test_offline.sh, 131 of 131 types); the live caps cross-check is the next gate"},
+    {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 e297 macOS (open beta)",
+     "offline scan expectations (inproc/test_offline.sh, every stage-2 type); the live caps cross-check is the next gate"},
 };
 const int POST_BUILDS_COUNT = (int)(sizeof POST_BUILDS / sizeof POST_BUILDS[0]);
 

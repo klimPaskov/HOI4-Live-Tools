@@ -10,7 +10,8 @@
 //! the one place every tool call passes (the plan runner's and the autopilot's included), so no
 //! caller can step around it.
 //!
-//! Classes (every tool the server declares is in `POLICY`; a test enforces it):
+//! Classes (every tool the server declares is in `POLICY`; a test enforces it, and outside TESTING a tool with no
+//! class is refused with `unclassified_tool`, the most restricted default):
 //! - `own`: reads only the player's own country, its own objects or its own interface.
 //! - `public`: reads what any player sees on the map or the diplomacy screens, or the install's files.
 //! - `act`: an ordinary player action (its legality is the game's own check and fair_guard.rs); its
@@ -108,6 +109,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         Class::Composite,
         "learned steps, each an ordinary tool call",
     ),
+    (
+        "hoi4_sim",
+        Class::Composite,
+        "the loaded files; own templates and battles through the dispatcher (sim/mod.rs boundary rule)",
+    ),
     // test tools
     (
         "hoi4_console",
@@ -139,6 +145,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         "hoi4_test",
         Class::Test,
         "runs test plans with the test tools: refused in PLAY and to automation (session_mode.rs RUNNING_TOOLS)",
+    ),
+    (
+        "hoi4_save_edit",
+        Class::Test,
+        "a marked COPY of a text save for test setups: refused in PLAY, in a campaign and to automation (session_mode.rs COPY_TOOLS)",
     ),
     (
         "hoi4_plan_probe",
@@ -194,6 +205,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ),
     ("hoi4_weather", Class::Public, "the weather on the map"),
     (
+        "hoi4_pockets",
+        Class::Public,
+        "province control and the buildings on the map",
+    ),
+    (
         "hoi4_mios",
         Class::Public,
         "the own organisations; another tag's catalogue from the install's files",
@@ -245,6 +261,21 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_production_shortages", Class::Own, "own country"),
     ("hoi4_naval_production_options", Class::Own, "own country"),
     ("hoi4_construction_queue", Class::Own, "own country"),
+    // review 1210 finding 7: declared tools the old scanner missed
+    ("hoi4_skill_save", Class::Own, "the agent's own skill files; no game read"),
+    ("hoi4_skill_list", Class::Own, "the agent's own skill files; no game read"),
+    ("hoi4_skill_show", Class::Own, "the agent's own skill files; no game read"),
+    ("hoi4_skill_retire", Class::Own, "the agent's own skill files; no game read"),
+    ("hoi4_fact_save", Class::Own, "the agent's own facts file; no game read"),
+    ("hoi4_fact_list", Class::Own, "the agent's own facts file; no game read"),
+    ("hoi4_production_controls", Class::Own, "own production line's controls"),
+    ("hoi4_construction_attempt", Class::Act, "ordinary input on the own construction panel"),
+    ("hoi4_fleet_merge", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_split", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_balance", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_reserve", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_delete", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_assign", Class::Act, "ordinary own fleet action"),
     (
         "hoi4_state_slots",
         Class::Own,
@@ -307,6 +338,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_air", Class::Own, "own air"),
     ("hoi4_air_wings", Class::Own, "own air"),
     ("hoi4_air_regions", Class::Own, "own wings by region"),
+    (
+        "hoi4_invasion_gates",
+        Class::Own,
+        "own invasion orders",
+    ),
     (
         "hoi4_air_region_probe",
         Class::Own,
@@ -451,6 +487,18 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_occupation_garrison", Class::Act, "ordinary action"),
     ("hoi4_trade_set", Class::Act, "ordinary action"),
     ("hoi4_auto_import", Class::Act, "ordinary action"),
+    // ---- seat T
+    ("hoi4_raids", Class::Own, "own raids and the game files"),
+    ("hoi4_settings", Class::Own, "own groups, lines and states; the game files"),
+    ("hoi4_raid", Class::Act, "ordinary action"),
+    ("hoi4_setting", Class::Act, "ordinary action"),
+    // ---- seat T3
+    ("hoi4_land_specials", Class::Own, "own army, air bases, wings and air bars, own states and generals; the game files"),
+    ("hoi4_land_special", Class::Act, "ordinary action"),
+    // ---- seat T2
+    ("hoi4_navair_settings", Class::Own, "own task forces and air wings; the game files"),
+    ("hoi4_navair_setting", Class::Act, "ordinary action"),
+    // ---- end of the seat tools
 ];
 
 pub fn class_of(tool: &str) -> Option<Class> {

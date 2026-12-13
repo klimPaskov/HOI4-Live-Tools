@@ -84,8 +84,75 @@ pub(super) fn mode_from(value: Option<&str>) -> Mode {
     }
 }
 
+/// J3c/J3d (11 Dec): the channel a run's launcher opened, for a runtime started without the in-process environment.
+/// The user flow's supervisor starts the native runtime with its own environment, so HOI4_INPROC_SOCK and
+/// HOI4_BACKEND never reached it: the module listened on RUN/inproc.sock while every in-process route of the
+/// executor answered capability_unavailable (order delete, army detach, ...). The launcher that loads the module
+/// writes RUN/inproc.json (module, channel, post families): loading it there is the explicit in-process choice, so
+/// the runtime adopts the channel and the in-process backend unless the environment says otherwise (an explicit
+/// HOI4_BACKEND, gui included, and an explicit HOI4_INPROC_SOCK always win). Pure: returns what to set.
+pub(super) fn run_channel(
+    manifest: Option<&Value>,
+    env_sock: Option<&str>,
+    env_backend: Option<&str>,
+) -> (Option<String>, Option<&'static str>) {
+    let channel = manifest
+        .and_then(|m| m["channel"].as_str())
+        .filter(|c| !c.is_empty() && c.ends_with(".sock"));
+    let sock = match (env_sock.filter(|s| !s.is_empty()), channel) {
+        (None, Some(c)) => Some(c.to_string()),
+        _ => None,
+    };
+    let backend = match env_backend.map(str::trim).filter(|b| !b.is_empty()) {
+        None if channel.is_some() => Some("inprocess"),
+        _ => None,
+    };
+    (sock, backend)
+}
+
+/// Apply [`run_channel`] for the run directory at startup (single-threaded, before any route is asked).
+pub(super) fn adopt_run_channel(directory: &std::path::Path) {
+    let manifest = std::fs::read(directory.join("inproc.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let (sock, backend) = run_channel(
+        manifest.as_ref(),
+        std::env::var("HOI4_INPROC_SOCK").ok().as_deref(),
+        std::env::var("HOI4_BACKEND").ok().as_deref(),
+    );
+    if let Some(s) = &sock {
+        std::env::set_var("HOI4_INPROC_SOCK", s);
+    }
+    if let Some(b) = backend {
+        std::env::set_var("HOI4_BACKEND", b);
+    }
+    if sock.is_some() || backend.is_some() {
+        eprintln!(
+            "[inproc] {}",
+            json!({"adopted_from": "inproc.json", "channel": sock, "backend": backend})
+        );
+    }
+}
+
 pub(super) fn mode() -> Mode {
     mode_from(std::env::var("HOI4_BACKEND").ok().as_deref())
+}
+
+/// The module's hello fields the runtime requires (one list with the module's own check, inproc/tools/hello_fields.py).
+pub(super) const HELLO_FIELDS: &str = include_str!("hello_fields.txt");
+
+/// The required hello paths a hello lacks (pure).
+pub(super) fn hello_missing(hello: &Value) -> Vec<&'static str> {
+    HELLO_FIELDS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|p| {
+            p.split('.')
+                .try_fold(hello, |v, k| v.get(k))
+                .is_none_or(Value::is_null)
+        })
+        .collect()
 }
 
 /// Whether the hello's family state allows posting this family in this mode.
@@ -313,6 +380,38 @@ pub(super) enum Routed {
     Done(Value),
     Refused(String),
     Gui,
+}
+
+/// review 1210 S1-5: a channel error after the request may have reached the module (written, or its reply not read):
+/// the post may have run, so the mouse path must not act again; only errors before the send (token, connect, no
+/// connection, a request that could not be built) leave the mouse free.
+pub(super) fn maybe_sent(e: &crate::error::Error) -> bool {
+    e.code == "inproc_channel"
+        && ["write:", "read:", "reply"]
+            .iter()
+            .any(|p| e.message.starts_with(p))
+}
+
+/// review 1210 S1-5: the answer when the request may have been posted but no reply says so: Done (the settle reads
+/// the game and judges), never the mouse with the whole request again.
+pub(super) fn uncertain_post(e: &crate::error::Error) -> Routed {
+    Routed::Done(serde_json::json!({"backend":"inprocess","posted":"unknown",
+        "transport_error":e.message,"note":"the request may have been posted: the read-back judges, nothing is re-sent by the mouse"}))
+}
+
+/// review 1210 S1-5 (the same class in every family): a post's channel error: Gui only when nothing was sent.
+pub(super) fn after_error(e: &crate::error::Error) -> Routed {
+    if maybe_sent(e) {
+        uncertain_post(e)
+    } else {
+        Routed::Gui
+    }
+}
+
+/// review 1210 S1-5: some objects posted, not all: Done with the reply (the settle judges the whole); the mouse is
+/// free only when nothing was posted.
+pub(super) fn partly_posted(reply: &Value) -> bool {
+    reply["posted"].as_i64().is_some_and(|n| n > 0)
 }
 
 /// The game's own "can do" check refused every object and nothing was posted: the change is not legal now (for
@@ -944,6 +1043,84 @@ pub(super) fn mouse_declined(what: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn j3c_a_runtime_without_the_environment_adopts_the_launchers_channel() {
+        let m = json!({"module": "m.dylib", "channel": "/r/inproc.sock", "post": "orders,units"});
+        // the user flow's case: nothing in the environment
+        assert_eq!(
+            run_channel(Some(&m), None, None),
+            (Some("/r/inproc.sock".to_string()), Some("inprocess"))
+        );
+        assert_eq!(mode_from(Some("inprocess")), Mode::InProcess);
+        // the environment always wins (gui stays gui, an explicit socket stays)
+        assert_eq!(
+            run_channel(Some(&m), Some("/x.sock"), Some("gui")),
+            (None, None)
+        );
+        assert_eq!(
+            run_channel(Some(&m), None, Some("auto")),
+            (Some("/r/inproc.sock".to_string()), None)
+        );
+        // no module loaded by the launcher: nothing changes
+        assert_eq!(run_channel(None, None, None), (None, None));
+        assert_eq!(
+            run_channel(Some(&json!({"channel": ""})), None, None),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn every_hello_path_the_runtime_reads_is_in_the_one_list() {
+        // live round -zp: group_tree read stage2.common.handle_off, which the module's hello never sent
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let listed: Vec<&str> = HELLO_FIELDS
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut missing = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(root)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let s = std::fs::read_to_string(&p).unwrap();
+                    for (at, _) in s.match_indices("hello[\"") {
+                        // the consecutive ["key"] segments after `hello`
+                        let mut rest = &s[at + "hello".len()..];
+                        let mut path: Vec<&str> = Vec::new();
+                        while let Some(r) = rest.strip_prefix("[\"") {
+                            let Some(end) = r.find("\"]") else { break };
+                            path.push(&r[..end]);
+                            rest = &r[end + 2..];
+                        }
+                        let dotted = path.join(".");
+                        // an error text is read only from a refused hello; a family is looked up under `families`
+                        if dotted == "error"
+                            || dotted == "families"
+                            || listed.contains(&dotted.as_str())
+                        {
+                            continue;
+                        }
+                        missing.push(format!("{}: {dotted}", p.display()));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "hello paths read but not in native/src/launch/macos/hello_fields.txt: {missing:?}"
+        );
+        let ok = serde_json::json!({"ok": true, "post": {"enabled": true}, "families": {}, "armies_read": true,
+            "stage2": {"common": {"handle_off": 8}}});
+        assert!(hello_missing(&ok).is_empty());
+        let mut old = ok.clone();
+        old["stage2"] = Value::Null;
+        assert_eq!(hello_missing(&old), vec!["stage2.common.handle_off"]);
+    }
+
     use super::*;
 
     #[test]

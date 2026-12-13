@@ -456,6 +456,19 @@ fn escape_waits_for_the_view_it_closed_and_never_reaches_the_menu() {
 }
 
 #[test]
+fn a_view_that_closes_by_itself_is_waited_for_not_escaped() {
+    let mut reads = 0;
+    let shut = closes_on_its_own(Duration::from_secs(5), &mut || {
+        reads += 1;
+        Ok(reads > 3)
+    })
+    .unwrap();
+    assert!(shut);
+    assert_eq!(reads, 4);
+    assert!(!closes_on_its_own(Duration::from_millis(30), &mut || Ok(false)).unwrap());
+}
+
+#[test]
 fn escape_closes_each_open_view_once() {
     let game = Keys::default();
     game.game().views = 2;

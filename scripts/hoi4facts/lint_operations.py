@@ -263,6 +263,9 @@ class Ops:
             err(f"war {o.get('war')!r} is no force_design.wars id")
         groups = {g.get("id"): g for g in lint.list_of("army_group")}
         layout = {e.get("name_hint"): e for e in lint.list_of("army_layout") if not e.get("task_of")}
+        # a plan from a save: the armies standing in it exist already (the start snapshot's armies)
+        standing = {a.get("name") for a in (getattr(lint, "snapshot", None) or {}).get("armies") or []
+                    if isinstance(a, dict)}
         templates = set(self.tl.forecast()["by_template"][-1]) if self.tl.forecast()["by_template"] else set()
         templates |= {t.get("name") for t in lint.list_of("templates")}
         g = groups.get(o.get("group"))
@@ -280,7 +283,9 @@ class Ops:
             if a in seen:
                 err(f"army {a!r} is placed twice ({seen[a]} and {part}): an army is in one place on the war day")
             seen[a] = part
-            if a not in layout:
+            if a not in layout and a in standing:
+                pass                      # the save's own army, under the name the plan uses
+            elif a not in layout:
                 err(f"{part}: army {a!r} is no army_layout formation (name_hint), so nothing creates it")
             elif not (layout[a].get("general") or f.get("commander")):
                 lint.add("warning", "war.operation_refs", where, f"{part}: army {a!r} has no general "
@@ -349,7 +354,15 @@ class Ops:
                      f"execute_on dates to {_fmt(ex)}, but {w['id']} starts {_fmt(day)}: the plans execute on the "
                      "declaration (at_war_with:<target>)")
         pr = fm.predicate_day(lint, self.tl, o.get("prepare_from"), self.s.wars)
-        if pr is None or pr > day - PREPARE_DAYS:
+        # The lead is clamped to the plan's first day: a plan that starts fewer than PREPARE_DAYS before the war
+        # (from a save) cannot prepare earlier than its start, so preparing from the start is the most it can do.
+        earliest = max(day - PREPARE_DAYS, self.tl.start)
+        if pr is not None and self.tl.start > day - PREPARE_DAYS and pr <= earliest:
+            lint.add("info", "war.operation_timing", where,
+                     f"prepare_from {_fmt(pr)} is the plan's first day, {day - self.tl.start} days before the war "
+                     f"day {_fmt(day)} (the full planning bonus wants {PREPARE_DAYS}): the plan starts too late for "
+                     "more; the battle plans drawn in the save keep their planning")
+        elif pr is None or pr > earliest:
             lint.add("error", "war.operation_timing", where,
                      f"prepare_from dates to {_fmt(pr)}, less than {PREPARE_DAYS} days before the war day {_fmt(day)}: "
                      "the fronts and lines are drawn in peace early enough for the full planning bonus")

@@ -56,6 +56,10 @@ struct SupplyRead {
     rails: BTreeMap<i32, Option<ProvinceRail>>,
     states: BTreeMap<i32, f64>,
     nodes: Vec<Node>,
+    /// Why the hub/port list is empty when its read failed (never a silent empty list).
+    nodes_error: Option<(String, String)>,
+    /// 1.20: nodes of the graph that are neither a hub nor a port (railway junctions).
+    rail_nodes: usize,
 }
 type Soft<T> = std::result::Result<T, (String, String)>;
 /// Errors that a fresh bracket may cure are passed on; everything else turns
@@ -111,11 +115,25 @@ fn collect(
     let index = supplymem::own_country_index(r, image)?;
     // The hub/port list is optional: its pool shape did not match on a 1936 Italy game
     // (colonial hubs); division supply does not depend on it.
-    out.nodes = supplymem::country_nodes(r, image, &sys, country, index).unwrap_or_default();
+    // round 31: a failed node read says why (live w28r2 on 1.20.1 showed [] with no reason for a week).
+    match supplymem::country_nodes(r, image, &sys, country, index) {
+        Ok(nodes) => out.nodes = nodes,
+        Err(e) => out.nodes_error = Some((e.code.to_string(), e.message)),
+    }
     for n in &out.nodes {
         if let Entry::Vacant(v) = out.rails.entry(n.province) {
             v.insert(supplymem::province_rail(r, image, &sys, n.province)?);
         }
+    }
+    if supplymem::node_layout_120() {
+        out.rail_nodes = supplymem::keep_hubs_with_buildings(&mut out.nodes, &out.rails);
+    }
+    if let Some(p) = supplymem::nodes_disagree(&out.nodes, &out.rails) {
+        out.nodes.clear();
+        out.nodes_error = Some((
+            "layout_mismatch".into(),
+            format!("supply node at province {p} has no matching supply hub or naval base: the node layout is not the mapped one, the list is withheld"),
+        ));
     }
     Ok(out)
 }
@@ -215,7 +233,9 @@ pub(super) fn report(process: &dyn Process, strength_below: f64) -> Result<Value
             Err(e) => (None, Some(e)),
         };
         // Where each division marches (its movement target), for the rows' `heading_province`.
-        let headings = super::armies::division_headings(r, image).unwrap_or_default();
+        let mut headings = super::armies::division_headings(r, image).unwrap_or_default();
+        // F67: a battle-plan march shows in the movement path, not the order target
+        headings.extend(super::armies::division_path_ends(r, image).unwrap_or_default());
         Ok(assemble(&Facts {
             divisions: &divisions,
             totals: &totals,
@@ -562,6 +582,8 @@ pub(super) fn assemble(f: &Facts<'_>) -> Value {
         "states":state_rows,
         "provinces":province_rows,
         "supply_nodes":node_rows,
+        "railway_nodes":sup.as_ref().map(|s| s.rail_nodes),
+        "supply_nodes_error":sup.as_ref().and_then(|s| s.nodes_error.as_ref()).map(|(code, message)| json!({"code":code,"message":message})),
         "overdrawn_provinces":overdrawn,
         "summary":summary,
         "shortages":shortages,

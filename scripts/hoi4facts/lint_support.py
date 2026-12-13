@@ -179,11 +179,19 @@ def check(lint):
         try:
             start_t = set()
             for o in lint_start_oobs(lint):
-                start_t |= set(lint.game.oob(o, lint.ctx)["templates"])
+                start_t |= set(lint_oob_of(lint, o)["templates"])
         except Exception:  # noqa: BLE001 - the OOB read is best effort; without it the check is skipped
             start_t = None
         for sev, where, msg in keep_findings(plan, start_t):
             lint.add(sev, "formations.keep", where, msg)
+
+
+def lint_oob_of(lint, name):
+    try:
+        from .validate import oob_of
+    except ImportError:
+        from hoi4facts.validate import oob_of
+    return oob_of(lint.game, name, lint.ctx, lint.meta)
 
 
 def lint_start_oobs(lint):

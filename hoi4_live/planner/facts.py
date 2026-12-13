@@ -26,11 +26,42 @@ def tools_dir():
     return None
 
 
-def game_dir(given=None):
-    for d in (given, os.environ.get("HOI4_DIR")) + DEFAULT_GAME_DIRS:
+def game_dir(given=None, run=None):
+    """The game's content folder: `given`, HOI4_DIR, the folder of the game this run plays (RUN/session.json's
+    executable, walked up to the folder that holds common/technologies), then the Steam defaults. J2c (10 Dec 2026):
+    the game ran from its own folder outside Steam, so the planner found no game files and planned `partial`."""
+    for d in (given, os.environ.get("HOI4_DIR"), running_game_dir(run)) + DEFAULT_GAME_DIRS:
         if d and os.path.isdir(os.path.join(d, "common", "technologies")):
             return d
     return None
+
+
+def running_game_dir(run):
+    """The content folder of the game in RUN/session.json (game.exe), or None."""
+    if not run:
+        return None
+    try:
+        import json
+        with open(os.path.join(run, "session.json"), encoding="utf-8") as f:
+            exe = ((json.load(f) or {}).get("game") or {}).get("exe")
+    except (OSError, ValueError, AttributeError):
+        return None
+    d = os.path.dirname(exe) if isinstance(exe, str) and exe else None
+    while d and os.path.dirname(d) != d:
+        if os.path.isdir(os.path.join(d, "common", "technologies")):
+            return d
+        d = os.path.dirname(d)
+    return None
+
+
+def status(run=None, game=None):
+    """{"facts": "full"|"partial", "why": ...}: whether the planner has the game files' numbers."""
+    if not tools_dir():
+        return {"facts": "partial", "why": "the planning tools (scripts/hoi4facts) are not found: flat estimates"}
+    root = game_dir(game, run)
+    if not root:
+        return {"facts": "partial", "why": "no game folder found (HOI4_DIR, the running game, Steam): flat estimates"}
+    return {"facts": "full", "game_dir": root}
 
 
 class Facts:
@@ -102,9 +133,9 @@ class Facts:
 _CACHE = {}
 
 
-def load(game=None, mods=()):
+def load(game=None, mods=(), run=None):
     """Facts for the install (and mods), cached per process; None when the tools or the game are missing."""
-    tools, root = tools_dir(), game_dir(game)
+    tools, root = tools_dir(), game_dir(game, run)
     if not tools or not root:
         return None
     key = (root, tuple(mods))

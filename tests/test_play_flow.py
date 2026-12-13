@@ -418,6 +418,45 @@ class SupervisorTests(Folder):
         self.assertEqual(fronted, [4242, 4242])
         self.assertEqual(s.counts["front"], 1)
 
+    def test_the_play_flow_starts_the_stage_writer_and_the_postmortem_and_names_its_guards(self):
+        # R-q6 a, b, d (10 Dec 2026): no stage writer in the play flow, no post-mortem at the stop, two writers of
+        # calls.jsonl without a field telling them apart
+        spawned = []
+
+        class Proc:
+            pid = None
+
+            def terminate(self):
+                spawned.append("terminated")
+
+        def spawn(argv, log):
+            spawned.append(argv[2])
+            return Proc()
+        s = self.ready(spawn=spawn)
+        plan = runs.read_json(os.path.join(self.run_dir, "plan.json")) or {}
+        plan["continuous"] = {"enabled": True}
+        runs.write_json(os.path.join(self.run_dir, "plan.json"), plan)
+        s.start_stage_writer()
+        self.assertEqual(spawned, ["hoi4_live.planner.stage"])
+        self.assertIn("player_silent_minutes", s.status()["guards"])
+        s.handle("hoi4_overview", {})
+        with open(os.path.join(self.run_dir, "calls.jsonl")) as f:
+            self.assertEqual(json.loads(f.readlines()[-1])["writer"], "supervisor")
+        s.stop("stopped_by_player")
+        self.assertEqual(spawned, ["hoi4_live.planner.stage", "terminated", "hoi4_live.observe.postmortem"])
+
+    def test_an_executor_led_run_is_not_paused_or_ended_by_a_silent_player(self):
+        # R-q6 c: the executor carries the run; the player's silence is no reason to pause or end it
+        s = self.ready()
+        settings = runs.read_json(os.path.join(self.run_dir, "settings.json"))
+        runs.write_json(os.path.join(self.run_dir, "settings.json"), dict(settings, executor_led=True))
+        self.fake.paused = False
+        self.clock.now += 10 * 3600
+        self.assertIsNone(s.idle_limit())
+        self.assertFalse(s.watchdog(self.clock()))
+        self.assertFalse(s.silent(self.clock()))
+        self.assertFalse(self.fake.paused)
+
     def test_the_idle_pause_defaults_to_fifteen_minutes_from_the_runs_settings(self):
         s = self.ready()
         self.assertEqual(supervisor.IDLE_PAUSE_MINUTES, 15)

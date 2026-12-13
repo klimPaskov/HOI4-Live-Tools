@@ -36,7 +36,7 @@
 use super::GameHour;
 use super::DAY;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Default chains, the most specific prefix first. A class not listed gets
 /// ["lane:<its own lane>", "revise", "player"].
@@ -72,11 +72,21 @@ pub(super) const SOIL_CLASSES: [&str; 2] = ["own_state_enemy_held", "threatened_
 
 /// A duty's rank among the duties due in one tick: by severity, then the default table's order
 /// (a losing attack's stop, own soil, an empty front), then the other classes.
+/// A missed checkpoint of the plan (its date passed with its conditions unmet: a war not
+/// declared, a capital not taken) leads the classes the table does not name: it is the plan's own
+/// deadline, the others are the monitor's findings (J2c, 10 Dec 2026: cp_declared missed and the
+/// wake's head was province_overstacked and air_away_from_front).
+const CHECKPOINT_CLASS: &str = "checkpoint_missed";
+
 fn rank(class: &str, severity: &str) -> (u8, usize) {
     let table = DEFAULT_CHAINS
         .iter()
         .position(|(k, _)| class.starts_with(k))
-        .unwrap_or(DEFAULT_CHAINS.len());
+        .unwrap_or(if class.starts_with(CHECKPOINT_CLASS) {
+            DEFAULT_CHAINS.len()
+        } else {
+            DEFAULT_CHAINS.len() + 1
+        });
     let sev = match severity {
         "high" => 0,
         "medium" => 1,
@@ -327,6 +337,12 @@ pub(super) struct Oblige {
     pub(super) pending: HashMap<String, Pending>,
     /// D3: issue id -> its last measured effect (the wake's duty rows)
     pub(super) measured: HashMap<String, Value>,
+    /// D3: issue id -> the monitor's closing word for an issue it closed lately (issues_open.json
+    /// `closed`: resolved, failed, ended_unknown). An issue gone from the open list is judged by
+    /// that word; before it, every gone issue was `ended_unknown` and its step `unknown`, so a
+    /// class with no gauge (checkpoint_missed 0 of 15,678, army_outside_group_front 0 of 312 on
+    /// the Germany runs) could never show an improvement
+    pub(super) closes: HashMap<String, String>,
     /// D3: own state -> the armies whose own-soil orders there were measured with no effect: a
     /// later own-soil step on it sends another army (never the same order again unchanged)
     pub(super) failed_with: HashMap<i64, Vec<String>>,
@@ -402,6 +418,12 @@ pub(super) struct Oblige {
     /// D17: each lost group's temporary army (by its lost state): its name and, per home army,
     /// the divisions detached into it (returned when the state is ours again)
     pub(super) temp_armies: HashMap<i64, TempArmy>,
+    /// REVIEW H3: temporary armies whose chain is gone (an earlier save loaded, at a restart
+    /// or while running): their divisions go home by a detach once, then the record ends
+    pub(super) orphans: Vec<TempArmy>,
+    /// REVIEW H3: the game hour of the last own-soil pass (a later pass at an earlier hour is
+    /// an earlier save loaded while the server runs)
+    pub(super) last_hour: Option<GameHour>,
     /// ITEM 4: a position beyond restoring: (first judged, states lost then), and the
     /// (states lost, groups funded) last said with its hour
     pub(super) position: Option<(GameHour, usize)>,
@@ -411,8 +433,9 @@ pub(super) struct Oblige {
     /// L1 sequel: each strike state that is ours again and its strike's (army, division), for
     /// the sequel in this tick
     pub(super) flipped: Vec<(i64, Vec<(String, String)>)>,
-    /// F54: each army whose own front was refused, and why (not asked again)
-    pub(super) front_refused: HashMap<String, String>,
+    /// F54: each army whose own front was refused, why, and the world the refusal read (the
+    /// war, the army's states, the hostile border): not asked again while that world holds
+    pub(super) front_refused: HashMap<String, (String, String)>,
     /// F57: each (army, tool) an operation order was refused for: (the typed code, the army's
     /// orders then, the game hour); not sent again unchanged within a game day
     pub(super) op_refused: HashMap<(String, String), (String, String, GameHour)>,
@@ -456,6 +479,9 @@ pub(super) struct Staging {
     pub aim: HashMap<String, i64>,
     /// (army, division id)
     pub divisions: Vec<(String, String)>,
+    /// F74 (b) (live zso1): the province each division was sent to stage on (its army's own
+    /// entries, F50); it counts as staged there as on `entries`
+    pub posts: HashMap<String, i64>,
     pub need: f64,
     pub counted: f64,
     pub start: GameHour,
@@ -480,6 +506,9 @@ pub(super) struct Staging {
     pub borrowed: Vec<(String, Option<String>, Option<i64>)>,
     /// F52: a transient air refusal was asked again once
     pub air_retried: bool,
+    /// F74: divisions already ordered onto the target (a sequel's, struck on into it while it
+    /// still staged): the attack order does not send them again
+    pub ordered: HashSet<String>,
 }
 
 /// F43 (coordinator 9, 04:45: the reference run's battle at 6332 took 5 of ours however many
@@ -747,11 +776,21 @@ pub(super) fn onto_owned(owned: &[i64], name: &str, args: &Value) -> Option<Stri
             .collect(),
         _ => args["state_id"].as_i64().into_iter().collect(),
     };
-    let hit: Vec<i64> = states.into_iter().filter(|s| owned.contains(s)).collect();
+    let hit: Vec<i64> = states
+        .iter()
+        .copied()
+        .filter(|s| owned.contains(s))
+        .collect();
+    // REVIEW H2: an area defence over other states as well goes on without the owned ones
+    // (the caller strips them); refused only when nothing is left
+    if name == "hoi4_army_area_defense" && hit.len() < states.len() {
+        return None;
+    }
+    // ("skipped:": the lane holds back and its next army acts)
     (!hit.is_empty()).then(|| {
         format!(
-            "owned_by_own_soil: {hit:?} is held by a running own-soil operation; no other \
-             lane's army-wide {} goes onto it until that operation closes",
+            "skipped: owned_by_own_soil: {hit:?} is held by a running own-soil operation; no \
+             other lane's army-wide {} goes onto it until that operation closes",
             name.trim_start_matches("hoi4_army_")
         )
     })
@@ -887,6 +926,14 @@ pub(super) const GAUGES: &[(&str, Source, bool)] = &[
     ("equipment_short", Source::Issue("short"), false),
     ("resistance_above_target", Source::Issue("states"), false),
     ("victory_points_flat", Source::Issue("held"), true),
+    // the conditions of the missed checkpoint not met yet (issues.py numbers.unmet), and the
+    // divisions of the army that stand outside its group's front (numbers.divisions)
+    ("checkpoint_missed", Source::Issue("unmet"), false),
+    (
+        "army_outside_group_front",
+        Source::Issue("divisions"),
+        false,
+    ),
 ];
 
 /// The classes with no number the executor's reads (and the replay's) can show: why.
@@ -1332,7 +1379,14 @@ impl Oblige {
             let issue = open
                 .iter()
                 .find(|i| i["id"].as_str() == Some(id.as_str()) && i["state"] != json!("resolved"));
-            let (after, word) = measure(&p.class, &p.subject, issue, wars, roster);
+            let (after, mut word) = measure(&p.class, &p.subject, issue, wars, roster);
+            if issue.is_none() && word == Some(ENDED_UNKNOWN) {
+                word = match self.closes.get(&id).map(String::as_str) {
+                    Some("resolved") => Some(RESOLVED),
+                    Some("failed") => Some(FAILED),
+                    _ => word,
+                };
+            }
             let at_deadline = due.iter().any(|d| d.id == id) || p.due_at.is_some_and(|d| now >= d);
             // judged at the deadline, or at once when the issue is gone or the subject lost; a
             // subject the reads call resolved while the monitor's row is still open waits for
@@ -1511,6 +1565,18 @@ impl Oblige {
             "issued": self.issued.iter().map(|(s, t)| (s.to_string(), json!(t)))
                 .collect::<serde_json::Map<String, Value>>(),
             "garrison": self.garrison,
+            // REVIEW H3: the chain's records survive a restart
+            // (an orphan is saved under a key that is not a state id: it only goes home)
+            "temp_armies": self.temp_armies.iter().map(|(s, t)| (s.to_string(), t))
+                .chain(self.orphans.iter().enumerate().map(|(i, t)| (format!("orphan{i}"), t)))
+                .map(|(k, t)| (k, json!({"name": t.name, "home": t.home, "fronted": t.fronted})))
+                .collect::<serde_json::Map<String, Value>>(),
+            "strikers": self.strikers,
+            "screens": self.screens,
+            "screened_into": self.screened_into.iter().map(|(s, t)| (s.to_string(), json!(t)))
+                .collect::<serde_json::Map<String, Value>>(),
+            "unassigned": self.unassigned.iter().map(|(d, (a, o))| (d.clone(), json!([a, o])))
+                .collect::<serde_json::Map<String, Value>>(),
             "detached": self.detached.iter().filter(|(_, d)| d.3 > now)
                 .map(|(id, d)| (id.clone(), json!([d.0, d.1, d.2, d.3])))
                 .collect::<serde_json::Map<String, Value>>(),
@@ -1522,8 +1588,58 @@ impl Oblige {
     /// default; a known entry keeps its own; a hold already over is not restored. After a
     /// rewind (an earlier save loaded) nothing is restored: those steps did not happen in it.
     pub(super) fn restore(&mut self, saved: &Value, now: GameHour, rewound: bool) {
+        // REVIEW H3: the temporary armies a saved chain made are read in any case; after a
+        // rewind (and those saved as orphans) they only go home
+        if let Some(rows) = saved["temp_armies"].as_object() {
+            for (k, t) in rows {
+                let home: std::collections::BTreeMap<String, Vec<String>> =
+                    serde_json::from_value(t["home"].clone()).unwrap_or_default();
+                let army = TempArmy {
+                    name: t["name"].as_str().unwrap_or_default().to_string(),
+                    home,
+                    fronted: t["fronted"] == json!(true),
+                };
+                if army.name.is_empty() {
+                    continue;
+                }
+                match k.parse::<i64>() {
+                    Ok(s) if !rewound && s > 0 => {
+                        self.temp_armies.entry(s).or_insert(army);
+                    }
+                    _ => self.orphans.push(army),
+                }
+            }
+        }
         if rewound {
             return;
+        }
+        for (key, map) in [
+            ("strikers", &mut self.strikers),
+            ("screens", &mut self.screens),
+        ] {
+            if let Some(rows) = saved[key].as_object() {
+                for (id, s) in rows {
+                    if let Some(s) = s.as_i64() {
+                        map.entry(id.clone()).or_insert(s);
+                    }
+                }
+            }
+        }
+        if let Some(rows) = saved["screened_into"].as_object() {
+            for (st, t) in rows {
+                if let (Ok(st), Some(t)) = (st.parse::<i64>(), t.as_i64()) {
+                    self.screened_into.entry(st).or_insert(t);
+                }
+            }
+        }
+        if let Some(rows) = saved["unassigned"].as_object() {
+            for (id, r) in rows {
+                if let (Some(a), Some(o)) = (r[0].as_str(), r[1].as_i64()) {
+                    self.unassigned
+                        .entry(id.clone())
+                        .or_insert((a.to_string(), o));
+                }
+            }
         }
         if let Some(seen) = saved["seen"].as_object() {
             for (id, row) in seen {
@@ -1591,7 +1707,7 @@ impl Oblige {
                 if let (Ok(state), Some(n)) = (state.parse::<i64>(), n.as_u64()) {
                     self.escalation
                         .entry(state)
-                        .or_insert(u32::try_from(n).unwrap_or(u32::MAX));
+                        .or_insert(u32::try_from(n).unwrap_or(u32::MAX).min(LADDER_TOP));
                 }
             }
         }
@@ -2215,6 +2331,50 @@ impl Oblige {
     /// states' escalation rises (the next attack there needs more force: it is not repeated
     /// unchanged), and it ends so the states act again. A hold line ends at its window and is
     /// decided again. Returns the measured rows of the failed ones.
+    /// REVIEW H3: an earlier save loaded while the server runs (the game hour went back): the
+    /// chain's records describe a future that did not happen. Its temporary armies become
+    /// orphans (their divisions go home if the loaded game has them), and the strike, screen,
+    /// hold and attack records are dropped, to be decided again from the game as it is.
+    /// True when it was a rewind.
+    pub(super) fn rewound_to(&mut self, now: GameHour) -> bool {
+        let back = self.last_hour.is_some_and(|h| now < h);
+        self.last_hour = Some(now);
+        if !back {
+            return false;
+        }
+        let temps: Vec<TempArmy> = self.temp_armies.drain().map(|(_, t)| t).collect();
+        self.orphans.extend(temps);
+        self.strikers.clear();
+        self.screens.clear();
+        self.screened_into.clear();
+        self.unassigned.clear();
+        self.sent_to.clear();
+        self.flipped.clear();
+        self.attacks.clear();
+        self.garrison.clear();
+        self.detached.clear();
+        self.ready_said.clear();
+        self.position = None;
+        self.position_said = None;
+        true
+    }
+
+    /// NEXT 1a / REVIEW H2: the lost states a running own-soil operation owns: its attacks'
+    /// states, its striking states and its temporary armies' states. No other lane orders an
+    /// army onto one; the war lane does not aim at one.
+    pub(super) fn owned_states(&self) -> Vec<i64> {
+        let mut out: Vec<i64> = self
+            .attacks
+            .values()
+            .flat_map(|a| a.states.clone())
+            .chain(self.striking_states())
+            .chain(self.temp_armies.keys().copied())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     pub(super) fn judge_attacks(
         &mut self,
         plan: &Value,
@@ -2254,6 +2414,16 @@ impl Oblige {
         self.screens.retain(|_, s| lost.contains(s));
         self.screened_into.retain(|_, s| lost.contains(s));
         self.ready_said.retain(|s, _| lost.contains(s));
+        // REVIEW H1 (coordinator 9, 09:20): a strike ends with its states: each state ours
+        // again leaves its record, and a record with none left is gone (before, a strike was
+        // never ended, so a retaken state stayed owned by own soil for the rest of the campaign
+        // and a second loss counted the old force); the sequel's record on the next state is
+        // written after this, in the same tick
+        for a in self.attacks.values_mut().filter(|a| a.kind == "strike") {
+            a.states.retain(|s| lost.contains(s));
+        }
+        self.attacks
+            .retain(|_, a| a.kind != "strike" || !a.states.is_empty());
         let keep: std::collections::HashSet<String> = self
             .strikers
             .keys()
@@ -2288,7 +2458,10 @@ impl Oblige {
                 continue;
             };
             let took = a.states.iter().any(|s| !lost.contains(s));
-            let failed = !took && a.kind != "hold";
+            // D18 (coordinator 9, 10 Dec): ESCALATION IS KEYED TO THE UNMET GOAL, NOT TO THE
+            // ACTION: a hold whose window ends with its states still enemy-held escalates
+            // exactly as an attack that took no ground (a hold is a stage of the chain)
+            let failed = !took;
             a.states.retain(|s| lost.contains(s));
             a.redecide = true;
             let hours = now - a.at;
@@ -2303,14 +2476,16 @@ impl Oblige {
                 continue;
             }
             for s in &a.states {
-                *self.escalation.entry(*s).or_default() += 1;
+                self.escalate(*s);
             }
             out.push(json!({"id": format!("attack:{k}"), "class": SOIL_CLASS,
                 "subject": k.to_string(), "hour": now, "step": a.level,
                 "responder": "lane:war", "outcome": FAILED,
                 "effect": format!("{} by {:?} on {:?} took no ground in {} game hours ({:.0} of \
-                    our divisions against {:.1} seen): the next attack there commits more force",
-                    a.kind, a.armies, a.states, hours, a.ours, a.enemy),
+                    our divisions against {:.1} seen): the next decision there is at the next \
+                    level ({})",
+                    a.kind, a.armies, a.states, hours, a.ours, a.enemy,
+                    rung(a.level.saturating_add(1))),
                 "before": a.states.len(), "after": a.states.iter().filter(|s| lost.contains(s)).count(),
                 "states": a.states, "armies": a.armies, "line": a.line, "ours": a.ours,
                 "enemy": a.enemy, "kind": a.kind}));
@@ -2393,6 +2568,31 @@ impl Oblige {
                 e.2 = e.2.min(now);
             }
         }
+    }
+
+    /// M4 (b): the own-soil duties of `states` fall due now, at the step they stand on (a stuck
+    /// position's head changes at its window's end, whatever the duties' own deadlines say).
+    pub(super) fn due_now(&mut self, open: &[Value], states: &[i64], now: GameHour) {
+        for row in open {
+            let (Some(id), Some(key)) = (row["id"].as_str(), row["key"].as_str()) else {
+                continue;
+            };
+            let hit = key.starts_with(SOIL_CLASS)
+                && key
+                    .rsplit(':')
+                    .next()
+                    .and_then(|t| t.trim().parse::<i64>().ok())
+                    .is_some_and(|s| states.contains(&s));
+            if let Some(e) = self.seen.get_mut(id).filter(|_| hit) {
+                e.2 = e.2.min(now);
+            }
+        }
+    }
+
+    /// D19: `state`'s escalation climbs one level, never past the ladder's top.
+    pub(super) fn escalate(&mut self, state: i64) {
+        let l = self.escalation.entry(state).or_default();
+        *l = (*l + 1).min(LADDER_TOP);
     }
 
     /// B: the attack running on `state`'s group (inside its window), if any.
@@ -2911,6 +3111,27 @@ pub(super) fn force_needed(plan: &Value, enemy: f64, escalation: u32) -> f64 {
     enemy * ratio * (1.0 + escalation as f64)
 }
 
+/// D19 (coordinator 9, 10 Dec) THE LADDER IS FINITE: each escalation level of a lost group is a
+/// distinct larger response, and at the top it stays: the army (the duty's and the nearest), the
+/// army group (the default army's group first, then the reserve), the theatre (the reserve
+/// first, nearest first), the plan yields force (the armies running operations keep are named
+/// to the player as what could yield), the player decides.
+pub(super) const LADDER: [&str; 5] = [
+    "the army",
+    "the army group",
+    "the theatre",
+    "the plan yields force by value",
+    "the player decides",
+];
+
+/// The top of the ladder (`LADDER`'s last level).
+pub(super) const LADDER_TOP: u32 = LADDER.len() as u32 - 1;
+
+/// The rung of the ladder at `level` (the top for any level past it). Pure.
+pub(super) fn rung(level: u32) -> &'static str {
+    LADDER[level.min(LADDER_TOP) as usize]
+}
+
 /// The attacker's usual margin over the defender's divisions (an attack at even numbers loses
 /// against entrenchment, terrain and the defender's organisation), when the plan sets none.
 pub(super) const ATTACK_RATIO: f64 = 2.0;
@@ -3343,6 +3564,28 @@ mod tests {
         assert_eq!(ids, ["A", "C", "E", "D", "B", "F"]);
     }
 
+    /// J2c (10 Dec): the missed checkpoint of the declarations leads the monitor's findings of
+    /// the same severity in the wake (it was behind four overstacked provinces and an air row).
+    #[test]
+    fn a_missed_checkpoint_leads_the_monitors_findings() {
+        let duty = |id: &str, class: &str| Duty {
+            id: id.into(),
+            class: class.into(),
+            responder: "lane:war".into(),
+            step: 0,
+            evidence: json!({"key": format!("{class}:x"), "severity": "high"}),
+        };
+        let mut due = vec![
+            duty("I0004", "province_overstacked"),
+            duty("I0033", "air_away_from_front"),
+            duty("I0081", "checkpoint_missed"),
+            duty("I0090", "own_state_enemy_held"),
+        ];
+        by_urgency(&mut due, &Value::Null);
+        let ids: Vec<&str> = due.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["I0090", "I0081", "I0004", "I0033"]);
+    }
+
     /// responders.json (c9 round 4) is what the tick runs: for every class it lists, an issue of
     /// that class runs exactly those responders through `Oblige::due` / `ran`, step by step,
     /// the first at the time the file says and the last repeating; the plan's own rows too.
@@ -3461,6 +3704,86 @@ mod tests {
             measure("plan_row_no_line", "x", None, &Value::Null, &Value::Null),
             (None, Some(ENDED_UNKNOWN))
         );
+    }
+
+    /// The two measures that could never show an improvement on the Germany runs
+    /// (checkpoint_missed 0 of 15,678, army_outside_group_front 0 of 312): with no gauge an open
+    /// row measured 0 then 0, and a row the monitor closed was `ended_unknown`. Now each has a
+    /// gauge from the monitor's numbers, and a gone issue is judged by the monitor's closing
+    /// word (issues_open.json `closed`).
+    #[test]
+    fn a_checkpoint_or_a_stray_army_can_measure_an_improvement() {
+        let mut cp = issue("C", "checkpoint_missed:cp_1937_end", "construction", "high");
+        cp["numbers"] = json!({"unmet": 3, "conditions": 3});
+        assert_eq!(
+            measure(
+                "checkpoint_missed",
+                "cp_1937_end",
+                Some(&cp),
+                &Value::Null,
+                &Value::Null
+            ),
+            (Some(-3.0), None)
+        );
+        let mut army = issue(
+            "A",
+            "army_outside_group_front:Panzergruppe Nord",
+            "war",
+            "high",
+        );
+        army["numbers"] = json!({"divisions": 6});
+        assert_eq!(
+            measure(
+                "army_outside_group_front",
+                "Panzergruppe Nord",
+                Some(&army),
+                &Value::Null,
+                &Value::Null
+            ),
+            (Some(-6.0), None)
+        );
+        let plan = json!({});
+        let duty = |id: &str, class: &str, key: &str| Duty {
+            id: id.into(),
+            class: class.into(),
+            responder: "revise".into(),
+            step: 0,
+            evidence: json!({"key": key}),
+        };
+        let cp_duty = duty("C", "checkpoint_missed", "checkpoint_missed:cp_1937_end");
+        let mut o = Oblige::default();
+        o.start_measure(&cp_duty, Some(-3.0), 0);
+        // one condition met at the deadline (its next step due): improved
+        cp["numbers"] = json!({"unmet": 2, "conditions": 3});
+        let (rec, _) = o.judge(
+            &plan,
+            std::slice::from_ref(&cp),
+            &Value::Null,
+            &Value::Null,
+            std::slice::from_ref(&cp_duty),
+            30 * DAY,
+        );
+        assert_eq!(rec[0]["effect"], "improved");
+        // the monitor closes it met_late: gone from the open rows, resolved in `closed`
+        o.closes.insert("C".into(), "resolved".into());
+        let (rec, _) = o.judge(&plan, &[], &Value::Null, &Value::Null, &[], 31 * DAY);
+        assert_eq!(
+            (rec[0]["effect"].as_str(), rec[0]["outcome"].as_str()),
+            (Some("improved"), Some("resolved"))
+        );
+        // without the monitor's word a gone issue stays unknown, as before
+        let mut o = Oblige::default();
+        o.start_measure(
+            &duty(
+                "A",
+                "army_outside_group_front",
+                "army_outside_group_front:Panzergruppe Nord",
+            ),
+            Some(-6.0),
+            0,
+        );
+        let (rec, _) = o.judge(&plan, &[], &Value::Null, &Value::Null, &[], DAY);
+        assert_eq!(rec[0]["effect"], "unknown");
     }
 
     /// D4: onset, a severity rise, a measured worsening and a `worse` outcome wake; the same

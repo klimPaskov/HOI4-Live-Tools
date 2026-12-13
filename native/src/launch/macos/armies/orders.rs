@@ -138,6 +138,22 @@ pub(crate) fn order_json(
     if !offensives.is_empty() {
         row["offensives"] = json!(offensives);
     }
+    // live F65/F68 (-zq): a group root split by army (+0x340 set) gets one sub-front per army as its own line
+    // children (+0x1c8, kind 2; 1.20.1 0x1008fa850 -> 0x100909040), which the row never showed (only arrows)
+    if node.kind == 2 && list == List::Top {
+        let subs: Vec<Value> = node
+            .children
+            .iter()
+            .filter(|c| c.kind == 2)
+            .map(|c| {
+                json!({"id": c.id, "executing": c.executing, "divisions": c.divisions,
+                            "line": line(&c.provinces)})
+            })
+            .collect();
+        if !subs.is_empty() {
+            row["sub_fronts"] = json!(subs);
+        }
+    }
     row
 }
 
@@ -283,6 +299,51 @@ pub(crate) fn group_orders(
     Ok(out)
 }
 
+/// round 31: every order of `kind` in the group at `group` (its lists and their children, depth 3) as (address, id,
+/// executing, divisions); each order's class is checked as `node` checks it.
+pub(crate) fn orders_of_kind(
+    r: &Reader<'_>,
+    image: u64,
+    group: u64,
+    kind: i32,
+) -> Result<Vec<(u64, i32, bool, usize)>> {
+    let u = ui(r)?;
+    let abi = r.string_abi();
+    let f = |mac: u64| fld(abi, &ORDER, mac);
+    let mut out = Vec::new();
+    let mut stack: Vec<(u64, usize)> = Vec::new();
+    let lists = std::iter::once(Some(u.group_orders)).chain(u.group_fallback_lists);
+    for at in lists.flatten() {
+        let (_, data, count) = r.array_header(group + at)?;
+        for index in 0..count.min(64) as u64 {
+            stack.push((r.u64(data + index * 8)?, 0));
+        }
+    }
+    while let Some((order, depth)) = stack.pop() {
+        if r.u64(order)? != image + u.order_vtable {
+            return Err(Error::new(
+                "invalid_army_type",
+                "Exact battle-plan order required",
+            ));
+        }
+        if r.i32(order + f(KIND)?)? == kind {
+            out.push((
+                order,
+                r.i32(order + f(ID)?)?,
+                r.read(order + f(EXECUTING)?, 1)?[0] != 0,
+                r.array_header(order + f(DIVISIONS)?)?.2,
+            ));
+        }
+        if depth < 3 {
+            let (_, data, count) = r.array_header(order + f(CHILDREN)?)?;
+            for index in 0..count.min(32) as u64 {
+                stack.push((r.u64(data + index * 8)?, depth + 1));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Province id -> state id, from the game's province table.
 pub(crate) fn state_of_province(r: &Reader<'_>, image: u64, province: i32) -> Option<i32> {
     let g = crate::game::layout(r);
@@ -396,6 +457,11 @@ pub(crate) fn is_division_id(id: &str) -> bool {
 const ORDER_ENTRY: u64 = 0xb8;
 const DIVISION: xlayout::Class = xlayout::Class::new("CArmy", 0x34ace60);
 
+/// review 1210 S2-7: the offset of a division's membership base in an order's list (F55), from the layout.
+pub(crate) fn order_entry_offset(r: &Reader<'_>) -> Result<u64> {
+    fld(r.string_abi(), &DIVISION, ORDER_ENTRY)
+}
+
 /// F55 (pure over the reader): the CArmy an order-list entry stands for: the entry less ORDER_ENTRY when that
 /// carries the exact CArmy vtable, else the entry itself when it does (an older layout), else None (not read).
 pub(crate) fn list_division(
@@ -425,6 +491,19 @@ pub(crate) fn order_division_ids(
     image: u64,
     group: u64,
 ) -> Result<BTreeMap<i32, Vec<String>>> {
+    Ok(order_division_entries(r, image, group)?
+        .into_iter()
+        .map(|(o, v)| (o, v.into_iter().map(|(_, id)| id).collect()))
+        .collect())
+}
+
+/// review 1210 S1-4: order id -> (CArmy address, division id) of every division its list holds, for every order of
+/// `group`: an assignment is verified by the divisions themselves, never by a count.
+pub(crate) fn order_division_entries(
+    r: &Reader<'_>,
+    image: u64,
+    group: u64,
+) -> Result<BTreeMap<i32, Vec<(u64, String)>>> {
     let u = ui(r)?;
     let abi = r.string_abi();
     let f = |mac: u64| fld(abi, &ORDER, mac);
@@ -435,7 +514,7 @@ pub(crate) fn order_division_ids(
         k: (u64, u64, u64, u64, u64),
         order: u64,
         depth: usize,
-        out: &mut BTreeMap<i32, Vec<String>>,
+        out: &mut BTreeMap<i32, Vec<(u64, String)>>,
         f: &dyn Fn(u64) -> Result<u64>,
     ) -> Result<()> {
         let (image, vtable, handle, army_vtable, entry) = k;
@@ -455,7 +534,7 @@ pub(crate) fn order_division_ids(
                 // live F39 (w19a): an army group's order listed "00000000:00000000" per entry: no handle is no
                 // division id (the entry is not a division of this list)
                 if is_division_id(&id) {
-                    ids.push(id);
+                    ids.push((division, id));
                 }
             }
         }
@@ -534,6 +613,30 @@ pub(crate) fn summary(nodes: &[(List, OrderNode)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_split_group_root_shows_its_sub_fronts() {
+        let sub = |id| OrderNode {
+            kind: 2,
+            id,
+            provinces: vec![1, 2],
+            divisions: 24,
+            ..Default::default()
+        };
+        let root = OrderNode {
+            kind: 2,
+            id: 67,
+            provinces: vec![1, 2, 3],
+            divisions: 48,
+            children: vec![sub(68), sub(69)],
+            ..Default::default()
+        };
+        let row = order_json(&root, List::Top, &|_| Some(5), &BTreeMap::new());
+        assert_eq!(row["sub_fronts"].as_array().unwrap().len(), 2);
+        assert_eq!(row["sub_fronts"][1]["id"], 69);
+        assert_eq!(row["sub_fronts"][0]["line"]["provinces"], 2);
+        assert!(row.get("offensives").is_none());
+    }
+
     #[test]
     fn an_order_list_entry_is_the_divisions_subobject_and_names_the_division() {
         // F55 (w25h): order 40's list held CArmy + 0xb8 per division; read as a CArmy it gave no id

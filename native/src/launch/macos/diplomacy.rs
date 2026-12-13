@@ -781,9 +781,15 @@ pub(super) fn plan(
 /// The dispatch's own evidence after sending.
 pub(super) struct Proof {
     pub rows_changed: bool,
-    pub pp_spent: bool,
     pub relation: bool,
     pub dialog: Value,
+}
+
+/// c9 round 30: what counts as the dispatch's own proof. A political-power
+/// fall is not: a concurrent decision or other spend falls the same way and the
+/// action's own cost is not read.
+pub(super) fn proven(p: &Proof) -> bool {
+    p.rows_changed || p.relation
 }
 
 fn rows_differ(a: &[Row], b: &[Row]) -> bool {
@@ -819,7 +825,6 @@ pub(super) fn execute(
     let rect = row
         .rect
         .ok_or_else(|| Error::new("gui_target_unavailable", "Action row not on screen"))?;
-    let pp_before = super::decisions::political_power(process)?;
     let known_dialog = plan.spec.map(|s| s.dialog).unwrap_or(false);
     if !known_dialog {
         sent.set(true);
@@ -960,7 +965,6 @@ pub(super) fn execute(
             }
         })?;
         let rows_changed = rows_differ(&rows_now, &before_rows);
-        let pp_spent = super::decisions::political_power(process)? < pp_before;
         let snap = read(process, |r, i| {
             super::diplomacy_state::snapshot(r, i, &plan.tag)
         })?;
@@ -970,11 +974,9 @@ pub(super) fn execute(
                 plan.spec.map(|s| s.effect),
                 Some(super::diplomacy_keys::Effect::RowsOnly)
             );
-        if relation || ((rows_changed || pp_spent) && !ai) || std::time::Instant::now() >= deadline
-        {
+        if relation || (rows_changed && !ai) || std::time::Instant::now() >= deadline {
             return Ok(Proof {
                 rows_changed,
-                pp_spent,
                 relation,
                 dialog: texts,
             });
@@ -1044,6 +1046,30 @@ pub(super) fn preview(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_political_power_fall_alone_is_no_proof() {
+        let p = |rows_changed, _pp_spent: bool, relation| super::Proof {
+            rows_changed,
+            relation,
+            dialog: serde_json::Value::Null,
+        };
+        assert!(!super::proven(&p(false, true, false)));
+        assert!(super::proven(&p(true, false, false)));
+        assert!(super::proven(&p(false, false, true)));
+        // a RowsOnly action without its own proof stays Unknown (never Verified)
+        let spec = super::super::diplomacy_keys::spec_of_key("send_volunteers");
+        let s = super::super::diplomacy_keys::Snapshot::default();
+        assert_eq!(
+            super::super::diplomacy_keys::verdict(
+                spec,
+                Some(&s),
+                &s,
+                super::proven(&p(false, true, false))
+            ),
+            super::super::settle::Verdict::Unknown
+        );
+    }
+
     use super::*;
     #[test]
     fn markup_is_removed_from_texts() {

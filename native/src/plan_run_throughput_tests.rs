@@ -250,6 +250,8 @@ fn the_snapshot_is_shared_and_an_order_forgets_only_what_its_family_moves() {
     let reads = TickReads {
         inner: &game,
         seen: Default::default(),
+        stop_at: None,
+        clock_at: Default::default(),
     };
     for _ in 0..3 {
         reads.call("hoi4_armies", &json!({})).unwrap();
@@ -313,6 +315,12 @@ fn the_snapshot_is_shared_and_an_order_forgets_only_what_its_family_moves() {
     assert_eq!(tick_read_fresh("hoi4_supply"), TICK_SLOW_FRESH);
     assert_eq!(tick_read_fresh("hoi4_research"), TICK_SLOW_FRESH);
     assert_eq!(tick_read_fresh("hoi4_armies"), TICK_READ_FRESH);
+    // J2c: the wars read, 375 ms and about 9 times a tick, is shared as long (a land order still
+    // forgets it)
+    assert_eq!(tick_read_fresh("hoi4_wars"), TICK_SLOW_FRESH);
+    // J2e: hoi4_supply x35 and hoi4_states x54 in one tick
+    assert_eq!(tick_read_fresh("hoi4_supply"), TICK_SLOW_FRESH);
+    assert_eq!(tick_read_fresh("hoi4_states"), TICK_SLOW_FRESH);
     assert_eq!(tick_read_fresh("hoi4_events"), TICK_READ_FRESH);
 }
 
@@ -321,14 +329,14 @@ fn a_run_with_nothing_to_do_looks_again_on_the_next_game_hour() {
     let mut game = Game::new(true);
     game.step = 1;
     let mut state = State::default();
-    let at = std::time::Instant::now();
+    let at = Wall::now();
     let now = wait_next_hour(&mut state, &game, START, Duration::from_secs(5));
     assert!(now > START);
     assert!(at.elapsed() < Duration::from_secs(1), "no fixed sleep");
     // a clock that stands still (a paused game) waits the longest wait only
     let still = Game::new(true);
     let mut state = State::default();
-    let at = std::time::Instant::now();
+    let at = Wall::now();
     let now = wait_next_hour(&mut state, &still, START, Duration::from_millis(250));
     assert_eq!(now, START);
     assert!(at.elapsed() >= Duration::from_millis(250));
@@ -1254,7 +1262,7 @@ fn pr9b_replayed_after_the_rounds_input_order_a_waiting_input_lane_has_another_w
     let mut state = State::default();
     ready(&mut state);
     let mut lines = Vec::new();
-    let at = std::time::Instant::now();
+    let at = Wall::now();
     let started = at - Duration::from_millis(1200);
     input_sweep(
         &mut state,
@@ -1281,7 +1289,7 @@ fn pr9b_replayed_after_the_rounds_input_order_a_waiting_input_lane_has_another_w
     let game = QuickMouse(Game::new(false));
     let mut state = State::default();
     ready(&mut state);
-    let started = std::time::Instant::now() - Duration::from_millis(2100);
+    let started = Wall::now() - Duration::from_millis(2100);
     input_sweep(
         &mut state,
         &game,
@@ -1305,7 +1313,7 @@ fn pr9b_replayed_after_the_rounds_input_order_a_waiting_input_lane_has_another_w
         &plan,
         "l",
         START,
-        std::time::Instant::now(),
+        Wall::now(),
         Duration::ZERO,
         &mut lines,
     )
@@ -1322,7 +1330,7 @@ fn pr9b_replayed_after_the_rounds_input_order_a_waiting_input_lane_has_another_w
         &plan,
         "l",
         START,
-        std::time::Instant::now(),
+        Wall::now(),
         Duration::ZERO,
         &mut lines,
     )
@@ -1480,7 +1488,7 @@ fn s1pol_replayed_at_war_a_lane_past_the_fairness_promise_has_an_input_turn_in_a
         }
         state.war_active = war;
     };
-    let long_tick = || std::time::Instant::now() - Duration::from_millis(4800);
+    let long_tick = || Wall::now() - Duration::from_millis(4800);
     let run = |state: &mut State| {
         let game = Game::new(false);
         let mut lines = Vec::new();
@@ -1539,7 +1547,7 @@ fn c13n_replayed_the_war_floor_goes_to_the_starved_lane_not_to_a_lane_with_rows_
         &plan,
         "l",
         START,
-        std::time::Instant::now() - Duration::from_millis(4800),
+        Wall::now() - Duration::from_millis(4800),
         Duration::from_millis(2400),
         &mut lines,
     )
@@ -1588,7 +1596,7 @@ fn s2aw_replayed_a_lane_whose_row_falls_due_has_its_turn_first_and_one_with_noth
         &plan,
         "l",
         early,
-        std::time::Instant::now(),
+        Wall::now(),
         Duration::ZERO,
         &mut lines,
     )
@@ -1647,7 +1655,7 @@ fn p10a_replayed_a_lane_quiet_on_its_input_turns_rests_and_the_lane_that_acted_g
         &plan,
         "l",
         START,
-        std::time::Instant::now(),
+        Wall::now(),
         Duration::ZERO,
         &mut lines,
     )
@@ -1662,4 +1670,571 @@ fn p10a_replayed_a_lane_quiet_on_its_input_turns_rests_and_the_lane_that_acted_g
     let opened = open_turn(&mut state, "politics", START);
     close_turn(&mut state, "politics", opened, Some("acted".into()));
     assert_eq!(state.sched.quiet_in_row.get("politics"), None);
+}
+
+/// The J2f leg's plan rows (W/c9/live/q/plans/leg-v3-19400401/plan.json): Denmark's and
+/// Norway's dated declarations and op_weser_den.
+fn j2f_plan() -> Value {
+    let when = json!({"all": [{"all": ["date >= 1940.4.9", "capitulated:POL",
+        "focus_completed:GER_operation_weserubung"]}]});
+    json!({"war": {"enabled": true},
+        "diplomacy": [
+            {"id": "dip_declare_den", "action": "declare", "target": "DEN", "when": when},
+            {"id": "dip_declare_nor", "action": "declare", "target": "NOR", "when": when},
+            {"id": "dip_declare_hol", "action": "declare", "target": "HOL",
+             "when": {"all": ["date >= 1940.5.10"]}}],
+        "operations": [{"id": "op_weser_den", "enemies": ["DEN"], "execute_on": "at_war_with:DEN",
+            "formations": [{"army": "Armee Dänemark", "role": "line"},
+                           {"army": "Army 3", "role": "line"}]}]})
+}
+
+/// J2f (11 Dec 2026): the record's plan memory at the end (plan_state.json: op_weser_den
+/// prepared from 60796560, never ':ready'; the war goals on DEN and NOR marked at 60796624; no
+/// declaration key, no 'declwait'): from 04.09 to 04.16 the tick's declaration block never
+/// opened (awaiting_war false, declaration_overdue waiting for the 10-day window, 04.19). On the
+/// declaration's day the block opens in the first tick, ahead of the obliged duties.
+#[test]
+fn j2f_replayed_the_declaration_block_opens_on_its_day_with_the_operation_unready() {
+    let plan = j2f_plan();
+    let mut state = State::default();
+    for (k, v) in [
+        ("op:op_weser_den:prep", 60796560),
+        ("dipgoal:dip:id:dip_declare_den", 60796624),
+        ("dipgoal:dip:id:dip_declare_nor", 60796624),
+    ] {
+        state.done.insert(k.into(), v);
+    }
+    let day = super::date_hour("1940.4.9").unwrap();
+    // the day before: the block stays shut, the fence is the day
+    let game = Game::new(false);
+    game.hour.set(day - 9);
+    let mut early = State {
+        done: state.done.clone(),
+        ..Default::default()
+    };
+    let _ = tick(&mut early, &game, &plan, "l", day - 9);
+    assert!(!early.sched.tick_turned.contains("dated"));
+    assert_eq!(early.sched.fence, Some(day));
+    // 04.09.15 (the J2f clock after a 10-second tick at speed 2 from 04.08.13)
+    let now = day + 15;
+    let game = Game::new(false);
+    game.hour.set(now);
+    let _ = tick(&mut state, &game, &plan, "l", now);
+    assert!(
+        state.sched.tick_turned.contains("dated"),
+        "the declaration block ran in the day's first tick, ahead of the obliged duties"
+    );
+    // HOL's day is the next fence
+    assert_eq!(state.sched.fence, super::date_hour("1940.5.10"));
+}
+
+/// R-q15, J2l (11 Dec 2026, plan_state.json and native.stderr [ops]): op_weser_den prepared from
+/// 60796560, never ':ready' nor ':primed' (its line 'does not draw for Army Group 3 in peace'),
+/// its note 'prepared, waits for execute_on' from 04.01 to 04.21; execute_on at_war_with:DEN.
+/// It held DEN's declaration its full 10 days (04.09 to 04.21.11, 'waited its bound (at most 10
+/// days)'). Waiting only for the war its own declaration starts, it holds no declaration on DEN;
+/// an operation still at its orders (another note) holds as before.
+#[test]
+fn r_q15_an_operation_waiting_only_for_the_declarations_war_does_not_hold_it() {
+    let plan = j2f_plan();
+    let mut state = State::default();
+    state.done.insert("op:op_weser_den:prep".into(), 60796560);
+    state
+        .done
+        .insert("op:op_weser_den:awaitwar".into(), 60796612);
+    assert_eq!(super::plan_operation::unready(&state, &plan, "DEN"), None);
+    // still preparing (J2k's 04.01 burst: an order since clears the mark): it holds
+    state.done.remove("op:op_weser_den:awaitwar");
+    assert_eq!(
+        super::plan_operation::unready(&state, &plan, "DEN").as_deref(),
+        Some("op_weser_den")
+    );
+    // waiting for another war's trigger: it holds this declaration
+    let mut other = plan.clone();
+    other["operations"][0]["execute_on"] = json!("at_war_with:NOR");
+    state
+        .done
+        .insert("op:op_weser_den:awaitwar".into(), 60796612);
+    assert_eq!(
+        super::plan_operation::unready(&state, &other, "DEN").as_deref(),
+        Some("op_weser_den")
+    );
+}
+
+/// R-q16, J2m (11 Dec 2026, plan_state.json at 60797705 and native.stderr [ops] of 05.10-05.18):
+/// op_lowlands ready since 60796586, op_france started (prep 60796560), never ready, its note
+/// 'front of Army Group 4 near state 29: false no_border' (state 29 held by FRA touches no state
+/// GER controls: only the Low Countries' war gives it a border). HOL, BEL and LUX were held on
+/// it from 05.10.06 (declwait 60797501) to the leg's end. A hold only a war lifts holds no
+/// declaration: on 05.10 and 05.11 no operation holds any of the three.
+#[test]
+fn r_q16_an_operation_held_by_a_refusal_only_the_war_lifts_holds_no_declaration() {
+    let plan = json!({"operations": [
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"], "execute_on": "at_war_with:HOL",
+         "planning_gate": true, "formations": [{"army": "Armee Pommern", "role": "line"}]},
+        {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"],
+         "execute_on": "at_war_with:HOL", "planning_gate": true,
+         "formations": [{"army": "Panzergruppe Ost", "role": "mobile"}]}]});
+    let mut state = State::default();
+    for (k, v) in [
+        ("op:op_lowlands:prep", 60796560),
+        ("op:op_lowlands:primed", 60796586),
+        ("op:op_lowlands:ready", 60796586),
+        ("op:op_france:prep", 60796560),
+    ] {
+        state.done.insert(k.into(), v);
+    }
+    // op_france's front of Army Group 4 near state 29 refused no_border (war_only_step)
+    assert!(super::plan_operation::war_only_step(
+        "hoi4_army_front",
+        &json!({"army": "Army Group 4", "state_id": 29}),
+        "no_border"
+    ));
+    state.done.insert("op:op_france:warstep".into(), 60797501);
+    for day in ["1940.5.10", "1940.5.11"] {
+        state.last_hour = super::date_hour(day).unwrap() + 6;
+        for tag in ["HOL", "BEL", "LUX"] {
+            assert_eq!(
+                super::plan_operation::unready(&state, &plan, tag),
+                None,
+                "{tag} on {day}"
+            );
+        }
+    }
+    // a peace step since (J2n: 'assemble Army 8: true Verified') clears the mark: it holds
+    state.done.remove("op:op_france:warstep");
+    assert_eq!(
+        super::plan_operation::unready(&state, &plan, "HOL").as_deref(),
+        Some("op_france")
+    );
+}
+
+/// J2n (11 Dec 2026, native.stderr [step] 1542): the tick that began 04.08.14 (60796741) sent
+/// hoi4_mio_trait twice, the run's first calls of it, 48.5 s together; at speed 2 the game ran
+/// to about 04.13, and DEN and NOR were declared back to back (6.7 s apart, request ids
+/// plan-dp-...-19 and -20) in the next tick, plan 04.09. An order never timed in this run waits
+/// within two game days of a dated declaration; the war's own orders do not.
+#[test]
+fn j2n_an_order_of_unknown_length_waits_on_the_eve_of_the_date() {
+    let day = super::date_hour("1940.4.9").unwrap();
+    let game = Game::new(false);
+    game.hour.set(day - 10);
+    let mut state = State::default();
+    state.sched.fence = Some(day);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_mio_trait",
+            json!({"mio": "GER_mauser_organization", "trait": "t"}),
+            "t",
+        )
+        .unwrap();
+    assert!(
+        !ok && why.starts_with("deferred: hoi4_mio_trait has no measured length"),
+        "{why}"
+    );
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_army_plan",
+            json!({"army": "Army 3", "execute": true}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "the declaration's burst goes: {why}");
+}
+
+/// J2f (11 Dec 2026): the tick of 04.03.10 ran 46 s at speed 3 and passed Denmark's day near
+/// its 30th second; its rename (946021.4) went at about 04.10.15. Once the clock has reached
+/// the tick's fence an order is deferred; the declaration itself and an event answer are not.
+#[test]
+fn j2f_an_order_after_the_declarations_day_came_waits_for_the_next_tick() {
+    let day = super::date_hour("1940.4.9").unwrap();
+    let game = Game::new(false);
+    game.hour.set(day - 2);
+    let mut state = State::default();
+    state.sched.fence = Some(day);
+    note_tool_secs("hoi4_army_rename", 0.5);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_army_rename",
+            json!({"army": "Army 9", "name": "Panzergruppe Süd"}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "before the day: sent ({why})");
+    game.hour.set(day + 15);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_air_wing_create",
+            json!({"state_id": 66}),
+            "t",
+        )
+        .unwrap();
+    assert!(
+        !ok && why.starts_with("deferred: the day of a dated declaration (1940.4.9)"),
+        "{why}"
+    );
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_diplomacy_act",
+            json!({"action": "declare_war", "country": "DEN", "confirm": "declare_war"}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "{why}");
+    assert!(state.failures.is_empty(), "a deferral is no failure");
+}
+
+/// J2f (11 Dec 2026, native.stderr [order]): the obliged tick of 04.16 sent hoi4_air_wing_create
+/// (11.1 s) and hoi4_mio_trait (4.3 s, then 44.0 s: 'stage organisation detail (timed out) x4
+/// 12074'). At speed 3 (spdw:dayms:3 5446) 44 s is 194 game hours: with a dated declaration 2
+/// days ahead it waits; a 4-second order (18 game hours) waits too, a click (0.5 s) goes.
+#[test]
+fn j2f_an_order_slower_than_the_time_to_the_date_waits_for_the_date() {
+    let day = super::date_hour("1940.4.9").unwrap();
+    let game = Game::new(false);
+    let mut state = State::default();
+    state.done.insert("spdw:dayms:3".into(), 5446);
+    state.done.insert("spdw:read_speed".into(), 3);
+    state.sched.fence = Some(day);
+    note_tool_secs("hoi4_mio_trait", 43.952);
+    note_tool_secs("hoi4_politics_choose", 0.5);
+    // far from the date the slow order goes (the game's clock only moves forward)
+    game.hour.set(day - 20 * DAY);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_mio_trait",
+            json!({"mio": "x", "trait": "y"}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "{why}");
+    note_tool_secs("hoi4_mio_trait", 43.952);
+    game.hour.set(day - 48);
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_mio_trait",
+            json!({"mio": "x", "trait": "y"}),
+            "t",
+        )
+        .unwrap();
+    assert!(
+        !ok && why.contains("took 44 s last time, 194 game hours at speed 3"),
+        "{why}"
+    );
+    let (ok, why) = state
+        .act(
+            &game,
+            "l",
+            "hoi4_politics_choose",
+            json!({"idea": "a"}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "{why}");
+}
+
+/// J2g's tick across 04.09 (native.stderr [step] ending 1796948392, 54.9 s, 04.06.05 to
+/// 04.10.13 at speed 2, 11.7 wall s a game day): its reads with their recorded seconds.
+fn j2g_tick_reads() -> Vec<(&'static str, f64)> {
+    let mut calls = Vec::new();
+    for i in 0..72 {
+        calls.push(("hoi4_states", 12.061 / 72.0));
+        if i % 3 == 0 && calls.iter().filter(|c| c.0 == "hoi4_supply").count() < 21 {
+            calls.push(("hoi4_supply", 7.332 / 21.0));
+        }
+        if i % 24 == 0 {
+            calls.push(("hoi4_air_region_probe", 13.116 / 3.0));
+            calls.push(("hoi4_focus_available", 5.167 / 3.0));
+        }
+    }
+    calls
+}
+
+/// The record's reads replayed against a clock that runs at J2g's pace while they take their
+/// seconds.
+struct J2gClock {
+    hour: Cell<f64>,
+}
+impl Tools for J2gClock {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if args.get("request_id").is_some() {
+            return Ok(json!({"receipt": {"status": "Verified"}}));
+        }
+        if name == "hoi4_overview" {
+            return Ok(json!({"date": {"raw": self.hour.get() as GameHour}}));
+        }
+        let secs = j2g_tick_reads()
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(0.0, |(_, s)| *s);
+        self.hour.set(self.hour.get() + secs * 24.0 / 11.7);
+        Ok(json!({}))
+    }
+}
+
+/// THE TICK IS THE UNIT (coordinator 9, 02:33): replaying J2g's reads tick after tick from
+/// 04.06.05, each tick ends at its budget (one game day, or Denmark's day), so a tick begins
+/// on 04.09 within one call's span (the longest, a 4.4 s air region probe, 9 game hours), where
+/// J2g's one tick ran on to 04.10.13; a tick that reached its budget defers its orders.
+#[test]
+fn j2g_replayed_a_tick_ends_at_its_budget_and_the_declarations_day_begins_a_tick() {
+    let day = super::date_hour("1940.4.9").unwrap();
+    let start = super::date_hour("1940.4.6").unwrap() + 5;
+    let game = J2gClock {
+        hour: Cell::new(start as f64),
+    };
+    let mut begins = Vec::new();
+    let mut now = start;
+    while now < day {
+        begins.push(now);
+        let reads = TickReads {
+            inner: &game,
+            seen: Default::default(),
+            stop_at: Some(tick_stop_at(Some(day), now, DAY)),
+            clock_at: Default::default(),
+        };
+        TICK_CUT.with(|c| c.set(false));
+        let mut cut = false;
+        for (i, (name, _)) in j2g_tick_reads().iter().enumerate() {
+            // distinct keys: the record's reads are not shared
+            if reads.call(name, &json!({"n": i})).is_err() {
+                cut = true;
+                break;
+            }
+        }
+        assert!(cut, "the J2g tick is longer than its budget");
+        // a cut tick defers its orders
+        let mut state = State::default();
+        let (ok, why) = state
+            .act(
+                &game,
+                "l",
+                "hoi4_army_detach",
+                json!({"army": "Armee Süd"}),
+                "t",
+            )
+            .unwrap();
+        assert!(
+            !ok && why.starts_with("deferred: the tick reached its budget"),
+            "{why}"
+        );
+        TICK_CUT.with(|c| c.set(false));
+        now = game.hour.get() as GameHour;
+        assert!(
+            now - begins.last().unwrap() <= DAY + 9,
+            "one tick ran past its budget"
+        );
+    }
+    assert!(
+        now >= day && now <= day + 9,
+        "a tick begins on Denmark's day: {}",
+        now - day
+    );
+    assert!(begins.len() >= 3);
+}
+
+/// J2g2 (11 Dec 2026, feed): 'the declaration waits for the attack to execute (operation
+/// op_lowlands ...)' at 05.11.21, 05.14.15, 05.15.12 and 05.16.12; each tick a day after the last
+/// pass began a new one, so PRE_HOLD never ran out. The first pass of 05.11.21 is kept: by
+/// 05.14.15 the hold is over and the declaration goes. Denmark's pass of 04.17 does not count.
+#[test]
+fn j2g2_the_first_pass_before_a_declaration_is_kept_so_the_hold_ends() {
+    let first = super::date_hour("1940.5.11").unwrap() + 21;
+    let later = super::date_hour("1940.5.14").unwrap() + 15;
+    assert_eq!(first_pass(Some(first), later), first);
+    assert!(later - first_pass(Some(first), later) > plan_operation::PRE_HOLD);
+    let denmark = super::date_hour("1940.4.17").unwrap() + 10;
+    assert_eq!(first_pass(Some(denmark), first), first);
+    assert_eq!(first_pass(None, first), first);
+}
+
+/// J2h (11 Dec 2026, native.stderr [step]): ten ticks 'ended at its budget', nine of them
+/// 'war carried to the next tick', from 04.03 to 04.21; Denmark went 04.10.14, Norway (same
+/// day, its own operation) never. The dated block is exempt from the cut while it runs.
+#[test]
+fn j2h_the_dated_block_is_not_cut_by_the_tick_budget() {
+    let day = super::date_hour("1940.4.10").unwrap() + 14;
+    let game = J2gClock {
+        hour: Cell::new((day + 30) as f64),
+    };
+    let reads = TickReads {
+        inner: &game,
+        seen: Default::default(),
+        stop_at: Some(day + 24),
+        clock_at: Default::default(),
+    };
+    TICK_CUT.with(|c| c.set(false));
+    TICK_EXEMPT.with(|c| c.set(true));
+    assert!(reads.call("hoi4_states", &json!({})).is_ok());
+    let mut state = State::default();
+    let (ok, why) = state
+        .act(&game, "l", "hoi4_army_detach", json!({"army": "x"}), "t")
+        .unwrap();
+    assert!(ok, "{why}");
+    TICK_EXEMPT.with(|c| c.set(false));
+    assert!(
+        reads.call("hoi4_supply", &json!({})).is_err(),
+        "outside the block it is cut"
+    );
+    TICK_CUT.with(|c| c.set(false));
+}
+
+/// R-q13 (J2k, 11 Dec 2026, plan_state.json): HOL, BEL and LUX's first pass was 05.10; on 05.17
+/// (preexec0 60797673) a new one began and the declaration waited again 'for the attack to
+/// execute'. The pass for the same declarations keeps its first hour.
+#[test]
+fn r_q13_the_same_declarations_keep_their_first_pass() {
+    let first = super::date_hour("1940.5.10").unwrap() + 6;
+    let later = 60797673;
+    assert_eq!(
+        same_declarations_first_pass(Some(first), true, later),
+        first
+    );
+    assert_eq!(
+        same_declarations_first_pass(Some(first), false, later),
+        later
+    );
+}
+
+/// R-q12 (J2k): 'mio ... trait ...: false skipped: held: refused (tick_budget: the tick reached
+/// its budget (1940.4.21))': an order through a cut tick's reads is deferred by `State::act`,
+/// never answered tick_budget (which the ledger took for the game's refusal).
+#[test]
+fn r_q12_an_order_is_never_answered_tick_budget() {
+    let game = J2gClock {
+        hour: Cell::new(100.0),
+    };
+    let reads = TickReads {
+        inner: &game,
+        seen: Default::default(),
+        stop_at: Some(10),
+        clock_at: Default::default(),
+    };
+    TICK_CUT.with(|c| c.set(false));
+    assert!(reads.call("hoi4_states", &json!({})).is_err());
+    assert!(reads
+        .call("hoi4_mio_trait", &json!({"request_id": "r1"}))
+        .is_ok());
+    let mut state = State::default();
+    let (ok, why) = state
+        .act(&reads, "l", "hoi4_mio_trait", json!({"trait": "x"}), "t")
+        .unwrap();
+    assert!(
+        !ok && why.starts_with("deferred: the tick reached its budget"),
+        "{why}"
+    );
+    assert!(state.failures.is_empty());
+    TICK_CUT.with(|c| c.set(false));
+}
+
+/// J2o (11 Dec 2026, plan_state.json at its end): wbran:roles 60797707, every other war-block
+/// step 60796560 (pass_starved for all of them from 04.03.19): the budget cut the block in
+/// `roles` every day and each turn began at `roles` again. A cut step is where the next turn
+/// starts; the steps before it follow; a turn the budget did not cut starts at the top again.
+/// Function-level.
+#[test]
+fn j2o_the_war_block_resumes_at_the_step_the_budget_cut() {
+    let n = WAR_BLOCK_STEPS.len();
+    let mut state = State::default();
+    assert_eq!(war_block_start(&mut state, n), 0);
+    // J2o: cut in `roles` (0): the next turn starts at `operations`, `roles` goes last
+    state.done.insert(WAR_BLOCK_CUT.into(), 0);
+    let start = war_block_start(&mut state, n);
+    assert_eq!(WAR_BLOCK_STEPS[start], "operations");
+    let mut order: Vec<usize> = (0..n).collect();
+    order.rotate_left(start);
+    assert_eq!(WAR_BLOCK_STEPS[*order.last().unwrap()], "roles");
+    // taken once: a turn that was not cut starts at the top
+    assert_eq!(war_block_start(&mut state, n), 0);
+    // cut in the last step: the next turn starts at the top
+    state.done.insert(WAR_BLOCK_CUT.into(), (n - 1) as i64);
+    assert_eq!(war_block_start(&mut state, n), 0);
+}
+
+/// J2o (11 Dec 2026, plan_state.json): layoutopen:Panzergruppe Süd from 04.01 to the end, the
+/// role never formed, and the roles step ran the whole layout in every turn while the budget
+/// ended the tick in it (wbran:roles to 60797707, every later step 60796560). A pass that
+/// ordered nothing is not run again while the membership reads the same, for at most a game day;
+/// a membership change or a day re-derives it. Function-level.
+#[test]
+fn j2o_the_roles_step_costs_what_changed() {
+    struct Roster(std::cell::RefCell<i64>);
+    impl Tools for Roster {
+        fn call(&self, name: &str, _: &Value) -> Result<Value> {
+            assert_eq!(name, "hoi4_armies");
+            Ok(json!({"armies": [
+                {"army": "Panzergruppe Ost", "division_count": *self.0.borrow(), "army_group": "Army Group 1"},
+                {"army": "Armee Süd", "division_count": 16, "army_group": "Army Group 2"}]}))
+        }
+    }
+    let tools = Roster(std::cell::RefCell::new(24));
+    let now = 60796584;
+    let mut state = State::default();
+    let fp = membership_print(&tools);
+    assert!(!roles_quiet(&state, fp, now), "no quiet pass yet: it runs");
+    // the pass ordered nothing
+    state.done.insert(ROLES_PRINT.into(), fp.unwrap());
+    state.done.insert(ROLES_QUIET.into(), now);
+    assert!(roles_quiet(&state, membership_print(&tools), now + 12));
+    // three Panzer-Divisionen move: the membership changed, it runs
+    *tools.0.borrow_mut() = 21;
+    assert!(!roles_quiet(&state, membership_print(&tools), now + 13));
+    // the same membership a game day later: it runs
+    *tools.0.borrow_mut() = 24;
+    assert!(!roles_quiet(&state, membership_print(&tools), now + DAY));
+}
+
+/// J2o (coordinator 9, 11 Dec 2026): layoutopen:Panzergruppe Süd stood the whole leg; only op_sov
+/// names the role (prepare_from capitulated:FRA and date >= 1941.3.1), its layout `when`
+/// (state_fully_controlled:10) held from 04.01 1940. A role counts as open only for an operation
+/// that is due (started, or its prepare_from or execute_on holds). Function-level.
+#[test]
+fn j2o_a_role_of_a_far_operation_is_no_open_role() {
+    struct NoReads;
+    impl Tools for NoReads {
+        fn call(&self, name: &str, _: &Value) -> Result<Value> {
+            Err(Error::new("unexpected", name.to_string()))
+        }
+    }
+    let plan = json!({
+        "army_layout": [
+            {"name_hint": "Panzergruppe Süd", "templates": ["Pz"], "when": "date >= 1939.1.1"},
+            {"name_hint": "Armee Rhein", "templates": ["Inf"], "when": "date >= 1939.1.1"}
+        ],
+        "operations": [
+            {"id": "op_sov", "prepare_from": "date >= 1941.3.1",
+             "formations": [{"army": "Panzergruppe Süd"}]},
+            {"id": "op_france", "prepare_from": "date >= 1939.10.1",
+             "formations": [{"army": "Armee Rhein"}]}
+        ]
+    });
+    let now = super::date_hour("1940.4.1").unwrap();
+    let mut state = State::default();
+    assert!(owner_roles_missing(&mut state, &NoReads, &plan, now));
+    assert!(state.done.contains_key("layoutopen:Armee Rhein"));
+    assert!(!state.done.contains_key("layoutopen:Panzergruppe Süd"));
+    // a day after op_sov's date its role is open
+    let later = super::date_hour("1941.3.2").unwrap();
+    state.layout.insert("Armee Rhein".into(), "Army 3".into());
+    assert!(owner_roles_missing(&mut state, &NoReads, &plan, later));
+    assert!(state.done.contains_key("layoutopen:Panzergruppe Süd"));
+    // started operations count whatever their trigger reads
+    let mut state = State::default();
+    state.layout.insert("Armee Rhein".into(), "Army 3".into());
+    state.done.insert("op:op_sov:prep".into(), now);
+    assert!(owner_roles_missing(&mut state, &NoReads, &plan, now));
 }

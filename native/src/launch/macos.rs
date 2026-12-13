@@ -36,6 +36,7 @@ mod inproc_exercise;
 mod inproc_faction;
 mod inproc_faction2;
 mod inproc_holds;
+mod inproc_intel;
 mod inproc_mio;
 mod inproc_moves;
 mod inproc_navy;
@@ -48,10 +49,13 @@ mod inproc_session;
 mod inproc_training;
 mod inproc_units;
 mod legibility_tool;
+mod navaldom;
 mod operation_act;
 mod paradrop;
 mod railway;
 mod reach;
+mod readback;
+mod straits;
 pub use answer_samples::{answer_sample, ANSWER_SAMPLES};
 mod volunteers;
 // Internal prospective click opener; no tool/configuration registration.
@@ -77,6 +81,7 @@ mod designs;
 mod diplomacy;
 mod diplomacy_keys;
 mod diplomacy_state;
+mod division_xp;
 mod doctrine_act;
 mod doctrines;
 mod event_options;
@@ -84,6 +89,15 @@ mod events;
 mod faction;
 mod fleetmem;
 mod fleetops;
+// ---- seat T
+mod raids; // seat T, 10 Dec
+mod typed; // seat T, 10 Dec
+
+// ---- seat T3
+mod landspec; // seat T3, 10 Dec
+
+// ---- seat T2
+mod navair; // seat T2, 10 Dec
 mod weather;
 // The input probe is used by the macOS main loop only.
 #[cfg_attr(target_os = "linux", allow(dead_code, unused_imports))]
@@ -102,6 +116,7 @@ mod input_gate;
 mod intel_live;
 mod intelligence;
 mod invasion;
+mod invasion_gates;
 mod journal;
 mod kit;
 mod leader_act;
@@ -119,6 +134,8 @@ mod live_reads_navalair;
 mod loc;
 mod mapdata;
 mod mapmode;
+mod maptarget;
+pub mod menu;
 mod menu_guard;
 mod mgmt;
 mod mio_act;
@@ -129,6 +146,7 @@ mod navalact;
 mod navalui;
 mod occupation;
 mod panelkit;
+mod pockets;
 mod politics;
 mod production;
 mod research;
@@ -154,6 +172,7 @@ mod ui_action;
 mod units;
 mod war_stats;
 mod wars;
+mod winroute;
 use crate::{
     actions::{Action, Backend, Epoch, Journal, State},
     error::{Error, Result},
@@ -939,6 +958,11 @@ fn allowed(args: &serde_json::Map<String, Value>, keys: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// The bar's refusal for an army whose card it does not show (armies::execute). Pure.
+fn card_not_shown(e: &Error) -> bool {
+    e.code == "gui_target_unavailable" && e.message == "Army card not shown"
+}
+
 /// bridge c9 slice 2: the game's own answer for each focus key, asked through the in-process module without posting
 /// (picks.focus, flag 2): Some(one answer per key; None where the module did not answer or the key is not in the own
 /// tree) when the module's picks family is usable in this backend mode, None otherwise (no module, GUI mode, `auto`
@@ -948,11 +972,40 @@ pub(crate) fn focus_game_answers(
     keys: &[String],
 ) -> Option<Vec<Option<Value>>> {
     let mut ch = inproc::route("picks")?;
+    // live F70 (-zq): after 128 checks in a minute the module refuses (its stage-2 rate limit); the rows it did not
+    // answer carry the refusal ({"unanswered": why}) instead of a silent script fallback
+    let mut refused: Option<String> = None;
+    // S1936 (11 Dec 2026: 591 checks in two minutes, every one FOCUS_OTHER_IN_PROGRESS, each
+    // waiting up to 321 ms on the game's main thread: the stream lagged): with a focus running
+    // the game answers every key the same, so the first such answer stands for the rest and the
+    // game is asked nothing more in this call
+    let mut running: Option<Value> = None;
     Some(
         keys.iter()
             .map(|k| {
-                let f = crate::own_focus::focus_address(process, k).ok()?;
-                inproc_picks::focus_check(&mut ch, f)
+                if let Some(why) = &refused {
+                    return Some(json!({"unanswered": why}));
+                }
+                if let Some(a) = &running {
+                    return Some(a.clone());
+                }
+                let f = match crate::own_focus::focus_address(process, k) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        return Some(json!({"unanswered": format!("not asked: {}", e.message)}))
+                    }
+                };
+                match inproc_picks::focus_check_why(&mut ch, f) {
+                    Ok(Some(a)) => {
+                        running = inproc_picks::running_answer(&a, k);
+                        Some(a)
+                    }
+                    Ok(None) => Some(json!({"unanswered": "the module's reply carried no answer"})),
+                    Err(why) => {
+                        refused = Some(why.clone());
+                        Some(json!({"unanswered": why}))
+                    }
+                }
             })
             .collect(),
     )
@@ -1155,6 +1208,8 @@ fn occupation_laws(
 }
 pub(crate) fn game_content(exe: &str) -> Result<GameContent> {
     let install = mapdata::install_dir(exe)?;
+    // the texts read from this folder follow the game's own language (loc.rs)
+    loc::note_game(exe);
     Ok(GameContent {
         content: modlayer::content_dir(&install, exe).unwrap_or_else(|| install.clone()),
         disabled_dlcs: modlayer::disabled_dlcs(exe),
@@ -1227,7 +1282,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_division_templates","description":"Own division template names (for hoi4_train) and how many training lines each has queued. Pure read; no lease needed.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"hoi4_train","description":"Queue `count` divisions of an own template in ONE training queue with ordinary input: the template's Train button creates the queue, its + sets each line to train one division (the game's default is infinite: a line that trains forever), then Add Unit adds the other lines in parallel; the queue gets the own state deploy_state_id as location (a queue without a location never deploys). Each step is verified on the queue in memory (amount, line count). In process (family training) the template's standing queue that deploys to the same state takes the new lines instead (one queue per template; reply reused_queue, lines_before).","inputSchema":{"type":"object","properties":{"template":{"type":"string","maxLength":128},"count":{"type":"integer","minimum":1,"maximum":24},"deploy_state_id":{"type":"integer","minimum":1,"maximum":4095},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["template","count","deploy_state_id","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_deploy_locations","description":"Give every training line without a deployment location the own state state_id (Find view, the line's location button, one click on the state). Lines without a location never deploy. Verified by the lines' deployment provinces.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["state_id","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_armies","description":"Own armies (name, division ids, division_limit: the divisions its commander leads without penalty, the game's base plus his traits; per army group army_limit: the armies its field marshal leads; threat: the share of the land around each army that others hold, encirclement_risk from 70%; fuel_use_base: held pieces x each variant's fuel_consumption summed over the army's divisions, the equipment's own figure before the defines' multipliers, 0 = its divisions burn no fuel, null = unreadable; fuel_burning_divisions: how many burn any) and unassigned division ids (unassigned_by_state: per state the ids and shared_with, the armies standing in the same provinces and how many of them each shares). Per army `planning` {mean, min, max} is its divisions' planning bonus (0..1, 0.3 = 30%); it grows while the army holds a front or plan and stops at a cap the game computes from generals, technology and the HQ distance (not stored: a value that has stopped rising has reached it). threat:false skips the threat reads. Per army and per army group `plan` reads every battle-plan order from the game itself (what the battle-plan bar and the map arrows show): kind (front, offensive, fallback, area_defense), id, executing, divisions assigned; for a line its provinces count, its two end provinces, the states along it, the owner's divisions standing on it and the most in one province; per front its offensives with the arrow's states and the target line (provinces, ends, states, i.e. how deep and wide the advance goes); an area defence lists its states. An army inside an army group whose own plan is [] follows the group's orders. Pure read; no lease needed. Every army tool takes an army by its name or by its plan role (army_layout name_hint such as \"North_strike\", the army the executor bound to it; the reply names it in army_resolved).","inputSchema":{"type":"object","properties":{"threat":{"type":"boolean"},"abroad":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":256,"description":"division ids sent abroad as volunteers (a send's receipt names them in detail.sent): they stand in the receiver's division list, so the read looks them up there and lists their army (commander, army group, states, plan) with the own ones; the ids are remembered for the rest of the session (every later read includes them)"}},"additionalProperties":false}}),
+        json!({"name":"hoi4_armies","description":"Own armies (name, division ids, division_limit: the divisions its commander leads without penalty, the game's base plus his traits; per army group army_limit: the armies its field marshal leads; threat: the share of the land around each army that others hold, encirclement_risk from 70%; fuel_use_base: held pieces x each variant's fuel_consumption summed over the army's divisions, the equipment's own figure before the defines' multipliers, 0 = its divisions burn no fuel, null = unreadable; fuel_burning_divisions: how many burn any) and unassigned division ids (unassigned_by_state: per state the ids and shared_with, the armies standing in the same provinces and how many of them each shares). Per army `planning` {mean, min, max} is its divisions' planning bonus (0..1, 0.3 = 30%); it grows while the army holds a front or plan and stops at a cap the game computes from generals, technology and the HQ distance (not stored: a value that has stopped rising has reached it). threat:false skips the threat reads. Per army and per army group `plan` reads every battle-plan order from the game itself (what the battle-plan bar and the map arrows show): kind (front, offensive, fallback, area_defense), id, executing, divisions assigned; for a line its provinces count, its two end provinces, the states along it, the owner's divisions standing on it and the most in one province; per front its offensives with the arrow's states and the target line (provinces, ends, states, i.e. how deep and wide the advance goes); an area defence lists its states. An army inside an army group whose own plan is [] follows the group's orders. Per army `experience` {levels: divisions per level (green, trained, regular, seasoned, veteran: the defines' UNIT_EXP_LEVELS), lowest, mean (0..1), exercising, training_max_level (the defines' TRAINING_MAX_LEVEL), at_training_max: every division at or above it, so an exercise gains nothing more; unread} and top-level `division_experience` {id: {experience, level}}; {unavailable: why} on a build where experience is not value-proven. Pure read; no lease needed. Every army tool takes an army by its name or by its plan role (army_layout name_hint such as \"North_strike\", the army the executor bound to it; the reply names it in army_resolved).","inputSchema":{"type":"object","properties":{"threat":{"type":"boolean"},"abroad":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":256,"description":"division ids sent abroad as volunteers (a send's receipt names them in detail.sent): they stand in the receiver's division list, so the read looks them up there and lists their army (commander, army group, states, plan) with the own ones; the ids are remembered for the rest of the session (every later read includes them)"}},"additionalProperties":false}}),
         json!({"name":"hoi4_army_state","description":"The player's own armies as ONE structure, read by the in-process module between two frames (any backend: a read never depends on the order backend; it needs only the loaded module): every own division (id, army, province, strength and organisation as [current, max] in the game's units, template, the plan order holding it) and every own army and army group (id, name, parent army group, commander, top plan order ids). Each answer has epoch and gen: send them back as epoch and since to get only the rows changed since then and the ids gone (full:false), a small answer while little moves. facts names where each field comes from (scanned from the game's code, or the build's verified layout). Own data only; other countries' units are never read here. Pure read; never pauses.","inputSchema":{"type":"object","properties":{"epoch":{"type":"string","maxLength":16},"since":{"type":"integer","minimum":0}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
         json!({"name":"hoi4_army_front","description":"Give an own army a front-line order along the border nearest a state. With an explicit in-process backend (not yet under auto) and the plan-root family usable, a state alone goes in process: the own border facing that state against its controller, bound to the game's own front sections (as against does: the line is the whole section there), nothing clicked (receipt action by_state); from_state / from_states always take the drag, which draws that stretch only. Otherwise: army card, front-line drawing (Z), Find view centres the state, one click on the nearest highlighted border; with from_state (an own state touching state_id) a drag along that stretch of border only, a narrow front for a mobile army; with from_states (2-12 own states side by side) a drag along the border between those states and the land of state_id's controller only: one army group's own piece of a border that two groups share. Verified by a battle-plan order id the army did not have (a front may take the place of its area defence). state_id may be left out with against (+ own_states): the in-process front along the contact of those own states with that enemy. When the game binds the new root to its whole theatre front section (wider than asked) the receipt is Verified with detail.wider_than_asked (the new orders, span_states: every state the line holds) and front_cut (the asked provinces no section holds), so an offensive can still be attached; narrow:true draws only the contact of own_states by the drag instead. A front not placed answers no_border (no land the player controls touches the state) or front_not_offered (the border exists; the own states facing it are named for an area defence or a move instead).","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"from_state":{"type":"integer","minimum":1,"maximum":4095},"from_states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":2,"maxItems":12},"provinces":{"type":"array","items":{"type":"integer","minimum":1,"maximum":99999},"minItems":1,"maxItems":1024,"description":"in-process only (family orders): the front's own provinces in drawing order; no drag. Each piece of the line on one theatre front section (the border against one enemy) becomes its own plan root (family orders2: one line per border for the whole group, the Shift+click form), all created in this call, each with its share of the group's divisions by length and place (the fronts the group already has included). Provinces no section holds are reported in in_process.coverage.uncovered and the receipt is Diverged (front_cut), never Verified"},"against":{"description":"in-process only: the front along the whole own border against this tag (or ?<index>, a country created in the game), or against each of several tags in one call (own_states narrows it): one plan root per border section, each with its share of the divisions; a tag with no border in the states is named in coverage.no_border","oneOf":[{"type":"string","minLength":3,"maxLength":6},{"type":"array","items":{"type":"string","minLength":3,"maxLength":6},"minItems":1,"maxItems":16}]},"own_states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":64},"narrow":{"type":"boolean","description":"with own_states (1..12 side by side) and state_id (the state across): the contact of those own states only, by the drag (as from_states), never the game's whole theatre section"},"divisions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":48,"description":"only these divisions of the army (ids as hoi4_armies lists them) get the new front, as the UI's front drawn with a partial selection: one plan root on the longest piece of the stated line, given exactly them (in process only, else front_divisions_need_in_process); they leave their old orders and the rest of the army keeps its standing orders. Verified when the new order holds exactly them and every old order still stands; the answer's receipt.detail.taken says {taken_from [{order, divisions}], new_order, holds, missing, extra, old_orders_standing, old_orders_gone}. A division not of the army is refused divisions_not_in_army"},"split_by_army":{"type":"boolean","description":"in-process only, an army group's front: split by army as the game's own Shift+click on a group does (split 1): each root gets the group's share of divisions and the game gives every army a sub-front of it, sized by its divisions (binary-read; not yet live-proven). Not for an army, not with divisions"},"host":{"type":"string","minLength":3,"maxLength":6,"description":"in-process only, with against: the country whose side of the border the front stands on (default the player): volunteers hold their host's front against its enemy (a tag, or ?<index> for a country created in the game); own_states then names the host's states"},"parent_order":{"type":"integer","minimum":1,"description":"in-process only: the plan order the new front hangs under (default: the army's one top order)"},"replace_order":{"type":"integer","minimum":1,"description":"in-process only: give this existing front order the new province path instead of adding a front (keeps its id). A front root (a plan root bound to one front section) takes no new path in the game: the pieces of the stated border that no standing root holds get roots of their own instead, the group's divisions shared over its fronts by length and place"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_move","description":"Order an own army to move to the centre of a state with one right click (army card, Find view, right click); a plain move attacks enemy units there. Without province_id (and without divisions) the whole army goes to the state's highest victory point another country controls, else the province another country controls nearest the army (action.province_chosen {province, why}); a state wholly ours keeps the any-province move. Verified by the army's divisions heading for the state or stopping short; use for mopping up, battle plans remain the main tool. With province_id the order goes to that one province (the whole army gathers on it: a strike on one objective); it is sent again while any division neither marches on it nor stands in it. halt:true (no state_id) cancels every march and attack order of the army with the unit panel's halt control (H): the divisions stay where they stand and recover; verified by the divisions no longer marching (hoi4_supply shows each division's heading_province). divisions (with province_id) orders only those divisions of the army, one at a time (each selected from the army's division list, then one right click); the rest keep their orders: a strike sized to what the province feeds, a garrison left behind.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"halt":{"type":"boolean"},"divisions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":48,"description":"Division ids as hoi4_armies or hoi4_supply list them; needs province_id"},"hold":{"type":"boolean","description":"with divisions: take the named divisions off their battle-plan orders first (the plan bar's unassign, in process): a standing order (area defence, front) otherwise walks them back when they arrive. The answer's unassigned lists {order, divisions, plan_order_after} (0 = no order); hoi4_army_plan assign puts them back"},"province_id":{"type":"integer","minimum":1,"maximum":29999,"description":"One province of the state to move to (an enemy-held province inside an own state, a port); hoi4_states with the state ID lists each province and its controller"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","request_id","lease_token"],"additionalProperties":false}}),
@@ -1236,9 +1291,9 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_army_fallback","description":"Draw a fallback line for an own army through own states (a defender's line on rivers, mountains or forts behind the front): army card, fallback-line drawing (C), one right-button stroke across the states at their middle depth, perpendicular to the way to the army. Verified by new battle-plan orders on the army. The army moves to the line when its plan is executed (hoi4_army_plan execute): a defender executes it when the front breaks or goes unfed.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":8,"description":"own states the line runs through, side by side"},"provinces":{"type":"array","items":{"type":"integer","minimum":1,"maximum":99999},"minItems":1,"maxItems":1024,"description":"in-process only (family orders2): the fallback line's own provinces in drawing order, posted as one fallback order; states is then the mouse path's line"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","states","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_area_defense","description":"Give an own army an area defence order over own states (the army spreads over them and holds what the order covers): army card, area defence (V), one right-click on each state (Find view first). Verified by new battle-plan orders on the army. Refused before input with no_commander when the army has no general (the game takes battle-plan orders only from a led army). `settings` (the order window's toggles: victory_points, ports, coastlines, airbases, borders, forts, rail, facility) is not yet built: refused with not_yet_built; the game's defaults apply.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":8},"settings":{"type":"array","items":{"type":"string","enum":["victory_points","ports","coastlines","airbases","borders","forts","rail","facility"]}},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","states","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_exercise","description":"Start or stop army exercises for own armies: the divisions train toward the game's training maximum and the country earns army experience (doctrines, templates and designs are paid with it), at the cost of extra attrition (equipment) and fuel. Start: the army's card selects it and the battle plan bar's exercise button (btn_exercise) is clicked; stop_at_max (default true) Shift+clicks it so each army stops by itself at the maximum. Stop (on:false): the card's stop-training button. Verified per army by its card: training_marker shown while it exercises, icn_exercise_stop_at_max with the stop at the maximum (hoi4_armies reports both as exercising and exercise_stop_at_max). An army already as asked is left alone. A disabled button (no division that can train, all at the maximum) is refused with exercise_unavailable for that army; the receipt's detail lists every army's card state.","inputSchema":{"type":"object","properties":{"armies":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":24},"on":{"type":"boolean"},"stop_at_max":{"type":"boolean","description":"start only: stop each army at the training maximum (default true)"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["armies","on","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_states","description":"States in one memory read (no interface input). A state id as the query answers that one state: owner, controller, victory_points [{province, value, controller}] highest first, and provinces [{province, controller, is_port, coastal, terrain, victory_points, x, z}]. A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level, resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":1000},"owned_only":{"type":"boolean"},"min_free_slots":{"type":"integer","minimum":0,"maximum":25},"building":{"type":"string"},"min_level":{"type":"integer","minimum":0},"max_level":{"type":"integer","minimum":0},"resource":{"type":"string"},"sort":{"type":"string","enum":["free_slots","factories","infrastructure","victory_points","level","resource","id","name"]},"limit":{"type":"integer","minimum":0,"maximum":1000},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}}),
+        json!({"name":"hoi4_states","description":"States in one memory read (no interface input). A state id as the query answers that one state: owner, controller, victory_points [{province, value, controller}] highest first, and provinces [{province, controller, is_port, coastal, terrain, victory_points, x, z}]. A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level (building supply_node or naval_base reads the PROVINCE buildings: each row then carries buildings.<key> = hubs / summed port levels and province_buildings.<key> = {province: level}), resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":1000},"owned_only":{"type":"boolean"},"min_free_slots":{"type":"integer","minimum":0,"maximum":25},"building":{"type":"string"},"min_level":{"type":"integer","minimum":0},"max_level":{"type":"integer","minimum":0},"resource":{"type":"string"},"sort":{"type":"string","enum":["free_slots","factories","infrastructure","victory_points","level","resource","id","name"]},"limit":{"type":"integer","minimum":0,"maximum":1000},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}}),
         json!({"name":"hoi4_reach","description":"Which own divisions can reach a state by land: {state_id} or {state_ids:[..]} (up to 64; memory reads only, no input). Per state: own_border_provinces (provinces we control bordering it), ports [{province, state_id}] (naval bases we control in or next to it) and armies (each army, and the unassigned divisions): division_ids that walk there over own and passage ground nearest first, distance (provinces from the nearest division, the last step being the one into the state), path {distance, states, provinces, crosses [{controller, provinces}]} from that division, land_route. With no such division land_route is false, division_ids empty, distance null and path the shortest land path from the army's nearest division with the ground it crosses that is neither ours nor a passage country's. Passage = faction members, own subjects and countries giving us military access; straits count, impassable borders do not; a province whose controller is unread is never crossed. elapsed_ms states the cost.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":64}},"additionalProperties":false}}),
-        json!({"name":"hoi4_wars","description":"Rows of occupied_own_states, threatened_own_states and enemy_held_adjacent_states carry enemy_divisions: the enemy divisions the player's map shows standing in that state (in a province we control or bordering one; never what fog hides; 0 = none seen, null = not read) and enemy_seen_at (the game date). Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files (strait crossings of adjacencies.csv count as borders: land units attack over them). Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1, with _limit and _basis) comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); the naval intel against each enemy (wars[].own_naval_intel) is not yet built and always null with a reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).","inputSchema":{"type":"object","properties":{"enemies":{"type":"array","items":{"type":"string","minLength":3,"maxLength":3},"maxItems":32},"max_states":{"type":"integer","minimum":1,"maximum":1100}},"additionalProperties":false}}),
+        json!({"name":"hoi4_wars","description":"Rows of occupied_own_states, threatened_own_states and enemy_held_adjacent_states carry enemy_divisions: the enemy divisions the player's map shows standing in that state (in a province we control or bordering one; never what fog hides; 0 = none seen, null = not read) and enemy_seen_at (the game date). Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files (strait crossings of adjacencies.csv count as borders: land units attack over them). Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1 of the surrender limit, with _limit and _basis): with the in-process module the war view's own functions give progress and limit (the limit with every modifier, e.g. an idea that lowers it), the formula's values kept beside as _formula and _limit_formula; without the module it comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); with the in-process module, each war row carries the intelligence ledger's own view of that enemy, the game's functions as the ledger calls them (nothing posted): enemy_army_estimate {has_intel, divisions_low, divisions_high, ledger_text: the ledger's 'Total Number of Divisions' range, NO_INTEL below the intel it needs; the game's own noise, never the true count} and own_intel {civilian, army, navy, air} (0..1), own_naval_intel = the navy one; without the module these stay null with enemy_army_estimate_reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).","inputSchema":{"type":"object","properties":{"enemies":{"type":"array","items":{"type":"string","minLength":3,"maxLength":3},"maxItems":32},"max_states":{"type":"integer","minimum":1,"maximum":1100}},"additionalProperties":false}}),
         json!({"name":"hoi4_province_graph","description":"Land provinces of the given states and the provinces each one touches, from the install's map files (provinces.bmp, definition.csv, history/states): per province its id, its state and its land neighbours; its terrain with the terrain's combat width, support width, attack modifier, movement cost and attrition (common/terrain), whether it is coastal, and the bunker levels its state history sets (forts_in_history: start or the dated block; live levels are not read here); per border (borders[]) the river that draws it (small or large, with the attack penalty of the river defines; touches = a river meets the border only at a point, estimate) and special crossings of adjacencies.csv (sea strait with the sea province, impassable, canal rule); a strait crossing (type sea between two land provinces, no canal rule) is listed as a neighbour with special kind sea. Use it to see which provinces an objective can be attacked from and to find a way over land; who holds a province is in hoi4_states (a state id query lists its provinces with their controllers). Pure read; no lease, no game memory.","inputSchema":{"type":"object","properties":{"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":128}},"required":["states"],"additionalProperties":false}}),
         json!({"name":"hoi4_front_plan","description":"War plan for the named enemy tags (a tag, a comma list or an array): per contiguous border the own and enemy border states, ranked attack axes (cheapest route by terrain, infrastructure, urban and bunkers toward the enemy capital and valuable states, with the states along it), holding-line and second-line states for the other fronts, own divisions per front versus what is missing, and concrete hoi4_army_front / hoi4_army_offensive / hoi4_army_plan suggestions with state ids (add request_id and lease_token). Pure read; visible ownership and own division positions only, vanilla map files; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"},"description":"enemy tag(s), e.g. POL or [\"FRA\",\"BEL\"]"},"max_axes":{"type":"integer","minimum":1,"maximum":6}},"required":["enemy"],"additionalProperties":false}}),
         json!({"name":"hoi4_encirclement_candidates","description":"Pockets of enemy-controlled states that taking at most max_gap neck states would cut off: the pocket, the neck, the two pincer arms (own state into neck state), divisions needed and available per arm, value (points, industry, manpower, resources) and a score; sea, impassable states and neutral neighbours count as walls. Pure read; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"}},"max_gap":{"type":"integer","minimum":0,"maximum":3},"limit":{"type":"integer","minimum":1,"maximum":20},"host":{"type":"string","minLength":3,"maxLength":6,"description":"volunteers: the country whose war we help (a tag, or ?<index> for a country created in the game); its states are the own side the pincers start from"}},"required":["enemy"],"additionalProperties":false}}),
@@ -1305,6 +1360,13 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(std::iter::once(invasion::tool()))
     .chain(std::iter::once(weather::tool()))
     .chain(std::iter::once(abilities::tool()))
+    // ---- seat T
+    .chain(raids::tools())
+    .chain(typed::tools())
+    // ---- seat T3
+    .chain(landspec::tools()) // seat T3
+    // ---- seat T2
+    .chain(navair::tools()) // seat T2, 10 Dec
     .chain(faction::tools())
     .chain(agency_act::tools())
     .chain(operation_act::tools())
@@ -1313,6 +1375,8 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(learn_tools::tools())
     .chain(std::iter::once(doctrine_act::officer_tool()))
     .chain(std::iter::once(army_hq::tool()))
+    .chain(std::iter::once(invasion_gates::tool()))
+    .chain(std::iter::once(pockets::tool()))
     .collect()
 }
 
@@ -1337,7 +1401,20 @@ impl Commands for MacClock {
             || name == invasion::TOOL
             || name == weather::TOOL
             || name == army_hq::TOOL
+            || name == invasion_gates::TOOL
+            || name == pockets::TOOL
             || name == abilities::TOOL
+            // ---- seat T
+            || name == raids::TOOL
+            || name == raids::ACT
+            || name == typed::TOOL
+            || name == typed::ACT
+            // ---- seat T3
+            || name == landspec::TOOL // seat T3
+            || name == landspec::ACT
+            // ---- seat T2
+            || name == navair::TOOL // seat T2, 10 Dec
+            || name == navair::ACT
             || matches!(
                 name,
                 "hoi4_daily_governor"
@@ -1507,24 +1584,38 @@ impl Commands for MacClock {
     fn date_stop_status(&self) -> Option<Value> {
         Some(self.daily.date_stop_status())
     }
+    fn skill_run(
+        &self,
+        process: &dyn Process,
+        args: &Value,
+        call: &dyn Fn(&str, &Value) -> Result<Value>,
+    ) -> Option<Result<Value>> {
+        let listed = self.tools();
+        Some(learn_tools::skill_run(
+            &self.directory,
+            process,
+            &listed,
+            call,
+            args,
+        ))
+    }
     fn capabilities(&self) -> Value {
         json!({"transport":"ordinary macOS CGEvent keys to the front-most owned window","actions":["set_paused","set_speed","research_start","focus_start","production_add","production_set","construction_add","politics_options","politics_choose","decisions_list","decision_take","train","deploy_locations","army_create","army_assign","army_front","army_plan","army_offensive","event_choose","diplomacy","diplomacy_act","army_commander","army_group_create","army_split","template_create","template_edit","template_rename","template_delete","template_options","design_options","design_create","design_obsolete","design_set_production","state_slots","air_wings","air_mission","plan_run"],"lease":"exclusive configured controller","input_profile":{"name":"macos_cocoa_absolute_1920x1080_v1","checked_at_bind":true,"rechecked_before_each_input":true,"diagnostic_alone_authorizes_input":false},"construction_panel":{"enabled":self.construction_panel,"qualification_only":true,"ordinary_key":"t","live_delivery_verified":false,"input_retry":false},"construction_selection":{"enabled":self.construction_selection,"qualification_only":true,"ordinary_clicks_max":1,"input_retry":false,"placement":false},"construction_placement":{"enabled":self.construction_placement,"qualification_only":true,"ordinary_clicks_max":1,"full_picker_verified":false,"atomic_event_verified":false},"construction_cancellation":{"enabled":self.construction_cancellation,"qualification_only":true,"ordinary_key":"escape","ordinary_key_presses_max":1,"input_retry":false,"worker":false},"construction_find_open":{"enabled":self.construction_find_open,"qualification_only":true,"transport":"ordinary_left_click","ordinary_clicks_max":1,"cursor_moves_max":1,"ordinary_key_presses":0,"input_retry":false,"worker":false},"construction_navigation":{"enabled":self.construction_navigation,"qualification_only":true,"already_open_only":true,"input_retry":false,"placement":false},"daily_governor":self.daily.capabilities(),"native_posting":false,"full_campaign_acceptance":false,"inproc_session":inproc_session::stats()})
     }
     fn call(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
-        // A learned skill runs its steps through this same entry, one ordinary tool call each.
+        // A learned skill runs through the server (Commands::skill_run, review 1210 finding 6): its steps pass
+        // the visibility rule and the FAIR guard there. Reaching the adapter directly is refused.
         if name == learn_tools::RUN {
-            let listed = self.tools();
-            return learn_tools::skill_run(
-                &self.directory,
-                process,
-                &listed,
-                &|tool, args| self.call(process, tool, args),
-                arguments,
-            );
+            return Err(Error::new(
+                "capability_unavailable",
+                "hoi4_skill_run runs through the server's entry (its steps are guarded there)",
+            ));
         }
         // Plan role names (army_layout name_hint) stand for the army bound to the role; a
         // settlement of an earlier dispatch resolves the same way, so its action still matches.
-        let (resolved_arguments, resolved) = self.resolve_army_roles(process, name, arguments);
+        let (resolved_arguments, resolved) = crate::call_ms::part("roles", || {
+            self.resolve_army_roles(process, name, arguments)
+        });
         let arguments = resolved_arguments.as_ref().unwrap_or(arguments);
         // An order (a call with a request_id) writes where its seconds went (crate::phase).
         let order = arguments
@@ -1537,10 +1628,41 @@ impl Commands for MacClock {
             .get("request_id")
             .and_then(Value::as_str)
             .and_then(|id| self.state.lock().ok()?.actions.settled_status(id));
-        let (mut result, posts) = inproc_session::with_request_posts(
+        let build = crate::builds::READER_BUILD;
+        let (((mut result, unverified), failed), posts) = inproc_session::with_request_posts(
             arguments.get("request_id").and_then(Value::as_str),
-            || self.call_resolved(process, name, arguments),
+            || {
+                crate::xlayout::with_read_record(build, || {
+                    crate::xlayout::with_field_notes(|| {
+                        self.call_resolved(process, name, arguments)
+                    })
+                })
+            },
         );
+        // JV1b: a read (no request id) whose answer holds an empty list and that went through fields not
+        // validated on this game build answers unsupported_field, never [] (crate::xlayout::refuse_empty_lists).
+        // JV1c: nor when one of its reads failed and the tool swallowed the failure (read_failed, with the hops).
+        // JV1e: beside a list that read real data, an empty list through unvalidated fields is kept and flagged
+        // (`unverified_fields`), not refused (crate::xlayout::flag_or_refuse_empty_lists).
+        if arguments.get("request_id").is_none() {
+            if let Some(e) = result.as_mut().ok().and_then(|v| {
+                crate::xlayout::refuse_failed_lists(v, &failed, build)
+                    .or_else(|| crate::xlayout::flag_or_refuse_empty_lists(v, &unverified, build))
+            }) {
+                result = Err(e);
+            }
+        }
+        if !failed.is_empty() {
+            if let Err(e) = result.as_mut() {
+                if e.data.is_none() {
+                    e.data = Some(json!({"read_failures": failed}));
+                }
+            }
+            eprintln!(
+                "[read_failed] {}",
+                json!({"tool": name, "ok": result.is_ok(), "read_failures": failed})
+            );
+        }
         if let Ok(v) = result.as_mut() {
             inproc_session::attach_posts(v, posts);
             inproc_session::annotate(v);
@@ -1583,6 +1705,10 @@ impl Commands for MacClock {
             }
         }
     }
+}
+/// J3c: adopt the in-process channel the run's launcher opened (RUN/inproc.json) when the environment names none.
+pub fn adopt_run_channel(directory: &std::path::Path) {
+    inproc::adopt_run_channel(directory)
 }
 impl MacClock {
     fn call_resolved(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
@@ -1639,7 +1765,7 @@ impl MacClock {
         let health_before = (guard_pause && arguments.get("lease_token").is_some())
             .then(|| menu_guard::check(process, &*self.keys, &self.pause))
             .flatten();
-        let scope = guard_pause.then(|| self.pause.begin());
+        let scope = guard_pause.then(|| crate::call_ms::part("pause_begin", || self.pause.begin()));
         let menus_before = ui::menus_closed();
         let sent_before = crate::pause_guard::sent_on_this_thread();
         let started = std::time::Instant::now();
@@ -1689,7 +1815,7 @@ impl MacClock {
         // line naming it; a panel open before it (a human's) is left alone
         let sweep = !journaled
             && !camera_tool
-            && name != "hoi4_time"
+            && sweeps_panels(name)
             && arguments.get("lease_token").is_some()
             && process.identity() == self.process.identity();
         let mut panels_before = sweep
@@ -1714,7 +1840,7 @@ impl MacClock {
                 self.army_screen_ready(process, name, arguments.get("lease_token").is_some())
             })
         })
-        .and_then(|()| self.call_inner(process, name, arguments))
+        .and_then(|()| crate::call_ms::part("tool", || self.call_inner(process, name, arguments)))
         .and_then(not_applied_is_error);
         if army_tool && result.is_err() {
             // a failed army order may have left a window or a selection behind
@@ -1748,11 +1874,13 @@ impl MacClock {
             return result;
         };
         let sent = crate::pause_guard::sent_on_this_thread() != sent_before;
-        let verdict = if !sent {
-            scope.untouched()
-        } else {
-            end_pause_scope(self.process.as_ref(), &*self.keys, scope, menus_before)
-        };
+        let verdict = crate::call_ms::part("pause_end", || {
+            if !sent {
+                scope.untouched()
+            } else {
+                end_pause_scope(self.process.as_ref(), &*self.keys, scope, menus_before)
+            }
+        });
         let health = health_before.or_else(|| {
             sent.then(|| menu_guard::check(process, &*self.keys, &self.pause))
                 .flatten()
@@ -1875,6 +2003,13 @@ impl MacClock {
         army_screen_prepared();
         Ok(())
     }
+}
+
+/// Whether an action's panels are swept after it: not the clock's, and not the generic route's
+/// (hoi4_ui_act and the skills made of it open windows on purpose; the agent closes them by the
+/// same route, and a sweep after them shut what the act had just opened: G1b, 10 Dec).
+fn sweeps_panels(name: &str) -> bool {
+    !matches!(name, "hoi4_time" | "hoi4_ui_act" | "hoi4_skill_run")
 }
 
 /// Panels a sweep of ours left open (its close did not take): the next action closes them first.
@@ -2419,8 +2554,30 @@ impl MacClock {
         if name == weather::TOOL {
             return weather::call(process, args);
         }
+        if name == pockets::TOOL {
+            return pockets::call(process, args);
+        }
+        if name == invasion_gates::TOOL {
+            return invasion_gates::call(process, args);
+        }
         if name == army_hq::TOOL {
             return army_hq::call(process, args);
+        }
+        // ---- seat T
+        if name == raids::TOOL {
+            return raids::call(process, args);
+        }
+        if name == typed::TOOL {
+            return typed::call(process, args);
+        }
+        // ---- seat T3
+        if name == landspec::TOOL {
+            // seat T3: land specials (read)
+            return landspec::call(process, args);
+        }
+        // ---- seat T2
+        if name == navair::TOOL {
+            return navair::call(process, args); // seat T2, 10 Dec
         }
         if name == abilities::TOOL && !args.contains_key("trigger") {
             return abilities::call(process, args);
@@ -2873,6 +3030,22 @@ impl MacClock {
         }
         if name == learn_tools::ACT {
             return learn_tools::act(args, process, &self.keys, guard, authority, actions);
+        }
+        // ---- seat T
+        if name == raids::ACT {
+            return raids::act(args, process, guard, authority, actions);
+        }
+        if name == typed::ACT {
+            return typed::act(args, process, guard, authority, actions);
+        }
+        // ---- seat T3
+        if name == landspec::ACT {
+            // seat T3: land specials (act)
+            return landspec::act(args, process, guard, authority, actions);
+        }
+        // ---- seat T2
+        if name == navair::ACT {
+            return navair::act(args, process, guard, authority, actions); // seat T2, 10 Dec
         }
         if name == abilities::TOOL {
             // engineer 144: `trigger` uses the ability (module family `ability`); the read returned above
@@ -4487,21 +4660,15 @@ impl MacClock {
                     }
                     Some(index) => {
                         let line = &before[index];
-                        match now.iter().find(|l| l.handle == line.handle) {
-                            Some(l) if l.requested == factories => {
-                                journal::Outcome::Reached(detail)
-                            }
-                            Some(l) if l.requested == line.requested && ipc_early() => {
-                                journal::Outcome::Unknown
-                            }
-                            Some(l) if l.requested == line.requested => {
-                                journal::Outcome::Unchanged(detail)
-                            }
-                            Some(_) => journal::Outcome::Diverged(detail),
-                            // factories 0 removes the line.
-                            None if factories == 0 => journal::Outcome::Reached(detail),
-                            None => journal::Outcome::Unknown,
-                        }
+                        readback::line_factories(
+                            now.iter()
+                                .find(|l| l.handle == line.handle)
+                                .map(|l| l.requested),
+                            factories,
+                            line.requested,
+                            ipc_early(),
+                            detail,
+                        )
                     }
                 })
             };
@@ -5776,11 +5943,10 @@ impl MacClock {
                             }
                         }
                     }
-                    let pp_before = decisions::political_power(process).ok();
                     match inproc_diplomacy::act(ch, op, idx) {
                         inproc::Routed::Done(body) => {
                             sent.set(true);
-                            // read-back: the relation the action makes, or political power spent, within 3 s
+                            // read-back: the relation the action makes, within 3 s
                             let deadline =
                                 std::time::Instant::now() + std::time::Duration::from_secs(3);
                             loop {
@@ -5793,9 +5959,10 @@ impl MacClock {
                                     &snap,
                                     false,
                                 ) == settle::Verdict::Reached;
-                                let pp_spent = matches!((pp_before, decisions::political_power(process).ok()), (Some(a), Some(b)) if b < a);
-                                if reached || pp_spent || std::time::Instant::now() >= deadline {
-                                    proven.set(reached || pp_spent);
+                                // c9 round 30: a political-power fall is no proof (any concurrent spend falls
+                                // too and the action's own cost is not read); only the relation the action makes
+                                if reached || std::time::Instant::now() >= deadline {
+                                    proven.set(reached);
                                     break;
                                 }
                                 crate::phase::sleep(std::time::Duration::from_millis(80));
@@ -5827,7 +5994,7 @@ impl MacClock {
                     None => return Err(Error::new("invalid_state", "No plan for this dispatch")),
                 };
                 let proof = diplomacy::execute(process, keys, plan, kind, &states, &sent)?;
-                proven.set(proof.rows_changed || proof.pp_spent || proof.relation);
+                proven.set(diplomacy::proven(&proof));
                 *dialog.borrow_mut() = proof.dialog;
                 Ok(())
             };
@@ -7151,21 +7318,50 @@ impl MacClock {
                 })
                 .collect::<Result<_>>()?;
             let army = airact::text_arg(args, "army", 128)?;
+            let id = string(args, "request_id")?;
             let token = string(args, "lease_token")?;
             let epoch = guard.observe(process)?.epoch;
             authority.authorize(token, &epoch)?;
-            // in process (family airwing): the army card's command, Attach(wing, army), one per wing
-            if let Some(mut ch) = inproc::route("airwing") {
-                if let Some(v) = airattach::attach_inprocess(process, &mut ch, &wings, &army)? {
-                    return Ok(v);
+            // live -zq matrix: journalled like every order (intent before input, outcome from the wings' links)
+            let retry = actions.receipt_exists(id);
+            let before = airattach::linked(process, &wings, &army)?;
+            let action = json!({"kind":"air_attach","army":army,"wings":wings});
+            let no_mouse = args.get("no_mouse").and_then(Value::as_bool) == Some(true);
+            let mut reply: Option<Value> = None;
+            let mut settle = || {
+                let now = airattach::linked(process, &wings, &army)?;
+                let on = now.iter().filter(|(_, l)| *l).count();
+                let detail = json!({"army":army,"attached":on,"of":wings.len(),
+                    "wings":now.iter().map(|(w, l)| json!({"wing":w,"attached":l})).collect::<Vec<_>>()});
+                Ok(if on == wings.len() {
+                    journal::Outcome::Reached(detail)
+                } else if now == before && !retry {
+                    journal::Outcome::Unchanged(detail)
+                } else {
+                    journal::Outcome::Diverged(detail)
+                })
+            };
+            let mut dispatch = || {
+                authority.authorize(token, &epoch)?;
+                // in process (family airwing): the army card's command, Attach(wing, army), one per wing
+                if let Some(mut ch) = inproc::route("airwing") {
+                    if let Some(v) = airattach::attach_inprocess(process, &mut ch, &wings, &army)? {
+                        reply = Some(v);
+                        return Ok(());
+                    }
+                    // engineer 145: the war turn's air orders do not fall back to the mouse
+                    if no_mouse {
+                        return Err(inproc::mouse_declined("the attach of these wings"));
+                    }
                 }
-                // engineer 145: the war turn's air orders do not fall back to the mouse
-                if args.get("no_mouse").and_then(Value::as_bool) == Some(true) {
-                    return Err(inproc::mouse_declined("the attach of these wings"));
-                }
-            }
-            self.keys.preflight()?;
-            return airattach::attach(process, &self.keys, &wings, &army);
+                self.keys.preflight()?;
+                reply = Some(airattach::attach(process, &self.keys, &wings, &army)?);
+                Ok(())
+            };
+            let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+            let mut out = reply.unwrap_or_else(|| json!({"army": army}));
+            out["receipt"] = serde_json::to_value(&receipt).unwrap_or(Value::Null);
+            return Ok(out);
         }
         if name == "hoi4_air_region_probe" {
             allowed(args, &["state_id", "region", "lease_token"])?;
@@ -7510,6 +7706,9 @@ impl MacClock {
                     && mission_reach["range_unknown"]
                         .as_array()
                         .is_some_and(Vec::is_empty)
+                    && mission_reach["within_bonus_bound"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
                 {
                     return Err(out_of_range_error(*region, mission_reach));
                 }
@@ -7609,10 +7808,17 @@ impl MacClock {
                         let reached = rows.iter().filter(|(_, n)| n.as_ref().is_some_and(on)).count();
                         let detail = json!({"changed": reached,
                             "unchanged": rows.iter().filter(|(_, n)| !n.as_ref().is_some_and(on)).map(|(w, _)| w).collect::<Vec<_>>(),
-                            "wings": rows.iter().map(|(w, n)| json!({"wing": w,
-                            "flying": n.as_ref().is_some_and(on),
-                            "mission_mask": n.as_ref().map(|n| n.mission_mask),
-                            "region_id": n.as_ref().map(|n| n.region_id)})).collect::<Vec<_>>()});
+                            "wings": rows.iter().map(|(w, n)| {
+                                let mut row = json!({"wing": w,
+                                    "flying": n.as_ref().is_some_and(on),
+                                    "mission_mask": n.as_ref().map(|n| n.mission_mask),
+                                    "region_id": n.as_ref().map(|n| n.region_id)});
+                                // F90: every wing left off the mission carries why (the game's refusal, the reach)
+                                if !n.as_ref().is_some_and(on) {
+                                    row["reason"] = air_wing_reason(w, n.as_ref(), *mask, *region, &info.borrow(), &mission_reach);
+                                }
+                                row
+                            }).collect::<Vec<_>>()});
                         if reached == rows.len() {
                             journal::Outcome::Reached(detail)
                         } else if reached > 0 {
@@ -8023,13 +8229,13 @@ impl MacClock {
             let mut settle = || {
                 let (now, _) = read_now()?;
                 let detail = json!({"law":now,"wanted":law});
-                Ok(if now.as_deref() == Some(law) {
-                    journal::Outcome::Reached(detail)
-                } else if now == before {
-                    journal::Outcome::Unchanged(detail)
-                } else {
-                    journal::Outcome::Diverged(detail)
-                })
+                Ok(readback::setting(
+                    now.as_deref(),
+                    law,
+                    before.as_deref(),
+                    false,
+                    detail,
+                ))
             };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
@@ -8326,13 +8532,7 @@ impl MacClock {
                 let view = armies::armies(process)?;
                 let names = army_and_group_names(&view);
                 let body = json!({"army":army,"name":new_name});
-                Ok(if names.iter().any(|n| n == new_name) {
-                    journal::Outcome::Reached(body)
-                } else if names.iter().any(|n| n == army) {
-                    journal::Outcome::Unchanged(body)
-                } else {
-                    journal::Outcome::Diverged(body)
-                })
+                Ok(readback::renamed(&names, army, new_name, body))
             };
             let mut units_reply = None;
             let mut dispatch = || {
@@ -8695,18 +8895,15 @@ impl MacClock {
             let mut settle = || {
                 let now = ui::read(process, |r, i| armies::commander(r, i, army))?;
                 let detail = json!({"army":army,"commander":now});
-                Ok(
-                    if now
-                        .as_deref()
-                        .is_some_and(|c| c.eq_ignore_ascii_case(general))
-                    {
-                        journal::Outcome::Reached(detail)
-                    } else if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
-                    },
-                )
+                // C12: the commander before is not kept here; a non-retry that is not the general reads as not
+                // applied (the old rule), so `before` is the value read now
+                Ok(readback::setting(
+                    now.as_deref(),
+                    general,
+                    now.as_deref(),
+                    retry,
+                    detail,
+                ))
             };
             let mut units_reply = None;
             let mut dispatch = || {
@@ -8974,6 +9171,24 @@ impl MacClock {
             }
             let (bases, _) = airact::own(process)?;
             let source = paradrop::source_province(&bases, from)?;
+            // seat T3: the pre-flight refuses, before any post, an order the game could never drop (too few idle
+            // transports at the base, the drop out of their range); the rest (air, divisions, war) rides in the reply
+            let preflight = landspec::gather(process, army, from, target)
+                .map(|p| landspec::preflight(&p))
+                .unwrap_or_else(|e| json!({"unavailable": e.message}));
+            if let Some(code) = preflight["order_blocking"].get(0).and_then(Value::as_str) {
+                return Err(Error::new(
+                    if code == "air_base_unknown" {
+                        "air_base_unknown"
+                    } else {
+                        "paradrop_preflight"
+                    },
+                    format!(
+                        "paradrop pre-flight ({code}); nothing was posted: {}",
+                        preflight["checks"]
+                    ),
+                ));
+            }
             let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
             let in_group = ui::read(process, |r, i| armies::group_division_ptrs(r, i, group))?;
             let divisions = match &ids {
@@ -9052,7 +9267,7 @@ impl MacClock {
                 Ok(())
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(json!({"receipt":receipt,"in_process":reply}));
+            return Ok(json!({"receipt":receipt,"in_process":reply,"preflight":preflight}));
         }
         if name == "hoi4_army_fallback" || name == "hoi4_army_area_defense" {
             let fallback = name == "hoi4_army_fallback";
@@ -9196,6 +9411,8 @@ impl MacClock {
                 self.keys.preflight()?;
             }
             let mut inproc_reply = Value::Null;
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
             let kind = if fallback {
                 "army_fallback"
             } else {
@@ -9221,7 +9438,10 @@ impl MacClock {
                 Ok(if retry {
                     journal::Outcome::Diverged(detail)
                 } else {
-                    settle::order_growth(before, now).outcome(detail)
+                    settle::after_post(
+                        ip_posted.get(),
+                        settle::order_growth(before, now).outcome(detail),
+                    )
                 })
             };
             let mut dispatch = || {
@@ -9253,6 +9473,7 @@ impl MacClock {
                         ));
                     }
                     inproc_reply = reply;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     return Ok(());
                 }
                 if let Some(ch) = holds_route.as_mut() {
@@ -9271,6 +9492,7 @@ impl MacClock {
                     match routed {
                         inproc::Routed::Done(v) => {
                             inproc_reply = v;
+                            ip_posted.set(Some(std::time::Instant::now()));
                             return Ok(());
                         }
                         inproc::Routed::Refused(what) => return Err(inproc::refused_error(&what)),
@@ -9579,7 +9801,9 @@ impl MacClock {
                 spearhead,
             });
             let keys = &self.keys;
-            let mut settle = || {
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let settle_read = || {
                 let now = nodes()?;
                 // the plan read back from the game: the new line's target states and width
                 let plan = read_plan();
@@ -9636,6 +9860,7 @@ impl MacClock {
                     settle::order_growth(before, now).outcome(detail)
                 })
             };
+            let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let (Some(ch), Some(line)) = (inproc_route.as_mut(), target.as_ref()) {
@@ -9648,6 +9873,7 @@ impl MacClock {
                         replace_order,
                         spearhead,
                     )?;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     return Ok(());
                 }
                 match &across {
@@ -9829,10 +10055,15 @@ impl MacClock {
                         ),
                     ));
                 }
-                let count = || -> Result<(usize, usize)> {
+                // review 1210 S2-3: per division, so the verdict counts only those not already there or on the way
+                let placed = || -> Result<(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)> {
                     let headings = ui::read(process, armies::division_headings)?;
                     let at = ui::read(process, armies::division_provinces)?;
-                    let on_way = ids.iter().filter(|d| headings.get(*d) == Some(&p)).count();
+                    let on_way = ids
+                        .iter()
+                        .filter(|d| headings.get(*d) == Some(&p))
+                        .cloned()
+                        .collect();
                     // standing there and not marching away (live 115, 28 Nov 2026)
                     let there = ids
                         .iter()
@@ -9840,40 +10071,52 @@ impl MacClock {
                             at.get(*d).copied().flatten() == Some(p)
                                 && headings.get(*d).is_none_or(|h| *h == 0 || *h == p)
                         })
-                        .count();
+                        .cloned()
+                        .collect();
                     Ok((on_way, there))
                 };
+                let count = || -> Result<(usize, usize)> {
+                    let (a, b) = placed()?;
+                    Ok((a.len(), b.len()))
+                };
+                let before_placed: std::collections::BTreeSet<String> = placed()
+                    .map(|(a, b)| a.union(&b).cloned().collect())
+                    .unwrap_or_default();
                 let retry = actions.receipt_exists(id);
                 // live round 22 (w23l3): a standing order (area defence, front) walks a division it holds back to its
                 // place when the move ends; hold takes the named divisions off their orders first, as the plan
                 // bar's unassign does (orders2.unassign, the UI's flags: not out of the army, the army group's
                 // orders too), read back: plan_order 0
-                let unassigned = if hold && !retry {
-                    authority.authorize(token, &epoch)?;
-                    Some(unassign_divisions(process, army, ids)?)
-                } else {
-                    None
-                };
+                // review 1210 S2-4: the unassign is part of the action: it runs in dispatch, after the intent record
+                let unassigned: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
+                let still_held = hold
+                    && !retry
+                    && ui::read(process, armies::division_orders)
+                        .map(|o| !held_by_order(ids, &o).is_empty())
+                        .unwrap_or(true);
                 let mut action = json!({"kind":"army_move","army":army,"state_id":state,
                     "province_id":p,"divisions":ids});
                 if hold {
                     action["hold"] = json!(true);
+                    // live case 7 (-zp): the intent row names the unassign that dispatch will post
+                    action["unassign_first"] = json!(still_held);
                 }
                 // engineer 105: each division's move by command (family move), the mouse path the fallback
                 let mut move_route = inproc::route("move");
                 let had_route = move_route.is_some();
                 if !retry {
                     let (on_way, there) = count().unwrap_or((0, 0));
-                    if on_way + there >= ids.len() {
+                    if on_way + there >= ids.len() && !still_held {
                         // live F38 (w19b): a re-send to divisions already marching there is a no-op, said so
                         let headings =
                             ui::read(process, armies::division_headings).unwrap_or_default();
-                        let mut answer =
-                            already_ordered(action, army, ids, (on_way, there), &headings);
-                        if let Some(u) = &unassigned {
-                            answer["unassigned"] = u.clone();
-                        }
-                        return Ok(answer);
+                        return Ok(already_ordered(
+                            action,
+                            army,
+                            ids,
+                            (on_way, there),
+                            &headings,
+                        ));
                     }
                     if !had_route {
                         self.keys.preflight()?;
@@ -9881,7 +10124,8 @@ impl MacClock {
                 }
                 let keys = &self.keys;
                 let mut settle = || {
-                    let (on_way, there) = count()?;
+                    let (way_ids, there_ids) = placed()?;
+                    let (on_way, there) = (way_ids.len(), there_ids.len());
                     let mut detail = json!({"army":army,"state_id":state,"province_id":p,
                         "divisions":ids.len(),"divisions_heading":on_way,"divisions_there":there});
                     // live F38 (w19b): a move that did not take names each division left behind and why
@@ -9892,19 +10136,32 @@ impl MacClock {
                         let orders = ui::read(process, armies::division_orders).ok();
                         detail["not_moved"] = not_moved(ids, p, &headings, &at, orders.as_ref());
                     }
+                    // live case 7 (-zp): the receipt and the outcome row carry the unassign dispatch posted
+                    if let Some(u) = unassigned.borrow().as_ref() {
+                        detail["unassigned"] = u.clone();
+                    }
                     // Most of them on the way counts: a division that takes no order is reported
-                    // in the counts and does not hold the others back.
-                    Ok(if (on_way + there) * 2 >= ids.len() && on_way + there > 0 {
-                        journal::Outcome::Reached(detail)
-                    } else if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
+                    // in the counts and does not hold the others back. review 1210 S2-3: only the
+                    // divisions sent by this call count (one already marching there proves nothing).
+                    let sent = ids.iter().filter(|d| !before_placed.contains(*d));
+                    let (sent_n, moved_n) = sent.fold((0, 0), |(n, m), d| {
+                        (
+                            n + 1,
+                            m + usize::from(way_ids.contains(d) || there_ids.contains(d)),
+                        )
+                    });
+                    Ok(match readback::moved(sent_n, moved_n) {
+                        settle::Verdict::Reached => journal::Outcome::Reached(detail),
+                        _ if retry => journal::Outcome::Diverged(detail),
+                        v => v.outcome(detail),
                     })
                 };
                 let mut move_reply = None;
                 let mut dispatch = || {
                     authority.authorize(token, &epoch)?;
+                    if still_held {
+                        *unassigned.borrow_mut() = Some(unassign_divisions(process, army, ids)?);
+                    }
                     let at = ui::read(process, armies::division_provinces).unwrap_or_default();
                     let away = ui::read(process, armies::division_headings).unwrap_or_default();
                     let pending: Vec<String> = ids
@@ -9941,7 +10198,7 @@ impl MacClock {
                 };
                 let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
                 let mut answer = with_inproc(receipt, move_reply);
-                if let Some(u) = unassigned {
+                if let Some(u) = unassigned.into_inner() {
                     answer["unassigned"] = u;
                 }
                 return Ok(answer);
@@ -10043,16 +10300,42 @@ impl MacClock {
                                 .is_some_and(|p| ports.contains(&p) && !wanted.contains(&p))
                         })
                 };
-                let detail = json!({"army":army,"state_id":state,"divisions_heading":now,"divisions":total,
-                    "under_way_by_other_route":now == 0 && started,
+                // THE ORDER'S DESTINATION, NOT ITS FIRST LEG (coordinator 9): a long route or a
+                // crossing heads first for a port or the next leg; the movement path's last
+                // province (F67) says where the march ends. None: the path is not mapped on
+                // this build.
+                let ids_now = ui::read(process, |r, i| armies::army_division_ids(r, i, army))
+                    .unwrap_or_default();
+                let by_path = ui::read(process, armies::division_path_ends).ok().map(|ends| {
+                    ids_now
+                        .iter()
+                        .filter(|d| ends.get(*d).is_some_and(|p| wanted.contains(p)))
+                        .count()
+                });
+                let now = now.max(by_path.unwrap_or(0));
+                let elsewhere = now == 0 && started;
+                let mut detail = json!({"army":army,"state_id":state,"divisions_heading":now,"divisions":total,
+                    "under_way_by_other_route":elsewhere,
                     "sea_transfer_unverified":in_ports,
+                    "divisions_heading_by_path":by_path,
                     "note":if in_ports {"every division waits in an own port: a sea transfer shows no heading until it lands; check hoi4_armies after the crossing days instead of repeating the order"} else {""}});
-                Ok(if now > 0 || started || in_ports {
-                    journal::Outcome::Reached(detail)
-                } else if retry {
-                    journal::Outcome::Diverged(detail)
-                } else {
-                    journal::Outcome::Unchanged(detail)
+                if elsewhere {
+                    // what was seen, for the caller's next order
+                    let at = ui::read(process, armies::division_provinces).unwrap_or_default();
+                    let ids = ui::read(process, |r, i| armies::army_division_ids(r, i, army))
+                        .unwrap_or_default();
+                    detail["headings_before"] = json!(headings_before);
+                    detail["headings_after"] = json!(after);
+                    detail["provinces"] = json!(ids
+                        .iter()
+                        .map(|d| at.get(d).copied().flatten())
+                        .collect::<Vec<_>>());
+                    detail["note"] = json!("divisions moved but none heads for the target state: not confirmed as this order's move; read hoi4_armies and order again");
+                }
+                Ok(match move_settled(now, in_ports, retry) {
+                    MoveSettled::Reached => journal::Outcome::Reached(detail),
+                    MoveSettled::Diverged => journal::Outcome::Diverged(detail),
+                    MoveSettled::Unchanged => journal::Outcome::Unchanged(detail),
                 })
             };
             let mut move_reply = None;
@@ -10158,32 +10441,56 @@ impl MacClock {
                 let retry = actions.receipt_exists(id);
                 let action =
                     json!({"kind":"army_plan","army":army,"assign":assign,"distribute":distribute});
-                let expected: std::cell::RefCell<BTreeMap<i32, usize>> =
+                let expected: std::cell::RefCell<BTreeMap<i32, std::collections::BTreeSet<u64>>> =
                     std::cell::RefCell::new(BTreeMap::new());
                 let report: std::cell::RefCell<Value> = std::cell::RefCell::new(Value::Null);
-                let mut settle = || {
-                    let now = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
+                let moved: std::cell::RefCell<std::collections::BTreeSet<u64>> =
+                    std::cell::RefCell::new(std::collections::BTreeSet::new());
+                // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+                let ip_posted: std::cell::Cell<Option<std::time::Instant>> =
+                    std::cell::Cell::new(None);
+                // live F66 (-zq): the game's Assign moves a division of an army outside the order's group into the
+                // group's least-loaded army (0x1009329a0 -> 0x100959f10), as the UI's assign does: said, not refused
+                let named: Vec<String> = assign
+                    .and_then(|a| a["divisions"].as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|d| d.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let armies_before = if named.is_empty() {
+                    None
+                } else {
+                    ui::read(process, |r, i| armies::division_army_names(r, i, &named)).ok()
+                };
+                let settle_read = || {
+                    let counts = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
+                    let army_changed = armies_before.as_ref().and_then(|b| {
+                        ui::read(process, |r, i| armies::division_army_names(r, i, &named))
+                            .ok()
+                            .map(|a| armies::army_changes(b, &a))
+                    });
+                    let now = ui::read(process, |r, i| armies::order_division_set(r, i, army))?;
                     let want = expected.borrow();
-                    let short: Vec<Value> = want
-                        .iter()
-                        .filter(|(o, n)| now.get(*o).copied().unwrap_or(0) < **n)
-                        .map(|(o, n)| json!({"order":o,"wanted":n,"read":now.get(o)}))
-                        .collect();
+                    let early = ip_posted
+                        .get()
+                        .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE);
+                    let (verdict, short) = readback::assigned(&want, &moved.borrow(), &now, early);
                     let detail = json!({"army":army,
-                        "divisions_per_order":serde_json::to_value(&now).unwrap_or_default(),
-                        "wanted":serde_json::to_value(&*want).unwrap_or_default(),
-                        "short":short,"in_process":report.borrow().clone()});
-                    Ok(if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else if !want.is_empty() && short.is_empty() {
-                        journal::Outcome::Reached(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
+                        "divisions_per_order":serde_json::to_value(&counts).unwrap_or_default(),
+                        "wanted":want.iter().map(|(o, s)| (o.to_string(), s.len())).collect::<BTreeMap<_, _>>(),
+                        "short":short,"in_process":report.borrow().clone(),"army_changed":army_changed});
+                    Ok(match verdict {
+                        _ if retry => journal::Outcome::Diverged(detail),
+                        Some(v) => v.outcome(detail),
+                        None => journal::Outcome::Unknown,
                     })
                 };
+                let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
                 let mut dispatch = || {
                     authority.authorize(token, &epoch)?;
-                    let (rep, want) = match &parsed {
+                    let (rep, want, moving) = match &parsed {
                         PlanAssign::Order {
                             order,
                             divisions,
@@ -10203,6 +10510,8 @@ impl MacClock {
                     };
                     *report.borrow_mut() = rep;
                     *expected.borrow_mut() = want;
+                    *moved.borrow_mut() = moving;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     Ok(())
                 };
                 let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
@@ -10431,7 +10740,9 @@ impl MacClock {
             }
             let action = json!({"kind":"army_plan","army":army,"execute":run});
             let module_reply: std::cell::RefCell<Value> = std::cell::RefCell::new(Value::Null);
-            let mut settle = || {
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let settle_read = || {
                 let now = state()?;
                 let unexecuted = if now == run { idle()? } else { Vec::new() };
                 // live F30: an order holding no divisions is started by no button: it does not hold the execute back;
@@ -10446,14 +10757,31 @@ impl MacClock {
                     journal::Outcome::Unchanged(detail)
                 })
             };
+            let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let Some(ch) = exec_route.as_mut() {
                     let reply = execute_in_process(process, ch, army, run)?;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     *module_reply.borrow_mut() = reply;
                     return Ok(());
                 }
-                armies::execute(process, keys, army, run)
+                match armies::execute(process, keys, army, run) {
+                    // S1936 (11 Dec 2026: 'war execute Legion Condor -> state 790: false
+                    // gui_target_unavailable: Army card not shown' seven times; the abroad read
+                    // said home): a card the bar does not show is executed by command when the
+                    // in-process orders family is usable
+                    Err(e) if card_not_shown(&e) => match inproc::route("orders") {
+                        Some(mut ch) => {
+                            let reply = execute_in_process(process, &mut ch, army, run)?;
+                            ip_posted.set(Some(std::time::Instant::now()));
+                            *module_reply.borrow_mut() = reply;
+                            Ok(())
+                        }
+                        None => Err(e),
+                    },
+                    other => other,
+                }
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
             let mut out = match mode_receipt {
@@ -10659,11 +10987,37 @@ impl MacClock {
             let cut: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
             // the coverage goes in the receipt itself too (o96a, 28 Nov 2026: read in the receipt, not found)
             let covered: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
-            let mut settle = || {
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let settle_read = || {
                 let now = orders()?;
                 let mut detail = json!({"army":army,"orders":now.len(),"order_ids":now});
                 if let Some(c) = covered.borrow().as_ref() {
                     detail["coverage"] = c.clone();
+                }
+                // review 1210 S2-1: a new path for an existing (non-root) order keeps its id: read by its own line
+                let set_path = covered.borrow().as_ref().and_then(|c| {
+                    let sp = &c["set_path"];
+                    let order = i32::try_from(sp["order"].as_i64()?).ok()?;
+                    let before: Vec<i32> = sp["before"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()))
+                        .collect();
+                    Some((order, before))
+                });
+                if let Some((order, before_line)) = set_path {
+                    let line = ui::read(process, |r, i| {
+                        let g = armies::group_address(r, i, army)?;
+                        armies::orders::group_orders(r, i, g)
+                    })
+                    .map(|nodes| inproc_orders::order_line(&nodes, order))?;
+                    detail["line_after"] = json!(line);
+                    return Ok(if retry {
+                        journal::Outcome::Diverged(detail)
+                    } else {
+                        readback::path_set(&before_line, line.as_deref()).outcome(detail)
+                    });
                 }
                 // 06:53: verified by the new order holding exactly the named divisions, every old order standing
                 if let (Some(ids), Some(was)) = (only_ids.as_ref(), partial_before.as_ref()) {
@@ -10724,11 +11078,14 @@ impl MacClock {
                     settle::order_ids_growth(&before, &now).outcome(detail)
                 })
             };
+            let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut inproc_route = inproc_route;
             let mut inproc_reply = Value::Null;
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let (Some(ch), Some(st)) = (inproc_route.as_mut(), stated.as_ref()) {
+                    // set before the call: an error after the module posted still leaves a root coming
+                    ip_posted.set(Some(std::time::Instant::now()));
                     inproc_reply = front_in_process(process, ch, army, st, only_ptrs.as_deref())?;
                     let c = &inproc_reply["coverage"];
                     *covered.borrow_mut() = Some(c.clone());
@@ -11157,8 +11514,15 @@ impl MacClock {
                         journal::Outcome::Diverged(detail)
                     }
                 } else {
-                    settle::decision(verified.get(), timer, pp_before as i64, pp as i64)
-                        .outcome(detail)
+                    settle::decision(
+                        verified.get(),
+                        timer,
+                        pp_before as i64,
+                        pp as i64,
+                        decisions::cost(process, key)
+                            .map(|c| (c * decisions::PP_UNITS).round() as i64),
+                    )
+                    .outcome(detail)
                 })
             };
             // engineer 76: the decision in process (family `decisions`): the panel's row gives the decision object
@@ -11271,33 +11635,23 @@ impl MacClock {
                     // the own active ideas: the law active = Reached; the replaced one still active = Unchanged
                     let own = ui::read(process, inproc_politics::active)?;
                     let keys_now: Vec<&str> = own.iter().map(|(_, k)| k.as_str()).collect();
-                    let detail = json!({"active_ideas":keys_now,"replaced":law_before});
                     let early = ipc_posted
                         .get()
                         .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE);
-                    return Ok(if keys_now.contains(&idea) {
-                        journal::Outcome::Reached(detail)
-                    } else if early {
-                        journal::Outcome::Unknown
-                    } else if law_before
-                        .as_deref()
-                        .is_none_or(|old| keys_now.contains(&old))
-                    {
-                        journal::Outcome::Unchanged(detail)
-                    } else {
-                        journal::Outcome::Diverged(detail)
-                    });
+                    return Ok(readback::politics_law(
+                        &keys_now,
+                        idea,
+                        law_before.as_deref(),
+                        early,
+                    ));
                 }
                 let now = politics::current(process, category, index)?;
                 let held = politics::holder(process, category, idea)?;
-                let detail = json!({"current":now,"held_in_slot":held});
-                Ok(if held.is_some() {
-                    journal::Outcome::Reached(detail)
-                } else if now == before {
-                    journal::Outcome::Unchanged(detail)
-                } else {
-                    journal::Outcome::Diverged(detail)
-                })
+                Ok(readback::politics_slot(
+                    json!(now),
+                    json!(held),
+                    &json!(before),
+                ))
             };
             let mut law_reply = None;
             let mut dispatch = || {
@@ -11672,6 +12026,81 @@ fn offensive_miss(before: &Value, now: &Value, want: &[i32], spearhead: bool) ->
             .collect::<Vec<_>>(),
         "why": "the game drew the line to other states (the wanted ones are not reachable from this front as drawn)"
     }))
+}
+
+#[cfg(test)]
+mod card_not_shown_tests {
+    /// S1936 (11 Dec 2026): 'war execute Legion Condor' was refused "Army card not shown" seven
+    /// times; that refusal (and only it) sends the execute by command instead.
+    #[test]
+    fn the_bar_s_card_refusal_is_the_one_that_goes_by_command() {
+        let card = crate::error::Error::new("gui_target_unavailable", "Army card not shown");
+        assert!(super::card_not_shown(&card));
+        let other =
+            crate::error::Error::new("gui_target_unavailable", "Battle plan button not shown");
+        assert!(!super::card_not_shown(&other));
+        let code = crate::error::Error::new("action_unconfirmed", "Army card not shown");
+        assert!(!super::card_not_shown(&code));
+    }
+}
+
+#[cfg(test)]
+mod panel_sweep_tests {
+    /// G1b (10 Dec): hoi4_ui_act opened countrydecisionview, the act's own diff and verify saw
+    /// it, and the sweep after the call closed it ("[closed] after hoi4_ui_act"), so every read
+    /// that followed found it shut. Opening a window is the generic route's purpose: its acts
+    /// (and the skills built of them) keep what they open; the agent closes it by the route.
+    #[test]
+    fn a_window_the_generic_route_opens_stays_open() {
+        assert!(!super::sweeps_panels("hoi4_ui_act"));
+        assert!(!super::sweeps_panels("hoi4_skill_run"));
+        assert!(!super::sweeps_panels("hoi4_time"));
+        assert!(super::sweeps_panels("hoi4_build"));
+    }
+}
+
+#[cfg(test)]
+mod air_wing_reason_tests {
+    use super::*;
+
+    fn snap(planes: i32, mask: i32, region: i32) -> airact::WingSnap {
+        airact::WingSnap {
+            name: "JG 1".into(),
+            planes,
+            base_id: 1,
+            base_state: Some(64),
+            transfer_base_id: 0,
+            mission_mask: mask,
+            region_id: region,
+        }
+    }
+
+    #[test]
+    fn every_wing_left_off_the_mission_has_a_reason() {
+        let none = Value::Null;
+        assert_eq!(
+            air_wing_reason("JG 1", None, 1, Some(38), &none, &none)["code"],
+            "wing_missing"
+        );
+        let failed = json!({"failed": [{"wing": "JG 1", "step": "region", "code": "refused_by_game_check"}]});
+        let r = air_wing_reason("JG 1", Some(&snap(100, 1, 0)), 1, Some(38), &failed, &none);
+        assert_eq!(r["code"], "refused_by_game_check");
+        assert_eq!(r["step"], "region");
+        let reach = json!({"out_of_range": ["JG 1"], "wings": [{"wing": "JG 1", "coverage": 0.0}]});
+        let r = air_wing_reason("JG 1", Some(&snap(100, 1, 0)), 1, Some(38), &none, &reach);
+        assert_eq!(r["code"], "out_of_range");
+        assert_eq!(r["reach"]["coverage"], 0.0);
+        assert_eq!(
+            air_wing_reason("JG 1", Some(&snap(0, 1, 0)), 1, Some(38), &none, &none)["code"],
+            "no_planes"
+        );
+        let r = air_wing_reason("JG 1", Some(&snap(100, 1, 0)), 1, Some(38), &none, &none);
+        assert_eq!(r["code"], "region_not_taken");
+        assert_eq!(
+            air_wing_reason("JG 1", Some(&snap(100, 0, 0)), 1, Some(38), &none, &none)["code"],
+            "mission_not_taken"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -12455,9 +12884,10 @@ fn unassign_divisions(process: &dyn Process, army: &str, ids: &[String]) -> Resu
             || start.elapsed() > std::time::Duration::from_secs(3)
         {
             if !report["still_held"].as_array().is_some_and(Vec::is_empty) {
+                // review 1210 S2-4: posted, not yet seen: the unassign may still run on a later frame
                 return Err(Error::new(
-                    "unassign_not_applied",
-                    "the unassign was posted but an order still holds divisions after 3 s; nothing was moved",
+                    "unassign_not_seen",
+                    "the unassign was posted and an order still holds divisions after 3 s (it may still run); no move was sent",
                 )
                 .with_data(report));
             }
@@ -12504,6 +12934,53 @@ fn not_moved(
 
 /// live F40: the mission reach of the named wings over `region` (aircover::mission_reach), with the region's name;
 /// Null when the map geometry is unreadable.
+/// F90 (pure): why a named wing is not on the mission after the order, from what the call holds: the wing gone, the
+/// game's own check refusing it (the module's per-wing refusals), the region out of its base's range, or the game
+/// keeping the mission bit while the wing took no region (its reach and planes ride along to decide).
+fn air_wing_reason(
+    wing: &str,
+    now: Option<&airact::WingSnap>,
+    mask: i32,
+    region: Option<i32>,
+    dispatched: &Value,
+    reach: &Value,
+) -> Value {
+    let Some(n) = now else {
+        return json!({"code": "wing_missing", "message": "the wing is not in the own air force after the order (disbanded, merged or renamed)"});
+    };
+    let reach_row = reach["wings"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["wing"].as_str() == Some(wing)))
+        .cloned()
+        .unwrap_or(Value::Null);
+    if let Some(f) = dispatched["failed"]
+        .as_array()
+        .and_then(|a| a.iter().find(|f| f["wing"].as_str() == Some(wing)))
+    {
+        return json!({"code": "refused_by_game_check", "step": f["step"], "planes": n.planes, "reach": reach_row,
+            "message": format!("the game's own check refused the {} for this wing", f["step"].as_str().unwrap_or("order"))});
+    }
+    let listed = |key: &str| {
+        reach[key]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(wing)))
+    };
+    if listed("out_of_range") {
+        return json!({"code": "out_of_range", "planes": n.planes, "reach": reach_row,
+            "message": format!("region {} is beyond the range of the wing's base (rebase it nearer: hoi4_air_rebase)", region.unwrap_or(0))});
+    }
+    if n.planes <= 0 {
+        return json!({"code": "no_planes", "planes": n.planes, "message": "the wing has no planes"});
+    }
+    if n.mission_mask & mask == mask && region.is_some_and(|r| n.region_id != r) {
+        return json!({"code": "region_not_taken", "planes": n.planes, "region_id": n.region_id, "reach": reach_row,
+            "range_unknown": listed("range_unknown"), "within_bonus_bound": listed("within_bonus_bound"),
+            "message": "the game set the mission but the wing took no place in the region (the region command was posted and not refused); its reach and planes are attached"});
+    }
+    json!({"code": "mission_not_taken", "planes": n.planes, "mission_mask": n.mission_mask, "reach": reach_row,
+        "message": "the mission bit is not set on the wing after the order"})
+}
+
 fn air_mission_reach(
     process: &dyn Process,
     bases: &[airread::Base],
@@ -12956,11 +13433,14 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
         let (own, passage) = diplomacy_state::passage_tags(r, i)?;
         let mut tags: HashMap<i32, String> = HashMap::new();
         let mut cache: HashMap<i32, Option<String>> = HashMap::new();
+        // review 1210 S2-6: a controller read that fails is not impassable ground: it voids the refusal
+        let faulted = std::cell::Cell::new(false);
         let mut controller = |p: i32| -> Option<String> {
             if let Some(c) = cache.get(&p) {
                 return c.clone();
             }
             let c = states::province_controller_id(r, i, p)
+                .map_err(|_| faulted.set(true))
                 .ok()
                 .flatten()
                 .and_then(|t| {
@@ -12995,6 +13475,9 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
         }
         let near =
             reach::reachable_border_states(&start, &w, &enemy, &state_of, &far, 5, &mut controller);
+        if faulted.get() {
+            return Ok(None);
+        }
         Ok(Some(cannot_reach_error(army, state, &enemy, &near, row)))
     })
     .ok()
@@ -13464,6 +13947,7 @@ fn construction_order_in_process(
 /// `front`, split 0. engineer 95: it carries `divisions` (its share), never the whole group: the game puts every
 /// division a root is given on that root, so a second root given all of them empties the first (ctl92a, 28 Nov 2026:
 /// Holland's root 0 divisions, Belgium's 68). Returns the new root's id (the top order not there before) and the reply.
+#[allow(clippy::too_many_arguments)]
 fn new_root_in_process(
     ch: &mut inproc::Channel,
     group: u64,
@@ -13472,11 +13956,8 @@ fn new_root_in_process(
     range: (i64, i64),
     divisions: &[u64],
     split: bool,
+    known: &mut std::collections::BTreeSet<i32>,
 ) -> Result<(i32, Value)> {
-    let before: std::collections::BTreeSet<i32> = inproc_orders::root_rows(&ch.orders_tree(group)?)
-        .iter()
-        .map(|r| r.id)
-        .collect();
     let req = inproc_orders::request2(
         "orders2.new_root",
         group,
@@ -13501,17 +13982,41 @@ fn new_root_in_process(
             ),
         ));
     }
-    let root = inproc_orders::root_rows(&ch.orders_tree(group)?)
+    // review 1210 S1-3: the game runs the root on a later frame: the module's own read-back (a root bound to this
+    // front section that was not there before) first, else the tree polled until a top id appears that no earlier
+    // read or piece of this call holds
+    let module_root = reply["root_id"].as_i64().map(|r| r as i32);
+    let start = std::time::Instant::now();
+    let root = loop {
+        let ids: Vec<i32> = if module_root.is_some_and(|r| !known.contains(&r)) {
+            Vec::new()
+        } else {
+            inproc_orders::root_rows(&ch.orders_tree(group)?)
+                .iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        if let Some(r) = inproc_orders::pick_new_root(module_root, &ids, known) {
+            break r;
+        }
+        if start.elapsed() >= inproc::IPC_SETTLE {
+            return Err(Error::new(
+                "inproc_unverified",
+                "the root was posted; no new top order read back within the settle time (it may still come: read the plan before drawing again)",
+            ));
+        }
+        crate::phase::sleep(std::time::Duration::from_millis(30));
+    };
+    known.insert(root);
+    Ok((root, reply))
+}
+
+/// review 1210 S1-3: the ids of the group's top plan roots now.
+fn top_ids(ch: &mut inproc::Channel, group: u64) -> Result<std::collections::BTreeSet<i32>> {
+    Ok(inproc_orders::root_rows(&ch.orders_tree(group)?)
         .iter()
         .map(|r| r.id)
-        .find(|id| !before.contains(id))
-        .ok_or_else(|| {
-            Error::new(
-                "inproc_unverified",
-                "the root was posted but no new top order reads back",
-            )
-        })?;
-    Ok((root, reply))
+        .collect())
 }
 
 /// engineer 95: the group's divisions over `targets` (front lines as provinces) by `weights`, by place: each target
@@ -13545,19 +14050,28 @@ fn shares_by_place(
 /// not compare equal to them (o96a, 28 Nov 2026), so a front's own divisions read as none of its own.
 fn group_tree(process: &dyn Process, ch: &mut inproc::Channel, group: u64) -> Result<Value> {
     let mut tree = ch.orders_tree(group)?;
-    // the module's reference handle offset (stage2.common.handle_off: 8 on 1.20.1.0)
+    // the module's reference handle offset (stage2.common.handle_off: 8 on 1.20.1.0); review 1210 S3-4: a hello
+    // without it is an unresolved binding, never the 1.20.1 value
     let handle_off = ch.hello["stage2"]["common"]["handle_off"]
         .as_u64()
-        .unwrap_or(8);
-    let group_divs = ui::read(process, |r, i| {
+        .ok_or_else(|| {
+            Error::new(
+                "binding_unresolved",
+                format!(
+                    "the module's hello names no stage2.common.handle_off: divisions cannot be matched on this build (hello lacks: {})",
+                    inproc::hello_missing(&ch.hello).join(", ")
+                ),
+            )
+        })?;
+    let (group_divs, entry) = ui::read(process, |r, i| {
         let mut out = Vec::new();
         for d in armies::group_division_ptrs(r, i, group)? {
             out.push((d, r.u64(d + handle_off).unwrap_or(0)));
         }
-        Ok(out)
+        Ok((out, armies::orders::order_entry_offset(r)?))
     })?;
     let values = inproc_orders::tree_division_values(&tree);
-    let matched = inproc_orders::match_divisions(&values, &group_divs);
+    let matched = inproc_orders::match_divisions(&values, &group_divs, entry);
     inproc_orders::translate_divisions(&mut tree, &matched);
     tree["division_match"] = json!({"values": values.len(), "matched": matched.len()});
     Ok(tree)
@@ -13609,13 +14123,20 @@ fn assign_in_process(
 /// else the front's length in provinces) and by place; every front that has a line gets at least one while there
 /// are as many divisions as fronts. Each front's new divisions go to its one offensive when it has one (the attack
 /// carries them), else to the front. Returns the report and the divisions each order must hold after it.
+/// review 1210 S1-4: an assignment's report, the divisions each order must hold after it, and the ones moved in.
+type Assigned = (
+    Value,
+    BTreeMap<i32, std::collections::BTreeSet<u64>>,
+    std::collections::BTreeSet<u64>,
+);
+
 fn distribute_in_process(
     process: &dyn Process,
     ch: &mut inproc::Channel,
     army: &str,
     dir: &std::path::Path,
     weights: &BTreeMap<i32, f64>,
-) -> Result<(Value, BTreeMap<i32, usize>)> {
+) -> Result<Assigned> {
     let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
     let tree = group_tree(process, ch, group)?;
     let roots = inproc_orders::root_rows(&tree);
@@ -13644,6 +14165,7 @@ fn distribute_in_process(
     let shares = shares_by_place(process, dir, group, &targets, &w, &holder)?;
     let mut rows = Vec::new();
     let mut want = BTreeMap::new();
+    let mut moved = std::collections::BTreeSet::new();
     for (t, r) in roots.iter().enumerate() {
         let has = r.all_divisions();
         let to = r.assign_order();
@@ -13662,8 +14184,16 @@ fn distribute_in_process(
             .filter(|d| !has.contains(d))
             .collect();
         let reply = assign_in_process(ch, group, to, &moving)?;
-        let stays = shares[t].iter().filter(|d| on_order.contains(d)).count();
-        want.insert(to, stays + moving.len());
+        // review 1210 S1-4: the order must hold these divisions themselves (its share standing there and the
+        // ones moved in), never a count that can be met before anything was posted
+        let mut must: std::collections::BTreeSet<u64> = shares[t]
+            .iter()
+            .copied()
+            .filter(|d| on_order.contains(d))
+            .collect();
+        must.extend(moving.iter().copied());
+        moved.extend(moving.iter().copied());
+        want.insert(to, must);
         rows.push(
             json!({"front":r.id,"order":to,"provinces":r.provinces.len(),"weight":w[t],
             "share":shares[t].len(),"held_before":has.len(),"moved_in":moving.len(),"reply":reply}),
@@ -13672,6 +14202,7 @@ fn distribute_in_process(
     Ok((
         json!({"fronts":rows,"division_match":tree["division_match"]}),
         want,
+        moved,
     ))
 }
 
@@ -13685,7 +14216,7 @@ fn assign_order_in_process(
     order: i32,
     listed: Option<&[String]>,
     count: Option<usize>,
-) -> Result<(Value, BTreeMap<i32, usize>)> {
+) -> Result<Assigned> {
     let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
     let tree = group_tree(process, ch, group)?;
     let (line, on) = inproc_orders::order_row(&tree, order).ok_or_else(|| {
@@ -13729,11 +14260,13 @@ fn assign_order_in_process(
         }
     };
     let reply = assign_in_process(ch, group, order, &divisions)?;
-    let want = BTreeMap::from([(order, on.len() + divisions.len())]);
+    // review 1210 S1-4: the divisions moved in, by identity
+    let want = BTreeMap::from([(order, divisions.iter().copied().collect())]);
     Ok((
         json!({"order":order,"held_before":on.len(),"moved_in":divisions.len(),"reply":reply,
                "division_match":tree["division_match"]}),
         want,
+        divisions.iter().copied().collect(),
     ))
 }
 
@@ -13858,7 +14391,7 @@ fn front_in_process(
     };
     let ids = inproc_orders::all_ids(&nodes);
     let mut replies = Vec::new();
-    let mut coverage = Value::Null;
+    let coverage;
     if let Some(order) = st.replace {
         if !ids.contains(&order) {
             return Err(Error::new(
@@ -13880,8 +14413,13 @@ fn front_in_process(
         // one path per order: the longest stretch of the stated border (an against border may
         // come in several stretches; the first one read was not always the main one)
         let path = chains.iter().max_by_key(|c| c.len()).unwrap_or(&chains[0]);
-        let req = inproc_orders::request("orders.set_path", group, order, path, None, None)?;
+        // review 1210 S2-1: an arrow's own path is re-derived by the game: the line goes to its target line (as the
+        // offensive does); the settle compares that order's line before and after (its id never grows)
+        let to = inproc_orders::path_target(&nodes, order);
+        let line_before = inproc_orders::order_line(&nodes, to).unwrap_or_default();
+        let req = inproc_orders::request("orders.set_path", group, to, path, None, None)?;
         replies.push(ch.orders_post(req)?);
+        coverage = json!({"set_path":{"order":to,"asked_order":order,"before":line_before}});
     } else {
         // engineer 89 (s89a/s89b, 27 Nov): COrderNewFrontCommand is the OFFENSIVE (an arrow and its target line in
         // enemy land under the parent front; the game drops every own province), so a front line by command is a plan
@@ -13954,7 +14492,9 @@ fn front_in_process(
                 &inproc_orders::section_provinces(&fronts, *addr, *sec),
                 provs,
             );
-            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, range, only, false)?;
+            let mut known = top_ids(ch, group)?;
+            let (root, reply) =
+                new_root_in_process(ch, group, *addr, *sec, range, only, false, &mut known)?;
             replies.push(reply);
             let left: Vec<usize> = (0..pieces.len()).filter(|i| *i != k).collect();
             coverage = json!({"asked": chains.iter().map(Vec::len).sum::<usize>(), "uncovered": uncovered,
@@ -13985,6 +14525,9 @@ fn front_in_process(
         let weights: Vec<f64> = targets.iter().map(|t| (t.len() as f64).max(1.0)).collect();
         let shares = shares_by_place(process, &dir, group, &targets, &weights, &holder)?;
         let mut made = Vec::new();
+        // review 1210 S1-3: the ids before, read once for every piece (a root of piece k-1 that appears only after
+        // piece k was posted is never taken for piece k's)
+        let mut known = top_ids(ch, group)?;
         for (k, (addr, sec, provs)) in pieces.iter().enumerate() {
             let share = &shares[roots.len() + k];
             // F62 (w27b: root 67 for the border with 61 ran over 62, 64, 59, 58): the root spans the stated piece of
@@ -13993,7 +14536,22 @@ fn front_in_process(
                 &inproc_orders::section_provinces(&fronts, *addr, *sec),
                 provs,
             );
-            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, range, share, split)?;
+            let (root, reply) =
+                new_root_in_process(ch, group, *addr, *sec, range, share, split, &mut known)
+                    .map_err(|e| {
+                        if made.is_empty() {
+                            e
+                        } else {
+                            // pieces already posted are named, never hidden behind a bare error
+                            Error::new(
+                                e.code,
+                                format!(
+                                    "{} (roots already made by this call: {made:?})",
+                                    e.message
+                                ),
+                            )
+                        }
+                    })?;
             made.push(
                 json!({"root":root,"section":sec,"provinces":provs.len(),"divisions":share.len()}),
             );
@@ -14335,5 +14893,54 @@ mod bridge_slice3_tests {
         );
         let module = json!({"ok":false,"posted":0,"objects":1,"per_object":[{"obj":"0x1","result":"not_own"}]});
         assert!(delete_outcome(module).unwrap().is_none());
+    }
+}
+
+/// How a hoi4_army_move settles (coordinator 9, R-q19, 11 Dec 2026): confirmed only when some
+/// division heads for the target (`heading`; divisions already standing there are sent nothing
+/// by the pre-check), or every division waits in an own port for a sea transfer (which shows no
+/// heading until it sails). Divisions that moved elsewhere are not this order's success (they are
+/// reported in the detail: `under_way_by_other_route`, headings, provinces): J2n's 'Army 7 to the
+/// port state 58' read divisions_heading 0 and under_way_by_other_route true, was answered
+/// Verified, and the army never reached state 58 in 30 days. Pure.
+#[derive(Debug, PartialEq, Eq)]
+enum MoveSettled {
+    Reached,
+    Diverged,
+    Unchanged,
+}
+
+fn move_settled(heading: usize, in_ports: bool, retry: bool) -> MoveSettled {
+    if heading > 0 || in_ports {
+        MoveSettled::Reached
+    } else if retry {
+        MoveSettled::Diverged
+    } else {
+        MoveSettled::Unchanged
+    }
+}
+
+#[cfg(test)]
+mod move_settle_tests {
+    use super::*;
+
+    #[test]
+    fn a_correct_multi_leg_move_is_confirmed_by_its_path_end() {
+        // a long route whose first leg heads for a port: no division's order target is in the
+        // target state, but two movement paths end there (divisions_heading_by_path 2, counted
+        // into the heading): confirmed, not ordered again
+        let (by_target, by_path) = (0usize, Some(2usize));
+        let heading = by_path.map_or(by_target, |p| by_target.max(p));
+        assert_eq!(move_settled(heading, false, false), MoveSettled::Reached);
+    }
+
+    #[test]
+    fn r_q19_a_move_whose_divisions_head_elsewhere_is_not_confirmed() {
+        // J2n 04.01.01: Army 7 (2 divisions) -> state 58: divisions_heading 0, they moved
+        // elsewhere: not confirmed (a first try Unchanged, a retry Diverged)
+        assert_eq!(move_settled(0, false, false), MoveSettled::Unchanged);
+        assert_eq!(move_settled(0, false, true), MoveSettled::Diverged);
+        assert_eq!(move_settled(2, false, false), MoveSettled::Reached);
+        assert_eq!(move_settled(0, true, false), MoveSettled::Reached);
     }
 }

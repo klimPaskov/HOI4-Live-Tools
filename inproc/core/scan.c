@@ -386,3 +386,129 @@ const char *scan_cap_json(const scan_cap *c, char *buf, size_t n) {
              c->evidence);
     return buf;
 }
+
+/* bridge c9 F73 (10 Dec): the intelligence ledger's own estimate of an enemy's division count, and the intel level it
+ * rests on. The ledger's army line (string "INTEL_LEDGER_ARMY_COUNT", 1.20.1 ledger 0x10209b080) asks its getters as
+ * `lea rcx,[rbp-d]; mov rdi,r13; mov rsi,r14; xor edx,edx; call G`: the first such call before the string is the army
+ * count (1.20.1 0x10023a400, 1.19.4.1 0x100239cc0, 1.19.3 0x100226a40). Inside it the observer's and the target's tag
+ * index come from one helper called twice (1.20.1 0x10127b7e0), then the intel level `mov edx,1; call L` (army = kind
+ * 1; 1.20.1 0x100238820). Hand-checked in the 1.20.1 disassembly; the same shape on all four builds. */
+int scan_intel_ledger(const scan_image *im, scan_cap *army, scan_cap *level, scan_cap *tagidx) {
+    cap_init(army, "intel_army", "scan"); cap_init(level, "intel_level", "scan"); cap_init(tagidx, "intel_tag_index", "scan");
+    uint64_t s = find_string(im, im->cstr_addr, im->cstr_size, "INTEL_LEDGER_ARMY_COUNT");
+    if (!s) { snprintf(army->evidence, sizeof army->evidence, "string INTEL_LEDGER_ARMY_COUNT absent"); return 0; }
+    const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+    if (!t) return 0;
+    uint64_t n = im->text_size, va = im->text_addr, ref = 0; unsigned nref = 0;
+    for (uint64_t i = 0; i + 7 <= n; i++) { uint64_t tg; if (riprel(t, i, n, va, 1, &tg) && tg == s) { ref = i; nref++; } }
+    if (nref != 1) { snprintf(army->evidence, sizeof army->evidence, "INTEL_LEDGER_ARMY_COUNT referenced %u times (1 wanted)", nref); return 0; }
+    static const uint8_t pat[] = {0x4c, 0x89, 0xef, 0x4c, 0x89, 0xf6, 0x31, 0xd2, 0xe8};
+    uint64_t lo = ref > 0x600 ? ref - 0x600 : 0, A = 0;
+    for (uint64_t i = lo; i + 4 + sizeof pat + 4 <= ref; i++) {
+        if (t[i] != 0x48 || t[i + 1] != 0x8d || t[i + 2] != 0x4d || memcmp(t + i + 4, pat, sizeof pat)) continue;
+        uint64_t c = i + 4 + sizeof pat - 1;
+        A = va + c + 5 + (int64_t)rds32(t + c + 1);
+        break;
+    }
+    if (!A || func_of(im, A) != A) { snprintf(army->evidence, sizeof army->evidence, "no ledger getter call before the string"); return 0; }
+    const uint8_t *b = scan_ptr(im, A, 0x200);
+    if (!b) return 0;
+    uint64_t L = 0, T = 0, T2 = 0; unsigned ncall = 0;
+    for (uint64_t i = 0; i + 5 <= 0x200 && !L; i++) {
+        if (b[i] == 0xba && b[i + 1] == 1 && !b[i + 2] && !b[i + 3] && !b[i + 4]) {
+            for (uint64_t k = i + 5; k < i + 16 && k + 5 <= 0x200; k++)
+                if (b[k] == 0xe8) { L = A + k + 5 + (int64_t)rds32(b + k + 1); break; }
+            if (L) break;
+        }
+        if (b[i] == 0xe8) { uint64_t c = A + i + 5 + (int64_t)rds32(b + i + 1); if (ncall == 0) T = c; else if (ncall == 1) T2 = c; ncall++; }
+    }
+    int ok = L && func_of(im, L) == L && T && T == T2 && ncall == 2 && func_of(im, T) == T;
+    army->ok = level->ok = tagidx->ok = ok;
+    army->value = A; level->value = L; tagidx->value = T;
+    snprintf(army->evidence, sizeof army->evidence, "ledger string ref 0x%llx; getter 0x%llx; level 0x%llx (kind 1); tag index 0x%llx x%u",
+             (unsigned long long)(va + ref), (unsigned long long)A, (unsigned long long)L, (unsigned long long)T, ncall);
+    snprintf(level->evidence, sizeof level->evidence, "%s", ok ? "called by the army getter with kind 1" : "unresolved");
+    snprintf(tagidx->evidence, sizeof tagidx->evidence, "%s", ok ? "called twice by the army getter before the level" : "unresolved");
+    return ok;
+}
+
+/* bridge c9 (coordinator 12:36): naval dominance per strategic region, as the region's dominance tooltip computes it.
+ * The tooltip's record formatter uses "NAVAL_DOMINANCE_CURRENT_VALUE" (1.20.1 0x1025ee9b0); its one direct caller (the
+ * region tooltip 0x1025f14c0) calls exactly four functions before it: the player side's dominance (sum over friends,
+ * 0x1025f1ac0(dom, &tag, 0)), the enemy side's (0x1025f1bd0(dom, &tag)), a helper, and the country's record lookup in the
+ * region (0x1025f1380(dom + 0x28, &tag): +0x18 current, +0x28 target). The same shape on all four builds. */
+static uint64_t func_start_before(const uint8_t *t, uint64_t i, uint64_t lo) {
+    for (uint64_t k = i; k > lo && k >= 4; k--)
+        if (t[k - 4] == 0x55 && t[k - 3] == 0x48 && t[k - 2] == 0x89 && t[k - 1] == 0xe5) return k - 4;
+    return (uint64_t)-1;
+}
+int scan_naval_dominance(const scan_image *im, scan_cap *own, scan_cap *enemy, scan_cap *lookup) {
+    cap_init(own, "dominance_own", "scan"); cap_init(enemy, "dominance_enemy", "scan"); cap_init(lookup, "dominance_lookup", "scan");
+    uint64_t s = find_string(im, im->cstr_addr, im->cstr_size, "NAVAL_DOMINANCE_CURRENT_VALUE");
+    if (!s) { snprintf(own->evidence, sizeof own->evidence, "string NAVAL_DOMINANCE_CURRENT_VALUE absent"); return 0; }
+    const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+    if (!t) return 0;
+    uint64_t n = im->text_size, va = im->text_addr, F = 0; unsigned nref = 0;
+    for (uint64_t i = 0; i + 7 <= n; i++) { uint64_t tg; if (riprel(t, i, n, va, 1, &tg) && tg == s) { F = func_of(im, va + i); nref++; } }
+    if (nref != 1 || !F) { snprintf(own->evidence, sizeof own->evidence, "the string is referenced %u times (1 wanted)", nref); return 0; }
+    uint64_t site = 0; unsigned nsite = 0;
+    for (uint64_t i = 0; i + 5 <= n; i++) if (t[i] == 0xe8 && va + i + 5 + (int64_t)rds32(t + i + 1) == F) { site = i; nsite++; }
+    if (nsite != 1) { snprintf(own->evidence, sizeof own->evidence, "the formatter has %u direct callers (1 wanted)", nsite); return 0; }
+    uint64_t lo = site > 0x300 ? site - 0x300 : 0, cs = func_start_before(t, site, lo);
+    if (cs == (uint64_t)-1 || func_of(im, va + cs) != va + cs) { snprintf(own->evidence, sizeof own->evidence, "the caller's start not found"); return 0; }
+    /* 1.20.2: count only calls into a function start (a stray e8 byte inside another instruction is no call; 1.20.1
+     * had one such byte before the record call, 1.20.2 three) */
+    uint64_t c[8], at[8]; unsigned nc = 0;
+    for (uint64_t i = cs; i + 5 <= site; i++)
+        if (t[i] == 0xe8) {
+            uint64_t tg = va + i + 5 + (int64_t)rds32(t + i + 1);
+            if (tg < va || tg >= va + n || func_of(im, tg) != tg) continue;
+            if (nc < 8) { c[nc] = tg; at[nc] = i; }
+            nc++;
+        }
+    /* own side first, enemy side second, the record last: the record call is followed within 0x10 bytes by the
+     * formatter's key argument (lea rsi,[rip+key]) */
+    int rec = 0;
+    if (nc >= 3 && nc <= 8)
+        for (uint64_t k = at[nc - 1] + 5; k + 3 <= site && k < at[nc - 1] + 0x10; k++)
+            if (t[k] == 0x48 && t[k + 1] == 0x8d && t[k + 2] == 0x35) rec = 1;
+    int ok = rec && c[0] != c[1] && c[1] != c[nc - 1];
+    own->ok = enemy->ok = lookup->ok = ok;
+    if (ok) { own->value = c[0]; enemy->value = c[1]; lookup->value = c[nc - 1]; }
+    snprintf(own->evidence, sizeof own->evidence, "formatter 0x%llx, caller 0x%llx, %u calls into functions before it, record call %s",
+             (unsigned long long)F, (unsigned long long)(va + cs), nc, rec ? "before the key" : "not found");
+    snprintf(enemy->evidence, sizeof enemy->evidence, "%s", ok ? "second call" : "unresolved");
+    snprintf(lookup->evidence, sizeof lookup->evidence, "%s", ok ? "the call before the formatter's key" : "unresolved");
+    return ok;
+}
+
+/* bridge c9 (coordinator 13:29): a country's surrender progress and limit as the war view shows them. The diplomacy
+ * report line "DR_CONDITIONAL_SURRENDER_OWN_SURRENDER_LEVEL" (1.20.1 0x100f9c2d0) is preceded by
+ * `call P; lea rcx,[define]; movsxd rcx,[rcx]; imul rax,rcx`: P(country) is the surrender progress (0x10123f8a0, the
+ * function SWarBlob::GetProgress uses; 0..100000 of the limit); its first call after `mov r14,rdi` is the surrender
+ * limit L(country) (0x1012639e0: the limit modifiers, collaboration and the defines). Same shape on all four builds. */
+int scan_surrender(const scan_image *im, scan_cap *progress, scan_cap *limit) {
+    cap_init(progress, "surrender_progress", "scan"); cap_init(limit, "surrender_limit", "scan");
+    uint64_t s = find_string(im, im->cstr_addr, im->cstr_size, "DR_CONDITIONAL_SURRENDER_OWN_SURRENDER_LEVEL");
+    if (!s) { snprintf(progress->evidence, sizeof progress->evidence, "string absent"); return 0; }
+    const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+    if (!t) return 0;
+    uint64_t n = im->text_size, va = im->text_addr, ref = 0; unsigned nref = 0;
+    for (uint64_t i = 0; i + 7 <= n; i++) { uint64_t tg; if (riprel(t, i, n, va, 1, &tg) && tg == s) { ref = i; nref++; } }
+    if (nref != 1) { snprintf(progress->evidence, sizeof progress->evidence, "the string is referenced %u times (1 wanted)", nref); return 0; }
+    uint64_t P = 0; unsigned np = 0;
+    for (uint64_t i = ref > 0x120 ? ref - 0x120 : 0; i + 20 <= ref; i++)
+        if (t[i] == 0xe8 && t[i + 5] == 0x48 && t[i + 6] == 0x8d && t[i + 7] == 0x0d && t[i + 12] == 0x48 && t[i + 13] == 0x63 &&
+            t[i + 14] == 0x09 && t[i + 15] == 0x48 && t[i + 16] == 0x0f && t[i + 17] == 0xaf && t[i + 18] == 0xc1) {
+            P = va + i + 5 + (int64_t)rds32(t + i + 1); np++;
+        }
+    if (np != 1 || func_of(im, P) != P) { snprintf(progress->evidence, sizeof progress->evidence, "%u progress calls before the line (1 wanted)", np); return 0; }
+    uint64_t po = P - va, L = 0;
+    for (uint64_t i = po; i + 8 <= n && i < po + 0x40; i++)
+        if (t[i] == 0x49 && t[i + 1] == 0x89 && t[i + 2] == 0xfe && t[i + 3] == 0xe8) { L = va + i + 8 + (int64_t)rds32(t + i + 4); break; }
+    if (!L || func_of(im, L) != L) { snprintf(progress->evidence, sizeof progress->evidence, "the limit call is not found in the progress function"); return 0; }
+    progress->ok = limit->ok = 1; progress->value = P; limit->value = L;
+    snprintf(progress->evidence, sizeof progress->evidence, "progress 0x%llx before the report line at 0x%llx", (unsigned long long)P, (unsigned long long)(va + ref));
+    snprintf(limit->evidence, sizeof limit->evidence, "first call of the progress function");
+    return 1;
+}

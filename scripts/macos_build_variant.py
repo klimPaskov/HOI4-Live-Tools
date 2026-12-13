@@ -6,8 +6,19 @@ usage: macos_build_variant.py MAP.json --out DIR [--src native] [--report FILE] 
 The runtime's sources keep the macOS 1.19.4.1 (Mach-O DFA875A5) image addresses as their keys. For another
 macOS build this writes DIR/native: a copy of the crate whose macOS image literals are the new build's, taken
 from MAP's "image" table (old -> {new, confidence, how}), and whose build identity (Mach-O UUID, SHA-256) is
-the new build's. Build it like the normal crate (cargo build --release in DIR/native). Nothing else changes:
-struct fields are not rewritten (MAP's "fields_default": "identity" says the migration found them unchanged).
+the new build's. Build it like the normal crate (cargo build --release in DIR/native). Struct field offsets are
+not rewritten: the runtime reads them through the build's own layout table (native/layouts/macos-<build>.json,
+scripts/game_migrate.py migrate against that build's binary; native/src/xlayout.rs macos_field).
+
+Field check (JV1b, 11 Dec 2026; with --check and before any generation): the target build's layout table must ship,
+name the build and be read by xlayout.rs; the map's own "fields" must agree with it (a map that calls a moved field
+"unchanged" stops the build, as the 1.20.2 map did); and every field key the sources read is classed as the runtime
+classes it: verified (a function matched on the build's binary), class_unmoved (a class whose mapped fields all kept their
+offsets), unverified (filled entry, a class with no mapped field, or bracketed by two mapped neighbours with one
+delta) or refused (a class that moved, no evidence for
+the offset). Image values the map only estimated (neighbour delta) that production code uses count as unverified.
+The summary is "clean" only with no problem and nothing unverified or refused; --check exits 1 otherwise, unless
+--accept-unverified-fields (the runtime then refuses an empty list read through such a field as unsupported_field).
 
 Which literals: production code only (not native/tests, not after a top-level #[cfg(test)]), in a macOS
 context (a macOS path such as launch/macos or gui/macos, or the nearest enclosing const/static named like
@@ -166,6 +177,117 @@ def load_map(path):
     return m
 
 
+KEY_BUILD = 'DFA875A5-25BA-35E0-9736-627F8A5C4396'
+# A line that names the key build itself (never rewritten to the target build's id).
+KEY_LINE = re.compile(r'\bconst MACOS_KEY_BUILD\b')
+
+
+def carry(fields, conf, cls, key):
+    """(status, value) of field key `cls`+`key` (hex strings) on a build whose table has `fields` {cls: {key: value}}
+    and `conf` {cls: {key: confidence}}; the rules of native/src/xlayout.rs Table::carry."""
+    d = fields.get(cls, {})
+    pairs = sorted((int(a, 16), int(b, 16)) for a, b in d.items())
+    if key in d:
+        if conf.get(cls, {}).get(key) in ('high', 'medium'):
+            return 'verified', d[key]
+        if d[key] == key and all(a == b for a, b in pairs):
+            return 'class_unmoved', key   # a filled entry of a class none of whose fields moved
+        return 'unverified', d[key]
+    k = int(key, 16)
+    if not pairs:
+        return 'unverified', key
+    if all(a == b for a, b in pairs):
+        return 'class_unmoved', key
+    below = [p for p in pairs if p[0] < k]
+    above = [p for p in pairs if p[0] > k]
+    if below and above and below[-1][1] - below[-1][0] == above[0][1] - above[0][0]:
+        return 'unverified', hex(k + below[-1][1] - below[-1][0])
+    if not below and above and above[0][0] == above[0][1]:
+        return 'unverified', key
+    return 'refused', None
+
+
+def field_check(mapping, src_root, sites=(), keys=None):
+    """(problems, summary): the target build's fields as the runtime will read them (see the module help)."""
+    to = mapping['to']['build_id']
+    if to == KEY_BUILD:
+        return [], dict(build=to, note='the key build: field keys are its offsets')
+    src = pathlib.Path(src_root)
+    path = src / 'layouts' / f'macos-{to}.json'
+    if not path.exists():
+        return [f'no layout table {path.name}: no field is validated on {to}'], dict(build=to)
+    table = json.loads(read(path))
+    problems = []
+    if table.get('build_id') != to:
+        problems.append(f'{path.name} names build {table.get("build_id")}, the map targets {to}')
+    xl = src / 'src' / 'xlayout.rs'
+    if not xl.exists() or f'macos-{to}.json' not in read(xl):
+        problems.append(f'native/src/xlayout.rs does not read {path.name}: the runtime would take every field at '
+                        f'its 1.19.4.1 offset')
+    tf, conf = table.get('fields', {}), table.get('confidence', {}).get('fields', {})
+    for cls, d in sorted(mapping.get('fields', {}).items()):
+        for k, e in sorted(d.items()):
+            new = (e or {}).get('new')
+            if new and k in tf.get(cls, {}) and tf[cls][k] != new:
+                problems.append(f'the map gives {cls}+{k} -> {new} ({(e or {}).get("confidence")}), the build\'s '
+                                f'table {tf[cls][k]}')
+    if mapping.get('fields_default') == 'identity':
+        problems.append('the map\'s fields_default is "identity": unmapped fields are claimed unchanged without '
+                        'evidence; the build\'s table decides')
+    if keys is None:
+        gen = _load_script('gen_linux_layout', 'gen_linux_layout.py')
+        keys = gen.keys_document(gen.scan(str(src / 'src')))
+    by = {'verified': [], 'class_unmoved': [], 'unverified': [], 'refused': []}
+    modules = {}
+    for cls, d in sorted(keys['classes'].items()):
+        for o in d['offsets']:
+            st, _ = carry(tf, conf, cls, o)
+            by[st].append(f'{cls}+{o}')
+            if st in ('unverified', 'refused'):
+                for w in d.get('declared', [])[:1]:
+                    modules.setdefault(w.split(':')[0], []).append(f'{cls}+{o} ({st})')
+    estimated = sorted({f"{x['old']} {x['site']}" for x in sites
+                        if x.get('kind') == 'image' and 'neighbour-delta' in str(x.get('how'))})
+    summary = dict(build=to, table=path.name, verified=len(by['verified']), class_unmoved=len(by['class_unmoved']),
+                   unverified=len(by['unverified']),
+                   refused=len(by['refused']), refused_keys=by['refused'], estimated_image=estimated,
+                   modules_unverified={m: v[:12] for m, v in sorted(modules.items())},
+                   clean=not problems and not by['unverified'] and not by['refused'] and not estimated)
+    return problems, summary
+
+
+def _load_script(name, file):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, pathlib.Path(__file__).resolve().parent / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def reader_build_check(report, mapping):
+    """(ok, message) for a runtime's --supported-builds report against the map it was generated from (pure): its
+    reader build must be the map's target, and that build must be in its table."""
+    want = mapping['to']['build_id']
+    got = report.get('reader_build')
+    listed = any(b.get('build_id') == want for b in report.get('builds', []))
+    if got != want or not listed:
+        return False, (f'READER BUILD MISMATCH: the binary reads {got}, the map targets {want}'
+                       f'{"" if listed else " (not even in its table)"}: not the runtime of this map (a stale or '
+                       f'raced build); do not use it')
+    return True, f'reader build {got} = the map\'s target ({mapping["to"].get("game_version")})'
+
+
+def verify_binary(binary, mapping):
+    """Run the built runtime's --supported-builds (no game needed) and check its reader build (F-JV1, 10 Dec: a
+    1.20.2 binary from a shared target dir raced by parallel builds read 1.20.1)."""
+    try:
+        out = subprocess.run([binary, '--supported-builds'], capture_output=True, text=True, timeout=60, check=True).stdout
+        report = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return False, f'READER BUILD UNREAD: {binary} --supported-builds failed: {e}'
+    return reader_build_check(report, mapping)
+
+
 def plan(src_root, mapping):
     """(edits {file: {line index: new text}}, sites, problems). src_root is the crate folder (native)."""
     v = mapping.get('variant', {})
@@ -187,7 +309,9 @@ def plan(src_root, mapping):
         other = not mac and other_platform_block(lines, i)
         exempt = rel in not_macos or site in not_macos
         new_line = line
-        if mac:
+        # JV1d: the key build's own id (xlayout::MACOS_KEY_BUILD: "a field key is its own offset on this build")
+        # names the key, not the running build; rewritten, every field of the target build read as identity
+        if mac and not KEY_LINE.search(line):
             for a, b in idents:
                 if a in new_line:
                     new_line = new_line.replace(a, b)
@@ -318,8 +442,16 @@ def main(argv=None):
     p.add_argument('--verify', metavar='DIR', help='check a generated tree for leftover old addresses')
     p.add_argument('--binary', help='the build\'s executable: resolve its binding ids afresh for the cross-check')
     p.add_argument('--no-bindings-check', action='store_true', help='tests only: skip the binding ids cross-check')
+    p.add_argument('--accept-unverified-fields', action='store_true',
+                   help='--check exits 0 though fields are unverified (the runtime refuses empty lists read through them)')
+    p.add_argument('--verify-binary', metavar='BIN',
+                   help='the built runtime: its --supported-builds must name the map\'s target as reader_build')
     a = p.parse_args(argv)
     mapping = load_map(a.map)
+    if a.verify_binary:
+        ok, msg = verify_binary(a.verify_binary, mapping)
+        print(msg, file=sys.stderr if not ok else sys.stdout)
+        return 0 if ok else 1
     if not a.verify and not a.no_bindings_check:
         ok, msgs = bindings_cross_check(mapping, a.src, a.binary)
         for x in msgs:
@@ -337,15 +469,30 @@ def main(argv=None):
     for s in sites:
         key = s['kind'] + ('' if s['kind'] != 'image' else ':' + s['confidence'])
         kinds[key] = kinds.get(key, 0) + 1
-    summary = dict(build=mapping['to'], sites=kinds, problems=len(problems),
-                   disabled=mapping.get('variant', {}).get('disabled', {}))
+    fproblems, fields = field_check(mapping, a.src, sites)
+    clean = not problems and fields.get('clean', True)
+    summary = dict(build=mapping['to'], sites=kinds, problems=len(problems) + len(fproblems),
+                   disabled=mapping.get('variant', {}).get('disabled', {}),
+                   fields={k: v for k, v in fields.items() if k not in ('refused_keys', 'modules_unverified')},
+                   clean=clean and not fproblems)
     if a.report:
-        write(a.report, json.dumps(dict(summary=summary, sites=sites, problems=problems), indent=1) + '\n')
+        write(a.report, json.dumps(dict(summary=summary, sites=sites, problems=problems, field_problems=fproblems,
+                                        fields=fields), indent=1) + '\n')
     print(json.dumps(summary, indent=1))
     for x in problems[:40]:
         print(f"UNMAPPED {x['old']} ({x['confidence']}) {x['site']}: {x['text']}", file=sys.stderr)
-    if problems:
+    for x in fproblems[:40]:
+        print(f'FIELDS {x}', file=sys.stderr)
+    if problems or fproblems:
         return 1
+    if not summary['clean']:
+        print(f"NOT CLEAN: on {mapping['to']['build_id'][:8]} {fields.get('unverified', 0)} field keys are unverified, "
+              f"{fields.get('refused', 0)} refused, {len(fields.get('estimated_image', []))} image values estimated; "
+              f"reads through them refuse empty lists as unsupported_field", file=sys.stderr)
+        for m, v in list(fields.get('modules_unverified', {}).items())[:60]:
+            print(f'  {m}: {", ".join(v)}', file=sys.stderr)
+        if a.check and not a.accept_unverified_fields:
+            return 1
     if a.check or not a.out:
         return 0
     out = pathlib.Path(a.out) / 'native'
