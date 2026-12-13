@@ -321,6 +321,35 @@ pub(super) fn capture(
 /// Install once (called from the adapter's first use).
 pub(super) fn install() {
     crate::image::set_capturer(capture);
+    crate::image::set_flusher(super::inproc::post_many);
+    crate::image::set_stepper(accel_step);
+}
+
+/// The lockstep step (module op accel, seat A's; refused by the module without its test-bed lock).
+fn accel_step(args: &serde_json::Value) -> Result<serde_json::Value> {
+    let mut ch = super::inproc::Channel::connect_checked()?;
+    let mut req = json!({"op": "accel"});
+    for k in ["hours", "budget_ms", "drain", "capture"] {
+        if let Some(v) = args.get(k) {
+            req[k] = v.clone();
+        }
+    }
+    let reply = ch.call_raw(req)?;
+    if reply["ok"] == json!(false) && reply["hours_run"].is_null() {
+        let why = reply["error"]
+            .as_str()
+            .or(reply["reason"].as_str())
+            .unwrap_or("refused");
+        return Err(Error::new(
+            if why.contains("smoothing") {
+                "smoothing_on"
+            } else {
+                "step_refused"
+            },
+            format!("module accel: {why}"),
+        ));
+    }
+    Ok(reply)
 }
 
 #[cfg(test)]

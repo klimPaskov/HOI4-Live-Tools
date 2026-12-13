@@ -294,7 +294,7 @@ impl FrontModel {
             let own: Vec<usize> = by_state.get(&o).cloned().unwrap_or_default();
             let seen: Vec<f64> = theirs.iter().filter_map(|t| Some(w.states.get(t)?.enemy_divs? * share(t))).collect();
             let enemy = if !seen.is_empty() {
-                Some(seen.iter().sum())
+                Some(seen.iter().sum::<f64>())
             } else {
                 border_divs
                     .get(tag.as_str())

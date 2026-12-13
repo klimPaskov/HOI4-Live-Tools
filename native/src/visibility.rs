@@ -126,6 +126,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ),
     // test tools
     (
+        "hoi4_step",
+        Class::Test,
+        "lockstep test clock: advances game hours itself (tests only)",
+    ),
+    (
         "hoi4_console",
         Class::Test,
         "test mode only (session_mode.rs)",
@@ -320,7 +325,17 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         Class::Own,
         "own incoming requests",
     ),
-    ("hoi4_wars", Class::Own, "own wars, borders and states"),
+    ("hoi4_wars", Class::Restricted, "own wars, borders and states; true border counts only in testing"),
+    (
+        "hoi4_intel_ledger",
+        Class::Own,
+        "the player's own intelligence ledger: the game's estimate, never the true count",
+    ),
+    (
+        "hoi4_province_controllers",
+        Class::Own,
+        "province controllers the map colours show",
+    ),
     (
         "hoi4_reach",
         Class::Own,
@@ -571,6 +586,10 @@ pub fn reduce(tool: &str, out: &mut Value, player: Option<&str>) -> Result<()> {
             reduce_balances(out);
             Ok(())
         }
+        "hoi4_wars" => {
+            reduce_wars(out);
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -588,6 +607,18 @@ fn reduce_balances(out: &mut Value) {
     if hidden > 0 {
         out["balances_of_power_hidden"] =
             json!({"count": hidden, "reason": "hidden_by_fog: another country's balance of power"});
+    }
+}
+
+/// c10: a border row's true counts (every foreign division in the border states, seen or not) stay for testing and
+/// the post-mortem; the player view keeps only what the map shows (the row's own counts) and the ledger estimate.
+fn reduce_wars(out: &mut Value) {
+    if let Some(rows) = out["borders"].as_array_mut() {
+        for row in rows {
+            if let Some(o) = row.as_object_mut() {
+                o.remove("hidden_true");
+            }
+        }
     }
 }
 

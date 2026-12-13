@@ -452,11 +452,10 @@ impl Core {
             }
             for r in requests {
                 let key = format!("request:{}", r.key);
-                if !self.mem.contains_key(&key) {
+                if let std::collections::btree_map::Entry::Vacant(slot) = self.mem.entry(key) {
                     records.push(record(&pic, &format!("lane:{}", r.default.lane), "ask",
                         Some(&r.default), &format!("asks {} by hour {}", r.answerer, r.deadline), None));
-                    self.mem.insert(
-                        key,
+                    slot.insert(
                         json!({"deadline": r.deadline, "answerer": r.answerer,
                             "default": {"lane": r.default.lane, "id": r.default.id, "tool": r.default.tool,
                                 "args": r.default.args, "objects": r.default.objects, "cause": r.default.cause}}),
@@ -658,9 +657,9 @@ impl Core {
             let limit = guard_limit(hops);
             if pic.hour.saturating_sub(since) > limit {
                 let key = format!("fault:guard_unanswered:{tag}");
-                if !self.mem.contains_key(&key) {
-                    self.mem.insert(key, json!({"since": since, "limit_hours": limit, "missing": short}));
-                }
+                self.mem
+                    .entry(key)
+                    .or_insert_with(|| json!({"since": since, "limit_hours": limit, "missing": short}));
                 faults.push(format!("guard_unanswered:{tag}"));
             }
         }

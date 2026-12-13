@@ -346,12 +346,14 @@ impl World {
                 w.unread.insert("armies".into(), "section absent or in error".into());
             }
         }
-        // per-division rows: the module read first, else the supply read
+        // per-division rows: the snapshot's `divisions` section (one row per own division, built
+        // by the server from supply, battles and controllers), else the module read, else supply
         let rows = pic
-            .extra_of("hoi4_army_state")
-            .next()
+            .body("divisions")
+            .filter(|d| d["divisions"].is_array())
             .cloned()
-            .map(|b| (b, true))
+            .map(|b| (b, false))
+            .or_else(|| pic.extra_of("hoi4_army_state").next().cloned().map(|b| (b, true)))
             .or_else(|| pic.extra_of("hoi4_supply").next().cloned().map(|b| (b, false)));
         match rows {
             Some((b, module)) => w.read_division_rows(&b, module, book),
@@ -523,8 +525,10 @@ impl World {
                 .as_f64()
                 .or_else(|| row["supply_percent"].as_f64().map(|p| p / 100.0))
                 .unwrap_or(1.0);
-            d.in_combat = row["in_combat"].as_bool().unwrap_or(false);
+            // the divisions section names the battle a division fights in (`combat`, null when none)
+            d.in_combat = row["in_combat"].as_bool().unwrap_or(false) || row["combat"].is_object();
             d.heading = u32_of(&row["heading_province"])
+                .or_else(|| u32_of(&row["heading"]))
                 .or_else(|| u32_of(&row["moving_to"]))
                 .filter(|h| Some(*h) != d.province && *h > 0);
             d.plan_order = row["plan_order"].as_i64();

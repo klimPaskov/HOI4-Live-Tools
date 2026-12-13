@@ -397,7 +397,7 @@ pub fn declarations_and_joins(c: &Ctx) -> Vec<Intent> {
             // a country that has stayed out a month after the war began is choosing to stay out
             let started = faction_enemy
                 .iter()
-                .map(|e| *e)
+                .copied()
                 .chain(guarantees_victim.iter())
                 .filter_map(|e| first_seen_enemy.get(e))
                 .min()

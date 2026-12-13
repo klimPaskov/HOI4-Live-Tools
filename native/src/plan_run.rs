@@ -17630,10 +17630,8 @@ fn core_hour(
             .map_or_else(|| "run".to_string(), |n| n.to_string_lossy().into_owned());
         let mut core = crate::exec_loop::Core::new(run, dir.map(|d| d.join("decision_record.jsonl")));
         // the unit layer (seat U): every division every hour, operations, the border guard
-        // intents (the core's stop-gap stands down once it is registered); off with units.lane:false
-        if plan["units"]["lane"] != json!(false) {
-            core.add_lane(Box::new(crate::exec_units::core_lane::UnitsCoreLane::default()));
-        }
+        // intents (the core's stop-gap stands down once it is registered)
+        core.add_lane(Box::new(crate::exec_units::core_lane::UnitsCoreLane::default()));
         core
     });
     let guards: Vec<(String, GameHour)> = state

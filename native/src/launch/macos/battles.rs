@@ -645,8 +645,8 @@ fn counter_check(list: &[Battle]) -> Value {
     for b in list {
         if let Some((hours, sides)) = last.get(&b.id) {
             if b.hours > *hours {
-                for i in 0..2 {
-                    if let Some(ok) = counters_hold(&sides[i], &b.sides[i]) {
+                for (was, now) in sides.iter().zip(b.sides.iter()).take(2) {
+                    if let Some(ok) = counters_hold(was, now) {
                         pairs += 1;
                         hold += usize::from(ok);
                     }

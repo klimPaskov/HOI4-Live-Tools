@@ -22,7 +22,7 @@ use super::ops::{self, Kind, Operation, Phase};
 use super::theatre::{self, SeaOp, TheatreParams};
 use super::world::{TemplateBook, World};
 
-pub const SECTIONS: &[&str] = &["clock", "armies", "wars", "battles"];
+pub const SECTIONS: &[&str] = &["clock", "armies", "wars", "battles", "divisions"];
 
 /// What each method needs proven before it is offered (owner decision 9b, 13 Dec). Seat C keeps
 /// the table of proven capabilities; the lane reads it from the plan (`units.capabilities_proven`)
@@ -171,7 +171,12 @@ impl UnitsLane {
 
     /// The extra reads for this hour.
     pub fn extra_reads(&self, pic: &Picture) -> Vec<(String, Value)> {
-        let mut out = vec![("hoi4_supply".to_string(), json!({}))];
+        // per-division rows come from the snapshot's `divisions` section; the supply read only
+        // when the server has no such section (an older server, the fallback builder)
+        let mut out = Vec::new();
+        if pic.body("divisions").is_none_or(|d| !d["divisions"].is_array()) {
+            out.push(("hoi4_supply".to_string(), json!({})));
+        }
         // front states from the wars body: the map facts of any not yet read
         if let Some(wars) = pic.body("wars") {
             let mut states: BTreeSet<u32> = BTreeSet::new();

@@ -153,3 +153,70 @@ fn an_hour_with_300_divisions_goes_out_as_one_batch() {
     }
     let _ = rep2;
 }
+
+/// The first hour on a start the lane has never seen (the game's own start, or a clean start with
+/// a situation built by console): no memory, no layout from a plan, the order of battle as the
+/// game made it: one army far over its general's limit, a few small armies, no army group, most
+/// divisions outside every army. The lane builds the command structure itself in that hour:
+/// unassigned divisions are folded into armies, the over-limit army spills, the armies are
+/// grouped, and the line gets holders, all in one batch.
+#[test]
+fn first_hour_on_a_start_the_lane_has_never_seen_builds_the_command_structure() {
+    let pic = synth::line_picture(10, 200, 3.0);
+    let body = |n: &str| pic.body(n).cloned().unwrap_or(Value::Null);
+    let mut rows = pic.extra_of("hoi4_supply").next().cloned().unwrap();
+    let ids: Vec<(String, Value)> = rows["divisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["id"].as_str().unwrap().to_string(), r["state_id"].clone()))
+        .collect();
+    // the game's own order of battle: 40 in one army (limit 24), 3 armies of 4, the rest unassigned
+    let mut armies = vec![json!({"army": "Army 1", "army_group": null, "commander": "A", "division_limit": 24,
+        "divisions": ids[..40].iter().map(|d| d.0.clone()).collect::<Vec<_>>(), "plan": []})];
+    for k in 0..3 {
+        let part = &ids[40 + 4 * k..44 + 4 * k];
+        armies.push(json!({"army": format!("Army {}", k + 2), "army_group": null, "commander": format!("B{k}"),
+            "division_limit": 24, "divisions": part.iter().map(|d| d.0.clone()).collect::<Vec<_>>(), "plan": []}));
+    }
+    let unassigned: Vec<String> = ids[52..].iter().map(|d| d.0.clone()).collect();
+    for r in rows["divisions"].as_array_mut().unwrap() {
+        let i = ids.iter().position(|d| d.0 == r["id"].as_str().unwrap()).unwrap();
+        r["army"] = match i {
+            0..=39 => json!("Army 1"),
+            40..=51 => json!(format!("Army {}", (i - 40) / 4 + 2)),
+            _ => Value::Null,
+        };
+    }
+    let mut sections = json!({"wars": body("wars"), "battles": body("battles"),
+        "armies": {"armies": armies, "army_groups": [], "unassigned": unassigned}});
+    sections["clock"] = json!({"player": synth::PLAYER, "speed": 5, "paused": false});
+    let graph = pic.extra_of("hoi4_province_graph").next().cloned().unwrap();
+    let game = Game::new(3_000, sections, vec![("hoi4_supply", rows), ("hoi4_province_graph", graph)]);
+    let mut core = Core::new("t", None);
+    core.add_lane(Box::new(UnitsCoreLane::default()));
+    let rep = core.hour(&game, &json!({}), "L").unwrap().expect("a new hour");
+    let batches = game.batches();
+    assert_eq!(batches.len(), 1);
+    let orders = batches[0]["orders"].as_array().unwrap().clone();
+    let tools: Vec<&str> = orders.iter().filter_map(|o| o["tool"].as_str()).collect();
+    eprintln!("[units-core] unseen start: {} orders {:?}", rep.sent, {
+        let mut t = tools.clone();
+        t.sort_unstable();
+        t.dedup();
+        t
+    });
+    assert!(tools.contains(&"hoi4_army_assign"), "unassigned divisions folded into armies: {tools:?}");
+    assert!(tools.contains(&"hoi4_army_detach"), "the over-limit army spills: {tools:?}");
+    assert!(tools.contains(&"hoi4_army_group_create"), "armies grouped: {tools:?}");
+    assert!(tools.iter().any(|t| *t == "hoi4_army_move" || *t == "hoi4_army_front"), "the line gets holders: {tools:?}");
+    // no order names an army the game does not have
+    let known: Vec<String> = (1..=4).map(|k| format!("Army {k}")).collect();
+    for o in &orders {
+        for k in ["army", "source", "target", "into"] {
+            if let Some(a) = o["args"][k].as_str() {
+                assert!(known.iter().any(|n| n == a), "{o}");
+            }
+        }
+    }
+}

@@ -85,6 +85,10 @@ pub enum Status {
     /// Input may have been sent and the settlement window ended without proof of the effect or
     /// of its absence. Closed: never replayed, blocks nothing. The caller reads the state again.
     Unconfirmed,
+    /// c10 (CONTRACT v2 item 4): posted by an in-process command inside a batch, its verdict
+    /// deferred to a look at a newer image (`crate::image::VerdictMode`). Blocks nothing, is never
+    /// dispatched again; a later call with the same request id only reads and settles it.
+    Posted,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -243,7 +247,11 @@ impl GameJournal {
             }
             valid_id(&record.id)?;
             if let Some(previous) = receipts.get(&record.id) {
-                if previous.status != Status::Dispatching
+                let open = matches!(previous.status, Status::Dispatching | Status::Posted);
+                let posted_from_intent =
+                    previous.status == Status::Dispatching || record.status != Status::Posted;
+                if !open
+                    || !posted_from_intent
                     || record.status == Status::Dispatching
                     || previous.epoch != record.epoch
                     || previous.action != record.action
@@ -319,7 +327,44 @@ impl GameJournal {
         self.receipts
             .get(id)
             .map(|r| r.status)
-            .filter(|s| *s != Status::Dispatching)
+            .filter(|s| !matches!(s, Status::Dispatching | Status::Posted))
+    }
+    /// A `Posted` receipt of this id (c10: a deferred verdict waiting for a newer image).
+    pub(super) fn posted(&self, id: &str) -> Option<&Receipt> {
+        self.receipts.get(id).filter(|r| r.status == Status::Posted)
+    }
+    /// Settle a `Posted` receipt from an outcome judged outside the tool (its noted expectation
+    /// read on a newer image). An unknown outcome keeps it Posted, unless `last`: then it closes as
+    /// Unconfirmed ("never ran").
+    pub(super) fn judge_posted(
+        &mut self,
+        id: &str,
+        outcome: Outcome,
+        last: bool,
+    ) -> Result<Receipt> {
+        let previous = self.posted(id).cloned().ok_or_else(|| {
+            Error::new("invalid_arguments", "no posted order with this request id")
+        })?;
+        let (status, detail) = match outcome {
+            Outcome::Reached(v) => (Status::Verified, v),
+            Outcome::Unchanged(v) | Outcome::TargetAbsent(v) => (Status::NotApplied, v),
+            Outcome::Diverged(v) => (Status::Diverged, v),
+            Outcome::Unknown | Outcome::Unobservable if !last => return Ok(previous),
+            Outcome::Unknown | Outcome::Unobservable => (
+                Status::Unconfirmed,
+                serde_json::json!({"closed": "never_ran", "posted": previous.detail.clone()}),
+            ),
+        };
+        let receipt = self.append(Receipt {
+            status,
+            detail,
+            unix_ms: now(),
+            ..previous
+        })?;
+        if receipt.status == Status::Unconfirmed {
+            return Err(unconfirmed(&receipt, None));
+        }
+        Ok(receipt)
     }
     /// Whether a Verified receipt of this campaign carries an action of this kind whose `field` equals `value`
     /// (letter case ignored): what this server itself made happen and saw verified, under any request id.
@@ -431,7 +476,7 @@ impl GameJournal {
                 Status::Verified => Ok(Some(previous.clone())),
                 Status::NotApplied => Err(Error::new("input_not_queued", "Historical positive refusal; use a fresh request after repairing its cause")),
                 Status::Unconfirmed => Err(unconfirmed(previous, None)),
-                Status::Dispatching | Status::Diverged => Err(Error::new("action_uncertain", "Historical strict action remains unresolved; current UI cannot settle or replay it")),
+                Status::Dispatching | Status::Diverged | Status::Posted => Err(Error::new("action_uncertain", "Historical strict action remains unresolved; current UI cannot settle or replay it")),
             };
         }
         if self.unresolved_in("*").is_some() {
@@ -524,7 +569,7 @@ impl GameJournal {
     ) -> Result<Receipt> {
         if let Some(previous) = self.receipts.get(id).cloned() {
             if previous.version == 1
-                && previous.status == Status::Dispatching
+                && matches!(previous.status, Status::Dispatching | Status::Posted)
                 && same_campaign(&previous.epoch, epoch)
                 && previous.action == action
                 && !self.poisoned
@@ -591,6 +636,8 @@ impl GameJournal {
             match previous.status {
                 Status::Dispatching => {}
                 Status::Unconfirmed => return Err(unconfirmed(&previous, None)),
+                // c10: a deferred verdict: read and settle, never dispatch again
+                Status::Posted => return self.conclude(previous, settle, None),
                 _ => return Ok(previous),
             }
             // An intent left open by a stopped server. These adapters reconstruct their
@@ -666,6 +713,10 @@ impl GameJournal {
         cause: Option<&Error>,
     ) -> Result<Receipt> {
         let _phase = crate::phase::enter("verify");
+        let mode = crate::image::verdict_mode();
+        if mode != crate::image::VerdictMode::Wait && cause.is_none() {
+            return self.settle_deferred(intent, settle, mode);
+        }
         let started = Instant::now();
         let end = started + self.window;
         let mut polls = 0u32;
@@ -712,6 +763,66 @@ impl GameJournal {
                     "cause_code": cause.map(|c| c.code),
                 }),
             ),
+        };
+        self.append(Receipt {
+            status,
+            detail,
+            unix_ms: now(),
+            ..intent
+        })
+    }
+}
+impl GameJournal {
+    /// c10: one read instead of the settlement window (CONTRACT v2 item 4). Defer: only a reached
+    /// target settles, anything else is `Posted` with the tool's noted expectation. Judge: any
+    /// settled outcome settles, unknown stays as it is. Final: unknown closes as Unconfirmed.
+    fn settle_deferred(
+        &mut self,
+        intent: Receipt,
+        settle: &mut dyn FnMut() -> Result<Outcome>,
+        mode: crate::image::VerdictMode,
+    ) -> Result<Receipt> {
+        use crate::image::VerdictMode;
+        let _reading = Settling::enter(Instant::now() + self.poll.max(Duration::from_millis(200)));
+        let read = settle();
+        let expect = crate::image::take_expect();
+        // only a reached target is final before the game has run a whole hour past the post
+        let any_final = matches!(mode, VerdictMode::Judge | VerdictMode::Final);
+        let read_error = read
+            .as_ref()
+            .err()
+            .map(|e| bounded(&format!("{}: {}", e.code, e.message), 200));
+        let settled = match read {
+            Ok(Outcome::Reached(v)) => Some((Status::Verified, v)),
+            Ok(Outcome::Unobservable) => Some((
+                Status::Unconfirmed,
+                serde_json::json!({"closed": "unobservable", "polls": 1}),
+            )),
+            Ok(Outcome::Unchanged(v) | Outcome::TargetAbsent(v)) if any_final => {
+                Some((Status::NotApplied, v))
+            }
+            Ok(Outcome::Diverged(v)) if any_final => Some((Status::Diverged, v)),
+            _ if mode == VerdictMode::Final => Some((
+                Status::Unconfirmed,
+                serde_json::json!({"closed": "never_ran", "readback": read_error}),
+            )),
+            _ => None,
+        };
+        let (status, detail) = match settled {
+            Some(x) => x,
+            // still open: a Posted receipt stays as it is
+            None if intent.status == Status::Posted => return Ok(intent),
+            None => {
+                let mut d = serde_json::json!({"deferred": true, "readback": read_error});
+                if let Some(x) = expect {
+                    d["expect"] = x;
+                }
+                // a baselined action keeps its original baseline for the later look
+                if let Some(b) = intent.detail.get("baseline") {
+                    d["baseline"] = b.clone();
+                }
+                (Status::Posted, d)
+            }
         };
         self.append(Receipt {
             status,
@@ -805,6 +916,106 @@ mod tests {
     }
     pub(super) fn journal(dir: &std::path::Path) -> GameJournal {
         GameJournal::open(&dir.join("game-actions.jsonl")).unwrap()
+    }
+
+    #[test]
+    fn a_deferred_order_is_posted_once_then_judged_by_later_looks_and_blocks_nothing() {
+        use crate::image::{with_verdict_mode, VerdictMode};
+        let dir = dir("deferred");
+        let mut j = journal(&dir);
+        let mut sent = 0;
+        let action = json!({"kind":"army_move","army":"A","province":7});
+        let r = with_verdict_mode(VerdictMode::Defer, || {
+            crate::image::note_expect(json!({"kind":"x"}));
+            j.execute(
+                "d1",
+                &epoch(),
+                action.clone(),
+                &mut || Ok(Outcome::Unchanged(json!(0))),
+                &mut || {
+                    sent += 1;
+                    Ok(())
+                },
+            )
+        })
+        .unwrap();
+        assert_eq!((r.status, sent), (Status::Posted, 1));
+        assert_eq!(r.detail["expect"]["kind"], "x");
+        // blocks no other order in its domain, and is not a settled replay
+        assert!(j.unresolved_in("army").is_none() && j.settled_status("d1").is_none());
+        // same hour: an unchanged read is not a verdict yet; nothing dispatched again
+        let early = with_verdict_mode(VerdictMode::Early, || {
+            j.execute(
+                "d1",
+                &epoch(),
+                action.clone(),
+                &mut || Ok(Outcome::Unchanged(json!(0))),
+                &mut || unreachable!(),
+            )
+        })
+        .unwrap();
+        assert_eq!(early.status, Status::Posted);
+        // an hour later: settled
+        let judged = with_verdict_mode(VerdictMode::Judge, || {
+            j.execute(
+                "d1",
+                &epoch(),
+                action.clone(),
+                &mut || Ok(Outcome::Reached(json!(1))),
+                &mut || unreachable!(),
+            )
+        })
+        .unwrap();
+        assert_eq!(judged.status, Status::Verified);
+        // the file reloads (Dispatching -> Posted -> Verified is a valid transition)
+        drop(j);
+        let j = journal(&dir);
+        assert_eq!(j.receipts["d1"].status, Status::Verified);
+        // the last look closes an unknown one as never ran
+        let mut j = j;
+        with_verdict_mode(VerdictMode::Defer, || {
+            j.execute(
+                "d2",
+                &epoch(),
+                action.clone(),
+                &mut || Ok(Outcome::Unknown),
+                &mut || Ok(()),
+            )
+        })
+        .unwrap();
+        let last = with_verdict_mode(VerdictMode::Final, || {
+            j.execute(
+                "d2",
+                &epoch(),
+                action.clone(),
+                &mut || Ok(Outcome::Unknown),
+                &mut || unreachable!(),
+            )
+        });
+        assert_eq!(last.err().map(|e| e.code), Some("action_unconfirmed"));
+        // judged outside the tool from a noted expectation
+        with_verdict_mode(VerdictMode::Defer, || {
+            j.execute(
+                "d3",
+                &epoch(),
+                action.clone(),
+                &mut || Ok(Outcome::Unknown),
+                &mut || Ok(()),
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            j.judge_posted("d3", Outcome::Unknown, false)
+                .unwrap()
+                .status,
+            Status::Posted
+        );
+        assert_eq!(
+            j.judge_posted("d3", Outcome::Diverged(json!(2)), false)
+                .unwrap()
+                .status,
+            Status::Diverged
+        );
     }
 
     #[test]

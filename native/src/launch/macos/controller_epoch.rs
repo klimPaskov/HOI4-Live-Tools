@@ -337,6 +337,70 @@ pub(super) struct ControllerEpoch {
     record: Record,
     poisoned: bool,
 }
+/// c10 (TESTS ONLY): a save loaded inside the running game (the module's load_save) gives the same game process a new
+/// playthrough, new roots and an earlier or later date: the persisted controller of the old game cannot accept it.
+/// In a testing session (the caller checks: never a campaign or play session), when the record names this very
+/// game process and its playthrough, roots, setup or date differ from the live ones, the record and every history
+/// file move into `<run>/loads/<unix ms>/` (kept, never deleted), so the bind that follows bootstraps a fresh
+/// controller exactly as a new run folder would. Returns the folder they went to; None when nothing was moved.
+pub(super) fn set_aside_after_load(
+    path: &Path,
+    game: &Identity,
+    context: &ClockContext,
+) -> Result<Option<PathBuf>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+        return Ok(None); // an unreadable record is never moved by this path
+    };
+    if !loaded_over(&record, game, context) {
+        return Ok(None);
+    }
+    let directory = path
+        .parent()
+        .ok_or_else(|| invalid("Private controller directory required"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let to = directory.join("loads").join(stamp.to_string());
+    std::fs::create_dir_all(&to)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("Controller state file name required"))?;
+    std::fs::rename(path, to.join(name))?;
+    for h in HISTORY {
+        let from = directory.join(h);
+        if from.symlink_metadata().is_ok() {
+            std::fs::rename(&from, to.join(h))?;
+        }
+    }
+    eprintln!(
+        "[controller] test mode: the save loaded into game pid {} replaced playthrough {} (date {}) by {} (date {}); \
+         the old controller and its history are kept in {}",
+        game.pid,
+        record.playthrough,
+        record.high_water_date,
+        context.playthrough_id,
+        context.date_raw,
+        to.display()
+    );
+    Ok(Some(to))
+}
+
+/// (pure) the record is of this very game process and the live game is another playthrough or timeline: a load.
+fn loaded_over(record: &Record, game: &Identity, context: &ClockContext) -> bool {
+    record.epoch.game == *game
+        && (context.playthrough_id != record.playthrough
+            || context.anchors != record.anchors
+            || context.difficulty != record.difficulty
+            || context.historical_raw != record.historical_raw
+            || context.date_raw < record.high_water_date)
+}
+
 impl ControllerEpoch {
     /// The caller proves session ownership and supplies a random proposed epoch.
     /// Missing state is permitted only for an explicitly new empty controller;
@@ -556,6 +620,43 @@ mod tests {
             Ok(_) => panic!("Unexpected successful controller binding"),
             Err(error) => error,
         }
+    }
+
+    #[test]
+    fn a_save_loaded_into_the_same_game_sets_the_old_controller_aside_and_a_fresh_one_binds() {
+        let t = Temp::new();
+        drop(t.open());
+        write_private(&t.0.join("clock-actions.jsonl"), b"{\"x\":1}\n");
+        // the same game, another date earlier: a load
+        let mut loaded = context();
+        loaded.date_raw = DATE + 24;
+        let mut other_run = PLAYTHROUGH.to_string();
+        let last = if other_run.ends_with('0') { "1" } else { "0" };
+        other_run.replace_range(35.., last);
+        loaded.playthrough_id = other_run;
+        let game = epoch('a').game;
+        let other = Identity {
+            pid: 121,
+            ..game.clone()
+        };
+        assert_eq!(
+            set_aside_after_load(&t.path(), &other, &loaded).unwrap(),
+            None
+        ); // another process: never
+        assert_eq!(
+            set_aside_after_load(&t.path(), &game, &context()).unwrap(),
+            None
+        ); // nothing changed: kept
+        let to = set_aside_after_load(&t.path(), &game, &loaded)
+            .unwrap()
+            .expect("set aside");
+        assert!(
+            to.join("controller-epoch.json").exists() && to.join("clock-actions.jsonl").exists()
+        );
+        assert!(!t.path().exists() && !t.0.join("clock-actions.jsonl").exists());
+        let mut fresh = epoch('b');
+        fresh.campaign = format!("{}:{}", "b".repeat(32), loaded.playthrough_id);
+        ControllerEpoch::open(&t.path(), fresh, &loaded, true).expect("a fresh controller binds");
     }
 
     #[test]
