@@ -8,6 +8,7 @@
 //!   hoi4_province_graph bodies: the whole hour runs from real bodies.
 
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 use super::alloc::{allocate, AllocParams};
 use super::core_draft::Picture;
@@ -145,4 +146,60 @@ fn a_war_that_exists_is_fought_from_the_first_hour() {
     assert!(ops > 0, "an operation against Poland");
     let attack = ["hoi4_army_front", "hoi4_army_plan", "hoi4_army_offensive", "hoi4_army_move"];
     assert!(attack.iter().any(|t| tools.contains_key(*t)), "an order that fights the war: {tools:?}");
+}
+
+fn poland_lines(hour: i64) -> Picture {
+    let f: Value = serde_json::from_str(include_str!("fixtures/poland_lines_1939.json")).unwrap();
+    Picture::from_bodies(
+        hour,
+        &[
+            ("clock", json!({"player": f["player"]})),
+            ("armies", f["armies"].clone()),
+            ("wars", f["wars"].clone()),
+            ("divisions", f["divisions"].clone()),
+        ],
+        &[],
+    )
+}
+
+/// The second live Poland bed (28.8 days at war, no state taken): every offensive line went to
+/// one province of state 72; Army 21 held a one-province front and Army 19 two fronts, both with
+/// no offensive; Army 20 was a remnant of 2 divisions. From its last reads: the armies with a
+/// front and no offensive get one each, aimed at different states (a deep line where several
+/// states stand across); the remnant is merged; no line order outranks an execute.
+#[test]
+fn every_axis_gets_its_own_objective_and_the_remnant_gets_weight() {
+    let mut lane = UnitsLane::default();
+    let mut sent: Vec<(String, Value)> = Vec::new();
+    for h in 0..20 {
+        let r = lane.decide(&poland_lines(60_791_800 + h), &json!({}), &[]);
+        for x in r.records.iter().filter(|x| x["kind"] == "battle_line") {
+            eprintln!("[replay poland lines] {x}");
+        }
+        for o in &r.orders {
+            sent.push((o.tool.clone(), o.args.clone()));
+            if o.tool.starts_with("hoi4_army_front") || o.tool == "hoi4_army_offensive" {
+                assert!(o.value < 4.0, "a line never outranks the execute");
+            }
+        }
+    }
+    let offs: Vec<&Value> = sent.iter().filter(|s| s.0 == "hoi4_army_offensive").map(|s| &s.1).collect();
+    eprintln!("[replay poland lines] offensives {offs:?}");
+    eprintln!("[replay poland lines] tools {:?}", sent.iter().map(|s| s.0.as_str()).collect::<Vec<_>>());
+    for army in ["Army 21", "Army 19"] {
+        assert!(offs.iter().any(|a| a["army"] == army), "{army} gets an offensive");
+    }
+    let targets: Vec<String> = offs.iter().map(|a| a["state_id"].to_string()).collect();
+    let uniq: BTreeSet<&String> = targets.iter().collect();
+    assert_eq!(uniq.len(), targets.len(), "each axis its own objective: {targets:?}");
+    // each line across the enemy states that touch the army's own piece of the border
+    let a21 = offs.iter().find(|a| a["army"] == "Army 21").unwrap();
+    assert_eq!(a21["state_id"], 97, "East Prussia's piece faces Bialystok");
+    // every other army is at its limit: the remnant is filled to the even share instead
+    let filled: usize = sent
+        .iter()
+        .filter(|s| s.0 == "hoi4_army_detach" && s.1["into"] == "Army 20")
+        .map(|s| s.1["divisions"].as_array().map_or(0, Vec::len))
+        .sum();
+    assert!(filled >= 15, "the remnant gets weight: {filled}");
 }
