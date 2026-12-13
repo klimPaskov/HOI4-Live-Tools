@@ -3,7 +3,7 @@
 Date: 5 November 2026. Purpose: record which tools of the native server were run live against the Linux
 HOI4 1.19.4.1 executable, what they did, and every difference from macOS found and fixed on the way. The
 macOS record for the same game version is [LIVE_VERIFICATION_1_19_4.md](LIVE_VERIFICATION_1_19_4.md); the
-tool list is [TOOLS_MACOS.md](TOOLS_MACOS.md).
+tool list is the [tool reference](../TOOL_REFERENCE.md).
 
 ## Setup
 
