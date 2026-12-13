@@ -70,6 +70,8 @@ pub struct UnitsMemory {
     /// the last own-states read (centres, infrastructure) and its hour: asked once a game day
     /// the last states reads (own, and each enemy at war: centres, victory points, controllers)
     pub states_bodies: Vec<std::sync::Arc<Value>>,
+    /// structure orders held at war because they would strip a border (reported, then cleared)
+    pub held_structure: Vec<String>,
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
@@ -531,7 +533,30 @@ impl UnitsLane {
         {
             self.mem.structure_day = Some(hour);
             self.mem.structure_armies = army_set;
-            let sp = alloc::structure_with(&w, &out.task_armies, &out.busy, &alloc::hold_needs(&w, &m));
+            let mut sp = alloc::structure_with(&w, &out.task_armies, &out.busy, &alloc::hold_needs(&w, &m));
+            // at war the structure never strips a border: a merge or transfer out of an army on a
+            // hostile border state goes only to an army on the same piece (a shared state);
+            // armies behind the line move freely (live q52: East Prussia uncovered while armies
+            // re-formed, Poland walked into an empty German state)
+            let border = super::lines::hostile_border(&m);
+            if !border.is_empty() {
+                let stands = |n: &str| w.army_index.get(n).map(|i| w.armies[*i].states.keys().copied().collect::<BTreeSet<u32>>()).unwrap_or_default();
+                sp.orders.retain(|(o, why)| {
+                    let (from, into) = match o {
+                        StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } => (from, into),
+                        _ => return true,
+                    };
+                    let f = stands(from);
+                    let keep = f.is_disjoint(&border) || !f.is_disjoint(&stands(into));
+                    if !keep {
+                        self.mem.held_structure.push(format!("{from} -> {into} held at war (it would strip the border): {why}"));
+                    }
+                    keep
+                });
+            }
+            for h in std::mem::take(&mut self.mem.held_structure) {
+                rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": "hold", "reason": h}));
+            }
             for (o, why) in sp.orders {
                 let (tool, args, key) = match &o {
                     StructOrder::Merge { from, into } => (
