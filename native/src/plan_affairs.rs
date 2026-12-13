@@ -4988,7 +4988,10 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
             return Ok(None);
         }
     }
-    if decrypt.is_empty() && activate.is_empty() {
+    // the decryption owner: the plan names no decrypt key and no war enemy, so the agency's
+    // own cipher list is the offer (chosen after the read, below)
+    let owner = derived && decrypt.is_empty() && activate.is_empty();
+    if decrypt.is_empty() && activate.is_empty() && !owner {
         // the no_crypto_is_being_decrypted alert's reason
         note(
             state,
@@ -5008,11 +5011,11 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
         );
         return Ok(None);
     }
-    let (decrypt, activate) = (&decrypt[..], &activate[..]);
+    let (mut decrypt, activate) = (decrypt, &activate[..]);
     if state.skipped(now, "mdecrypt", "x") {
         return Ok(None);
     }
-    if derived {
+    if derived && !owner {
         note(
             state,
             "no_crypto_is_being_decrypted",
@@ -5044,6 +5047,23 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
         return Ok(None);
     }
     let ciphers = list(dec, "ciphers");
+    if owner {
+        decrypt = cipher_owner_order(state, tools, now, ciphers);
+        note(
+            state,
+            "no_crypto_is_being_decrypted",
+            if decrypt.is_empty() {
+                "the plan names no cipher and the agency offers none to start".to_string()
+            } else {
+                format!(
+                    "the plan names no cipher: the agency's offer by value (a country at war with \
+                     us first, then the cipher nearest done; no valuation beyond that): {}",
+                    decrypt.iter().map(cipher_target).collect::<Vec<_>>().join(", ")
+                )
+            },
+        );
+    }
+    let decrypt = &decrypt[..];
     let row = |t: &str| ciphers.iter().find(|c| text(&c["target"]) == t).cloned();
     for (i, entry) in activate.iter().enumerate() {
         let target = cipher_target(entry);
@@ -5139,6 +5159,27 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
     Ok(None)
 }
 
+/// The decryption owner's order of the agency's ciphers (the plan names none): not decrypted
+/// yet (no active bonus), a country at war with us first, then the most progress, then the tag.
+fn cipher_owner_order(
+    state: &mut State,
+    tools: &dyn Tools,
+    now: GameHour,
+    ciphers: &[Value],
+) -> Vec<Value> {
+    let mut rows: Vec<(bool, i64, String)> = Vec::new();
+    for c in ciphers {
+        let t = text(&c["target"]).to_string();
+        if t.is_empty() || c["bonus_active"] == json!(true) {
+            continue;
+        }
+        let war = when_holds(state, tools, &json!(format!("at_war_with:{t}")), now) == Truth::True;
+        rows.push((!war, -c["progress_raw"].as_i64().unwrap_or(0), t));
+    }
+    rows.sort();
+    rows.into_iter().map(|(_, _, t)| json!(t)).collect()
+}
+
 fn intel_read(state: &mut State, tools: &dyn Tools, now: GameHour) -> Option<Value> {
     if let Some((at, read)) = &state.affairs.intel {
         if now - *at < DAY {
@@ -5217,7 +5258,14 @@ fn intelligence_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>>
         && cfg["operatives"] != json!(0);
     // the cipher work keeps its own timers: an operation's first day is not missed while the
     // agency's upgrade or recruit timers rest
-    if plan["intelligence"].is_object() {
+    // with no intelligence object the game's no_crypto_is_being_decrypted alert (a cipher
+    // department with nothing to decrypt) brings the decryption owner in
+    if plan["intelligence"].is_object()
+        || state
+            .manage
+            .alert_since
+            .contains_key("no_crypto_is_being_decrypted")
+    {
         if let Some(done) = decryption_step(state, run, cfg)? {
             return Ok(Some(done));
         }
@@ -9116,6 +9164,29 @@ mod tests {
             .all(|(n, _)| n != "hoi4_agency_upgrade"));
         assert!(state.affairs.notes["no_crypto_is_being_decrypted"]
             .contains("left by the plan: intelligence.decrypt is empty (no agency budget)"));
+    }
+
+    #[test]
+    fn with_no_plan_cipher_the_agencys_offer_is_decrypted_by_value_and_a_refusal_waits() {
+        // no intelligence object, no war enemy in the plan: the game's alert brings the owner in
+        let ciphers = json!({"decryption": {"state_read": true, "target": null, "ciphers": [
+            {"target": "AAA", "decrypting": false, "bonus_active": false, "progress_raw": 10},
+            {"target": "BBB", "decrypting": false, "bonus_active": false, "progress_raw": 60},
+            {"target": "CCC", "decrypting": false, "bonus_active": true, "progress_raw": 100}]}});
+        let tools = fake(vec![("hoi4_intelligence", ciphers.clone())]);
+        let mut state = State::default();
+        state
+            .manage
+            .alert_since
+            .insert("no_crypto_is_being_decrypted".into(), START);
+        let out = step(&mut state, &tools, &json!({}), "l", START).unwrap();
+        assert_eq!(out.as_deref(), Some("decryption start BBB: true Verified"));
+        assert!(state.affairs.notes["no_crypto_is_being_decrypted"].contains("BBB, AAA"));
+        // nothing without the alert and without a plan object
+        let tools = fake(vec![("hoi4_intelligence", ciphers)]);
+        let mut state = State::default();
+        let _ = step(&mut state, &tools, &json!({}), "l", START).unwrap();
+        assert!(actions(&tools).iter().all(|(n, _)| n != "hoi4_agency_upgrade"));
     }
 
     #[test]

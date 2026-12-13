@@ -229,8 +229,16 @@ pub(super) fn research_lane(
         let year = game_year(now);
         // Techs startable now (prerequisites done, from the game files); None when the server
         // cannot say (then every key is tried as before).
+        // with what each tech grants and what leads to the plan's research targets (the
+        // research owner's valuation, crate::owners::tech_value)
+        let goals = crate::owners::tech_goals(plan);
+        let available_args = if goals.is_empty() {
+            json!({"available": true})
+        } else {
+            json!({"available": true, "toward": goals})
+        };
         let available = tools
-            .call("hoi4_technology_list", &json!({"available": true}))
+            .call("hoi4_technology_list", &available_args)
             .ok()
             .filter(|v| v["available_only"] == json!(true));
         let startable: Option<HashSet<String>> = available
@@ -470,8 +478,57 @@ pub(super) fn research_lane(
             if pool.is_empty() {
                 pool = pool_for(1);
             }
-            pool.sort_by_key(|t| (rank(t), start_year(t).unwrap_or(0), t.clone()));
+            // the research owner: by value (what the tech grants per research cost, times the
+            // stake of the plan's targets, plus what it leads to toward a research target); the
+            // plan's own fallback prefixes rank first when it names them; the keyword order and
+            // the oldest first only when the read carries no details (an older server)
+            let valued: HashMap<String, (f64, String)> = available
+                .as_ref()
+                .map(|read| {
+                    pool.iter()
+                        .filter_map(|t| {
+                            crate::owners::tech_value(t, read, plan, now).map(|v| (t.clone(), v))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if valued.len() == pool.len() && !pool.is_empty() {
+                let given = |t: &str| if prefixes_given { rank(t) } else { 0 };
+                pool.sort_by(|a, b| {
+                    given(a)
+                        .cmp(&given(b))
+                        .then(valued[b].0.total_cmp(&valued[a].0))
+                        .then(start_year(a).unwrap_or(0).cmp(&start_year(b).unwrap_or(0)))
+                        .then(a.cmp(b))
+                });
+            } else {
+                pool.sort_by_key(|t| (rank(t), start_year(t).unwrap_or(0), t.clone()));
+            }
+            let ranked = pool.clone();
             for tech in pool.into_iter().take(3) {
+                if let Some((v, why)) = valued.get(&tech) {
+                    let sv = crate::owners::SlotVerdict {
+                        slot: format!("slot:research:{empty}"),
+                        verdict: crate::owners::Verdict::Take {
+                            choice: crate::owners::ChoiceOut {
+                                id: tech.clone(),
+                                cause: format!("slot:research:{empty}:{tech}"),
+                                data: json!({}),
+                            },
+                            rank: 1,
+                            value: *v,
+                            why: format!("{why}; {}", crate::owners::TECH_SCALE),
+                        },
+                        rejected: ranked
+                            .iter()
+                            .filter(|t| **t != tech)
+                            .take(3)
+                            .map(|t| (t.clone(), valued[t].0, "lower value".to_string()))
+                            .collect(),
+                    };
+                    let rec = crate::owners::record("research", now, &sv, "hoi4_research_start", json!({}));
+                    crate::owners::append_records(state.issues.run_dir(), &[rec]);
+                }
                 let (ok, why) = state.act(
                     tools,
                     lease,
@@ -481,9 +538,13 @@ pub(super) fn research_lane(
                 )?;
                 if ok {
                     state.stages.fallback_used.push(tech.clone());
+                    let by = valued.get(&tech).map_or_else(
+                        || "plan order".to_string(),
+                        |(v, why)| format!("by value {v:.3}: {why}; {}", crate::owners::TECH_SCALE),
+                    );
                     state.stages.research = Some((
                         format!(
-                            "research: started {tech} slot {empty} (available, in time, plan order{})",
+                            "research: started {tech} slot {empty} (available, in time, {by}{})",
                             if fallback_forced {
                                 "; the plan's research_fallback false does not leave a slot idle"
                             } else {
@@ -583,3 +644,75 @@ pub(super) fn research_lane(
     Ok(None)
 }
 
+
+
+#[cfg(test)]
+mod owner_lane_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct Game {
+        calls: RefCell<Vec<(String, Value)>>,
+        refuse: Vec<&'static str>,
+    }
+    impl Tools for Game {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls.borrow_mut().push((name.into(), args.clone()));
+            if args.get("request_id").is_some() {
+                if self.refuse.iter().any(|r| args["technology"].as_str() == Some(*r)) {
+                    return Err(crate::error::Error::new("invalid_target", "the game refuses it"));
+                }
+                return Ok(json!({"receipt": {"status": "Verified"}}));
+            }
+            Ok(match name {
+                "hoi4_research" => json!({"slots": [{"researching": null}], "researched": []}),
+                "hoi4_technology_list" => json!({"available_only": true,
+                    "technologies": ["t_small", "t_unlock", "t_path"],
+                    "start_years": {"t_small": 1936, "t_unlock": 1936, "t_path": 1936},
+                    "details": {
+                        "t_small": {"effects": {"x_factor": 0.05}, "enables": [], "research_cost": 1.0},
+                        "t_unlock": {"effects": {}, "enables": ["eq_new"], "research_cost": 2.0},
+                        "t_path": {"effects": {"y_factor": 0.05}, "enables": [], "research_cost": 1.0}},
+                    "toward": {"t_goal": ["t_goal", "t_path"]}}),
+                _ => json!({}),
+            })
+        }
+    }
+    fn started(g: &Game) -> Vec<String> {
+        g.calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_research_start" && a.get("request_id").is_some())
+            .map(|(_, a)| a["technology"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+    const NOW: GameHour = 60_787_800;
+
+    #[test]
+    fn with_no_plan_row_the_slot_takes_the_tech_of_most_value_per_research_cost() {
+        let g = Game { calls: RefCell::new(Vec::new()), refuse: vec![] };
+        research_lane(&mut State::default(), &g, &json!({}), "l", NOW).unwrap();
+        // an unlock (1 point over cost 2 = 0.5) before 0.05 per day
+        assert_eq!(started(&g), vec!["t_unlock"]);
+    }
+
+    #[test]
+    fn a_research_target_raises_its_path_and_a_refused_tech_gives_way_to_the_next() {
+        let plan = json!({"_targets": [{"id": "t_goal_tech", "kind": "research.tech", "weight": 0.9,
+            "expect": "1939.6.1", "need": {"tech": "t_goal"}}]});
+        let g = Game { calls: RefCell::new(Vec::new()), refuse: vec![] };
+        research_lane(&mut State::default(), &g, &plan, "l", NOW).unwrap();
+        assert_eq!(started(&g), vec!["t_path"]);
+        let asked = g.calls.borrow().iter().any(|(n, a)| n == "hoi4_technology_list" && a["toward"] == json!(["t_goal"]));
+        assert!(asked);
+        // the game refuses the path tech: the next by value starts in the same turn, and the
+        // refused one is not sent again while it rests
+        let g = Game { calls: RefCell::new(Vec::new()), refuse: vec!["t_path"] };
+        let mut state = State::default();
+        research_lane(&mut state, &g, &plan, "l", NOW).unwrap();
+        research_lane(&mut state, &g, &plan, "l", NOW + DAY).unwrap();
+        let s = started(&g);
+        assert_eq!(s.iter().filter(|t| *t == "t_path").count(), 1, "{s:?}");
+        assert!(s.contains(&"t_unlock".to_string()), "{s:?}");
+    }
+}

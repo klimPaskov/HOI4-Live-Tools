@@ -349,3 +349,132 @@ mod tests {
         assert!(!eligible(&none, &m, &done, "concentrated"));
     }
 }
+
+/// The script keys of a technology that are not what it grants.
+const TECH_META: &[&str] = &[
+    "path", "research_cost", "start_year", "folder", "ai_will_do", "categories", "dependencies",
+    "xor", "allow", "allow_branch", "show_equipment_icon", "sub_technologies", "doctrine",
+    "desc", "show_effect_as_desc", "is_special_project_tech", "special_project_specialization",
+    "ai_research_weights", "on_research_complete", "on_research_complete_limit",
+];
+
+/// What a technology grants and costs, from its script (pure; the read's `details`):
+/// `effects` every number outside the meta keys, a nested block's as `block.key` (unit and
+/// equipment stats); `enables` the equipment, subunits and buildings it unlocks;
+/// `research_cost`, `categories`.
+pub fn detail_of(body: &[crate::script::Entry]) -> serde_json::Value {
+    use crate::script::{Block, Val};
+    let mut effects = serde_json::Map::new();
+    let mut enables: Vec<String> = Vec::new();
+    for e in body {
+        let key = e.key.as_str();
+        if TECH_META.contains(&key) {
+            continue;
+        }
+        match &e.val {
+            Val::Block(b) => {
+                if key.starts_with("enable_") {
+                    let words = body.words(key);
+                    if words.is_empty() {
+                        enables.extend(b.text("building").map(str::to_string));
+                    } else {
+                        enables.extend(words);
+                    }
+                    continue;
+                }
+                for x in b {
+                    if let Some(n) = x.val.scalar().and_then(|t| t.parse::<f64>().ok()) {
+                        let k = format!("{key}.{}", x.key);
+                        let old = effects.get(&k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        effects.insert(k, serde_json::json!(old + n));
+                    }
+                }
+            }
+            v => {
+                if let Some(n) = v.scalar().and_then(|t| t.parse::<f64>().ok()) {
+                    let old = effects.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    effects.insert(key.to_string(), serde_json::json!(old + n));
+                }
+            }
+        }
+    }
+    serde_json::json!({"effects": effects, "enables": enables,
+        "research_cost": body.number("research_cost"), "categories": body.words("categories")})
+}
+
+/// Technology -> its detail (see [`detail_of`]), cached per install.
+pub type Details = Arc<HashMap<String, serde_json::Value>>;
+pub fn details(dir: &Path) -> Result<Details> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Details>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(found) = cache.lock().unwrap().get(dir) {
+        return Ok(found.clone());
+    }
+    let mut map = HashMap::new();
+    for e in crate::script::parse_dir(&dir.join("common/technologies")) {
+        if e.key != "technologies" {
+            continue;
+        }
+        for t in e.val.block() {
+            if matches!(t.val, crate::script::Val::Block(_)) {
+                map.insert(t.key.clone(), detail_of(t.val.block()));
+            }
+        }
+    }
+    let map = Arc::new(map);
+    cache.lock().unwrap().insert(dir.to_path_buf(), map.clone());
+    Ok(map)
+}
+
+/// The technologies not done that lead to `tech` (its path parents and dependencies, and
+/// theirs), `tech` included when not done; nearest first.
+pub fn toward(
+    prereqs: &HashMap<String, Vec<String>>,
+    metas: &HashMap<String, Meta>,
+    done: &HashSet<String>,
+    tech: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut todo = std::collections::VecDeque::from([tech.to_string()]);
+    while let Some(t) = todo.pop_front() {
+        if done.contains(&t) || out.contains(&t) || out.len() > 256 {
+            continue;
+        }
+        out.push(t.clone());
+        for p in prereqs.get(&t).into_iter().flatten() {
+            todo.push_back(p.clone());
+        }
+        for d in metas.get(&t).map(|m| m.dependencies.clone()).unwrap_or_default() {
+            todo.push_back(d);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn a_technology_carries_what_it_grants_and_unlocks() {
+        let e = crate::script::parse(
+            "technologies = { t1 = { production_factory_max_efficiency_factor = 0.1 \
+             infantry = { soft_attack = 0.05 } enable_equipments = { eq_a eq_b } \
+             enable_building = { building = radar_station level = 2 } \
+             research_cost = 1.5 start_year = 1936 path = { leads_to_tech = t2 } \
+             categories = { industry } ai_will_do = { factor = 5 } } }",
+        );
+        let t = &e[0].val.block()[0];
+        let d = detail_of(t.val.block());
+        assert_eq!(d["effects"]["production_factory_max_efficiency_factor"], 0.1);
+        assert_eq!(d["effects"]["infantry.soft_attack"], 0.05);
+        assert!(d["effects"].get("research_cost").is_none() && d["effects"].get("ai_will_do.factor").is_none());
+        assert_eq!(d["enables"], serde_json::json!(["eq_a", "eq_b", "radar_station"]));
+        assert_eq!(d["research_cost"], 1.5);
+        assert_eq!(d["categories"], serde_json::json!(["industry"]));
+        let prereqs: HashMap<String, Vec<String>> =
+            [("t3".to_string(), vec!["t2".to_string()]), ("t2".to_string(), vec!["t1".to_string()])].into();
+        let done: HashSet<String> = ["t1".to_string()].into();
+        assert_eq!(toward(&prereqs, &HashMap::new(), &done, "t3"), vec!["t3", "t2"]);
+    }
+}

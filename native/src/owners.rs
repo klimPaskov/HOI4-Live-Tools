@@ -232,24 +232,82 @@ pub fn doctrine_strength(data: &Value, plan: &Value) -> Option<f64> {
         return None;
     }
     let weights = plan["value"]["doctrine_weights"].as_object();
-    let point = |k: &str, v: f64| -> f64 {
-        let lower_better = ["cost", "penalty", "attrition", "loss", "consumption"]
-            .iter()
-            .any(|w| k.contains(w));
-        let w = weights
-            .and_then(|ws| {
-                ws.iter()
-                    .filter(|(p, _)| k.starts_with(p.as_str()))
-                    .max_by_key(|(p, _)| p.len())
-                    .and_then(|(_, w)| w.as_f64())
-            })
-            .unwrap_or(1.0);
-        w * if lower_better { -v } else { v }
-    };
-    let sum = |o: Option<&serde_json::Map<String, Value>>| -> f64 {
-        o.map_or(0.0, |o| o.iter().filter_map(|(k, v)| v.as_f64().map(|v| point(k, v))).sum())
-    };
+    let sum = |o: Option<&serde_json::Map<String, Value>>| o.map_or(0.0, |o| modifier_points(o, weights));
     Some(sum(m) + 0.5 * sum(r))
+}
+
+/// The points of a modifier map: each modifier's number, weighed by `weights` (key or key
+/// prefix -> weight, longest prefix wins; 1 by default), a cost, penalty, attrition, loss or
+/// consumption key with its sign turned (lower is better).
+pub fn modifier_points(m: &serde_json::Map<String, Value>, weights: Option<&serde_json::Map<String, Value>>) -> f64 {
+    m.iter()
+        .filter_map(|(k, v)| {
+            let v = v.as_f64()?;
+            let lower_better = ["cost", "penalty", "attrition", "loss", "consumption"]
+                .iter()
+                .any(|w| k.contains(w));
+            let w = weights
+                .and_then(|ws| {
+                    ws.iter()
+                        .filter(|(p, _)| k.starts_with(p.as_str()))
+                        .max_by_key(|(p, _)| p.len())
+                        .and_then(|(_, w)| w.as_f64())
+                })
+                .unwrap_or(1.0);
+            Some(w * if lower_better { -v } else { v })
+        })
+        .sum()
+}
+
+/// How a technology's value is reckoned (said in every record that uses it).
+pub const TECH_SCALE: &str = "its effects' points (equal weight per point unless the plan's value.tech_weights names them; a cost or penalty counts negative) plus one per unlocked equipment, unit or building, per day of research cost, times the stake of the plan's unmet targets; plus weight x urgency / steps for a research target it leads to";
+
+/// The value of starting `tech` now, from the technology read's `details` and `toward` (None:
+/// the read carries no details, an older server) with why.
+pub fn tech_value(tech: &str, read: &Value, plan: &Value, now: i64) -> Option<(f64, String)> {
+    let d = read["details"].get(tech)?;
+    let weights = plan["value"]["tech_weights"].as_object();
+    let strength = d["effects"].as_object().map_or(0.0, |m| modifier_points(m, weights))
+        + arr(&d["enables"]).len() as f64;
+    let cost = d["research_cost"].as_f64().filter(|c| *c > 0.0).unwrap_or(1.0);
+    let ts = targets(plan);
+    let stake: f64 = ts.iter().map(|t| t.weight * urgency(t, now)).sum();
+    let mut toward = 0.0;
+    let mut names = Vec::new();
+    for t in ts.iter().filter(|t| t.kind == "research.tech") {
+        let Some(goal) = plan_target(plan, &t.id)["need"]["tech"].as_str() else {
+            continue;
+        };
+        let path = arr(&read["toward"][goal]);
+        if path.iter().any(|p| s(p) == tech) {
+            let v = t.weight * urgency(t, now) / path.len().max(1) as f64;
+            toward += v;
+            names.push(format!("{} ({v:.3})", t.id));
+        }
+    }
+    let general = strength / cost * if stake > 0.0 { stake } else { 1.0 };
+    let why = if names.is_empty() {
+        format!("strength {strength:.2} per research cost {cost:.2}")
+    } else {
+        format!("leads to {}; strength {strength:.2} per research cost {cost:.2}", names.join(", "))
+    };
+    Some((toward + general, why))
+}
+
+/// The research.tech goals of the plan's targets (asked of the read as `toward`).
+pub fn tech_goals(plan: &Value) -> Vec<String> {
+    let list = if plan["targets"].is_array() { &plan["targets"] } else { &plan["_targets"] };
+    arr(list)
+        .iter()
+        .filter(|t| s(&t["kind"]) == "research.tech")
+        .filter_map(|t| t["need"]["tech"].as_str().map(str::to_string))
+        .take(32)
+        .collect()
+}
+
+fn plan_target<'a>(plan: &'a Value, id: &str) -> &'a Value {
+    let list = if plan["targets"].is_array() { &plan["targets"] } else { &plan["_targets"] };
+    arr(list).iter().find(|t| s(&t["id"]) == id).unwrap_or(&Value::Null)
 }
 
 /// The target kinds a doctrine folder's experience serves.
