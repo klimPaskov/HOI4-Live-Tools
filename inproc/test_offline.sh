@@ -109,7 +109,7 @@ S2N=(regions_arr=0x2a8 regions_cnt=0x2b4 on:airwing.split=1 on:airwing.merge=1 o
      on:picks.focus=1 type:picks.focus=13245 focus_ok=1 focus_offs=0x13010f811080188 focus_groups=0x4e004ec04f80504
      focus_done=0x5800646810 focus_cap=0x52c0d300310
      on:events.answer=1 type:events.answer=10645 events_ok=1 win_event_off=0x60 win_open_off=0x330 win_flag_off=0xff4
-     ev_opts_off=0x310 opt_index_off=0x1c0 pend_arr_off=0x518 pend_from_off=0x18 win_recipient_off=0x78 on:decisions.take=1 type:decisions.take=14345
+     ev_opts_off=0x310 opt_index_off=0x1c0 pend_arr_off=0x518 pend_from_off=0x18 win_recipient_off=0x78 on:decisions.take=1 type:decisions.take=14345 on:advisors.add=1 type:advisors.add=19564 on:advisors.replace=1 type:advisors.replace=19563
      on:diplomacy.guarantee=1 on:diplomacy.military_access=1 on:diplomacy.offer_military_access=1 on:diplomacy.non_aggression=1
      on:diplomacy.improve_relations=1 on:diplomacy.declare_war=1 type:diplomacy.declare_war=10545 diplo_ok=1 diplo_war_ok=1
      diplo_date_off=0x428 diplo_act_date_off=0x40 wg_holder_off=0xd30 wg_list_off=0x68 wg_count_off=0x74 wg_target_off=0x3c

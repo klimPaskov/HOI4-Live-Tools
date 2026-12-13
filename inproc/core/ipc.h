@@ -121,7 +121,7 @@ typedef struct {
     int (*intel_many)(const char *targets, char *out, size_t n);
 } ipc_backend;
 
-#define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */
+#define IPC_MAX_FAMILIES 64 /* 48 families with the advisers rows; room for more */
 typedef struct {
     /* bridge c9: the running image's build identity is one this module has verified bindings for (policy.c
      * POST_BUILDS). Checked again on every post by the channel: 0 refuses every post with "unsupported_build". */

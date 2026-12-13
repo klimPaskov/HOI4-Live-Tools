@@ -55,6 +55,9 @@
 #if __has_include("g_peace.inc")
 #include "g_peace.inc"
 #endif
+#if __has_include("g_advisors.inc")
+#include "g_advisors.inc"
+#endif
 #ifdef G_AUTO_FAMILY
 #undef G_FAMILY
 #undef G_AUTO_FAMILY

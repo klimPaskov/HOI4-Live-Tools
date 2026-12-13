@@ -145,6 +145,8 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
 };
 _Static_assert(sizeof IPC_LIVE_PASSED / sizeof IPC_LIVE_PASSED[0] == sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0],
                "IPC_LIVE_PASSED needs one entry per IPC_ALLOWED family");
+/* every family has a switch: the advisers rows made the 48th family, the old table's last place */
+_Static_assert(sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0] <= IPC_MAX_FAMILIES, "raise IPC_MAX_FAMILIES");
 
 const char *const IPC_STAGE_NAMES[] = {"none", "constructed", "accepted", "queued", "executed", "verified"};
 
