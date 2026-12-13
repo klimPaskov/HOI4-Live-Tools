@@ -25,7 +25,7 @@ static int post(int64_t v, long id, char *o, size_t n, int *unexplained) {
     snprintf(o, n, "\"result\":\"executed\",\"stage\":\"executed\",\"speed_after\":%d,\"post_us\":3,\"main_wait_ms\":8.0,\"readback_ms\":12.0,\"total_ms\":20.0,\"requeues\":0", g_speed);
     return 1;
 }
-/* seat H, 13 Dec: the pause mock (the toggle reads back as asked; already-set answers "already") */
+/* the pause mock (the toggle reads back as asked; already-set answers "already") */
 static int g_paused = 1;
 static int pause_mock(int64_t v, long id, char *o, size_t n, int *unexplained) {
     (void)unexplained;

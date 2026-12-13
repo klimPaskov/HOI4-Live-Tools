@@ -21,7 +21,7 @@ static const caps_fields FIELDS[] = {
      * field binding changed); the tag array root by the chained map (macos-DFA875A5-to-A7252CC4, signature, medium),
      * the same +0x28 from the scanned tactic database as on 1.20.2 */
     {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 e297 macOS (open beta)", 0x428, 0x47c, 0x4d8, 0x691, 0x10387ad90, 24},
-    /* (13 Dec: the idler grew 0x18 bytes before its pause byte on 1.20.3 (+0x679 -> +0x691, as the runtime's layout
+    /* (the idler grew 0x18 bytes before its pause byte on 1.20.3 (+0x679 -> +0x691, as the runtime's layout
      *  table already says); the row said +0x679. The pause byte now comes from the scanned pause toggle
      *  (core/clock.c) when it resolves, this column only when it does not.) */
 };

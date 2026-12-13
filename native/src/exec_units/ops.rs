@@ -716,7 +716,7 @@ mod tests {
         let mut op = op_on(&w);
         step(&mut op, &w, &m, Some(false), &[], 0);
         assert_eq!(op.phase, Phase::Prepare);
-        assert!(!outputs(&[op.clone()], &w, &m).claims.is_empty());
+        assert!(!outputs(std::slice::from_ref(&op), &w, &m).claims.is_empty());
         // its army is merged away: the operation must end, not keep ordering
         w.armies.clear();
         w.army_index.clear();
@@ -748,7 +748,7 @@ mod tests {
         let mut w = synth::line(2, 48, 2.0);
         let m = model(&w);
         let op = op_on(&w);
-        let before = outputs(&[op.clone()], &w, &m).claims.len();
+        let before = outputs(std::slice::from_ref(&op), &w, &m).claims.len();
         assert_eq!(before, 24);
         // division d0 left the army (merged into A1): the claim on it goes with it
         let i = w.div_index["d0"];
@@ -786,14 +786,14 @@ mod tests {
         };
         step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 48);
         assert_eq!(op.phase, Phase::Close);
-        let out = outputs(&[op.clone()], &w, &m);
+        let out = outputs(std::slice::from_ref(&op), &w, &m);
         assert!(out.intents.values().any(|(i, _)| matches!(i, Intent::Close { .. })));
         // the neck falls to us: reduce, the arms hold the wall
         w.states.get_mut(&1002).unwrap().controller = Some(synth::PLAYER.into());
         let m = model(&w);
         step(&mut op, &w, &m, Some(true), &[], 72);
         assert_eq!(op.phase, Phase::Reduce);
-        let out = outputs(&[op.clone()], &w, &m);
+        let out = outputs(std::slice::from_ref(&op), &w, &m);
         assert!(out.armies_want.values().any(|(e, _)| !e), "the ring's arms stop");
         // the pocket is ours: back to exploit, the same pocket is never tried again
         w.states.get_mut(&1003).unwrap().controller = Some(synth::PLAYER.into());
@@ -880,7 +880,7 @@ mod tests {
         w.hour = 16 * DAY;
         op.assess(&w, &r(0.0, 40000.0, 10000.0), &p);
         assert_eq!(op.phase, Phase::Done, "{:?}", op.log);
-        assert!(outputs(&[op.clone()], &w, &m).claims.is_empty());
+        assert!(outputs(std::slice::from_ref(&op), &w, &m).claims.is_empty());
         assert!(op.records.iter().any(|x| x["kind"] == "operation_assessment"));
     }
 

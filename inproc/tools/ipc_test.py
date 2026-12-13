@@ -129,7 +129,7 @@ r = ch.call('post', cmd='set_game_speed', speed=2, extra=1); check('extra member
 r = ch.call('post', cmd='set_game_speed', speed=2); check('valid post executed', r['ok'] and r['speed_after'] == 2)
 r = ch.call('post', cmd='set_game_speed', speed=1); check('second post inside 200 ms rate-limited', 'rate limit' in r['error'])
 time.sleep(0.25)
-# seat H, 13 Dec: the pause, the clock family's other control
+# the pause, the clock family's other control
 r = ch.call('post', cmd='set_game_speed', pause=2); check('pause: only 0 or 1', 'pause' in r.get('error', ''))
 r = ch.call('post', cmd='set_game_speed', pause=0, speed=2); check('pause and speed in one request refused', 'unexpected members' in r.get('error', ''))
 r = ch.call('post', cmd='set_game_speed', pause=0); check('pause 0 runs the game (executed)', r['ok'] and r['paused_after'] == 0 and r['result'] == 'executed')

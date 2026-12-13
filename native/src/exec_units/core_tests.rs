@@ -126,7 +126,7 @@ fn an_hour_with_300_divisions_goes_out_as_one_batch() {
     let pic = synth::line_picture(25, 300, 3.0);
     let body = |n: &str| pic.body(n).cloned().unwrap_or(Value::Null);
     let mut sections = json!({});
-    for (k, _) in pic.sections.iter() {
+    for k in pic.sections.keys() {
         sections[k] = body(k);
     }
     sections["clock"] = json!({"player": synth::PLAYER, "speed": 5, "paused": false});

@@ -362,7 +362,7 @@ const TECH_META: &[&str] = &[
 /// `effects` every number outside the meta keys, a nested block's as `block.key` (unit and
 /// equipment stats); `enables` the equipment, subunits and buildings it unlocks;
 /// `research_cost`, `categories`.
-pub fn detail_of(body: &[crate::script::Entry]) -> serde_json::Value {
+pub(crate) fn detail_of(body: &[crate::script::Entry]) -> serde_json::Value {
     use crate::script::{Block, Val};
     let mut effects = serde_json::Map::new();
     let mut enables: Vec<String> = Vec::new();

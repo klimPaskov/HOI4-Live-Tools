@@ -201,9 +201,9 @@ S2_120+=(stage2_on=$S2_ON)
 # country record 0x1025f1380 before the "NAVAL_DOMINANCE_CURRENT_VALUE" formatter 0x1025ee9b0)
 IN_1194=(intel_army=0x100239cc0 intel_level=0x1002380e0 intel_tag_index=0x1012782b0 dom_own=0x1025eea40 dom_enemy=0x1025eeb50 dom_lookup=0x1025ee300 sur_progress=0x10123c370 sur_limit=0x1012604b0)
 IN_120=(intel_army=0x10023a400 intel_level=0x100238820 intel_tag_index=0x10127b7e0 dom_own=0x1025f1ac0 dom_enemy=0x1025f1bd0 dom_lookup=0x1025f1380 sur_progress=0x10123f8a0 sur_limit=0x1012639e0)
-# seat H, 13 Dec: the clock controls (core/clock.c): the idler's pause toggle (the virtual the pause key and the top bar
-# call; hand-checked 1.20.2 0x1007bf560, 1.20.3 near 0x1007c4440) with its pause byte, and the byte the hour clock checks
-# before posting an hour (1.20.2 clock 0x100701d10, c10/accel ACCEL.md)
+# the clock controls (core/clock.c): the idler's pause toggle (the virtual the pause key and the top bar call; in the
+# disassembly 1.20.2 0x1007bf560, 1.20.3 0x1007c4170) with its pause byte, and the byte the hour clock checks before
+# posting an hour (clock_fn per build below)
 CLK=(pause_slot=0x260 pause_byte=0x679 update_byte=0x480)
 fail=0
 echo "== 1.19.4.1 f584 ($NEW)"

@@ -9,6 +9,7 @@
 //!   started above the plan's limit (default 2, the rule's own default) with enough losses to judge;
 //! - war value (hoi4_live/analytics/war_value.py): the mean of ground, surrender, force, battles and
 //!   losses in [-1, 1]; below 0 with a falling trend is losing.
+//!
 //! The verdict feeds the operation's abort rule (ops.rs): failing at `ABORT_CHECKS` checks running.
 
 use std::collections::BTreeMap;

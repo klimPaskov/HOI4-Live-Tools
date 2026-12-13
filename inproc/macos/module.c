@@ -147,11 +147,11 @@ typedef struct {
     char date_s[24], tag_s[8];
 } reads_t;
 
-/* seat H, 13 Dec: the idler's pause byte from the scanned pause toggle (core/clock.c); the build table's column only
+/* The idler's pause byte from the scanned pause toggle (core/clock.c); the build table's column only
  * when the scan did not resolve (1.20.3's row had the 1.20.2 offset: the idler grew before it). */
 static uint64_t paused_off(void) { return g_t.clock[0].ok ? g_t.clock[0].extra : g_t.fields ? g_t.fields->paused : 0; }
 
-/* seat H, 13 Dec: the game is inside an update that pumps frames from within itself ("frame smoothing" sets the
+/* The game is inside an update that pumps frames from within itself ("frame smoothing" sets the
  * byte the hour clock checks, core/clock.c). A main-thread job run from such a pumped frame would read or post into a
  * half-updated hour: every core job waits for the next pump instead. 0 when the byte is not resolved or unreadable. */
 static int mid_update(void) {
@@ -212,7 +212,7 @@ typedef struct {
     /* results */
     int ran, main_thread, forbid, requeues, posted, post_ret, refused, unexplained;
     int sender; int32_t speed_before;
-    int pause_target;          /* seat H: -1 a speed job; 0/1 the pause job's target */
+    int pause_target;          /* -1 a speed job; 0/1 the pause job's target */
     int paused_before, paused_after, pause_called, mid_requeues;
     long long ran_us, post_us;
     char reason[200], queue_type[64], server_type[64];
@@ -352,7 +352,7 @@ static int be_hello(char *out, size_t n) {
                  "\"game_loaded\":%s,\"armies_read\":%s,\"raids_read\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
                  g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false", g_t.st2.army.ok ? "true" : "false",
                  g_t.st2.raids.ok ? "true" : "false");
-    /* seat H, 13 Dec: the clock controls (core/clock.h): the pause the module can set, the byte every job waits out */
+    /* the clock controls (core/clock.h): the pause the module can set, the byte every job waits out */
     at = strlen(out);
     if (at < n)
         at += (size_t)snprintf(out + at, n - at, ",\"clock\":{\"pause\":%s,\"pause_slot\":%llu,\"pause_byte\":%llu,\"pause_source\":\"%s\","
@@ -454,7 +454,7 @@ static int be_post_speed(int64_t value, long id, char *out, size_t n, int *unexp
     return ok;
 }
 
-/* seat H, 13 Dec: the pause through the game's own toggle (core/clock.h), the clock family's other control. Pausing
+/* The pause through the game's own toggle (core/clock.h), the clock family's other control. Pausing
  * and running need no command in single player: the toggle flips the idler's byte and refreshes the top bar, and the
  * module reads it back in the same job. A toggle the game's own gate keeps (a blocking window) answers why. */
 static int be_post_pause(int64_t paused, long id, char *out, size_t n, int *unexplained) {
@@ -4437,7 +4437,7 @@ static void *ipc_thread(void *arg) {
         be_load_save,
         /* ---- order readiness */
         be_order_ready,
-        /* ---- the clock's pause (seat H) */
+        /* ---- the clock's pause */
         be_post_pause};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;

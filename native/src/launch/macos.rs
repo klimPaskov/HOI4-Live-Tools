@@ -992,7 +992,7 @@ impl Backend for ClockBackend<'_> {
         ui::close_menu(self.process, self.keys)
     }
     fn dispatch(&mut self, action: &Action, before: &State) -> Result<()> {
-        // seat H, 13 Dec: the game's own controls through the module first (no key, no window focus: the route that
+        // the game's own controls through the module first (no key, no window focus: the route that
         // still works after an in-session load); the ordinary keys only when the module cannot serve the clock
         match self.module_clock(action, before)? {
             ModuleClock::Done => return Ok(()),

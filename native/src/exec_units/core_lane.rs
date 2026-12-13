@@ -24,6 +24,7 @@ use super::control::LANE;
 use super::core_draft::{self, Outcome, OutcomeResult, Picture, Section};
 use super::lane::{UnitsLane, SECTIONS};
 
+#[derive(Default)]
 pub struct UnitsCoreLane {
     pub inner: UnitsLane,
     /// the enemy reader, made on the first hour from the plan (`units.enemy_reader: false` turns it off)
@@ -83,12 +84,6 @@ fn guards(mem: &dyn Memory, keys: &[String]) -> std::collections::BTreeSet<Strin
         .filter(|k| mem.get(k).is_some())
         .filter_map(|k| k.strip_prefix("intent:guard:").map(str::to_string))
         .collect()
-}
-
-impl Default for UnitsCoreLane {
-    fn default() -> Self {
-        UnitsCoreLane { inner: UnitsLane::default(), enemy: None, enemy_off: false, last: None }
-    }
 }
 
 impl UnitsCoreLane {
