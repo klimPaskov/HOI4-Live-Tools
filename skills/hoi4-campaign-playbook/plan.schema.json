@@ -2129,6 +2129,7 @@
       ],
       "x-owner": "executor"
     },
+    "executor": {"type": "object", "x-owner": "executor", "additionalProperties": false, "description": "the executor core beside the tick", "properties": {"core": {"type": "boolean", "description": "true runs the executor core each tick (exec_loop.rs): one picture an hour, its lanes and the border guard, one checked batch, the decision record in RUN/decision_record.jsonl; default false"}}},
     "armies": {
       "type": "object",
       "properties": {

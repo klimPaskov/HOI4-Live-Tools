@@ -1,0 +1,806 @@
+//! The executor core loop (CONTRACT.md "executor core interface", draft 0): driven by
+//! the hour signal (a picture whose game hour is new), never by a wall timer. Each new hour:
+//!
+//! 1. one picture (`hoi4_snapshot` with the held counters, or one read a section where the server
+//!    has none), plus the extra reads the lanes declare, each made once;
+//! 2. the orders still pending are judged from this picture (`Expect`), never re-sent; an order
+//!    unseen after [`UNSEEN_PICTURES`] newer pictures is `Diverged("never_seen")`;
+//! 3. every due lane decides (pure: no tool call, no sleep, no model wait); requests whose deadline
+//!    passed unanswered run their default order;
+//! 4. the stop-gap guard answers `intent:guard:<TAG>` while no units lane is registered;
+//! 5. one order per object (`resolve_objects`), every invariant (`exec_rules::check_all`, the one
+//!    place orders are checked), then ONE batch out (`hoi4_orders`, or one call an order where the
+//!    server has none);
+//! 6. a decision record for every choice, refusal and hold (`RUN/decisions.jsonl`);
+//! 7. the speed policy: the fastest speed at which every game hour is captured, decided and
+//!    ordered, lowered on measured lag ([`SpeedPolicy`]).
+//!
+//! Orders return at once; their effect is judged from the next picture.
+
+use crate::error::{Error, Result};
+use crate::exec_core::{
+    resolve_objects, Assumption, Decision, Lane, Memory, Order, Outcome, Picture, PictureBuilder,
+    Result_,
+};
+use crate::exec_rules::{check_all, rules, Ledger, Rule};
+use crate::plan_run::{GameHour, Tools};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::Instant;
+
+/// Newer pictures an order with an expectation may stay unseen before it is judged diverged: one
+/// picture for the game to take the order, one more for the image to carry it.
+pub const UNSEEN_PICTURES: u32 = 2;
+
+const DAY: GameHour = 24;
+
+/// An order sent and not yet judged.
+#[derive(Clone, Debug)]
+struct Sent {
+    order: Order,
+    /// the hour it was sent (in the never_seen outcome's text)
+    hour: GameHour,
+    pictures: u32,
+}
+
+/// What one hour of the loop did, with its measured parts (FUNDAMENTALS v2: latency by layer).
+#[derive(Clone, Debug, Default)]
+pub struct HourReport {
+    pub hour: GameHour,
+    /// game hours since the previous picture (more than 1: hours went by unseen)
+    pub advanced: GameHour,
+    pub picture_ms: f64,
+    pub decide_ms: f64,
+    pub send_ms: f64,
+    pub total_ms: f64,
+    pub lanes_run: Vec<&'static str>,
+    pub sent: usize,
+    pub refused: usize,
+    pub deferred: usize,
+    pub judged: usize,
+    pub speed_order: Option<u8>,
+    pub faults: Vec<String>,
+}
+
+impl HourReport {
+    pub fn json(&self) -> Value {
+        json!({"hour": self.hour, "advanced": self.advanced,
+            "ms": {"picture": self.picture_ms, "decide": self.decide_ms, "send": self.send_ms, "total": self.total_ms},
+            "lanes": self.lanes_run, "sent": self.sent, "refused": self.refused, "deferred": self.deferred,
+            "judged": self.judged, "speed_order": self.speed_order, "faults": self.faults})
+    }
+}
+
+/// The speed policy ("as fast as possible always"): the highest speed at which
+/// every game hour is fully captured, decided and ordered; lower only on measured lag.
+///
+/// Measured: the wall milliseconds a game hour lasts at each speed seen, and the loop's own
+/// milliseconds an hour. Lag = an hour that went by unseen (the picture advanced by more than one
+/// hour). One lagged hour in the window steps the speed down at once; a full window (one game day)
+/// with no lag and the loop's slowest hour fitting inside the next speed's hour steps it up. A speed
+/// never measured is assumed to halve the hour of the one below it (stated, replaced by the
+/// measurement as soon as it runs there).
+#[derive(Clone, Debug)]
+pub struct SpeedPolicy {
+    pub max: u8,
+    hour_ms: BTreeMap<u8, f64>,
+    loop_ms: VecDeque<f64>,
+    lagged: VecDeque<bool>,
+    last_change: Option<GameHour>,
+    last_seen: Option<(GameHour, Instant)>,
+    /// the speed the policy last asked for and why (for the decision record)
+    pub last_reason: String,
+}
+
+impl Default for SpeedPolicy {
+    fn default() -> Self {
+        Self {
+            max: 5,
+            hour_ms: BTreeMap::new(),
+            loop_ms: VecDeque::new(),
+            lagged: VecDeque::new(),
+            last_change: None,
+            last_seen: None,
+            last_reason: String::new(),
+        }
+    }
+}
+
+impl SpeedPolicy {
+    /// The window: one game day of hours.
+    pub const WINDOW: usize = DAY as usize;
+
+    /// Feeds one picture: its hour, the game speed and pause, the loop's milliseconds for the
+    /// previous hour. `now` is the wall clock of the picture.
+    pub fn observe(
+        &mut self,
+        hour: GameHour,
+        speed: Option<u8>,
+        paused: bool,
+        loop_ms: f64,
+        now: Instant,
+    ) {
+        if let (Some((h0, t0)), Some(s), false) = (self.last_seen, speed, paused) {
+            if hour > h0 {
+                let per = now.duration_since(t0).as_secs_f64() * 1000.0 / (hour - h0) as f64;
+                let e = self.hour_ms.entry(s).or_insert(per);
+                *e = 0.8 * *e + 0.2 * per;
+                self.lagged.push_back(hour - h0 > 1);
+                self.loop_ms.push_back(loop_ms);
+                while self.lagged.len() > Self::WINDOW {
+                    self.lagged.pop_front();
+                }
+                while self.loop_ms.len() > Self::WINDOW {
+                    self.loop_ms.pop_front();
+                }
+            }
+        }
+        if paused {
+            self.last_seen = None;
+        } else {
+            self.last_seen = Some((hour, now));
+        }
+    }
+
+    /// The wall milliseconds of one game hour at `speed`: measured, or half the measured speed
+    /// below it.
+    pub fn hour_ms_at(&self, speed: u8) -> Option<f64> {
+        if let Some(v) = self.hour_ms.get(&speed) {
+            return Some(*v);
+        }
+        let (s, v) = self.hour_ms.range(..speed).next_back()?;
+        Some(v / f64::from(1u32 << (speed - s).min(8)))
+    }
+
+    /// The speed to ask for, if any change: down at once on a lagged hour, up after a clean full
+    /// window whose slowest loop fits inside the next speed's hour.
+    pub fn want(&mut self, hour: GameHour, speed: Option<u8>, paused: bool) -> Option<u8> {
+        let s = speed?;
+        if paused || s == 0 {
+            return None;
+        }
+        let since_change = self.last_change.map_or(GameHour::MAX, |c| hour.saturating_sub(c));
+        if self.lagged.iter().rev().take(Self::WINDOW).any(|l| *l) && s > 1 {
+            self.last_change = Some(hour);
+            self.lagged.clear();
+            self.loop_ms.clear();
+            self.last_reason = "an hour went by unseen: one speed down".into();
+            return Some(s - 1);
+        }
+        if s >= self.max
+            || self.lagged.len() < Self::WINDOW
+            || since_change < Self::WINDOW as GameHour
+        {
+            return None;
+        }
+        let slowest = self.loop_ms.iter().copied().fold(0.0, f64::max);
+        let next = self.hour_ms_at(s + 1)?;
+        if slowest < next {
+            self.last_change = Some(hour);
+            self.lagged.clear();
+            self.loop_ms.clear();
+            self.last_reason = format!(
+                "a clean game day; slowest hour {slowest:.0} ms fits speed {}'s {next:.0} ms",
+                s + 1
+            );
+            return Some(s + 1);
+        }
+        None
+    }
+}
+
+/// Method -> the capabilities it needs (methods declare their support). A method
+/// is offered only when every capability it needs is proven in a battery bed; with no table read
+/// every method is offered and the record says so.
+pub const METHODS: &[(&str, &[&str])] = &[
+    ("pockets", &["army_front", "army_offensive", "army_plan_execute", "encirclement_candidates"]),
+    ("sea_landing", &["naval_invasion", "fleet_mission", "port_control"]),
+    ("paradrop", &["paradrop", "air_superiority", "transport_planes"]),
+    ("rail", &["railway_build", "supply_read"]),
+    ("structure", &["army_create", "army_assign", "army_merge", "field_marshal_assign"]),
+    ("border_guard", &["army_front", "front_plan"]),
+    ("declaration", &["war_goal_justify", "declare_war", "war_risk"]),
+    ("volunteers", &["send_volunteers"]),
+    ("lend_lease", &["lend_lease"]),
+    ("trade", &["trade_buy", "trade_cancel"]),
+    ("designs", &["design_create", "design_options"]),
+];
+
+/// The capabilities proven in battery beds (`{"proven": [...]}`), read once per run.
+#[derive(Clone, Debug, Default)]
+pub struct Support {
+    proven: Option<BTreeSet<String>>,
+}
+
+impl Support {
+    pub fn from_value(v: &Value) -> Self {
+        Self {
+            proven: v["proven"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            }),
+        }
+    }
+    /// Ok when the method may be used; Err names what is unproven. A method missing from the
+    /// table is not offered (nothing undeclared runs in a campaign).
+    pub fn offered(&self, method: &str) -> std::result::Result<(), String> {
+        let Some(need) = METHODS.iter().find(|m| m.0 == method).map(|m| m.1) else {
+            return Err(format!("method {method} declares no support"));
+        };
+        let Some(proven) = &self.proven else {
+            return Ok(());
+        };
+        let missing: Vec<&str> = need
+            .iter()
+            .copied()
+            .filter(|c| !proven.contains(*c))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("unproven: {}", missing.join(", ")))
+        }
+    }
+    pub fn table(&self) -> Value {
+        json!(METHODS
+            .iter()
+            .map(|(m, need)| json!({"method": m, "needs": need,
+                "offered": self.offered(m).is_ok(),
+                "why": self.offered(m).err()}))
+            .collect::<Vec<_>>())
+    }
+}
+
+/// The game hours a guard intent may stand unanswered: the march of the nearest free army (its
+/// hops to the border, two days a hop: a foot army crosses about one state in one to two days)
+/// plus two days to draw the line and settle. With no army known, two days (the fault is then
+/// "no army", and it should surface fast).
+pub fn guard_limit(hops: Option<u64>) -> GameHour {
+    hops.map_or(2 * DAY, |h| (h as GameHour) * 2 * DAY + 2 * DAY)
+}
+
+/// The hour signal: what wakes the loop. The module's producer pushes hour, day, pause, resume and
+/// speed events to the runtime's ring and posts its semaphore, so nothing polls; a runtime without
+/// it (an older module, Linux, Windows, tests) polls the picture: each picture names its own hour,
+/// and the loop decides only on a new one.
+pub trait HourSignal {
+    /// Blocks until the game hour moves on or `timeout` passes; the new hour when one came.
+    fn wait(&self, timeout: std::time::Duration) -> Option<GameHour>;
+}
+
+/// The polling stand-in: sleeps `every`, then lets the loop read the picture (which knows the hour).
+pub struct PollSignal {
+    pub every: std::time::Duration,
+}
+
+impl HourSignal for PollSignal {
+    fn wait(&self, timeout: std::time::Duration) -> Option<GameHour> {
+        std::thread::sleep(self.every.min(timeout));
+        None
+    }
+}
+
+/// Runs the loop until `stop` says so: each signal (or poll) one `Core::hour`. Returns the reports.
+pub fn run_hours(
+    core: &mut Core,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    signal: &dyn HourSignal,
+    stop: &dyn Fn(usize) -> bool,
+) -> Result<Vec<HourReport>> {
+    let mut out = Vec::new();
+    let mut turns = 0;
+    while !stop(turns) {
+        turns += 1;
+        if let Some(rep) = core.hour(tools, plan, lease)? {
+            out.push(rep);
+        }
+        signal.wait(std::time::Duration::from_secs(1));
+    }
+    Ok(out)
+}
+
+/// The core.
+pub struct Core {
+    /// the run's id, prefix of every request_id
+    pub run: String,
+    builder: PictureBuilder,
+    lanes: Vec<Box<dyn Lane>>,
+    rules: Vec<Box<dyn Rule>>,
+    pub ledger: Ledger,
+    pub mem: BTreeMap<String, Value>,
+    pending: Vec<Sent>,
+    outcomes: BTreeMap<&'static str, Vec<Outcome>>,
+    last_hour: Option<GameHour>,
+    last_loop_ms: f64,
+    record: Option<PathBuf>,
+    pub speed: SpeedPolicy,
+    pub support: Support,
+    /// the server answered `hoi4_orders` (None: not tried yet)
+    batch: Option<bool>,
+}
+
+impl Core {
+    pub fn new(run: impl Into<String>, record: Option<PathBuf>) -> Self {
+        Self {
+            run: run.into(),
+            builder: PictureBuilder::default(),
+            lanes: Vec::new(),
+            rules: rules(),
+            ledger: Ledger::default(),
+            mem: BTreeMap::new(),
+            pending: Vec::new(),
+            outcomes: BTreeMap::new(),
+            last_hour: None,
+            last_loop_ms: 0.0,
+            record,
+            speed: SpeedPolicy::default(),
+            support: Support::default(),
+            batch: None,
+        }
+    }
+
+    pub fn add_lane(&mut self, lane: Box<dyn Lane>) {
+        self.lanes.push(lane);
+    }
+
+    pub fn has_lane(&self, name: &str) -> bool {
+        self.lanes.iter().any(|l| l.name() == name)
+    }
+
+    fn sections(&self) -> BTreeSet<String> {
+        let mut s: BTreeSet<String> = self
+            .lanes
+            .iter()
+            .flat_map(|l| l.sections().iter().map(|x| x.to_string()))
+            .collect();
+        s.insert("clock".into());
+        if self.guards().next().is_some() {
+            s.insert("armies".into());
+        }
+        s
+    }
+
+    fn guards(&self) -> impl Iterator<Item = (String, GameHour)> + '_ {
+        self.mem
+            .iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix("intent:guard:")?.to_string(), v.as_i64()?)))
+    }
+
+    /// One turn of the hour signal: Ok(None) when the game hour has not moved since the last
+    /// picture (nothing to decide), else the hour's report.
+    pub fn hour(&mut self, tools: &dyn Tools, plan: &Value, lease: &str) -> Result<Option<HourReport>> {
+        let began = Instant::now();
+        let mut pic = self.builder.build(tools, &self.sections(), &[])?;
+        if pic.hour == 0 || self.last_hour == Some(pic.hour) {
+            return Ok(None);
+        }
+        let mut rep = HourReport {
+            hour: pic.hour,
+            advanced: self.last_hour.map_or(1, |h| pic.hour.saturating_sub(h)),
+            ..Default::default()
+        };
+        let (speed, paused) = clock_speed(&pic);
+        self.speed
+            .observe(pic.hour, speed, paused, self.last_loop_ms, began);
+        // extra reads: every lane's (and the guard's), each made once
+        let mut extra: Vec<(String, Value)> = Vec::new();
+        for l in &self.lanes {
+            for e in l.extra_reads(&pic, &self.mem) {
+                if !extra.contains(&e) {
+                    extra.push(e);
+                }
+            }
+        }
+        let guarding = !self.has_lane("units");
+        if guarding {
+            for (tag, _) in self.guards() {
+                let e = ("hoi4_front_plan".to_string(), json!({"enemy": [tag]}));
+                if !extra.contains(&e) {
+                    extra.push(e);
+                }
+            }
+        }
+        for (tool, args) in &extra {
+            let key = crate::exec_core::extra_key(tool, args);
+            if let Ok(body) = tools.call(tool, args) {
+                pic.extra.insert(key, std::sync::Arc::new(body));
+            }
+        }
+        rep.picture_ms = began.elapsed().as_secs_f64() * 1000.0;
+        rep.judged = self.judge(&pic);
+
+        // decide
+        let t = Instant::now();
+        let mut orders: Vec<Order> = Vec::new();
+        let mut records: Vec<Value> = Vec::new();
+        let mem_view = self.mem.clone();
+        for l in self.lanes.iter_mut() {
+            if !l.due(&pic, &mem_view) {
+                continue;
+            }
+            let outcomes = self.outcomes.remove(l.name()).unwrap_or_default();
+            let broken: Vec<Assumption> = Vec::new();
+            let Decision {
+                orders: o,
+                writes,
+                requests,
+            } = l.decide(&pic, &mem_view, plan, &outcomes, &broken);
+            rep.lanes_run.push(l.name());
+            orders.extend(o);
+            for w in writes {
+                self.mem.insert(w.key, w.value);
+            }
+            for r in requests {
+                let key = format!("request:{}", r.key);
+                if !self.mem.contains_key(&key) {
+                    records.push(record(&pic, &format!("lane:{}", r.default.lane), "ask",
+                        Some(&r.default), &format!("asks {} by hour {}", r.answerer, r.deadline), None));
+                    self.mem.insert(
+                        key,
+                        json!({"deadline": r.deadline, "answerer": r.answerer,
+                            "default": {"lane": r.default.lane, "id": r.default.id, "tool": r.default.tool,
+                                "args": r.default.args, "objects": r.default.objects, "cause": r.default.cause}}),
+                    );
+                }
+            }
+        }
+        orders.extend(self.due_defaults(&pic));
+        if guarding {
+            let (o, faults) = self.guard_orders(&pic);
+            orders.extend(o);
+            rep.faults.extend(faults);
+        }
+        rep.decide_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        // one order per object, every invariant
+        let (orders, deferred) = resolve_objects(orders);
+        let (orders, mut refused) = check_all(orders, &pic, &self.ledger, &self.rules);
+        // the running budget of the batch: the game checks every order against the pools as
+        // they stood before the batch, so the core keeps the sum
+        let (orders, over) = crate::exec_rules::fit_batch(orders, &pic);
+        refused.extend(over);
+        for (o, why) in &deferred {
+            records.push(record(&pic, &format!("lane:{}", o.lane), "hold", Some(o), why, None));
+            self.outcome(o, pic.hour, Result_::Deferred(why.clone()));
+        }
+        for (o, why) in &refused {
+            let (name, rest) = why.split_once(": ").unwrap_or((why, ""));
+            let sub = rest.split_once("; first: ").map(|x| x.1.to_string());
+            records.push(record(&pic, &format!("rule:{name}"), "refuse", Some(o), rest,
+                Some(json!({"name": name, "substitute": sub}))));
+            // a rule's refusal goes back to the lane, not into the ledger: only the game's
+            // answers hold an order by its cause (a held order would otherwise hold itself)
+            let out = Outcome { id: o.id.clone(), lane: o.lane, tool: o.tool.clone(), hour: pic.hour,
+                result: Result_::Refused(name.to_string()) };
+            self.outcomes.entry(o.lane).or_default().push(out);
+        }
+        rep.deferred = deferred.len();
+        rep.refused = refused.len();
+
+        // speed: an order like any other, from the core
+        let mut orders = orders;
+        if let Some(want) = self.speed.want(pic.hour, speed, paused) {
+            let mut o = Order::new("core", "speed", "hoi4_time", json!({"speed": want}));
+            o.objects = vec!["game:speed".into()];
+            o.cause = format!("speed:{want}");
+            orders.push(o);
+            rep.speed_order = Some(want);
+        }
+        for o in &orders {
+            let why = if o.lane == "core" && o.id == "speed" {
+                self.speed.last_reason.clone()
+            } else {
+                o.cause.clone()
+            };
+            records.push(record(&pic, &format!("lane:{}", o.lane), "choose", Some(o), &why, None));
+        }
+        self.write_records(&records);
+
+        // one batch out
+        let t = Instant::now();
+        rep.sent = orders.len();
+        if !orders.is_empty() {
+            self.send(tools, lease, pic.hour, orders)?;
+        }
+        rep.send_ms = t.elapsed().as_secs_f64() * 1000.0;
+        self.last_hour = Some(pic.hour);
+        rep.total_ms = began.elapsed().as_secs_f64() * 1000.0;
+        self.last_loop_ms = rep.total_ms;
+        Ok(Some(rep))
+    }
+
+    fn outcome(&mut self, o: &Order, hour: GameHour, result: Result_) {
+        let out = Outcome {
+            id: o.id.clone(),
+            lane: o.lane,
+            tool: o.tool.clone(),
+            hour,
+            result,
+        };
+        // pending is recorded too: an order is never re-sent while the game has not shown it
+        if !matches!(out.result, Result_::Deferred(_)) {
+            self.ledger.record(o, &out);
+        }
+        self.outcomes.entry(o.lane).or_default().push(out);
+    }
+
+    /// Judges the pending orders from the picture; returns how many got a terminal outcome.
+    fn judge(&mut self, pic: &Picture) -> usize {
+        let mut keep = Vec::new();
+        let mut n = 0;
+        for mut s in std::mem::take(&mut self.pending) {
+            s.pictures += 1;
+            let seen = s.order.expect.as_ref().and_then(|e| e.holds(pic));
+            match seen {
+                Some(true) => {
+                    self.outcome(&s.order, pic.hour, Result_::Applied);
+                    n += 1;
+                }
+                _ if s.pictures >= UNSEEN_PICTURES => {
+                    self.outcome(&s.order, pic.hour, Result_::Diverged(format!("never_seen since {}", s.hour)));
+                    n += 1;
+                }
+                _ => keep.push(s),
+            }
+        }
+        self.pending = keep;
+        n
+    }
+
+    /// The default orders of requests whose deadline passed unanswered (an answer is the memory
+    /// row `answer:<key>`).
+    fn due_defaults(&mut self, pic: &Picture) -> Vec<Order> {
+        let due: Vec<String> = self
+            .mem
+            .iter()
+            .filter_map(|(k, v)| {
+                let key = k.strip_prefix("request:")?;
+                let d = v["deadline"].as_i64()?;
+                (pic.hour >= d && !self.mem.contains_key(&format!("answer:{key}")))
+                    .then(|| key.to_string())
+            })
+            .collect();
+        let mut out = Vec::new();
+        for key in due {
+            let Some(v) = self.mem.remove(&format!("request:{key}")) else {
+                continue;
+            };
+            let d = &v["default"];
+            let lane = self
+                .lanes
+                .iter()
+                .map(|l| l.name())
+                .find(|n| Some(*n) == d["lane"].as_str())
+                .unwrap_or("core");
+            let mut o = Order::new(lane, d["id"].as_str().unwrap_or(&key), d["tool"].as_str().unwrap_or(""), d["args"].clone());
+            o.objects = d["objects"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            o.cause = format!("default:{key}");
+            out.push(o);
+        }
+        out
+    }
+
+    /// The stop-gap answer to `intent:guard:<TAG>` until the units lane owns it: the armies the
+    /// front plan assigns to a hold front that is short front the border (its own
+    /// `hoi4_army_front` calls); armies an operation or the units layer holds
+    /// (`intent:army:<name>` in memory) are left alone. A guard older than [`guard_limit`] is a
+    /// fault row `guard_unanswered:<TAG>`.
+    fn guard_orders(&mut self, pic: &Picture) -> (Vec<Order>, Vec<String>) {
+        let mut orders = Vec::new();
+        let mut faults = Vec::new();
+        let guards: Vec<(String, GameHour)> = self.guards().collect();
+        for (tag, since) in guards {
+            let Some(fp) = pic.extra("hoi4_front_plan", &json!({"enemy": [tag.clone()]})) else {
+                continue;
+            };
+            let mut short = 0u64;
+            let mut hops: Option<u64> = None;
+            for f in fp["fronts"].as_array().into_iter().flatten() {
+                if f["role"] != "hold" {
+                    continue;
+                }
+                let missing = f["divisions"]["missing"].as_u64().unwrap_or(0);
+                short += missing;
+                if missing == 0 {
+                    continue;
+                }
+                for a in f["armies_here"].as_array().into_iter().flatten() {
+                    if let Some(h) = a["hops_to_border"].as_u64() {
+                        hops = Some(hops.map_or(h, |x| x.max(h)));
+                    }
+                }
+                for c in f["suggested_calls"].as_array().into_iter().flatten() {
+                    if c["tool"] != "hoi4_army_front" {
+                        continue;
+                    }
+                    let Some(army) = c["args"]["army"].as_str() else {
+                        continue;
+                    };
+                    if self.mem.contains_key(&format!("intent:army:{army}")) {
+                        continue;
+                    }
+                    let mut o = Order::new("core", format!("guard:{tag}:{army}"), "hoi4_army_front", c["args"].clone());
+                    o.objects = vec![format!("army:{army}")];
+                    o.cause = format!("guard:{tag}:{}:{missing}", f["front"].as_str().unwrap_or(""));
+                    o.facts = vec!["armies".into()];
+                    // below any operation's order on the same army
+                    o.value = 1.0;
+                    orders.push(o);
+                }
+            }
+            if short == 0 {
+                self.mem.remove(&format!("intent:guard:{tag}"));
+                continue;
+            }
+            let limit = guard_limit(hops);
+            if pic.hour.saturating_sub(since) > limit {
+                let key = format!("fault:guard_unanswered:{tag}");
+                if !self.mem.contains_key(&key) {
+                    self.mem.insert(key, json!({"since": since, "limit_hours": limit, "missing": short}));
+                }
+                faults.push(format!("guard_unanswered:{tag}"));
+            }
+        }
+        (orders, faults)
+    }
+
+    fn send(&mut self, tools: &dyn Tools, lease: &str, hour: GameHour, orders: Vec<Order>) -> Result<()> {
+        let rid = format!("{}:{hour}", self.run);
+        if self.batch != Some(false) {
+            let list: Vec<Value> = orders
+                .iter()
+                .map(|o| json!({"id": o.id, "tool": o.tool, "args": o.args}))
+                .collect();
+            match tools.call(
+                "hoi4_orders",
+                &json!({"orders": list, "lease_token": lease, "request_id": rid}),
+            ) {
+                Ok(ans) => {
+                    self.batch = Some(true);
+                    let by_id: BTreeMap<String, Value> = ans["results"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|r| Some((r["id"].as_str()?.to_string(), r.clone())))
+                        .collect();
+                    for o in orders {
+                        let r = by_id.get(&o.id).cloned().unwrap_or(Value::Null);
+                        self.take_result(o, hour, &r);
+                    }
+                    return Ok(());
+                }
+                Err(e) if e.code == "unknown_tool" || e.code == "not_available" => {
+                    self.batch = Some(false);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        for o in orders {
+            let mut args = o.args.clone();
+            if let Some(m) = args.as_object_mut() {
+                m.insert("lease_token".into(), json!(lease));
+                m.insert("request_id".into(), json!(format!("{rid}:{}", o.id)));
+            }
+            let r = match tools.call(&o.tool, &args) {
+                Ok(v) => {
+                    let status = v["status"].as_str().unwrap_or("");
+                    json!({"result": match status {
+                        "Diverged" => "diverged",
+                        "NotApplied" => "refused",
+                        "Verified" | "Applied" => "applied",
+                        _ => "pending",
+                    }, "code": v["code"]})
+                }
+                Err(e) => json!({"result": "refused", "code": e.code}),
+            };
+            self.take_result(o, hour, &r);
+        }
+        Ok(())
+    }
+
+    fn take_result(&mut self, o: Order, hour: GameHour, r: &Value) {
+        let code = r["code"].as_str().unwrap_or("").to_string();
+        match r["result"].as_str() {
+            Some("refused") => self.outcome(&o, hour, Result_::Refused(code)),
+            Some("diverged") => self.outcome(&o, hour, Result_::Diverged(code)),
+            Some("applied") if o.expect.is_none() => self.outcome(&o, hour, Result_::Applied),
+            Some("applied") | Some("pending") => {
+                self.outcome(&o, hour, Result_::Pending);
+                self.pending.push(Sent { order: o, hour, pictures: 0 });
+            }
+            _ => self.outcome(&o, hour, Result_::Diverged("no_result".into())),
+        }
+    }
+
+    fn write_records(&self, records: &[Value]) {
+        let Some(path) = &self.record else { return };
+        if records.is_empty() {
+            return;
+        }
+        let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
+            return;
+        };
+        let mut buf = String::new();
+        for r in records {
+            buf.push_str(&r.to_string());
+            buf.push('\n');
+        }
+        let _ = f.write_all(buf.as_bytes());
+    }
+
+    /// Orders still waiting for the picture to show them.
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+impl Memory for Core {
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.mem.get(key)
+    }
+    fn hour_of(&self, key: &str) -> Option<GameHour> {
+        self.mem.get(key).and_then(Value::as_i64)
+    }
+}
+
+/// The game speed and pause from the picture's clock section.
+pub fn clock_speed(pic: &Picture) -> (Option<u8>, bool) {
+    let Some(c) = pic.get("clock") else {
+        return (None, false);
+    };
+    let speed = c["speed"]
+        .as_u64()
+        .or_else(|| c["date"]["speed"].as_u64())
+        .and_then(|s| u8::try_from(s).ok());
+    let paused = c["paused"]
+        .as_bool()
+        .or_else(|| c["date"]["paused"].as_bool())
+        .unwrap_or(false);
+    (speed, paused)
+}
+
+/// One decision record (CONTRACT.md "decision record", v1).
+fn record(
+    pic: &Picture,
+    by: &str,
+    kind: &str,
+    order: Option<&Order>,
+    why: &str,
+    rule: Option<Value>,
+) -> Value {
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let facts: serde_json::Map<String, Value> = order
+        .map(|o| {
+            o.facts
+                .iter()
+                .filter_map(|f| Some((f.clone(), json!(pic.sections.get(f)?.counter))))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({"v": 1, "hour": pic.hour, "unix_ms": unix_ms, "picture": pic.generation,
+        "by": by, "kind": kind,
+        "chose": order.map(|o| json!({"id": o.id, "order": o.tool, "objects": o.objects,
+            "value": o.value, "order_id": o.id})),
+        "why": why, "rejected": [], "assumptions": [], "facts": facts, "rule": rule,
+        "refs": {"cause": order.map(|o| o.cause.clone())}})
+}
+
+/// Whether the error means the server lacks the batch or the snapshot (an older server).
+pub fn missing_tool(e: &Error) -> bool {
+    e.code == "unknown_tool" || e.code == "not_available"
+}
+
+#[cfg(test)]
+#[path = "exec_loop_tests.rs"]
+mod tests;

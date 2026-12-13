@@ -25,6 +25,8 @@ pub mod image;
 pub mod image_route;
 pub mod input_lease;
 pub mod exec_core;
+pub mod exec_loop;
+pub mod exec_monitor;
 pub mod exec_pool;
 pub mod exec_rules;
 pub mod owners;
