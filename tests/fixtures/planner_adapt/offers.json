@@ -1,0 +1,20 @@
+{
+ "focus": [
+  "AAA_free_trade",
+  "AAA_rebuild_industry",
+  "AAA_peace_army"
+ ],
+ "focus_unknown": [],
+ "production": [
+  "rifle_equipment_2",
+  "gun_equipment_1",
+  "truck_equipment_1"
+ ],
+ "politics": [
+  "adv_banker"
+ ],
+ "decisions": [
+  "AAA_reconstruction"
+ ],
+ "why": {}
+}

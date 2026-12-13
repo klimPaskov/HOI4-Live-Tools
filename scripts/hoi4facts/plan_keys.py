@@ -73,7 +73,8 @@ TOOL_SOURCES = [os.path.join(ROOT, "scripts", *parts) for parts in (
     ("validate_plan.py",))] + [os.path.join(ROOT, "hoi4_live", "play", "reconcile.py")]
 # The rolling planner: what reads a planner key.
 PLANNER_SOURCES = [os.path.join(ROOT, "hoi4_live", "planner", name) for name in (
-    "targets.py", "triggers.py", "horizon.py", "patch.py", "packet.py", "menus.py")]
+    "targets.py", "triggers.py", "horizon.py", "patch.py", "packet.py", "menus.py", "adapt.py", "assumptions.py",
+    "directives.py")]
 OWNERS = ("executor", "player", "lint", "planner", "text")
 TEXT_KEYS = ("why", "note")
 # Definitions whose inner keys are grammar, not plan keys of their own (the predicate tree, a date).
@@ -143,7 +144,9 @@ KNOWN_GAPS = {
 def _code(path):
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    text = text.split("#[cfg(test)]", 1)[0]
+    # the tests module ends the code; a single #[cfg(test)] item (a test-only helper) does not (827a82e9 put one at
+    # plan_manage.rs:1272 and the rest of the file, training_step included, fell out of the scan)
+    text = re.split(r"#\[cfg\(test\)\]\s*\n\s*mod \w+", text, 1)[0]
     return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
 
 
