@@ -2,7 +2,7 @@
 //! memory ([`UnitsMemory`]) is the ledger, the previous allocation and front signature, and the
 //! operations; nothing else carries over between hours.
 //!
-//! Extra reads it declares (CONTRACT "executor core interface": `Lane::extra_reads`):
+//! Extra reads it declares (`Lane::extra_reads`):
 //! - `hoi4_supply {}` every hour: per-division rows (the `supply` section is the summary);
 //! - `hoi4_province_graph {"states": [...]}` once per new set of front states (map files);
 //! - `hoi4_encirclement_candidates {"enemy": [...]}` while an operation exploits;
@@ -24,7 +24,7 @@ use super::world::{TemplateBook, World};
 
 pub const SECTIONS: &[&str] = &["clock", "armies", "wars", "battles", "divisions"];
 
-/// What each method needs proven before it is offered (owner decision 9b, 13 Dec). Seat C keeps
+/// What each method needs proven before it is offered (capability gating). The executor keeps
 /// the table of proven capabilities; the lane reads it from the plan (`units.capabilities_proven`)
 /// or the picture extra `capabilities {}` ({proven: [...]}).
 pub const METHODS: &[(&str, &[&str])] = &[
@@ -67,6 +67,9 @@ pub struct UnitsMemory {
     pub ops: Vec<Operation>,
     pub sea: BTreeMap<String, SeaOp>,
     pub graph_states: BTreeSet<u32>,
+    /// the last own-states read (centres, infrastructure) and its hour: asked once a game day
+    pub states_body: Option<std::sync::Arc<Value>>,
+    pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
     pub last_divs: usize,
@@ -75,12 +78,12 @@ pub struct UnitsMemory {
     pub front_plan_for: BTreeSet<String>,
 }
 
-/// One hour's report (one `[units]` row in native.stderr and the stream feed's groups).
+/// One hour's report (one `[units]` row in native.stderr and the live feed's groups).
 #[derive(Clone, Debug, Default)]
 pub struct HourReport {
     pub orders: Vec<Order>,
     /// decision records (chosen, reason, value, rejected alternatives, assumptions): the
-    /// commander's log; the schema is seat C's (CONTRACT.md), these rows carry its fields
+    /// commander's log; the schema is the decision record's, these rows carry its fields
     pub records: Vec<Value>,
     pub ms: BTreeMap<&'static str, f64>,
     pub json: Value,
@@ -110,7 +113,7 @@ impl Default for UnitsLane {
 
 /// A small evaluator of the execute conditions the plan rows use: `at_war_with:TAG`,
 /// `controls_state:N`, `{all: [...]}`, `{any: [...]}`, `true`/`false`; anything else is
-/// undecided here (None: the operation waits; seat C's predicate module decides it upstream and
+/// undecided here (None: the operation waits; the executor's predicate module decides it upstream and
 /// writes `units.go.<op id>` into the plan's overrides).
 pub fn go_of(cond: &Value, w: &World, plan: &Value, op: &str) -> Option<bool> {
     if let Some(b) = plan["units"]["go"][op].as_bool() {
@@ -234,6 +237,12 @@ impl UnitsLane {
         if !exploiting.is_empty() {
             out.push(("hoi4_encirclement_candidates".into(), json!({"enemy": exploiting, "max_gap": 2})));
         }
+        // own states' centres and infrastructure for the march time, once a game day
+        if self.mem.states_day.is_none_or(|d| pic.hour - d >= DAY) {
+            if let Some(tag) = pic.body("clock").and_then(|c| c["player"].as_str().or(c["tag"].as_str())) {
+                out.push(("hoi4_states".into(), json!({"query": tag, "owned_only": true, "limit": 1000})));
+            }
+        }
         if self.mem.weather_day.is_none_or(|d| pic.hour - d >= DAY) {
             let axis: BTreeSet<u32> = self
                 .mem
@@ -258,6 +267,10 @@ impl UnitsLane {
                     self.mem.graph_states.insert(s as u32);
                 }
             }
+        }
+        if let Some(b) = pic.extra.iter().find(|(k, _)| k.starts_with("hoi4_states ")).map(|(_, v)| v.clone()) {
+            self.mem.states_body = Some(b);
+            self.mem.states_day = Some(pic.hour);
         }
         if pic.extra_of("hoi4_weather").next().is_some() {
             self.mem.weather_day = Some(pic.hour);
@@ -289,6 +302,39 @@ impl UnitsLane {
             .and_then(|a| a.reserve_at.as_deref())
             .and_then(|k| k.split(':').next())
             .and_then(|s| s.parse().ok());
+        // what marches: the reserve's slowest division, whether all of it is fast, and whether
+        // strategic redeployment is offered; the states read of today (or the last one)
+        if !pic.extra.keys().any(|k| k.starts_with("hoi4_states ")) {
+            if let Some(b) = &self.mem.states_body {
+                w.read_states(b);
+            }
+        }
+        {
+            let reserve: Vec<&super::world::Div> = self
+                .mem
+                .alloc
+                .as_ref()
+                .map(|a| {
+                    a.task
+                        .iter()
+                        .filter(|(_, t)| matches!(t, alloc::Task::Reserve(_)))
+                        .filter_map(|(id, _)| w.div_index.get(id).map(|i| &w.divs[*i]))
+                        .collect()
+                })
+                .unwrap_or_default();
+            w.mover.fast = !reserve.is_empty() && reserve.iter().all(|d| d.fast);
+            w.mover.kmh = reserve
+                .iter()
+                .filter_map(|d| self.book.facts(d.template.as_deref()).speed)
+                .reduce(f64::min);
+            w.mover.rail = offered("rail", &proven(pic, plan)).is_ok();
+            if w.state_centre.is_empty() {
+                w.unread.insert(
+                    "march".into(),
+                    format!("own state centres unread (hoi4_states): reserve march falls back to {} h per state", w.march.fallback_hours),
+                );
+            }
+        }
         let t_world = t0.elapsed().as_secs_f64() * 1e3;
         if w.unread.contains_key("armies") || w.unread.contains_key("wars") {
             rep.json = json!({"hour": hour, "skipped": w.unread});

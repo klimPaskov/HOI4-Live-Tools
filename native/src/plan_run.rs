@@ -17629,7 +17629,7 @@ fn core_hour(
             .and_then(|d| d.file_name())
             .map_or_else(|| "run".to_string(), |n| n.to_string_lossy().into_owned());
         let mut core = crate::exec_loop::Core::new(run, dir.map(|d| d.join("decision_record.jsonl")));
-        // the unit layer (seat U): every division every hour, operations, the border guard
+        // the unit layer: every division every hour, operations, the border guard
         // intents (the core's stop-gap stands down once it is registered)
         core.add_lane(Box::new(crate::exec_units::core_lane::UnitsCoreLane::default()));
         core

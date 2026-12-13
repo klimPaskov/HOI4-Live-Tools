@@ -1,7 +1,6 @@
-//! The executor core interface, DRAFT 0 of seat C (W/c10/perf/CONTRACT.md, "executor core
-//! interface", 13 Dec 17:50), mirrored here so the unit layer builds before `exec_core.rs` lands.
-//! When it lands this file becomes `pub use crate::exec_core::{...}` plus the two helpers at the
-//! end (`extra_key`, `Picture::body`), which are thin reads over the same fields.
+//! The unit layer's own picture, order and outcome types: the executor core's (`exec_core`) shapes
+//! with the helpers the layer reads through (`extra_key`, `Picture::body`, `extra_of`).
+//! `core_lane` converts the core's types into these each hour (bodies shared, not copied).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -12,7 +11,7 @@ use serde_json::Value;
 pub type GameHour = i64;
 pub const DAY: GameHour = 24;
 
-/// One section of the snapshot (CONTRACT section 1).
+/// One section of the snapshot.
 #[derive(Clone, Debug, Default)]
 pub struct Section {
     pub counter: u64,
@@ -40,7 +39,7 @@ pub struct Expect {
     pub test: String,
 }
 
-/// One order (CONTRACT: exactly a typed tool and its arguments).
+/// One order: exactly a typed tool and its arguments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Order {
     pub id: String,

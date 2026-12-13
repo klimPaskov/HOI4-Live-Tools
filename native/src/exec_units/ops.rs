@@ -18,12 +18,12 @@
 //!   from the phase every hour, so there is nothing to forget) and it goes to Done in the same
 //!   step.
 //!
-//! The three bugs open since 10 Dec are impossible by construction (a test each):
-//! - H1 "an aborted operation never ends": abort is a transition to Release, and Release always
+//! Three earlier faults are impossible by construction (a test each):
+//! - "an aborted operation never ends": abort is a transition to Release, and Release always
 //!   goes to Done in the same step; `owns()` is false in Release and Done.
-//! - H2 "phantom assignments block retakes": there is no stored assignment table. Claims are
+//! - "phantom assignments block retakes": there is no stored assignment table. Claims are
 //!   computed each hour from the operation's armies that exist in the picture and its phase.
-//! - H3 "a guard's held moves eat the war step's turn": there is no single order per step; each
+//! - "a guard's held moves eat the war step's turn": there is no single order per step; each
 //!   division's order is independent and a held one blocks nothing (control.rs test).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,7 +95,7 @@ pub struct OpParams {
     pub air_gate: Option<f64>,
     /// an operation whose failure would lose the campaign (a sea invasion, a declaration that
     /// opens another front): it starts only when the attack odds minus the model's error band
-    /// reach `decisive_odds`, and never on the prepare timeout (owner decision 12, 13 Dec)
+    /// reach `decisive_odds`, and never on the prepare timeout (a decisive operation waits for odds)
     pub decisive: bool,
     pub decisive_odds: f64,
     /// the odds model's error band, counted against us for a decisive operation (C2 fit replaces

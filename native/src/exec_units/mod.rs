@@ -1,5 +1,5 @@
-//! UNIT CONTROL AND OPERATIONS (seat U, coordinator 10, 13 Dec 2026). Design:
-//! W/c10/units/DESIGN.md. Pure functions over one immutable picture per game hour; no tool call,
+//! UNIT CONTROL AND OPERATIONS: the front model, force allocation, command structure, unit
+//! control and operations. Pure functions over one immutable picture per game hour; no tool call,
 //! no sleep, no model wait anywhere in this module tree.
 //!
 //! Flow per game hour (the lane in [`lane`] runs it):
@@ -20,7 +20,7 @@
 //! Nothing here names a country, a state id or a date: objectives come from plan rows or are
 //! computed from victory points, supply and geography.
 //!
-//! Core types: [`core_draft`] mirrors the executor core interface DRAFT 0 (CONTRACT.md, seat C).
+//! Core types: [`core_draft`] mirrors the executor core interface (`exec_core`); `core_lane` converts at the boundary.
 //! When `exec_core.rs` lands, `core_draft` becomes a re-export of it (one file changes).
 
 pub mod alloc;
@@ -30,6 +30,7 @@ pub mod core_lane;
 pub mod core_draft;
 pub mod front;
 pub mod lane;
+pub mod march;
 pub mod odds;
 pub mod ops;
 pub mod synth;
