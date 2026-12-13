@@ -102,6 +102,10 @@ pub fn predict(rules: &Rules, case: &Value) -> Value {
         width: setup.width,
         attack_extra: [a.attack_mult - 1.0, d.attack_mult - 1.0],
         defence_extra: [a.defence_mult - 1.0, d.defence_mult - 1.0],
+        estimated: [
+            case["estimated"][0].as_bool().unwrap_or(false),
+            case["estimated"][1].as_bool().unwrap_or(false),
+        ],
         ..Default::default()
     };
     let agg = super::odds::rates(rules, &engaged(&a), &engaged(&d), &cond);

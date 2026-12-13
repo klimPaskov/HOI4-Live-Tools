@@ -38,6 +38,11 @@ pub struct Conditions {
     pub attack_extra: [f64; 2],
     /// any further defence factor per side (entrenchment, air superiority), as (1 + value)
     pub defence_extra: [f64; 2],
+    /// whether a side's statistics are ESTIMATED from the files (an enemy: its history templates
+    /// with the technologies of the year, FAIR) rather than read (our own divisions). When exactly
+    /// one side is estimated, the measured correction [`FIT`].estimated_deals / _takes applies:
+    /// estimated enemies hit harder and suffer less than their file statistics say.
+    pub estimated: [bool; 2],
     /// the fort penalty per level (NMilitary.BASE_FORT_PENALTY)
     pub fort_per_level: f64,
     /// COMBAT_SUPPLY_LACK_ATTACKER_ATTACK, _ATTACKER_DEFEND, _DEFENDER_ATTACK, _DEFENDER_DEFEND
@@ -55,6 +60,7 @@ impl Default for Conditions {
             supply: [1.0, 1.0],
             attack_extra: [0.0, 0.0],
             defence_extra: [0.0, 0.0],
+            estimated: [false, false],
             fort_per_level: -0.15,
             supply_lack: [-0.25, -0.65, -0.35, -0.15],
         }
@@ -133,6 +139,9 @@ pub struct Fit {
     pub k_hours: f64,
     /// one standard deviation of ln(observed / predicted) battle length
     pub sd_hours: f64,
+    /// with one side estimated from files: the damage it deals x this, and takes x `estimated_takes`
+    pub estimated_deals: f64,
+    pub estimated_takes: f64,
 }
 
 /// The fit of VALIDATION-1 (see c10/model/VALIDATION-1.md section 6 for the numbers).
@@ -146,6 +155,8 @@ pub const FIT: Fit = Fit {
     sd_ratio: 1.2,
     k_hours: 0.76,
     sd_hours: 0.6,
+    estimated_deals: 1.43,
+    estimated_takes: 0.81,
 };
 
 pub const MODEL: &str = "odds-1";
@@ -260,16 +271,28 @@ pub fn rates(rules: &Rules, att: &[Unit], def: &[Unit], c: &Conditions) -> Rates
     let f = |taker: usize, dealer: usize| {
         (taker.max(1) as f64).powf(FIT.taker_exp) * (dealer.max(1) as f64).powf(FIT.dealer_exp)
     };
-    let org = [FIT.k_org * oa * f(na, nd), FIT.k_org * od * f(nd, na)];
+    let mut org = [FIT.k_org * oa * f(na, nd), FIT.k_org * od * f(nd, na)];
+    if c.estimated[0] != c.estimated[1] {
+        // damage TAKEN by side e: the estimated side takes less, the read side more
+        let e = if c.estimated[0] { 0 } else { 1 };
+        org[e] *= FIT.estimated_takes;
+        org[1 - e] *= FIT.estimated_deals;
+    }
     let band = |x: f64| {
         (
             (x * (-Z80 * FIT.sd_rate).exp()),
             (x * (Z80 * FIT.sd_rate).exp()),
         )
     };
+    let mut st = [FIT.k_str * sa * f(na, nd), FIT.k_str * sd * f(nd, na)];
+    if c.estimated[0] != c.estimated[1] {
+        let e = if c.estimated[0] { 0 } else { 1 };
+        st[e] *= FIT.estimated_takes;
+        st[1 - e] *= FIT.estimated_deals;
+    }
     Rates {
         org,
-        str: [FIT.k_str * sa * f(na, nd), FIT.k_str * sd * f(nd, na)],
+        str: st,
         org_band: [band(org[0]), band(org[1])],
         engaged: [na, nd],
     }
@@ -550,6 +573,10 @@ mod tests {
             width: c["width"].as_f64().unwrap(),
             attack_extra: [f("attacker", "attack_mult"), f("defender", "attack_mult")],
             defence_extra: [f("attacker", "defence_mult"), f("defender", "defence_mult")],
+            estimated: [
+                c["estimated"][0].as_bool().unwrap_or(false),
+                c["estimated"][1].as_bool().unwrap_or(false),
+            ],
             ..Default::default()
         }
     }
