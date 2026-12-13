@@ -22,6 +22,9 @@ mod gui_registry;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod gui_tree;
 pub mod input_lease;
+pub mod exec_core;
+pub mod exec_pool;
+pub mod exec_rules;
 pub mod launch;
 pub mod learn;
 pub mod legibility;
