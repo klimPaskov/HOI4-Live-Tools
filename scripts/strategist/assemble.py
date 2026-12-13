@@ -69,6 +69,30 @@ def _f1(row, w, assumes=False, late=60):
             row["assumes"] = sorted(set(row.get("assumes") or []) | set(joined))
 
 
+JOINER_WINDOW_DAYS = 60   # the route's estimate of a war's date may run this far past a hand row's date (route LATE_DAYS)
+
+
+def _accept_joiners(row, route):
+    """A reference declaration accepts the joiners the route computes for its war (route.joiners_ok: the target's
+    faction, guarantors, overlord and protectors, and the war's other targets), kept with its own list. A target the
+    route has only as a joiner of other wars (declared on by hand) accepts the other sides of those wars that open
+    by its date (a later war's bloc is not this war's). The executor's widening rule refuses a declaration that
+    brings in a country outside joiners_ok."""
+    t = row.get("target")
+    dates = [row["expect"]] if isinstance(row.get("expect"), str) else \
+        re.findall(r"date\s*>=?\s*(\d{3,4}\.\d{1,2}\.\d{1,2})", json.dumps(row.get("when")))
+    by = max((derive.day(d) or 0 for d in dates), default=None)
+    ws = [w for w in route.get("wars", []) if t in w.get("targets", [])][:1] or \
+         [w for w in route.get("wars", []) if t in w.get("joiners", [])
+          and (by is None or (derive.day(w.get("expected")) or 0) <= by + JOINER_WINDOW_DAYS)]
+    if not ws or not isinstance(t, str):
+        return
+    from strategist.route import joiners_ok
+    got = {j for w in ws for j in joiners_ok(w, t)} | {j for j in row.get("joiners_ok") or [] if isinstance(j, str)}
+    if got:
+        row["joiners_ok"] = sorted(got)
+
+
 def with_reference(route, ref):
     plan = copy.deepcopy(ref)
     wt = _wars_by_target(route)
@@ -76,6 +100,7 @@ def with_reference(route, ref):
     for d in plan.get("diplomacy", []):
         if d.get("action") != "declare":
             continue
+        _accept_joiners(d, route)
         w = wt.get(d.get("target"))
         if not w:
             report.append({"row": d.get("id"), "match": "none", "note": "reference declaration the route does not derive"})

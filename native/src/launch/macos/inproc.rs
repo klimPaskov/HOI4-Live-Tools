@@ -244,7 +244,7 @@ impl Channel {
         flag: Option<i64>,
     ) -> Result<Value> {
         // bridge c9: the request id is chosen once, so the rate-limit retry and a resend after a re-hello carry the same
-        let req = super::inproc_session::with_rid(post_request(op, objs, vals, obj2, flag)?);
+        let req = rb_once(super::inproc_session::with_rid(post_request(op, objs, vals, obj2, flag)?));
         for attempt in 0..2 {
             space_posts();
             let reply = self.call(req.clone())?;
@@ -278,7 +278,7 @@ impl Channel {
                 "stage": "queued", "result": "batched", "batch_index": index}),
             );
         }
-        let req = super::inproc_session::with_rid(req);
+        let req = rb_once(super::inproc_session::with_rid(req));
         for attempt in 0..2 {
             space_posts();
             let reply = self.call(req.clone())?;
@@ -290,6 +290,21 @@ impl Channel {
         }
         unreachable!()
     }
+}
+
+/// A post whose verdict a later picture gives (every mode but the tool's own settle window) asks the module for its
+/// short read-back only (`"rb":"once"`): the module answers "posted" at once instead of looking for the effect for up
+/// to 300 ms; a check (flag 2 or 3) is answered by the game's check alone and is left as it is. Pure but for the mode.
+pub(super) fn rb_once(req: Value) -> Value {
+    rb_once_in(crate::image::verdict_mode(), req)
+}
+
+fn rb_once_in(mode: crate::image::VerdictMode, mut req: Value) -> Value {
+    let check = matches!(req["flag"].as_i64(), Some(2 | 3));
+    if mode != crate::image::VerdictMode::Wait && !check && req.is_object() {
+        req["rb"] = json!("once");
+    }
+    req
 }
 
 /// The module ops whose post is final on its own (no later post of the same tool reads its reply):
@@ -481,6 +496,7 @@ pub(super) fn writes() -> u64 {
 
 pub(super) fn note_write() {
     WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    crate::image::note_write();
 }
 
 static LAST_POST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -1255,6 +1271,21 @@ pub(super) fn mouse_declined(what: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    /// A war bed (1.20.2): 20 offensive posts and every army-group post held their caller 3 s for a read-back that a
+    /// later picture repeats anyway. A post under a deferred verdict asks for the short read-back; the tool's own
+    /// settle window and a check keep the module's full answer.
+    #[test]
+    fn a_post_judged_later_asks_the_module_for_the_short_read_back() {
+        use crate::image::VerdictMode as M;
+        let post = json!({"op":"post","cmd":"orders.new_front","objs":"0x1"});
+        for m in [M::Defer, M::Early, M::Judge, M::Final] {
+            assert_eq!(rb_once_in(m, post.clone())["rb"], "once");
+        }
+        assert!(rb_once_in(M::Wait, post.clone()).get("rb").is_none());
+        let check = json!({"op":"post","cmd":"advisors.add","objs":"0x1","flag":2});
+        assert!(rb_once_in(M::Defer, check).get("rb").is_none());
+    }
+
     #[test]
     fn j3c_a_runtime_without_the_environment_adopts_the_launchers_channel() {
         let m = json!({"module": "m.dylib", "channel": "/r/inproc.sock", "post": "orders,units"});

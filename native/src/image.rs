@@ -539,6 +539,16 @@ pub struct SectionKept {
     pub generation: u64,
 }
 
+/// Writes (orders, posts, any adapter call that may change the game) since start: a read shared within one game hour
+/// is shared only while this count is unchanged.
+static WRITE_EPOCH: AtomicU64 = AtomicU64::new(0);
+pub fn note_write() {
+    WRITE_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+pub fn write_epoch() -> u64 {
+    WRITE_EPOCH.load(Ordering::Acquire)
+}
+
 /// The process-wide image store: the current image, the chunk list, the read memo and the sections.
 pub struct Store {
     state: Mutex<StoreState>,

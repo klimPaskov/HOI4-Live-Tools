@@ -1797,6 +1797,14 @@ def layout_rows(rows, layout):
     return rows
 
 
+def joiners_ok(war, target):
+    """The countries a declaration on target accepts into the war: the route's own D4 joiners of that war (the
+    target's faction, guarantors, protectors, overlord and the bloc that follows them, from the game files for any
+    country) and the war's other targets, declared on with it. The executor's widening rule refuses a declaration
+    that would bring in a country outside this list, and the borders with all of them are the ones it holds."""
+    return sorted((set(war.get("joiners") or []) | set(war.get("targets") or [])) - {target})
+
+
 def plan_rows(tag, wars):
     """Rows in the plan format's dated-row fields: `expect` (the computed date, a prior, never a gate), `latest`, `prior_source`
     on diplomacy, operations, invasions and goals; `assumes` (predicates) on goals and operations. Only rows whose
@@ -1810,10 +1818,8 @@ def plan_rows(tag, wars):
         start_goal = not w["focus"] and w.get("focus_name") == START_WARGOAL
         for t in (w["targets"] if (w["focus"] or start_goal) and w["kind"].startswith("war") and "declared on us" not in w["kind"] else []):
             when = {"all": ([w["condition"]] if w["focus"] else []) + [f"wargoal_against:{t}", {"not": f"at_war_with:{t}"}]}
-            # the joiners the route expects are accepted: the declaration goes on its historical
-            # date with the force that exists (the declaration rule still waits for manned borders)
             dip.append({"id": f"dip_declare_{t.lower()}", "action": "declare", "target": t, "when": when,
-                        "joiners_ok": [j for j in w.get("joiners", []) if j != t],
+                        "joiners_ok": joiners_ok(w, t),
                         "expect": w["expected"], "latest": _plus(w["expected"], LATE_DAYS), "prior_source": src,
                         "why": f"route D5: war goal from {w['focus']} ({'demand first, war if refused' if w['demand_first'] else 'war'}); "
                                f"expected {w['expected']}; joiners {', '.join(w['joiners']) or 'none'}"})

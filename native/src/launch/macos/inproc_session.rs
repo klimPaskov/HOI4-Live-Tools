@@ -146,6 +146,12 @@ struct State {
     waiting: usize,
 }
 
+/// Whether this thread is a later look at a posted order (a verdict hand-over), which must never queue.
+fn judging_look() -> bool {
+    use crate::image::VerdictMode as M;
+    matches!(crate::image::verdict_mode(), M::Early | M::Judge | M::Final)
+}
+
 /// The session: at most one pooled connection and its holder.
 pub(super) struct Session {
     state: Mutex<State>,
@@ -184,7 +190,9 @@ impl Session {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         // c10: a read never waits behind an order's lease (the 3 s waits were the p95 of wars, armies,
         // fleets and mios on stream 2): a read on the image takes a one-off connection at once
-        if st.holder == Some(me) || (st.holder.is_some() && crate::image::on_image()) {
+        // A later look at a posted order (the picture's orders section hands its verdict over) never waits either: a
+        // 1939 war bed's picture waited the whole 3 s queue window behind a tool call holding the lease, then judged
+        if st.holder == Some(me) || (st.holder.is_some() && (crate::image::on_image() || judging_look())) {
             drop(st);
             self.stats.one_off.fetch_add(1, Ordering::Relaxed);
             let conn = Conn::open(path, &self.stats)?;

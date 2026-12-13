@@ -36,5 +36,16 @@ check('hello: three seat blocks', len(blocks) == 3)
 for i, b in enumerate(blocks):
     first = b.find('snprintf(')
     check(f'hello: seat block {i + 1} re-reads the end of the text before writing', first > 0 and 'at = strlen(out);' in b[:first])
+# K1 war bed (1.20.2): 20 of 25 battle-plan posts and every army-group post read "not seen executed after 3 s"; each held
+# the module's one channel (and the core's picture behind it) for 3 s, and was then answered not ok, so the caller
+# counted a posted order as refused and sent it again.
+fin = src[src.find('static int post2_finish('):]
+fin = fin[:fin.find('\n}\n')]
+check('finish: no read-back waits 3 s (a budget from the request, shorter in a batch)',
+      '3000000' not in fin and 'RB_BUDGET_BATCH_US' in fin and 'first-- > 0' in fin)
+check('finish: a posted request whose effect is not seen yet is still ok (posted), never refused',
+      re.search(r'int ok = j->ran && !j->unexplained && j->refused == 0 && j->posted == j->n;', fin) is not None)
+check('army-group read-back: the parent field AssignToArmyGroup\'s own execution compares (common group_parent_ptr_off)',
+      'fronts.group_parent_off' not in src and src.count('g_t.st2.common.group_parent_ptr_off') >= 3)
 print('POST RULES ALL PASS' if not fails else f'POST RULES FAILED ({len(fails)})')
 sys.exit(1 if fails else 0)

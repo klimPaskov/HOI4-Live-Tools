@@ -8,6 +8,15 @@ factory or UI constructor, runs the game's own "can do" check, and hands the com
 command and stamps its sender. The MCP tool keeps its name, schema and Verified read-back from memory.
 Only the route changes, and the mouse path stays the fallback inside the same call.
 
+A post is answered at once. The module looks for the command's effect for at most 300 ms (60 ms in a batch, or
+when the request carries `"rb":"once"`, which the MCP sends whenever a later picture gives the verdict). An effect
+not seen by then is still "posted" with `ok` true and a reason that says the caller's read-back judges it. Only the
+game's own refusal or an unexplained step is not ok. The module's one channel serves one request at a time, so a
+read-back that waits holds every other read, the picture's included. A later look at a posted order (the picture's
+orders section) never queues for the session's connection: it takes a one-off connection. An army's army group is
+the parent field that AssignToArmyGroup's own execution compares (`group_parent_ptr_off`), not the orders-group
+constructor's parent argument.
+
 ## Status
 
 - **macOS only.** Builds covered by the field table in `core/caps.c`: 1.19.4.1 (f584), 1.20.0.0 (0c4f)
