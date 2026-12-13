@@ -335,6 +335,10 @@ pub(super) fn filler_refusal(
 /// Judge the deadlines once a game day; a deadline whose chain can no longer finish in time is
 /// named once, the day it happens, as a missed checkpoint (the feed wakes the player and the
 /// strategist; the checkpoint itself is still judged on its date).
+/// Memory keys of the focus slack read: the completed count it was read with, and its hour.
+const FOCUS_SLACK_DONE: &str = "focusslack:completed";
+const FOCUS_SLACK_AT: &str = "focusslack:at";
+
 pub(super) fn judge_focus_deadlines(
     state: &mut State,
     tools: &dyn Tools,
@@ -347,14 +351,38 @@ pub(super) fn judge_focus_deadlines(
             return rows.clone();
         }
     }
-    let deadlines = focus_deadlines(plan);
-    let rows = focus_slacks(
-        tools,
-        &deadlines,
-        completed,
-        state.stages.owned_empty_since[1],
-        now,
-    );
+    // the files' chains change only when a focus completes: within a week of the last read and
+    // with the same completed focuses, the slacks are the last ones less the time gone (each
+    // read asks the game whether every key can start, 1-2 s a call on a clean 1939 start,
+    // twice a tick)
+    let done_n = completed.len() as GameHour;
+    let reread = state.done.get(FOCUS_SLACK_DONE).copied() != Some(done_n);
+    let since = state.done.get(FOCUS_SLACK_AT).copied();
+    let rows = match (&state.stages.focus_slacks, since) {
+        (Some((at, rows)), Some(read_at)) if !reread && now - read_at < 7 * DAY => {
+            let gone = now - *at;
+            rows.iter()
+                .cloned()
+                .map(|mut r| {
+                    r.slack -= gone;
+                    r.left -= gone;
+                    r
+                })
+                .collect()
+        }
+        _ => {
+            let deadlines = focus_deadlines(plan);
+            state.done.insert(FOCUS_SLACK_DONE.into(), done_n);
+            state.done.insert(FOCUS_SLACK_AT.into(), now);
+            focus_slacks(
+                tools,
+                &deadlines,
+                completed,
+                state.stages.owned_empty_since[1],
+                now,
+            )
+        }
+    };
     for s in rows.iter().filter(|s| s.slack < 0) {
         if !state.stages.focus_late.insert(s.key.clone()) {
             continue;

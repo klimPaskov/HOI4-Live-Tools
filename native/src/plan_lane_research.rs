@@ -225,6 +225,11 @@ pub(super) fn research_lane(
             }
         }
         plan_manage::research_read(state, done.len(), now);
+        let done_sig = {
+            let mut d: Vec<&String> = done.iter().collect();
+            d.sort();
+            crate::owners::signature(&d)
+        };
         let busy: HashSet<String> = slots.iter().flatten().cloned().collect();
         let year = game_year(now);
         // Techs startable now (prerequisites done, from the game files); None when the server
@@ -466,6 +471,8 @@ pub(super) fn research_lane(
                     .iter()
                     .flatten()
                     .filter(|t| !busy.contains(*t) && wanted(t) && !state.skipped(now, "tech", t))
+                    // a tech the game did not take is held until what was researched changes
+                    .filter(|t| !crate::owners::is_held(&state.owner_held, "research", t, done_sig))
                     .filter(|t| match (year, start_year(t)) {
                         (Some(y), Some(sy)) => sy <= y + ahead,
                         _ => true,
@@ -505,7 +512,12 @@ pub(super) fn research_lane(
                 pool.sort_by_key(|t| (rank(t), start_year(t).unwrap_or(0), t.clone()));
             }
             let ranked = pool.clone();
-            for tech in pool.into_iter().take(3) {
+            // the owner tries down its ranking in one turn: a tech the game does not take (or the
+            // ledger holds back unsent) gives way to the next at once, so one bad candidate never
+            // spends the tick while the slot stays empty (a clean 1939 start: four techs the tree
+            // did not take kept the third slot empty 29 days, each refusal taking the tick)
+            let mut refused: Vec<String> = Vec::new();
+            for tech in pool.into_iter().take(RESEARCH_TRIES) {
                 if let Some((v, why)) = valued.get(&tech) {
                     let sv = crate::owners::SlotVerdict {
                         slot: format!("slot:research:{empty}"),
@@ -564,11 +576,20 @@ pub(super) fn research_lane(
                     &tech,
                     tech_skip(&why, skip_hours(plan, "tech_fallback", 7 * DAY)),
                 );
-                if !game_rule_refusal(&refusal_code(&why)) {
-                    return Ok(Some(format!(
-                        "research {tech} slot {empty} (fallback): {why}"
-                    )));
+                // sent and not taken: held until the researched set changes (never re-sent
+                // unchanged); held back unsent by the ledger: simply the next one
+                if !why.starts_with("skipped") {
+                    state
+                        .owner_held
+                        .insert(crate::owners::held_key("research", &tech), done_sig);
+                    refused.push(format!("{tech}: {why}"));
                 }
+            }
+            if !refused.is_empty() {
+                return Ok(Some(format!(
+                    "research slot {empty} (fallback): none taken; {}",
+                    refused.join("; ")
+                )));
             }
         } else if fallback_on && plan["research_blind_catalogue"] == json!(true) {
             // The old catalogue walk (every key tried by input) only on request: without the
@@ -646,6 +667,9 @@ pub(super) fn research_lane(
 
 
 
+/// Candidates the research owner tries in one turn before the slot waits for the next turn.
+const RESEARCH_TRIES: usize = 8;
+
 #[cfg(test)]
 mod owner_lane_tests {
     use super::*;
@@ -714,5 +738,131 @@ mod owner_lane_tests {
         let s = started(&g);
         assert_eq!(s.iter().filter(|t| *t == "t_path").count(), 1, "{s:?}");
         assert!(s.contains(&"t_unlock".to_string()), "{s:?}");
+    }
+}
+
+/// Replay of a clean 1939 start under a plan with no production, research or construction rows
+/// (targets and a focus path only): the fast lanes, tick after tick, must fill every idle pool
+/// within the first game day, and no order the game refused is sent a second time unchanged.
+#[cfg(test)]
+mod skeleton_replay_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Game {
+        slots: RefCell<Vec<Option<String>>>,
+        focus: RefCell<Option<String>>,
+        building: RefCell<u32>,
+        sent: RefCell<Vec<(String, Value, bool)>>,
+    }
+    // techs the read offers that the tree does not take (as four did in the recorded start)
+    const NOT_TAKEN: [&str; 4] = ["t_big_a", "t_big_b", "t_big_c", "t_big_d"];
+    impl Tools for Game {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            if args.get("request_id").is_some() {
+                let taken = match name {
+                    "hoi4_research_start" => {
+                        let t = args["technology"].as_str().unwrap_or("").to_string();
+                        let ok = !NOT_TAKEN.contains(&t.as_str());
+                        if ok {
+                            let i = args["slot"].as_u64().unwrap_or(0) as usize;
+                            self.slots.borrow_mut()[i] = Some(t);
+                        }
+                        ok
+                    }
+                    "hoi4_focus_start" => {
+                        *self.focus.borrow_mut() = args["focus"].as_str().map(String::from);
+                        true
+                    }
+                    "hoi4_construction_add" => {
+                        *self.building.borrow_mut() += 1;
+                        true
+                    }
+                    _ => true,
+                };
+                self.sent.borrow_mut().push((name.into(), args.clone(), taken));
+                return if taken {
+                    Ok(json!({"receipt": {"status": "Verified"}}))
+                } else {
+                    Err(crate::error::Error::new(
+                        "action_not_applied",
+                        "The action did not reach its target (NotApplied)",
+                    ))
+                };
+            }
+            let techs = ["t_big_a", "t_big_b", "t_big_c", "t_big_d", "t_1", "t_2", "t_3"];
+            Ok(match name {
+                "hoi4_research" => json!({
+                    "slots": self.slots.borrow().iter().map(|s| json!({"researching": s})).collect::<Vec<_>>(),
+                    "researched": [{"id": "t_done"}]}),
+                "hoi4_technology_list" => json!({"available_only": true,
+                    "technologies": techs,
+                    "start_years": techs.iter().map(|t| (t.to_string(), json!(1939))).collect::<serde_json::Map<_, _>>(),
+                    "details": techs.iter().map(|t| (t.to_string(), json!({
+                        "effects": {"x_factor": if t.starts_with("t_big") { 1.0 } else { 0.05 }},
+                        "enables": [], "research_cost": 1.0}))).collect::<serde_json::Map<_, _>>()}),
+                "hoi4_economy" => {
+                    let idle = 30 - 15 * (*self.building.borrow()).min(2) as i64;
+                    json!({"player": "ZZA", "civilian_factories_idle": idle,
+                           "civilian_factories_available_for_projects": idle,
+                           "construction_projects_queued": *self.building.borrow()})
+                }
+                "hoi4_wars" => json!({"borders": []}),
+                "hoi4_states" => json!({"states": [
+                    {"state_id": 1, "owner": "ZZA", "controller": "ZZA", "infrastructure": 5},
+                    {"state_id": 2, "owner": "ZZA", "controller": "ZZA", "infrastructure": 3}]}),
+                "hoi4_state_slots" => json!({"states": [
+                    {"state_id": 1, "free_slots": 4}, {"state_id": 2, "free_slots": 4}]}),
+                "hoi4_focus_completed" => json!({"completed": [], "active_key": *self.focus.borrow()}),
+                "hoi4_focus_list" => json!({"focuses": [{"key": "f_path"}, {"key": "f_other"}]}),
+                "hoi4_focus_available" => {
+                    let rows: Vec<Value> = args["focuses"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|k| k.as_str())
+                        .map(|k| json!({"focus": k, "state": "available", "days": 70,
+                                        "chain": [k], "chain_days": 70, "game": {"can_start": true}}))
+                        .collect();
+                    json!({"focuses": rows})
+                }
+                _ => json!({}),
+            })
+        }
+    }
+
+    #[test]
+    fn a_plan_with_no_rows_gets_every_pool_filled_on_the_first_day_and_no_refusal_resent() {
+        let g = Game::default();
+        *g.slots.borrow_mut() = vec![None, None, None];
+        let plan = json!({"focus_path": ["f_path"], "manage": {},
+            "_targets": [{"id": "t_land", "kind": "force.land", "weight": 0.3, "expect": "1940.5.10"}]});
+        let start: GameHour = crate::plan_predicate::date_hour("1939.8.14").unwrap();
+        let mut state = State::default();
+        // ticks four game hours apart through the first day
+        for tick in 0..6 {
+            state.sched.begin_tick(start + 4 * tick);
+            for _ in 0..8 {
+                if fast_lanes_turn(&mut state, &g, &plan, "l", start + 4 * tick)
+                    .unwrap()
+                    .is_none()
+                {
+                    break;
+                }
+            }
+        }
+        assert!(g.slots.borrow().iter().all(Option::is_some), "{:?}", g.slots.borrow());
+        assert_eq!(g.focus.borrow().as_deref(), Some("f_path"));
+        assert!(*g.building.borrow() >= 1, "no construction");
+        // a refused order is never sent twice unchanged
+        let sent = g.sent.borrow();
+        for (n, a, taken) in sent.iter().filter(|s| !s.2) {
+            let again = sent
+                .iter()
+                .filter(|(n2, a2, _)| n2 == n && a2["technology"] == a["technology"] && a2["slot"] == a["slot"])
+                .count();
+            assert_eq!(again, 1, "{n} {a} sent {again} times (taken {taken})");
+        }
     }
 }

@@ -4716,7 +4716,14 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     attached.sort();
     entries.extend(attached.into_iter().map(|o| json!({"organisation": o})));
     entries.extend(pointed.into_iter().map(|o| json!({"organisation": o})));
+    // each tree listing is a GUI visit (about 0.15 s): at most MIO_LISTINGS a turn, the others on
+    // the next turns (their rest is set only when listed). A clean 1939 start listed 25 trees in
+    // one turn (3.7 s), and the lanes behind it (construction) were cut at the tick's budget.
+    let mut listings = 0;
     for entry in &entries {
+        if listings >= MIO_LISTINGS {
+            break;
+        }
         let org = entry["organisation"]
             .as_str()
             .or(entry["organization"].as_str())
@@ -4763,6 +4770,7 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
                 "mio {org} traits (auto, one visit): {ok} {why}"
             )));
         }
+        listings += 1;
         let listing = tools.call(
             "hoi4_mio_trait",
             &json!({"organization": org, "list": true,
@@ -4835,6 +4843,9 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     }
     Ok(None)
 }
+
+/// Organisation trait trees listed in one turn of the MIO trait rule.
+const MIO_LISTINGS: usize = 4;
 
 /// The trait to queue from a listing (`index`, `enabled`, `queue`, `visible`): none while an
 /// enabled entry is queued, else the first enabled visible entry. A queued entry the game shows

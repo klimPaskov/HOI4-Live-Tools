@@ -8731,10 +8731,25 @@ fn offered_in_order(
     tools: &dyn Tools,
     plan: &Value,
 ) -> Vec<(String, bool)> {
-    let rows = list(options, "options");
+    // an idea a seat of the category already holds is no option for another seat (the game
+    // lists it enabled; the order comes back "the slot already holds this idea": a clean 1939
+    // start lost a 2-6 s window order on it)
+    let held: HashSet<&str> = list(options, "slots")
+        .iter()
+        .filter_map(|s| s["current"].as_str().or(s["current"]["idea"].as_str()))
+        .filter(|h| !h.is_empty())
+        // the seat's own holder stays an option (keeping it is the order's choice)
+        .filter(|h| {
+            Some(*h) != options["current"].as_str().or(options["current"]["idea"].as_str())
+        })
+        .collect();
+    let rows: Vec<&Value> = list(options, "options")
+        .iter()
+        .filter(|i| !held.contains(text(&i["idea"])))
+        .collect();
     let plain = |i: &Value| (text(&i["idea"]).to_string(), i["enabled"] == json!(true));
     if !fill {
-        return rows.iter().map(plain).collect();
+        return rows.iter().map(|i| plain(i)).collect();
     }
     let ctx = ctx.get_or_insert_with(|| {
         let economy = tools.call("hoi4_economy", &json!({})).unwrap_or_default();
@@ -17219,6 +17234,15 @@ mod tests {
         let plain = offered_in_order(&options, false, &mut ctx, &tools, &json!({}));
         assert_eq!(plain.len(), 3);
         assert_eq!(plain[0].0, "cheap_nothing");
+        // an idea another seat of the category holds is no option here; this seat's own holder is
+        let mut held = options.clone();
+        held["current"] = json!("cheap_nothing");
+        held["slots"] = json!([{"slot": 0, "current": "builder"}, {"slot": 1, "current": "cheap_nothing"}]);
+        let names: Vec<String> = offered_in_order(&held, false, &mut ctx, &tools, &json!({}))
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(names, vec!["cheap_nothing", "harmful"]);
     }
 
     #[test]
