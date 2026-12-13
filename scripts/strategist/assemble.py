@@ -118,6 +118,34 @@ def with_reference(route, ref):
     plan["_route_unplaced_wars"] = unplaced
     plan["_route_focus_schedule"] = [r for r in route["path"] if r.get("id")][:200]
     plan["_route_open_goals"] = route.get("after", [])
+    # research the route needs by a date (the invasion caps of a landing): kept where the reference already
+    # starts it early enough, otherwise a dated block of its own ahead of the year's blocks
+    rp = plan.setdefault("research_path", [])
+    checks = []
+    for need in route["rows"].get("_research_needs", []):
+        lat = derive.day(need["latest_start"])
+        where = None
+        for i, b in enumerate(rp):
+            if need["tech"] in (b.get("techs") or []):
+                nb = derive.day(b["not_before"]) if b.get("not_before") else derive.day(f"{b.get('year') or 1936}.1.1")
+                where = (i, nb)
+                break
+        if where and where[1] <= lat:
+            checks.append({"tech": need["tech"], "theatre": need["theatre"], "kept": f"research_path[{where[0]}]",
+                           "latest_start": need["latest_start"], "done_by": need["done_by"]})
+            continue
+        if where:
+            rp[where[0]]["techs"] = [t for t in rp[where[0]]["techs"] if t != need["tech"]]
+        y = derive.date_of(lat)[0]
+        pos = next((i for i, b in enumerate(rp) if (b.get("year") or 0) >= y), len(rp))
+        rp.insert(pos, {"year": y, "not_before": need["latest_start"].replace(".0", "."), "techs": need["chain"],
+                        "why": f"route: {need['theatre']} needs {need['tech']} by {need['done_by']} (invasion caps +"
+                               f"{need['adds']['division_cap']:g} divisions an order, +{need['adds']['plan_cap']:g} orders); "
+                               f"{need['days']} days on one slot"})
+        checks.append({"tech": need["tech"], "theatre": need["theatre"], "inserted": f"research_path[{pos}]",
+                       "latest_start": need["latest_start"], "done_by": need["done_by"]})
+    plan["_route_research_checks"] = checks
+    plan["_route_invasion_waves"] = {th["id"]: th["waves"] for th in route.get("layout", []) if th.get("waves")}
     plan["_layout"] = route.get("layout", [])     # the allocator's prior: theatres, groups, holds, force targets
     plan["_targets"] = route.get("targets", [])      # becomes `targets` / `weights` once the schema takes them
     plan["_weights"] = route.get("weights", {})
