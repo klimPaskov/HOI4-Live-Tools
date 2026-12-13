@@ -73,6 +73,12 @@ def _write(run, out, a):
         return 0
     t0 = time.time()
     try:
+        # the run scan first (seconds): the fundamentals' lines exist even if the replay below fails
+        from hoi4_live.observe.runscan import scan_run
+        scan_run(run, out)
+    except Exception as ex:  # noqa: BLE001 - the replay still runs
+        print(json.dumps({"scan_failed": f"{type(ex).__name__}: {ex}"}), file=sys.stderr)
+    try:
         res = P.run_postmortem(run, out)
         summary = {"ok": True, "findings": [r["text"] for r in res["findings"]], "faults": res["faults"]["counts"]}
     except Exception as ex:  # the end record is written whatever failed
