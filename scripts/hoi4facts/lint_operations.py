@@ -611,9 +611,10 @@ class Ops:
         fdw = next((x for x in wars_fd if x.get("id") == group[0][0].get("war")), {})
         from .lint_war_shape import ATTACK_RATIO
         ratio = fdw.get("attack_ratio") if isinstance(fdw.get("attack_ratio"), (int, float)) else ATTACK_RATIO
+        goals = []
         if enemy and on < ratio * enemy:
             who = "the operations attack" if len(group) > 1 else "the operation attacks"
-            problems.append(f"{who} with {on} divisions against about {round(enemy)} enemy divisions on the front "
+            goals.append(f"{who} with {on} divisions against about {round(enemy)} enemy divisions on the front "
                             f"(ratio {ratio:g} wanted: force_design.wars[].attack_ratio)")
         mob_fc = sum(n for t, n in fc.items() if fm.is_mobile(self.kind(t)))
         mob_in = sum(n for f in attack if f.get("role") == "mobile" for t, n in _divs(f).items())
@@ -632,6 +633,10 @@ class Ops:
             fact.update(attack=own, enemy_est=round(enemy), placed=total, forecast=round(fielded), mobile=mob_in)
             if len(group) > 1:
                 fact["war_attack"] = on
+        if goals:
+            # a count against the enemy is a goal, never a gate (owner, 13 Dec)
+            lint.add("warning", "war.attack_force", where, f"{w['id']} ({_fmt(day)}) goal, not a gate: "
+                     + "; ".join(goals) + ". The war keeps its date")
         if problems:
             lint.add("error", "war.attack_force", where, f"{w['id']} ({_fmt(day)}): " + "; ".join(problems))
 

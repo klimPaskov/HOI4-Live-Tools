@@ -28,7 +28,11 @@ Rules (error unless marked; every message ends with the rule in plain words):
                         European Axis with Japan, or the Allies with the Soviet Union (allowed once the Iran
                         corridor or all of mainland Asia is secured)
   fair.factions         leaving a faction the plan leads (warning when it may not lead one); Japan's side
-                        joining or inviting the European Axis, or the reverse
+                        joining the European Axis, or the reverse; inviting a country that heads a faction of
+                        its own in history and is no historical member of the inviter's (history_factions:
+                        the game's historical AI plans, focus rewards and events; no tag named)
+  fair.timing (invite)  inviting a historical member well before its historical moment (the inviter's
+                        historical focus that turns to it, as the plan's focus timeline dates it)
   fair.justify          a war-goal justification that can run before the Danzig crisis (Germany at war with
                         Poland: date 1939.09.01, at_war_with:POL for Germany, at_war_with:GER, capitulated:POL);
                         exceptions: the Italian and Balkan Axis on the Balkans, the Soviet Union on Iran after
@@ -103,6 +107,7 @@ module doc lists what it guards and what is not guarded yet (needs live state):
 
 Stdlib only, Python 3.9+.
 """
+import json
 import re
 
 # Who set a rule switch, strongest first: a multiplayer game's rules > a player's roleplay instruction > the FAIR defaults.
@@ -142,8 +147,10 @@ RULES = {
     "fair.submarine_fleets": "at least 5 per submarine fleet, no always engage",
     "fair.naval_mines": "naval mining is banned",
     "fair.access": "no military access, docking rights or airbase access (only for civil-war supplies)",
-    "fair.factions": "no disbanding factions; Japan's side never joins the Axis and no European Axis nation "
-                     "joins Japan's faction",
+    "fair.factions": "no disbanding factions; a faction invites its historical members (by the game's own "
+                     "historical data) at about their historical moment, and never a country that heads another "
+                     "side in history; Japan's side never joins the Axis and no European Axis nation joins Japan's "
+                     "faction by its own choice",
     "fair.justify": "no manual war-goal justification before the Danzig crisis, except the listed exceptions",
     "fair.bombing": "strategic bombing may not target refineries",
     "fair.blockade": "no naval blockade in peacetime",
@@ -905,9 +912,8 @@ class Fair:
                 self.add("error" if leads else "warning", "fair.factions", where,
                          "leaves a faction" + (" the plan creates (dismantles it)" if leads else
                                                "; as its leader this dismantles it"))
-            elif kind == "invite" and ((me in JAPAN_SIDE and target in EURO_AXIS)
-                                       or (me in EURO_AXIS and target in JAPAN_SIDE)):
-                self.add("error", "fair.factions", where, f"invites {target} into {me}'s faction")
+            elif kind == "invite" and isinstance(target, str):
+                self.invite(where, target, when)
             elif kind == "justify":
                 self.justify(where, target, when, action)
             elif kind == "declare":
@@ -978,6 +984,55 @@ class Fair:
                  f"{what}: the USA joins the Allies only when Japan attacks, from 1942, when the UK or land in the "
                  f"Americas is invaded, or when the Soviet Union loses 2 of Moscow, Leningrad and Stalingrad "
                  f"(`when` needs one of these)")
+
+    INVITE_EARLY_DAYS = 30   # "about" its historical moment: this much before the anchor focus is still on time
+
+    def focus_timeline(self):
+        """The lint's focus timeline (Lint.focus: [{focus, start, end}]), computed here when the fair rules run
+        alone (its findings are not kept twice)."""
+        fc = self.lt.facts.get("focus")
+        if fc is None:
+            keep = list(self.lt.findings)
+            try:
+                self.lt.focus()
+            except Exception:  # noqa: BLE001 - no timeline: the invitation's moment is not judged
+                pass
+            self.lt.findings[:] = keep
+            fc = self.lt.facts.get("focus") or {}
+        return fc.get("timeline") or []
+
+    def invite(self, where, target, when):
+        """Owner 13 Dec: FAIR lets a faction invite its historical members at about their historical date;
+        other invitations of a country that heads another side in history stay refused. Membership and the
+        anchor come from the game's data (history_factions), never from a tag list."""
+        from hoi4facts import history_factions as hf
+        me = self.me
+        rel = self.memo(f"hist:{me}", lambda: hf.members(self.game, me)).get(target)
+        if rel:
+            anchor = rel.get("anchor")
+            if anchor and anchor in (self.plan.get("focus_path") or []) + (self.plan.get("focus_fallback") or []):
+                ends = {r["focus"]: r["end"] for r in self.focus_timeline()}
+                due = derive.as_tuple(ends[anchor]) if anchor in ends else None
+                got = self.day(when) if when is not None else self.start
+                # a `when` that waits on a focus or a capitulation is no earlier than the day the plan dates it
+                text = json.dumps(when) if when is not None else ""
+                for f in re.findall(r"focus_completed:(\w+)", text):
+                    if f in ends:
+                        got = max(got, derive.as_tuple(ends[f]))
+                caps = self.lt.capitulation_days() if re.search(r"capitulated:", text) else {}
+                for t in re.findall(r"capitulated:(\w+)", text):
+                    if caps.get(t) is not None:
+                        got = max(got, derive.date_of(caps[t]))
+                if due and derive.day(derive.fmt(got)) < derive.day(derive.fmt(due)) - self.INVITE_EARLY_DAYS:
+                    self.add("error", "fair.timing", where,
+                             f"invites {target} on {derive.fmt(got)}, before its historical moment: {anchor} "
+                             f"({derive.fmt(due)}) is the {me} focus that turns to it in history; add "
+                             f"focus_completed:{anchor} to `when`")
+            return
+        if self.memo(f"leads:{target}", lambda: hf.leads_own(self.game, target)):
+            self.add("error", "fair.factions", where,
+                     f"invites {target} into {me}'s faction: {target} heads a faction of its own in history and "
+                     f"the game's historical data shows no membership or pact with {me}")
 
     def join(self, where, target, when):
         me = self.me

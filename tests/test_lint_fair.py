@@ -253,6 +253,34 @@ class Seeded(unittest.TestCase):
         self.assertHit(plan("JAP", faction={"join": "GER"}), "fair.factions", text="joins GER")
         self.assertHit(plan("ITA", diplomacy=[dip("join_faction", "JAP")]), "fair.factions")
 
+    def test_invitations_follow_history_both_ways(self):
+        # the owner's decision of 13 Dec: a faction invites its historical members (from the game's own data,
+        # history_factions) at about their historical moment; a country that heads another side stays refused
+        from hoi4facts import history_factions as hf
+        mem = hf.members(self.game, "GER")
+        self.assertIn("JAP", mem)
+        anchor = mem["JAP"]["anchor"]
+        self.assertTrue(anchor)
+        self.assertClean(plan("GER", stop="1942.1.1", diplomacy=[dip("invite_to_faction", "JAP", "date >= 1940.9.27")]),
+                         "fair.factions")
+        self.assertHit(plan("GER", diplomacy=[dip("invite_to_faction", "CHI")]), "fair.factions", text="CHI")
+        # too early against the anchor focus the plan's own timeline dates
+        from hoi4facts import focus as focusmod
+        tree = focusmod.tree(lint_plan.Lint(plan("GER"), self.game).world, "GER")["focuses"]
+        chain, todo = [], [anchor]
+        while todo:  # the anchor with its prerequisites (first of each OR group), prerequisites first
+            f = todo.pop()
+            if f in chain:
+                continue
+            chain.insert(0, f)
+            todo += [g[0] for g in tree[f]["prereq"] if g]
+        early = plan("GER", stop="1942.1.1", focus_path=chain,
+                     diplomacy=[dip("invite_to_faction", "JAP", "date >= 1936.1.2")])
+        late = plan("GER", stop="1942.1.1", focus_path=chain,
+                    diplomacy=[dip("invite_to_faction", "JAP", {"all": [f"focus_completed:{anchor}"]})])
+        self.assertHit(early, "fair.timing", text=anchor)
+        self.assertClean(late, "fair.timing")
+
     def test_volunteers_and_lend_lease_are_allowed_under_fair(self):
         # the owner's decision of 28 Nov 2026: volunteers, air volunteers, lend-lease and attaches are FAIR
         for tag, target in (("GER", "CHI"), ("GER", "SPR"), ("USA", "CHI"), ("SOV", "ENG")):
