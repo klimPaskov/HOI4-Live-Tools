@@ -93,10 +93,14 @@ def frame_path(world, tag, frame="historical"):
                 loaded = FO.tree(world, tag)["focuses"]
                 score = sum(1 for f in order if f in loaded)
                 if order and score and (best is None or score > best[3]):
-                    best = (order, world.rel(path) if hasattr(world, "rel") else path, path, score)
+                    ff = get1(v, "focus_factors")
+                    never = {k2 for k2, v2 in (ff if isinstance(ff, list) else []) if str(v2).strip() in ("0", "0.0")}
+                    best = (order, world.rel(path) if hasattr(world, "rel") else path, path, score, never)
     if not best:
         return [], None, {}
-    return best[0], best[1], frame_hints(best[2], best[0])
+    hints = frame_hints(best[2], best[0])
+    hints["_never"] = sorted(best[4])
+    return best[0], best[1], hints
 
 
 MONTHS = {m: i + 1 for i, m in enumerate(("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"))}
@@ -111,14 +115,26 @@ def frame_hints(path, order):
         lines = open(path, encoding="utf-8-sig", errors="replace").read().splitlines()
     except OSError:
         return out
+    section = None
     for ln in lines:
-        m = re.match(r"\s*([A-Za-z0-9_]+)\s*#(.*)", ln)
+        hm = re.match(r"\s*#\s*(19[3-5]\d)\b", ln)
+        if hm:
+            section = f"{hm.group(1)}.1.1"   # a "# 1937" header: the items below are the designers' 1937 items
+            continue
+        m = re.match(r"\s*([A-Za-z0-9_]+)\s*(?:#(.*))?$", ln)
         if not m or m.group(1) not in ids:
+            continue
+        if section and m.group(1) not in out:
+            out[m.group(1)] = section
+        if not m.group(2):
             continue
         c = m.group(2).upper()
         mm = re.findall(r"\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\b[^0-9]{0,8}?(\d{2})\b", c)
         if mm:
             mon, yy = mm[0][0], mm[0][1]
+            co = re.findall(r"COMPLETE[DS]? (?:ON|BY|IN) (JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)", c)
+            if co:
+                mon = co[0]
             # "SEP/OCT 38": take the later month of a range
             rng = re.findall(r"(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)/(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)", c)
             if rng:
@@ -139,77 +155,6 @@ def _render(block):
         else:
             out.append(f"{k} = {v}" if k else str(v))
     return " ".join(out)
-
-
-# ---------------------------------------------------------------- D2 path
-def schedule(world, tag, order, start, limit_day=None, hints=None):
-    """The frame's order run as the game's AI runs it: each time the slot is free, the first focus of the list
-    whose prerequisites are done (exclusives skipped); a hinted focus does not end before its historical month
-    (it waits while later items run); when nothing in the list is open, the first missing prerequisite of the
-    earliest open item. [{id, name, start, end, end_day, days, hint}] one at a time from `start` (day number)."""
-    tree = FO.tree(world, tag)["focuses"]
-    hints = hints or {}
-    done = {f["v"] for f in world.country(tag)["completed_focuses"]}
-    taken, rows, day = set(), [], start
-    skipped = set()
-    have = lambda: taken | done  # noqa: E731
-
-    def open_(fid):
-        r = tree.get(fid)
-        if r is None or fid in have():
-            return False
-        if set(r.get("exclusive") or []) & have():
-            skipped.add(fid)
-            return False
-        return all(set(g) & have() for g in r.get("prereq") or [])
-
-    def ready(fid):
-        h = hints.get(fid)
-        return not h or day + int(tree[fid].get("days") or 70) >= derive.day(h)
-
-    def missing(fid, depth=0):
-        r = tree.get(fid)
-        if r is None or depth > 12 or fid in have():
-            return None
-        if set(r.get("exclusive") or []) & have():
-            return None
-        for g in r.get("prereq") or []:
-            if set(g) & have():
-                continue
-            for x in g:
-                if open_(x):
-                    return x
-                y = missing(x, depth + 1)
-                if y:
-                    return y
-        return None
-
-    order = [f for f in order if f in tree]
-    guard = 0
-    while guard < 400 and (not limit_day or day <= limit_day):
-        guard += 1
-        due_now = [f for f in order if f in hints and open_(f) and ready(f)
-                   and day + int(tree[f].get("days") or 70) >= derive.day(hints[f]) - 14]
-        pick = due_now[0] if due_now else next((f for f in order if open_(f) and ready(f)), None)
-        if pick is None:
-            pick = next((m for m in (missing(f) for f in order if f not in have()) if m and ready(m)), None)
-        if pick is None:
-            waiting = [f for f in order if open_(f)]
-            if not waiting:
-                break
-            # every open item waits for its month: the slot runs the open item due first
-            pick = min(waiting, key=lambda f: derive.day(hints[f]) if f in hints else 0)
-            due = derive.day(hints[pick]) - int(tree[pick].get("days") or 70) if pick in hints else day
-            if due > day:
-                rows.append({"id": None, "idle_until": fmt_day(due), "days": due - day,
-                             "note": "the frame has nothing open before its next historical month: the chooser fills it"})
-                day = due
-        d = int(tree[pick].get("days") or 70)
-        rows.append({"id": pick, "name": tree[pick].get("name"), "start": fmt_day(day), "end": fmt_day(day + d),
-                     "end_day": day + d, "days": d, "hint": hints.get(pick)})
-        taken.add(pick)
-        day += d
-    return rows, sorted(skipped - taken)
 
 
 # ---------------------------------------------------------------- D3 war goals
@@ -549,44 +494,69 @@ class Map:
         return list(reversed(out))
 
     def chain(self, states):
-        """Order states into a chain of neighbours as far as possible (greedy from an end)."""
-        left = set(states)
-        if not left:
-            return []
-        ends = sorted(left, key=lambda s: len(self.nb(s) & left))
-        out = [ends[0]]
-        left.discard(ends[0])
-        while left:
-            nxt = [n for n in self.nb(out[-1]) if n in left]
-            if not nxt:
-                nxt = sorted(left, key=lambda s: -len(self.nb(s) & set(out)))[:1]
-            n = sorted(nxt, key=lambda s: len(self.nb(s) & left))[0]
-            out.append(n)
-            left.discard(n)
-        return out
+        """The longest chain of neighbouring states within `states` (greedy walk from each start, kept only while
+        every step borders the last): a target line the lint reads as side by side."""
+        pool = set(states)
+        best = []
+        for start in sorted(pool):
+            out, left = [start], pool - {start}
+            while True:
+                nxt = sorted((n for n in self.nb(out[-1]) if n in left), key=lambda x: len(self.nb(x) & left))
+                if not nxt:
+                    break
+                out.append(nxt[0])
+                left.discard(nxt[0])
+            if len(out) > len(best):
+                best = out
+        return best
+
+
+def _oob_count(world, tag, y):
+    p = world.game.file(f"history/units/{tag}_{y}.txt")
+    if not p:
+        return None
+    with open(p, encoding="utf-8-sig", errors="replace") as fh:
+        return len(re.findall(r"^\s*division\s*=\s*\{", fh.read(), re.M))
 
 
 def divisions_of(world, tag, year):
     """Divisions of `tag` from its history OOB of the nearest year at or before `year` (1936 or 1939 files)."""
-    best = None
     for y in (1939, 1936):
         if y <= year:
-            p = world.game.file(f"history/units/{tag}_{y}.txt")
-            if p:
-                best = p
-                break
-    if not best:
-        try:
-            return len(world.oob(tag)["divisions"])
-        except Exception:  # noqa: BLE001
-            return 0
-    n = 0
-    with open(best, encoding="utf-8-sig", errors="replace") as fh:
-        n = len(re.findall(r"^\s*division\s*=\s*\{", fh.read(), re.M))
-    return n
+            n = _oob_count(world, tag, y)
+            if n is not None:
+                return n
+    try:
+        return len(world.oob(tag)["divisions"])
+    except Exception:  # noqa: BLE001
+        return 0
 
 
-def theatre(mp, me_states, enemy_tags, owner, capital_of, war_year, world, other_hostile):
+GROWTH_BAND = 0.3
+
+
+def divisions_at(world, tag, day):
+    """Enemy divisions grown to a war day: the 1936 -> 1939 bookmark growth per year carried on (the country's own
+    build-up in the game files), with a band. Our run records refine it when the store is connected."""
+    d36, d39 = _oob_count(world, tag, 1936), _oob_count(world, tag, 1939)
+    year = derive.date_of(day)[0] + (derive.date_of(day)[1] - 1) / 12.0
+    if d36 is None and d39 is None:
+        n = divisions_of(world, tag, int(year))
+        return {"est": n, "low": n, "high": n, "d": "start OOB only"}
+    if d39 is None or d36 is None:
+        n = d39 if d39 is not None else d36
+        return {"est": n, "low": n, "high": round(n * (1 + GROWTH_BAND)), "d": "one bookmark only"}
+    rate = max(0.0, (d39 - d36) / 3.0)
+    if year <= 1939:
+        est = d36 + rate * max(0.0, year - 1936)
+    else:
+        est = d39 + rate * (year - 1939)
+    est = round(est)
+    return {"est": est, "low": round(est * (1 - GROWTH_BAND)), "high": round(est * (1 + GROWTH_BAND)),
+            "d": f"1936 {d36} -> 1939 {d39} bookmarks, {round(rate, 1)} a year carried to the war day; band {int(GROWTH_BAND * 100)}%"}
+
+
+def theatre(mp, me_states, enemy_tags, owner, capital_of, war_year, world, other_hostile, day=None):
     """One war's theatre on its day."""
     enemy = {s for s, o in owner.items() if o in enemy_tags}
     front = {s for s in me_states if mp.nb(s) & enemy}
@@ -594,11 +564,18 @@ def theatre(mp, me_states, enemy_tags, owner, capital_of, war_year, world, other
     cores = {s for s in enemy if set(mp.states[s]["cores"]) & set(enemy_tags)}
     worth = round(sum(mp.worth(s) for s in cores), 1)
     need = round(0.8 * worth, 1)
-    divs = sum(divisions_of(world, t, war_year) for t in enemy_tags)
+    per_enemy = {}
+    for t in sorted(enemy_tags):
+        own = {s for s in enemy if owner.get(s) == t}
+        cw = round(sum(mp.worth(s) for s in own if t in mp.states[s]["cores"]), 1)
+        g = divisions_at(world, t, day) if day is not None else {"est": divisions_of(world, t, war_year)}
+        per_enemy[t] = {"core_worth": cw, "need_0_8": round(0.8 * cw, 1), "divisions": g}
+    divs = sum(x["divisions"]["est"] for x in per_enemy.values())
     out = {"enemies": sorted(enemy_tags), "enemy_states": len(enemy), "land": bool(front),
            "own_border_provinces": len(a), "enemy_border_provinces": len(b), "front_states": sorted(front),
-           "enemy_divisions_est": divs, "surrender": {"core_worth": worth, "need_0_8": need,
-                                                     "d": "core province worth: 0.1 a province + VP; x0.8"}}
+           "enemy_divisions_est": divs, "per_enemy": per_enemy,
+           "surrender": {"core_worth": worth, "need_0_8": need, "per_enemy": {t: x["need_0_8"] for t, x in per_enemy.items()},
+                         "d": "core province worth: 0.1 a province + VP; x0.8; each enemy capitulates on its own"}}
     if front:
         caps = [capital_of.get(t) for t in enemy_tags if capital_of.get(t) in enemy]
         top = sorted(enemy, key=lambda s: -sum(mp.states[s]["vps"].values()))[:4]
@@ -611,8 +588,12 @@ def theatre(mp, me_states, enemy_tags, owner, capital_of, war_year, world, other
         out["axes"] = axes[:4]
         dist = mp.bfs(front, enemy)
         acc, depth = 0.0, 0
+        main = max(per_enemy, key=lambda t: per_enemy[t]["core_worth"]) if per_enemy else None
+        need_main = per_enemy[main]["need_0_8"] if main else need
+        main_cores = {s for s in cores if main in mp.states[s]["cores"]} if main else cores
+        need = need_main
         for d in sorted(set(dist.values())):
-            acc += sum(mp.worth(s) for s, x in dist.items() if x == d and s in cores)
+            acc += sum(mp.worth(s) for s, x in dist.items() if x == d and s in main_cores)
             depth = d
             if acc >= need:
                 break
@@ -642,23 +623,69 @@ def theatre(mp, me_states, enemy_tags, owner, capital_of, war_year, world, other
     return out
 
 
-# ---------------------------------------------------------------- D5 calendar
-def calendar(world, tag, sched, horizon_day):
-    """Wars in path order with the conquests carried forward. Rules (each a prior the judgement may change):
-    R-C1 a war goal whose chain can hand land over by demand is assumed accepted in the frame (no joiners);
-         a contingency covers the refusal.
-    R-C2 annex_everything / puppet goals take the target's land; take_state goals take the states that are our
-         cores or claims (else all of the target's states that border us).
-    R-C3 an enemy already at war (a joiner of an earlier war) is attacked by the first later war whose theatre
-         borders it, else held.
-    R-C4 a war goal on a likely ally (both sides' AI alliance intent) is skipped in the frame.
-    R-C5 enemies still at war when the calendar ends are closing wars: by land if a border exists, else by sea."""
+# ---------------------------------------------------------------- D2-D5 simulation (campaign.py carries the state)
+def majors(world, mp, n=7):
+    """The great powers at the start: the owners with the most factories (civilian + military + dockyards)."""
+    score = {}
+    for s, r in mp.states.items():
+        b = r.get("buildings") or {}
+        f = sum(int(b.get(k) or 0) for k in ("industrial_complex", "arms_factory", "dockyard"))
+        score[r["owner"]] = score.get(r["owner"], 0) + f
+    return [t for t, _ in sorted(score.items(), key=lambda x: -x[1])[:n]]
+
+
+def landing_techs(world):
+    """Techs that raise the naval invasion division cap, with their start years (the sea step's capacity gate)."""
+    out = []
+    for path in world.game.files("common/technologies"):
+        for _k, blk in parse_file(path):
+            if not isinstance(blk, list):
+                continue
+            for name, t in blk:
+                if isinstance(t, list) and get1(t, "naval_invasion_division_cap") is not None:
+                    out.append({"tech": name, "year": int(float(get1(t, "start_year") or 1936)),
+                                "division_cap": float(get1(t, "naval_invasion_division_cap") or 0)})
+    return sorted(out, key=lambda x: x["year"])
+
+
+def war_focuses(world, tag, enemy, cp=None):
+    """Focuses of our tree that open only while at war with `enemy`: their `available` is false on the carried
+    state without that war and not false with it (the tree's own steps for the war, which an AI frame may leave
+    out, e.g. a sea war's preparation focus). Without a carried state, a has_war_with = enemy at the top level."""
+    out = []
+    trees, _shared = FO._focus_blocks(world)
+    t = trees.get(FO.tree_id(world, tag)) or {"focuses": []}
+    for b, _p, _ln in list(t["focuses"]):
+        av = get1(b, "available")
+        if not isinstance(av, list) or not re.search(r"\bhas_war_with\s*=\s*" + enemy + r"\b", _render(av)):
+            continue
+        # a focus that opens a war of its own on a third country is that war's step, not this war's
+        rw = _render(get1(b, "completion_reward") or [])
+        if any(t != enemy for t in re.findall(r"(?:create_wargoal|declare_war_on)\s*=\s*\{[^{}]*?target\s*=\s*([A-Z][A-Z0-9]{2})", rw)):
+            continue
+        if cp is None:
+            if any(k == "has_war_with" and v == enemy for k, v in av):
+                out.append(get1(b, "id"))
+            continue
+        pair = frozenset((tag, enemy))
+        with_w = cp.fs()
+        with_w.wars = set(cp.wars) | {pair}
+        without = cp.fs()
+        without.wars = set(cp.wars) - {pair}
+        if with_w.eval(av, tag, tag) is not False and without.eval(av, tag, tag) is False:
+            out.append(get1(b, "id"))
+    return out
+
+
+def simulate(world, tag, order, hints, start, horizon_day):
+    from strategist.campaign import Campaign
     mp = Map(world)
-    owner = {s_: r["owner"] for s_, r in mp.states.items()}
+    cp = Campaign(world, tag, start, mp, lambda kind, target=None, owner=None: intent(world, kind, target, owner),
+                  likely_allies(world, tag))
+    tree = FO.tree(world, tag)["focuses"]
+    taken, rows, day, skipped, pending, wars = set(), [], start, set(), [], []
     capital_of = {}
-    notes = []
-    wars, at_war = [], {}
-    allies = set(likely_allies(world, tag))
+    extra = []          # focuses opened by a war (war_focuses), run as soon as available
 
     def cap(t):
         if t not in capital_of:
@@ -668,103 +695,313 @@ def calendar(world, tag, sched, horizon_day):
                 capital_of[t] = None
         return capital_of[t]
 
-    def conquer(targets, types):
-        for s_, o in list(owner.items()):
-            if o not in targets:
-                continue
-            whole = any(t and ("annex" in t or "puppet" in t or "topple" in t) for t in types)
-            r = mp.states[s_]
-            if whole or tag in r.get("cores", []) or tag in r.get("claims", []):
-                owner[s_] = tag
+    have = lambda: taken | cp.focuses  # noqa: E731
 
-    def war_row(day, focus, name, targets, types, expire, demand, join, why_join, kind):
-        me_states = {s_ for s_, o in owner.items() if o == tag}
-        year = int(fmt_day(day).split(".")[0])
+    def open_(fid):
+        r = tree.get(fid)
+        if r is None or fid in have():
+            return False
+        if set(r.get("exclusive") or []) & have():
+            skipped.add(fid)
+            return False
+        if not all(set(g) & have() for g in r.get("prereq") or []):
+            return False
+        return cp.available(fid, _focus_block(world, tag, fid))
+
+    def ready(fid):
+        h = hints.get(fid)
+        return not h or day + int(tree[fid].get("days") or 70) >= derive.day(h)
+
+    def missing(fid, depth=0):
+        r = tree.get(fid)
+        if r is None or depth > 12 or fid in have():
+            return None
+        if set(r.get("exclusive") or []) & have():
+            return None
+        for g in r.get("prereq") or []:
+            if set(g) & have():
+                continue
+            for x in sorted(g, key=lambda y: y in never):
+                if x in never:
+                    continue
+                if open_(x):
+                    return x
+                y = missing(x, depth + 1)
+                if y:
+                    return y
+        return None
+
+    def flush(until):
+        """Start every pending war due by `until`, grouped by focus and day."""
+        nonlocal pending
+        due = sorted([w for w in pending if w["day"] <= until], key=lambda w: w["day"])
+        pending = [w for w in pending if w["day"] > until]
+        groups = {}
+        for w in due:
+            groups.setdefault((w["focus"], w["day"]), []).append(w)
+        for (fid, d), ws in sorted(groups.items(), key=lambda x: x[0][1]):
+            ws = [w for w in ws if cp.exists(w["target"]) and w["target"] not in cp.at_war]
+            if not ws:
+                continue
+            for w in ws:
+                cp.start_war(w)
+            targets = sorted({w["target"] for w in ws})
+            join = sorted({j for w in ws for j in w["joiners"]} - set(targets))
+            why = {}
+            for w in ws:
+                why.update(w["joiners_why"])
+            entry = war_entry(d, ws[0], targets, join, why)
+            wars.append(entry)
+            for t in sorted(set(targets) | set(entry["attacked_with"]) - set(entry["theatre"].get("sea_targets") or [])):
+                moved = cp.conquer({t}, d)
+                others = {}
+                for st, o in moved.items():
+                    if o != tag:
+                        others.setdefault(o, []).append(st)
+                entry.setdefault("partition", {})[t] = {
+                    "to_us": sorted(st for st, o in moved.items() if o == tag), "to_others": {o: sorted(v) for o, v in others.items()},
+                    "rule": "W3: states a third party's treaty claims pass to it at conquest; the rest is ours"}
+                fold_minor_tails(t, d)
+            for t in entry["theatre"].get("sea_targets") or []:
+                for f in war_focuses(world, tag, t, cp):
+                    if f not in have() and f not in extra:
+                        extra.append(f)
+
+    def fold_minor_tails(leader, d):
+        """Members of a fallen leader's faction worth under a tenth of it leave the war with it (they hold no
+        front of their own); a note records it."""
+        lw = sum(mp.worth(s) for s, r in mp.states.items() if leader in r["cores"])
+        for e in list(cp.at_war):
+            if cp.factions.get(e) in (None,) and e not in cp.at_war:
+                continue
+            ew = sum(mp.worth(s) for s, o in cp.owner.items() if o == e)
+            if e != leader and lw and ew < 0.1 * lw and any(w["targets"] and leader in w["targets"] and e in w["joiners"] for w in wars):
+                cp.at_war.pop(e, None)
+                cp.wars = {p for p in cp.wars if e not in p}
+                cp.notes.append({"note": f"{e} leaves the war with {leader} (worth {round(ew, 1)} under a tenth)", "expected": fmt_day(d)})
+
+    def war_entry(d, w0, targets, join, why):
+        ours = {tag} | cp.subjects.get(tag, set())     # puppets' land is a front of ours
+        me_states = {s_ for s_, o in cp.owner.items() if o in ours}
+        year = derive.date_of(d)[0]
         for t in targets:
             cap(t)
-        theirs = {s_ for s_, o in owner.items() if o in set(targets)}
-        pool0 = {s_ for s_, o in owner.items() if o in set(targets)}
+        pool0 = {s_ for s_, o in cp.owner.items() if o in set(targets)}
         reach0 = set(mp.bfs(me_states, pool0))
         land_targets = [t for t in targets if cap(t) in reach0]
-        # R-C3: enemies at war whose capital our armies reach over land through this theatre fight on its front
-        pool = {s_ for s_, o in owner.items() if o in set(targets) | set(at_war)}
+        theirs = pool0
+        pool = {s_ for s_, o in cp.owner.items() if o in set(targets) | set(cp.at_war)}
         reach = set(mp.bfs(me_states, pool))
-        joined_here = sorted(e for e in at_war if e not in targets and cap(e) in reach
-                             and any(mp.nb(x) & theirs for x in {s_ for s_, o in owner.items() if o == e}))
+        joined_here = sorted(e for e in cp.at_war if e not in targets and cap(e) in reach
+                             and any(mp.nb(x) & theirs for x in {s_ for s_, o in cp.owner.items() if o == e}))
         front_enemies = set(land_targets) | set(joined_here)
-        hostile_others = sorted((set(join) | set(at_war)) - front_enemies - set(targets))
-        th = theatre(mp, me_states, front_enemies or set(targets), owner, capital_of, year, world, hostile_others)
+        hostile_others = sorted(set(cp.at_war) - front_enemies - set(targets))
+        th = theatre(mp, me_states, front_enemies or set(targets), cp.owner, capital_of, year, world, hostile_others, d)
         th["sea_targets"] = sorted(set(targets) - set(land_targets))
         if th["sea_targets"]:
-            sea = {s_ for s_, o in owner.items() if o in set(th["sea_targets"])}
-            ports = sorted((s_ for s_ in sea if mp.states[s_]["buildings"].get("naval_base") or any(
-                "naval_base" in json.dumps(v) for v in mp.states[s_].get("province_buildings", {}).values())),
-                key=lambda s_: -mp.worth(s_))
-            th["sea_landing_states"] = ports[:5] or sorted(sea, key=lambda s_: -mp.worth(s_))[:3]
-        return {"focus": focus, "focus_name": name, "kind": kind, "expected": fmt_day(day),
-                "condition": f"focus_completed:{focus}" if focus else "war running", "types": types,
-                "expire_days": expire, "demand_first": demand, "targets": targets, "attacked_with": joined_here,
-                "joiners": join, "joiners_why": why_join, "theatre": th}
+            th["sea_landing_states"] = landing_states(mp, cp.owner, th["sea_targets"])
+        refused = [r for r in w0.get("via", [])]
+        kind = "war"
+        if w0.get("declared_by") and w0["declared_by"] != tag:
+            kind = f"war declared on us by {w0['declared_by']}"
+        elif refused:
+            kind = "war (the demand chain ends in our war goal)"
+        return {"focus": w0["focus"], "focus_name": w0["focus_name"], "kind": kind, "expected": fmt_day(d),
+                "condition": f"focus_completed:{w0['focus']}" if w0["focus"] else "war running", "types": [w0.get("type")],
+                "expire_days": w0.get("expire") or 0, "demand_first": bool(refused), "via": w0.get("via", []),
+                "targets": targets, "attacked_with": joined_here, "joiners": join, "joiners_why": why, "theatre": th,
+                "waited_for": w0.get("waited_for"), "unknown_triggers": w0.get("unknown_triggers", 0)}
 
-    for row in sched:
-        if not row.get("id"):
-            continue
-        day = row["end_day"]
-        if day > horizon_day:
-            break
-        blk = _focus_block(world, tag, row["id"])
-        if not blk:
-            continue
-        rew = get1(blk, "completion_reward")
-        gs = war_goals(world, tag, rew)
-        if not gs:
-            continue
-        targets = sorted({t for g in gs for t in g["targets"] if t not in ("?", tag) and TAG_RE.match(t)})
-        targets = [t for t in targets if any(o == t for o in owner.values())]
-        if not targets:
-            notes.append({"focus": row["id"], "note": "war goal on a dynamic or vanished target: none this frame"})
-            continue
-        cond_t = {t for g in gs if g.get("if_not_allied") for t in g["targets"]}
-        skip = [t for t in targets if t in allies and t in cond_t]
-        if skip:
-            notes.append({"focus": row["id"], "note": f"R-C4: war goal on likely allies {skip} skipped in the frame"})
-            targets = [t for t in targets if t not in allies]
-            if not targets:
+    never = set(hints.pop("_never", []) if isinstance(hints, dict) else [])
+    order = [f for f in order if f in tree and f not in never]
+    guard = 0
+    while guard < 500 and day <= horizon_day:
+        guard += 1
+        cp.day = day
+        flush(day)
+        cp.treaty_transfers(day)
+        ex = [f for f in extra if open_(f)]
+        # an item is due when the hinted items listed before it (same month or earlier) and itself fill the slot
+        # up to its month: they then run in list order (the designers' sequence: a treaty listed before a war)
+        hinted = [f for f in order if f in hints and open_(f)]
+        due_now = []
+        for i, f in enumerate(hinted):
+            hf = derive.day(hints[f])
+            need = sum(int(tree[g].get("days") or 70) for g in hinted[:i + 1] if derive.day(hints[g]) <= hf)
+            if day + need >= hf - 14:
+                due_now = [next(g for g in hinted[:i + 1] if derive.day(hints[g]) <= hf)]
+                break
+        pick = ex[0] if ex else (due_now[0] if due_now else next((f for f in order if open_(f) and ready(f)), None))
+        if pick is None:
+            pick = next((m for m in (missing(f) for f in order if f not in have()) if m and ready(m)), None)
+        if pick is None:
+            waiting = [f for f in order if open_(f)]
+            if not waiting:
+                if pending:
+                    day = min(w["day"] for w in pending)
+                    continue
+                break
+            pick = min(waiting, key=lambda f: derive.day(hints[f]) if f in hints else 0)
+            due = derive.day(hints[pick]) - int(tree[pick].get("days") or 70) if pick in hints else day
+            if due > day:
+                if pending and min(w["day"] for w in pending) < due:
+                    due = min(w["day"] for w in pending)
+                rows.append({"id": None, "idle_until": fmt_day(due), "days": due - day,
+                             "note": "the frame has nothing open before its next historical month: the chooser fills it"})
+                day = due
                 continue
-        already = [t for t in targets if t in at_war]
-        targets = [t for t in targets if t not in at_war]
-        if already:
-            notes.append({"focus": row["id"], "note": f"targets {already} are already at war with us: the focus is bypassed for them"})
-        if not targets:
+        d = int(tree[pick].get("days") or 70)
+        end = day + d
+        blk = _focus_block(world, tag, pick)
+        recs, unk = cp.effects(blk, end) if blk else ([], 0)
+        # W1: wars waiting for the treaty now in the slot
+        partner = cp.is_treaty_with_neighbour_of(recs, [w["target"] for w in pending])
+        if partner:
+            pstates = {s_ for s_, o in cp.owner.items() if o == partner}
+            for w in pending:
+                tstates = {s_ for s_, o in cp.owner.items() if o == w["target"]}
+                if any(mp.nb(x) & pstates for x in tstates):
+                    w["day"] = max(w["day"], end + 1)
+                    w["waited_for"] = pick
+        new = cp.apply(pick, tree[pick].get("name"), recs, end, unk) if blk else []
+        pending += new
+        rows.append({"id": pick, "name": tree[pick].get("name"), "start": fmt_day(day), "end": fmt_day(end),
+                     "end_day": end, "days": d, "hint": hints.get(pick), "effects": sorted({r["kind"] for r in recs})})
+        taken.add(pick)
+        cp.focuses.add(pick)
+        day = end
+    flush(horizon_day)
+    # demands as entries (no war)
+    for r in cp.records:
+        if r["kind"] == "demand":
+            wars.append({"focus": r["focus"], "focus_name": r["focus_name"], "kind": "demand met (the chain hands the land over)",
+                         "expected": r["expected"], "condition": f"focus_completed:{r['focus']}", "types": [],
+                         "expire_days": 0, "demand_first": True, "targets": r["targets"], "attacked_with": [],
+                         "joiners": [], "joiners_why": {}, "states": r["states"], "via": r["via"],
+                         "answers": r["answers"], "theatre": {"land": True}})
+    wars.sort(key=lambda w: derive.day(w["expected"]))
+    return {"path": rows, "blocked": sorted(skipped - taken), "wars": wars, "cp": cp, "mp": mp, "capital_of": capital_of,
+            "factions": [r for r in cp.records if r["kind"] == "faction"]}
+
+
+def landing_states(mp, owner, targets):
+    sea = {s_ for s_, o in owner.items() if o in set(targets)}
+    ports = sorted((s_ for s_ in sea if mp.states[s_]["buildings"].get("naval_base") or any(
+        "naval_base" in json.dumps(v) for v in mp.states[s_].get("province_buildings", {}).values())),
+        key=lambda s_: -mp.worth(s_))
+    return ports[:5] or sorted(sea, key=lambda s_: -mp.worth(s_))[:3]
+
+
+# ---------------------------------------------------------------- D5b closing wars, sea steps, great powers
+PREPARE_DAYS = 50   # the plan's invasion preparation (full planning bonus; the lint's least is the define)
+
+
+def quiet_window(d, land_starts):
+    for _ in range(80):
+        near = any(0 <= x - d <= 90 for x in land_starts)
+        running = any(x <= d for x in land_starts)
+        winter = derive.date_of(d)[1] in (11, 12, 1, 2)
+        if not near and (not running or winter):
+            return d
+        d += 15
+    return d
+
+
+def closing(world, tag, sim, horizon_day, ally_runs=None, directives=None):
+    """After the frame: every enemy still at war gets a step. S1 reachable by land: a land war. S2 not reachable:
+    a sea operation step with its gates (landing capacity tech, the tree's own war focuses, sea and air control),
+    dated to the first quiet window: no land war starts within 90 days, and when a land war runs, its winter
+    (Nov-Feb) when that front stands. G1 every great power outside our wars and our faction is an assumption with a
+    watch: its entry date from our allies' own frames when one of them goes to war with it, else open."""
+    cp, mp = sim["cp"], sim["mp"]
+    wars = sim["wars"]
+    land_starts = sorted(derive.day(w["expected"]) for w in wars if w["theatre"].get("land") and not w["kind"].startswith("demand"))
+    last = max(land_starts) if land_starts else derive.day(world.date)
+    lt = landing_techs(world)
+    steps, lever_rows = [], []
+    assumptions = list(cp.assumptions)
+    # G1 great powers
+    gp = majors(world, mp)
+    mine = cp.allies() | {tag}
+    for g in gp:
+        if g in mine or g in cp.at_war or any(g in w["targets"] for w in wars) or not cp.exists(g):
             continue
-        types = sorted({g["type"] for g in gs if g["type"]})
-        expire = max((g["expire_days"] or 0) for g in gs)
-        outcome = demand_outcome(world, tag, rew, set(targets)) or demand_outcome(world, tag, get1(blk, "select_effect"), set(targets))
-        demand = demand_first(world, rew) and outcome != "refused"
-        if demand:
-            wars.append(war_row(day, row["id"], row["name"], targets, types, expire, True, [], {},
-                                "demand decided by a third party (conference), assumed accepted in the frame (R-C1)"
-                                if outcome == "third_party" else "demand (assumed accepted in the frame, R-C1)"))
-            conquer(set(targets), types)
+        entry, src = None, None
+        for ally, res in (ally_runs or {}).items():
+            for w in res.get("wars", []):
+                if g in w["targets"] or g in w.get("joiners", []):
+                    entry, src = w["expected"], f"{ally}'s own frame: {w.get('focus') or w['kind']}"
+                    break
+            if entry:
+                break
+        assumptions.append({"id": f"entry_{g.lower()}", "country": g, "enters_against_us": entry or "open",
+                            "source": src or "no frame of ours or our allies brings it in: open",
+                            "watch": f"at_war_with:{g}", "on_entry": "re-plan holds and sea steps; J1 decides any lever (our declaration)",
+                            "lever": {"action": "declare", "target": g, "when": "judgement J1 (an owner directive may set it)"},
+                            "why": "G1: a hostile great power's entry is an assumption with a watch"})
+    pending_entries = [a for a in assumptions if a.get("country")]
+    ours = {tag} | cp.subjects.get(tag, set())
+    me_states = {s for s, o in cp.owner.items() if o in ours}
+    for e in sorted(cp.at_war, key=lambda e: -sum(mp.worth(s) for s, o in cp.owner.items() if o == e)):
+        es = {s for s, o in cp.owner.items() if o == e}
+        if not es:
             continue
-        join, why = joiners(world, targets, tag)
-        join = [j for j in join if any(o == j for o in owner.values())]
-        wars.append(war_row(day, row["id"], row["name"], targets, types, expire, outcome == "refused", join,
-                            {k: why[k] for k in join}, "war (the demand is refused by the target's AI)" if outcome == "refused" else "war"))
-        conquer(set(targets) | set(wars[-1]["attacked_with"]), types + ["annex_everything"])
-        for e in wars[-1]["attacked_with"]:
-            at_war.pop(e, None)
-        for j in join:
-            at_war.setdefault(j, fmt_day(day))
-        for t in targets:
-            at_war.pop(t, None)
-    # R-C5 closing wars
-    last = derive.day(wars[-1]["expected"]) + 120 if wars else derive.day(world.date)
-    for e in sorted(at_war, key=lambda e: -sum(mp.worth(s_) for s_, o in owner.items() if o == e)):
-        if not any(o == e for o in owner.values()):
+        try:
+            capital = world.country(e)["capital"]["v"]
+        except Exception:  # noqa: BLE001
+            capital = None
+        reach = set(mp.bfs(me_states, es))
+        since = derive.day(cp.at_war[e])
+        if capital in reach:
+            d = max(last + 120, since)
+            th = theatre(mp, me_states, {e}, cp.owner, {e: capital}, derive.date_of(d)[0], world, [], d)
+            steps.append({"focus": None, "focus_name": "closing land war", "kind": "closing land war (S1)", "expected": fmt_day(d),
+                          "condition": f"at_war_with:{e}", "types": ["annex_everything"], "expire_days": 0, "demand_first": False,
+                          "targets": [e], "attacked_with": [], "joiners": [], "joiners_why": {}, "theatre": th})
             continue
-        wars.append(war_row(last, None, "closing war", [e], ["annex_everything"], 0, False, [], {}, "closing war (R-C5)"))
-    return wars, owner, notes
+        tech = next((t for t in lt), None)
+        done_ids = {r.get("id") for r in sim["path"]}
+        focuses = [f for f in war_focuses(world, tag, e, cp) if f not in done_ids]
+        gate_day = max(since + 90, derive.day(f"{tech['year']}.1.1") if tech else since)
+        fdays = sum(int((FO.tree(world, tag)["focuses"].get(f) or {}).get("days") or 35) for f in focuses)
+        gate_day = max(gate_day, since + fdays)
+        d = quiet_window(gate_day, land_starts)
+        lever = None
+        for dv in directives or []:
+            if dv.get("kind") == "sea_step_after_entry" and dv.get("target") in (e, "*"):
+                ent = dv.get("entry")
+                known = next((a for a in pending_entries if a["country"] == ent), None)
+                if known and known["enters_against_us"] not in ("open", None):
+                    d = max(d, quiet_window(derive.day(known["enters_against_us"]) + PREPARE_DAYS, land_starts))
+                elif dv.get("lever"):
+                    after = max([x for x in land_starts if x <= max(land_starts or [d])] or [d])
+                    lv = quiet_window(max(gate_day, after + 30), land_starts)
+                    lever = {"action": "declare", "target": ent, "expected": fmt_day(lv),
+                             "condition": {"all": [f"at_war_with:{e}", {"not": f"at_war_with:{ent}"}]},
+                             "why": f"directive {dv.get('id')}: the sea step against {e} waits for {ent} at war; its entry is "
+                                    f"open in the frame, so our declaration opens it (the lever), in the first quiet window"}
+                    d = max(d, lv + PREPARE_DAYS)
+                    lever_rows.append(lever)
+                d_dir = dv.get("id")
+        th = theatre(mp, me_states, {e}, cp.owner, {e: capital}, derive.date_of(d)[0], world, [], d)
+        th["sea_targets"] = [e]
+        th["sea_landing_states"] = landing_states(mp, cp.owner, [e])
+        gates = [f"at_war_with:{e}"] + [f"focus_completed:{f}" for f in focuses] + \
+                ([f"has_tech:{tech['tech']}"] if tech else []) + \
+                ([f"at_war_with:{lever['target']}"] if lever else []) + \
+                ["naval_dominance on the crossing >= enemy x1.5 (assumption)", "air_superiority >= 0.7 over the landing region (assumption)"]
+        steps.append({"focus": focuses[0] if focuses else None, "focus_name": "sea operation step", "kind": "sea operation step (S2)",
+                      "expected": fmt_day(d), "condition": {"all": [g for g in gates if ":" in g and "(" not in g]}, "gates": gates,
+                      "types": ["annex_everything"], "expire_days": 0, "demand_first": False, "targets": [e], "attacked_with": [],
+                      "joiners": [], "joiners_why": {}, "theatre": th, "landing_techs": lt[:3], "war_focuses": focuses,
+                      "lever": lever, "prepare_days": PREPARE_DAYS,
+                      "window_rule": "first day with no land war starting within 90 days; in winter (Nov-Feb) while a land war runs"})
+    for lv in lever_rows:
+        for a in assumptions:
+            if a.get("country") == lv["target"]:
+                a["enters_against_us"] = lv["expected"]
+                a["source"] = "our lever (directive): " + lv["why"]
+    return steps, assumptions, gp, lever_rows
 
 
 # ---------------------------------------------------------------- D8 after
@@ -787,26 +1024,155 @@ def after_goals(world, tag, owner, limit=12):
     return rows[:limit]
 
 
+# ---------------------------------------------------------------- D10 targets and weights
+_AVAIL_NUM = [
+    (r"has_army_manpower\s*=\s*\{\s*size\s*[>=]+\s*([0-9.]+)", "manpower.army", "men in the army"),
+    (r"num_equipment_in_armies_k@([a-z_0-9]+)\s*[>=]+\s*([0-9.]+)", "stock.in_armies", "thousand in the field"),
+    (r"num_of_military_factories\s*[>=]+\s*([0-9.]+)", "industry.mil", "military factories"),
+    (r"num_of_civilian_factories\s*[>=]+\s*([0-9.]+)", "industry.civ", "civilian factories"),
+    (r"num_of_naval_factories\s*[>=]+\s*([0-9.]+)", "industry.dock", "dockyards"),
+    (r"num_divisions\s*[>=]+\s*([0-9.]+)", "force.divisions", "divisions"),
+    (r"has_tech\s*=\s*([a-z_0-9]+)", "research.tech", "researched"),
+    (r"has_war_support\s*[>=]+\s*([0-9.]+)", "politics.war_support", "war support"),
+    (r"has_political_power\s*[>=]+\s*([0-9.]+)", "politics.pp", "political power"),
+]
+
+
+def condition_targets(world, tag, fid, expect, why):
+    """Quantities a focus's `available` asks for (the game's own gate), as targets due by the focus's start."""
+    b = _focus_block(world, tag, fid)
+    av = get1(b, "available") if b else None
+    if not isinstance(av, list):
+        return []
+    text = _render(av)
+    out = []
+    for pat, kind, unit in _AVAIL_NUM:
+        for m in re.findall(pat, text):
+            m = m if isinstance(m, tuple) else (m,)
+            if kind == "research.tech":
+                need = {"tech": m[0]}
+            elif kind == "stock.in_armies":
+                need = {"equipment": m[0], "amount": float(m[1]) * 1000}
+            else:
+                need = {"amount": float(m[0])}
+            if re.search(r"\b(OR|NOT)\s*=\s*\{[^{}]*" + re.escape(m[-1]), text):
+                need["note"] = "inside an OR/NOT in the gate: one alternative, or a limit"
+            out.append({"id": f"t_{fid}_{kind.replace('.', '_')}", "kind": kind, "need": need, "unit": unit,
+                        "by_condition": f"focus_available:{fid}", "expect": expect, "source": f"{fid} available (game file)",
+                        "why": why})
+    return out
+
+
+def targets_and_weights(world, tag, wars, path, levers):
+    """D10: what the country needs, by which condition and expected date, with weights between them. No rows:
+    the slot and pool owners (executor) value every option by its contribution to the nearest unmet target, the
+    plan rows only raise values as priors. Kinds: force.land (divisions by role, band), force.hold, force.navy and
+    force.air (relative to the enemy where the crossing or region is fought), research.tech, stock, manpower,
+    industry, politics (from the game's own gates). Weight: the war's share of the total surrender need (its
+    stake), the same for every target of that war; the owner multiplies by urgency (days to expect)."""
+    land = [w for w in wars if w["theatre"].get("land") and not w["kind"].startswith("demand")]
+    stake = {id(w): sum(v["need_0_8"] for v in (w["theatre"].get("per_enemy") or {}).values()) for w in wars}
+    tot = sum(stake.values()) or 1.0
+    out = []
+    for w in wars:
+        th = w["theatre"]
+        if w["kind"].startswith("demand"):
+            continue
+        wt = round(stake[id(w)] / tot, 3)
+        key = (w.get("focus") or "step") + "_" + "_".join(t.lower() for t in w["targets"])
+        ready = fmt_day(derive.day(w["expected"]) - PREPARE_DAYS)
+        f = th.get("force") or {}
+        band = [v["divisions"] for v in (th.get("per_enemy") or {}).values()]
+        if th.get("land") and f.get("attack_divisions"):
+            ratio = f["attack_divisions"] / max(1, th.get("enemy_divisions_est") or 1)
+            out.append({"id": f"t_{key}_land", "kind": "force.land", "war": w.get("focus") or w["kind"],
+                        "need": {"attack_divisions": {"est": f["attack_divisions"],
+                                                      "low": round(sum(b["low"] for b in band) * ratio),
+                                                      "high": round(sum(b["high"] for b in band) * ratio)},
+                                 "roles": {"breakthrough": "armour and motorised for each axis (owner values by axis count)",
+                                           "line": "the rest"},
+                                 "army_groups": f.get("army_groups"), "armies": f.get("armies")},
+                        "where": {"front_states": th.get("front_states"), "axes": [a["states"] for a in (th.get("axes") or [])[:3]]},
+                        "by_condition": w["condition"] if isinstance(w["condition"], str) else "war start",
+                        "expect": ready, "latest": w["expected"], "weight": wt,
+                        "source": f"route theatre: {f.get('d', '')}; enemy band {[b['d'] for b in band][:1]}"})
+            for h in th.get("holds") or []:
+                out.append({"id": f"t_{key}_hold_{h['facing'].lower()}", "kind": "force.hold", "war": w.get("focus") or w["kind"],
+                            "need": {"divisions": h["divisions"], "border_provinces": h["border_provinces"]},
+                            "where": {"states": h["states"], "facing": h["facing"]}, "expect": ready, "latest": w["expected"],
+                            "weight": wt, "source": "route holds: every border with an enemy or a joiner manned"})
+            out.append({"id": f"t_{key}_supply", "kind": "supply.front", "war": w.get("focus") or w["kind"],
+                        "need": {"divisions_supplied": f["attack_divisions"], "on": th.get("front_states")},
+                        "expect": ready, "latest": w["expected"], "weight": wt,
+                        "source": "the attack force must be supplied on its front (owner reads supply per state; rail and hubs by cost)"})
+        if th.get("sea_targets"):
+            for t in th["sea_targets"]:
+                out.append({"id": f"t_{key}_navy_{t.lower()}", "kind": "force.navy", "war": w.get("focus") or w["kind"],
+                            "need": {"dominance_ratio": 1.5, "against": t, "where": "the crossing to the landing states"},
+                            "landing_states": th.get("sea_landing_states"), "expect": ready, "latest": w["expected"], "weight": wt,
+                            "source": "gate assumption of the sea step (relative to the enemy's fleet, read live)"})
+                out.append({"id": f"t_{key}_air_{t.lower()}", "kind": "force.air", "war": w.get("focus") or w["kind"],
+                            "need": {"superiority": 0.7, "where": "the landing region", "roles": ["fighter", "cas"]},
+                            "expect": ready, "latest": w["expected"], "weight": wt, "source": "gate assumption of the sea step"})
+        for lt in (w.get("landing_techs") or [])[:1]:
+            out.append({"id": f"t_{key}_tech_{lt['tech']}", "kind": "research.tech", "need": {"tech": lt["tech"]},
+                        "expect": ready, "weight": wt, "source": "landing capacity for the sea step (techs with naval_invasion_division_cap)"})
+        for fid in w.get("war_focuses") or []:
+            out += [dict(t, weight=wt) for t in condition_targets(world, tag, fid, ready, f"gate of {fid} for {key}")]
+    for x in path:
+        if x.get("id"):
+            out += [dict(t, weight=0.0, note="weight 0: a focus gate, the focus owner raises it when the focus is next")
+                    for t in condition_targets(world, tag, x["id"], x.get("start"), "frame focus gate")]
+    seen, uniq = set(), []
+    for t in out:
+        if t["id"] not in seen:
+            seen.add(t["id"])
+            uniq.append(t)
+    return {"targets": uniq, "weights": {
+        "rule": "value(option) = sum over unmet targets t of weight_t x urgency_t x contribution(option, t); "
+                "urgency_t = 1 / max(1, days from now to t.expect / 30); a plan row naming the option adds its prior",
+        "stakes": {(w.get("focus") or w["kind"]) + ":" + ",".join(w["targets"]): round(stake[id(w)] / tot, 3)
+                   for w in wars if stake[id(w)]}}}
+
+
 # ---------------------------------------------------------------- D7 rows
+LATE_DAYS = 60   # a row counts as late this long after its expected date (seat K's `latest`; the planner is told)
+
+
+def _plus(day_str, n):
+    return fmt_day(derive.day(day_str) + n)
+
+
 def plan_rows(tag, wars):
+    """Rows in seat K's format F1: `expect` (the computed date, a prior, never a gate), `latest`, `prior_source`
+    on diplomacy, operations, invasions and goals; `assumes` (predicates) on goals and operations. Only rows whose
+    order cannot be valued locally (declarations, operations, landings, goals); no economy/research rows."""
     dip, ops, inv, goals, expect = [], [], [], [], []
     for i, w in enumerate(wars):
         th = w["theatre"]
-        for t in (w["targets"] if w["focus"] and not w["kind"].startswith("demand") else []):
+        src = f"route {w['kind']} via {w.get('focus') or 'closing step'} (computed from the game files)"
+        joined = [f"at_war_with:{j}" for j in w.get("joiners", []) if j not in w["targets"]]
+        gates = [g for g in (w.get("gates") or []) if ":" in g and "(" not in g]
+        for t in (w["targets"] if w["focus"] and w["kind"].startswith("war") and "declared on us" not in w["kind"] else []):
             when = {"all": [w["condition"], f"wargoal_against:{t}", {"not": f"at_war_with:{t}"}]}
             dip.append({"id": f"dip_declare_{t.lower()}", "action": "declare", "target": t, "when": when,
+                        "expect": w["expected"], "latest": _plus(w["expected"], LATE_DAYS), "prior_source": src,
                         "why": f"route D5: war goal from {w['focus']} ({'demand first, war if refused' if w['demand_first'] else 'war'}); "
                                f"expected {w['expected']}; joiners {', '.join(w['joiners']) or 'none'}"})
             expect.append({"row": f"dip_declare_{t.lower()}", "expect": w["expected"], "condition": when,
                            "latest": f"war goal expiry {int(w['expire_days'])} days" if w["expire_days"] else "no expiry"})
         for t in th.get("sea_targets") or []:
             inv.append({"id": f"inv_{t.lower()}", "target_states": th.get("sea_landing_states", []),
-                        "when": {"all": [f"at_war_with:{t}"]}, "_note": "landing states derived (ports by worth); route, air and sea gates: J2"})
+                        "when": {"all": [f"at_war_with:{t}"] + [g for g in gates if not g.startswith("at_war_with:" + t)]},
+                        "expect": w["expected"], "latest": _plus(w["expected"], LATE_DAYS), "prior_source": src,
+                        "_note": "landing states derived (ports by worth); route, air and sea gates: J2"})
         if th.get("land"):
             ax = th.get("axes") or []
             if w["kind"].startswith("demand"):
                 goals.append({"id": f"g_{'_'.join(t.lower() for t in w['targets'])}", "aim": f"{w['focus_name']}: demand met",
                               "done": f"focus_completed:{w['focus']}", "by": w["expected"], "source": "computed",
+                              "expect": w["expected"], "latest": _plus(w["expected"], LATE_DAYS), "prior_source": src,
+                              "assumes": [{"not": f"at_war_with:{t}"} for t in w["targets"]],
                               "why": f"route D5: {w['kind']}"})
                 continue
             ops.append({"id": f"op_{'_'.join(t.lower() for t in w['targets'])}", "enemies": sorted(set(w["targets"]) | set(w["attacked_with"])),
@@ -814,12 +1180,16 @@ def plan_rows(tag, wars):
                         "offensive": {"axis": ax[0]["states"] if ax else [], "target_line": th.get("target_line", [])},
                         "holds": [{"facing": [h["facing"]], "states": h["states"], "min_per_province": HOLD_PER_PROVINCE}
                                   for h in th["holds"]],
+                        "expect": w["expected"], "latest": _plus(w["expected"], LATE_DAYS // 2), "prior_source": src,
+                        "assumes": joined,
                         "_force": th["force"], "_axes_candidates": ax, "_assumptions": {
                             "enemy_divisions": th["enemy_divisions_est"], "joiners": w["joiners"],
                             "surrender_need": th["surrender"], "border_provinces": th["own_border_provinces"]}})
         goals.append({"id": f"g_{'_'.join(t.lower() for t in w['targets'])}", "aim": f"{', '.join(w['targets'])} capitulate",
                       "done": {"all": [f"capitulated:{t}" for t in w["targets"]]} if len(w["targets"]) > 1 else f"capitulated:{w['targets'][0]}",
-                      "by": w["expected"], "source": "computed", "why": f"route D5: {w['kind']}; the expected date is the war's start"})
+                      "by": w["expected"], "source": "computed", "expect": w["expected"], "prior_source": src + "; the war's start "
+                      "(the capitulation date is the combat model's, not derived here)", "assumes": joined,
+                      "why": f"route D5: {w['kind']}; the expected date is the war's start"})
     return {"diplomacy": dip, "operations": ops, "invasions": inv, "goals": goals, "_route_expect": expect}
 
 
@@ -844,7 +1214,8 @@ def judge_default(wars, after):
                 for w in wars]}
 
 
-def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="1946.1.1", knowledge_paths=(), mode="FAIR"):
+def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="1946.1.1", knowledge_paths=(), mode="FAIR",
+        allies_depth=1, light=False, directives=None, judge_mode="offline", judge_dir=None):
     world = World(Game(game_dir, list(mods)), tag, date, (), "fair")
     order, src, hints = frame_path(world, tag, frame)
     source = f"ai_strategy_plans {src}" if order else "none: focus tree by value (no frame file)"
@@ -852,18 +1223,63 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
         tree = FO.tree(world, tag)["focuses"]
         order = sorted(tree, key=lambda f: (tree[f].get("y") or 0, tree[f].get("x") or 0))
     start = derive.day(date)
-    sched, blocked = schedule(world, tag, order, start, derive.day(horizon), hints)
-    wars, owner, notes = calendar(world, tag, sched, derive.day(horizon))
+    sim = simulate(world, tag, order, hints, start, derive.day(horizon))
+    ally_runs = {}
+    if allies_depth > 0:
+        cp0 = sim["cp"]
+        gp = majors(world, sim["mp"])
+        for a in sorted(cp0.allies()):
+            if a in gp:
+                try:
+                    ally_runs[a] = run(game_dir, a, date, mods, frame, horizon, (), mode, allies_depth - 1, light=True)
+                except Exception as e:  # noqa: BLE001
+                    ally_runs[a] = {"wars": [], "error": str(e)[:200]}
+    directives = list(directives or [])
+    steps, assumptions, gp, levers = closing(world, tag, sim, derive.day(horizon), ally_runs, directives)
+    judged = {}
+    if not light:
+        # J1: the goals and the levers. A lever the owner did not direct is the model's call; offline, none.
+        from strategist import judge as JG
+        open_entries = [a for a in assumptions if a.get("country") and a.get("enters_against_us") == "open"]
+        payload = {"tag": tag, "mode": mode, "open_entries": open_entries, "directives": directives,
+                   "wars": [{"focus": w.get("focus"), "kind": w["kind"], "expected": w["expected"], "targets": w["targets"],
+                             "gates": w.get("gates")} for w in sim["wars"] + steps]}
+        default = {"keep": [w["focus"] for w in sim["wars"] if w.get("focus")], "drop": [], "add": [], "levers": []}
+        judged["J1_goals"] = JG.judge("J1_goals", payload, default, judge_mode, judge_dir)
+        directed = {(d.get("entry"), d.get("target")) for d in directives}
+        extra = [{"id": f"j1_lever_{lv['target'].lower()}", "kind": "sea_step_after_entry", "entry": lv["target"],
+                  "target": lv["after_war"], "lever": True, "source": "J1 (model)", "why": lv.get("reason", "")}
+                 for lv in judged["J1_goals"]["answer"].get("levers", []) if (lv["target"], lv["after_war"]) not in directed]
+        if extra:
+            directives += extra
+            steps, assumptions, gp, levers = closing(world, tag, sim, derive.day(horizon), ally_runs, directives)
+    wars = sim["wars"] + steps
+    owner = sim["cp"].owner
+    notes = sim["cp"].notes
+    if light:
+        return {"tag": tag, "wars": [{k: w[k] for k in ("focus", "kind", "expected", "targets", "joiners")} for w in wars]}
     after = after_goals(world, tag, owner)
     dwars = decision_wars(world, tag)
     rows = plan_rows(tag, wars)
-    res = {"tag": tag, "date": date, "frame": frame, "frame_source": source, "path": sched, "blocked": blocked,
-           "wars": wars, "decision_wars": dwars, "notes": notes, "after": after, "rows": rows, "judgement": judge_default(wars, after)}
+    tw = targets_and_weights(world, tag, wars, sim["path"], levers)
+    for lv in levers:
+        rows["diplomacy"].append({"id": f"dip_declare_{lv['target'].lower()}", "action": "declare", "target": lv["target"],
+                                  "when": lv["condition"], "expect": lv["expected"], "latest": _plus(lv["expected"], LATE_DAYS),
+                                  "prior_source": "route lever (directive or J1)",
+                                  "why": f"route lever, expected {lv['expected']}: {lv['why']}"})
+        rows["_route_expect"].append({"row": f"dip_declare_{lv['target'].lower()}", "expect": lv["expected"],
+                                      "condition": lv["condition"], "latest": "the sea step's window"})
+    res = {"tag": tag, "date": date, "frame": frame, "frame_source": source, "path": sim["path"], "blocked": sim["blocked"],
+           "wars": wars, "factions": sim["factions"], "assumptions": assumptions, "great_powers": gp, "levers": levers,
+           "targets": tw["targets"], "weights": tw["weights"],
+           "directives": directives or [],
+           "allies_frames": {a: r.get("wars", []) for a, r in ally_runs.items()},
+           "decision_wars": dwars, "notes": notes, "after": after, "rows": rows, "judgement": dict(judge_default(wars, after), **{k: v for k, v in judged.items()})}
     from strategist import knowledge as KN
     kn = KN.attach(res, list(knowledge_paths) or KN.default_paths(), mode=mode)
-    res["sources"] = {"game_files": True, "knowledge": kn, "store": False, "web": False,
+    res["sources"] = {"game_files": True, "knowledge": kn, "store": False, "web": False, "judgement": judge_mode,
                       "d": "built from the game files" + (" and the claim registers" if kn.get("knowledge") else "")
-                           + "; store and web not connected (offline route)"}
+                           + ("; J1 by the model (validated)" if judge_mode == "model" else "; judgements offline (defaults)")}
     return res
 
 
@@ -878,9 +1294,15 @@ def main(argv=None):
     ap.add_argument("--knowledge", action="append", default=[],
                     help="a claims-shaped JSONL (register, intake, post-mortem knowledge lines); repeatable")
     ap.add_argument("--mode", default="FAIR")
+    ap.add_argument("--directives", help="JSON list of directives (owner or judgement), e.g. sea_step_after_entry")
+    ap.add_argument("--judge", choices=("offline", "model"), default="offline",
+                    help="model: J1-J3 through the logged-in agent CLI (never an API key), validated, default on failure")
+    ap.add_argument("--judge-dir", help="where judgement prompts and answers are kept (default a temp folder)")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
-    res = run(a.game, a.tag, a.date, a.mod, a.frame, a.horizon, a.knowledge, a.mode)
+    dirs = json.load(open(a.directives)) if a.directives else []
+    res = run(a.game, a.tag, a.date, a.mod, a.frame, a.horizon, a.knowledge, a.mode, directives=dirs,
+              judge_mode=a.judge, judge_dir=a.judge_dir)
     text = json.dumps(res, ensure_ascii=False, indent=1, default=lambda o: sorted(o) if isinstance(o, set) else str(o))
     if a.out:
         os.makedirs(a.out, exist_ok=True)

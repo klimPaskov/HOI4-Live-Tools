@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Assemble a campaign plan from the route's derivation (route.py) in the format the lint accepts today.
+"""Assemble a campaign plan from the route's derivation (route.py) in seat K's format F1 (expect, latest,
+prior_source on the dated rows; assumes on goals and operations).
 
 Two modes:
   --reference PLAN  the reference plan supplies what the route cannot yet derive (economy, research, production,
@@ -15,7 +16,15 @@ Nothing here names a country: the tag comes from the route file.
 import argparse
 import copy
 import json
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from hoi4facts import derive  # noqa: E402
+
+
+def _plus(day_str, n):
+    return derive.fmt(derive.date_of(derive.day(day_str) + n))
 
 ROUTE_SECTIONS = ("focus_path", "diplomacy", "operations", "invasions", "goals", "checkpoints")
 
@@ -46,6 +55,19 @@ def _claims_for(route, kind, target):
     return {"rests_on": [], "recheck": []}
 
 
+def _f1(row, w, assumes=False, late=60):
+    """Seat K's format F1 on a reference row: the route's date is the prior; the reference's own date, if any,
+    is kept in prior_source."""
+    old = row.get("expect")
+    row["expect"] = w["expected"]
+    row["latest"] = _plus(w["expected"], late)
+    row["prior_source"] = f"route {w['kind']} via {w.get('focus') or 'closing step'}" + (f"; reference had {old}" if old else "")
+    if assumes:
+        joined = [f"at_war_with:{j}" for j in w.get("joiners", []) if j not in w["targets"]]
+        if joined:
+            row["assumes"] = sorted(set(row.get("assumes") or []) | set(joined))
+
+
 def with_reference(route, ref):
     plan = copy.deepcopy(ref)
     wt = _wars_by_target(route)
@@ -59,6 +81,7 @@ def with_reference(route, ref):
             continue
         over[d.get("id")] = {"expect": w["expected"], "condition": w["condition"], "kind": w["kind"],
                              "joiners": w["joiners"], "claims": _claims_for(route, "diplomacy", d.get("target"))}
+        _f1(d, w)
         covered.add(id(w))
         report.append({"row": d.get("id"), "match": w["focus"], "expect": w["expected"]})
     for op in plan.get("operations", []):
@@ -68,14 +91,17 @@ def with_reference(route, ref):
             continue
         w = ws[0]
         over[op.get("id")] = dict(_route_note(w), claims=_claims_for(route, "operations", w["targets"][0]))
+        _f1(op, w, assumes=True)
         covered.add(id(w))
         report.append({"row": op.get("id"), "match": w["focus"] or w["kind"], "expect": w["expected"]})
-    # today's schema takes no extra keys on rows: the overlay sits beside them, keyed by row id (FORMAT-NEEDS F1)
+    # F1 (seat K, ec20555e): expect/latest/prior_source sit on the rows; the rest of the overlay beside them
     plan["_route_rows"] = over
     unplaced = [_route_note(w) for w in route["wars"] if id(w) not in covered]
     plan["_route_unplaced_wars"] = unplaced
     plan["_route_focus_schedule"] = [r for r in route["path"] if r.get("id")][:200]
     plan["_route_open_goals"] = route.get("after", [])
+    plan["_targets"] = route.get("targets", [])      # FORMAT-NEEDS F15: becomes `targets` / `weights`
+    plan["_weights"] = route.get("weights", {})
     plan["_route_decision_wars"] = route.get("decision_wars", [])
     sections = {}
     for k in plan:
@@ -115,6 +141,7 @@ def skeleton(route):
                              "must": [w["condition"]] if w["focus"] else [f"at_war_with:{w['targets'][0]}"],
                              "else": "revise", "why": f"route: {w['kind']}"} for w in route["wars"]],
             "_route_rows": over,
+            "_targets": route.get("targets", []), "_weights": route.get("weights", {}),
             "_route_open_goals": route.get("after", []), "_route_decision_wars": route.get("decision_wars", []),
             "_route_meta": {"frame": route.get("frame_source"), "sources": route.get("sources"),
                             "sections": {k: "route" for k in ROUTE_SECTIONS},
