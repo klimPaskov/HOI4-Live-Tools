@@ -25,7 +25,7 @@ import json
 import re
 
 from hoi4facts import derive, focus as FO
-from hoi4facts.script import _pairs, get, get1
+from hoi4facts.script import parse_file, _pairs, get, get1
 
 from strategist.framestate import FrameState
 
@@ -147,6 +147,14 @@ class Effects:
                     elif TAG_RE.match(str(scope)):
                         self.fs.country_flags.setdefault(scope, set()).add(name)
                 continue
+            if kl == "set_politics" and isinstance(v, list) and TAG_RE.match(str(scope)):
+                rp = get1(v, "ruling_party")
+                if isinstance(rp, str):
+                    self.fs.government[scope] = rp
+                continue
+            if kl == "start_civil_war" and TAG_RE.match(str(scope)):
+                self.fs.government[scope] = None   # a civil war may change the government: unknown from here
+                continue
             if kl == "release" or kl == "release_puppet":
                 t = ref(v) if isinstance(v, str) else None
                 if t:
@@ -202,6 +210,18 @@ class Effects:
                 t = ref(v) if isinstance(v, str) else None
                 if t:
                     out.append({"kind": "claim", "actor": t, "states": [int(scope[2:])], "delay": delay})
+                continue
+            if kl == "create_dynamic_country" and isinstance(v, list):
+                # a successor country made from the scope's land: the states its body names go to it
+                txt = _render(v)
+                out.append({"kind": "dynamic", "actor": scope, "original": get1(v, "original_tag"),
+                            "states": sorted({int(x) for x in re.findall(r"\bstate\s*=\s*(\d+)", txt)}),
+                            "continents": sorted(set(re.findall(r"is_on_continent\s*=\s*(\w+)", txt))),
+                            "cores_of": sorted(set(re.findall(r"is_core_of\s*=\s*([A-Z][A-Z0-9]{2})\b", txt))),
+                            "delay": delay, "via": list(seen)})
+                continue
+            if kl == "set_state_controller" and TAG_RE.match(str(scope)) and str(v).isdigit():
+                out.append({"kind": "control", "actor": scope, "states": [int(v)], "delay": delay, "via": list(seen)})
                 continue
             if kl == "transfer_state" and TAG_RE.match(str(scope)) and str(v).isdigit():
                 out.append({"kind": "transfer", "actor": scope, "states": [int(v)], "delay": delay, "via": list(seen)})
@@ -278,11 +298,15 @@ class Campaign:
         self.likely_allies = set(likely_allies)
         self.owner = {s: r["owner"] for s, r in mp.states.items()}
         self.factions, self.guarantees, self.subjects = {}, {}, {}
+        self.government = {}        # tag -> ruling party (history), None once an effect makes it uncertain
         for t in world.game.country_tags():
             try:
                 c = world.country(t)
             except Exception:  # noqa: BLE001
                 continue
+            rp = ((c.get("politics") or {}).get("ruling_party") or {}).get("v")
+            if rp:
+                self.government[t] = rp
             fac = [f["v"] for f in c.get("faction") or []]
             if fac:
                 for m in fac:
@@ -325,8 +349,9 @@ class Campaign:
 
     def fs(self, day=None):
         f = FrameState(self.me, day if day is not None else self.day, self.owner, self.wars, self.factions,
-                       self.guarantees, self.subjects, self.focuses)
+                       self.guarantees, self.subjects, self.focuses, dlcs=getattr(self.w, "dlcs", ()))
         f.global_flags, f.country_flags = self.global_flags, self.country_flags   # shared: effects set them
+        f.government = self.government
         return f
 
     def exists(self, t):
@@ -470,6 +495,59 @@ class Campaign:
             self.at_war.setdefault(e, _fmt(w["day"]))
         w["joiners"], w["joiners_why"] = join, why
         return w
+
+    def capitulation(self, t, winner, day):
+        """What the game's own capitulation chain does (on_actions on_capitulation, ROOT = the capitulating country,
+        FROM = the winner, its events answered by their AI weights): records of control, transfers, releases. An
+        empty list when the files state no chain for this country."""
+        blocks = getattr(self, "_capblocks", None)
+        if blocks is not None:
+            pass
+        else:
+          blocks = []
+          for p in self.w.game.files("common/on_actions"):
+            for k, v in parse_file(p):
+                if k != "on_actions" or not isinstance(v, list):
+                    continue
+                for k2, v2 in v:
+                    if k2 == "on_capitulation" and isinstance(v2, list):
+                        blocks += [e for k3, e in v2 if k3 == "effect" and isinstance(e, list)]
+          self._capblocks = blocks
+        def chain(factions):
+            fs = FrameState(self.me, day, self.owner, set(self.wars) | {frozenset((t, winner))}, factions,
+                            self.guarantees, self.subjects, self.focuses, dlcs=getattr(self.w, "dlcs", ()))
+            fs.global_flags, fs.country_flags = set(self.global_flags), {k: set(v) for k, v in self.country_flags.items()}
+            fs.government = dict(self.government)
+            fs.controller = {s_: (winner if o == t else o) for s_, o in self.owner.items()}   # the winner holds its land
+            ef = Effects(self.w, self.me, fs, self.decisions)
+            recs = []
+            for b in blocks:
+                recs += ef.run(b, t, t, winner)
+            # only what the two parties do: an answer by a third country comes from a branch whose limit the frame
+            # could not decide (taken as unknown), not from this capitulation
+            keep = [r for r in recs if r["kind"] in ("control", "transfer", "release", "puppet", "annex", "answer", "tie",
+                                                      "dynamic")
+                    and (r["kind"] not in ("answer", "tie") or r.get("by") in (t, winner))]
+            flags = sorted(fs.global_flags - self.global_flags)
+            if flags:
+                keep.append({"kind": "flags", "flags": flags})
+            return keep
+        strict = chain(self.factions)
+        # the AI's own faction invitations are not in any file: co-belligerents of the capitulating country may have
+        # joined its leader's faction by then. When that changes the chain, the chain is an assumption with a watch.
+        side = {x for p_ in self.wars | {frozenset((t, winner))} if winner in p_ for x in p_ if x != winner}
+        lead = next((self.factions[x] for x in sorted(side) if self.factions.get(x)), None)
+        if not lead:
+            return strict, None
+        fac2 = dict(self.factions)
+        for x in side:
+            fac2.setdefault(x, lead)
+        joined = chain(fac2)
+        key = lambda rs: [(r["kind"], r.get("event"), r.get("option"), tuple(r.get("states") or r.get("flags") or ()))  # noqa: E731
+                          for r in rs]
+        if key(joined) == key(strict):
+            return strict, None
+        return joined, {"if_in_faction_of": lead, "members": sorted(x for x in side if not self.factions.get(x))}
 
     def conquer(self, targets, day):
         """W3: the partition; W4 is applied by `treaty_transfers`."""

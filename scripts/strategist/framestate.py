@@ -44,6 +44,7 @@ class FrameState:
         self.historical = historical
         self.global_flags = set()
         self.country_flags = {}
+        self.government = {}                # tag -> ruling party, None = unknown
 
     # ---------------------------------------------------------------- relations
     def exists(self, t):
@@ -131,6 +132,9 @@ class FrameState:
             if t is None:
                 return None
             return self.eval(v, t, root, frm, scope)
+        if kl == "has_government" and isinstance(v, str):
+            g = self.government.get(scope) if scope else None
+            return None if g is None else (g == v)
         if kl in ("has_global_flag", "has_country_flag"):
             name = get1(v, "flag") if isinstance(v, list) else v
             if not isinstance(name, str):

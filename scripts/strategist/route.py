@@ -681,7 +681,7 @@ def war_focuses(world, tag, enemy, cp=None):
     return out
 
 
-def simulate(world, tag, order, hints, start, horizon_day, dated=None):
+def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=None):
     """`dated`: {target tag: day} from dated directives: a war on that target is declared no earlier than the day
     (its focus is scheduled to finish before it, by the hint the caller sets)."""
     dated = dated or {}
@@ -691,6 +691,8 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None):
                   likely_allies(world, tag))
     tree = FO.tree(world, tag)["focuses"]
     taken, rows, day, skipped, pending, wars = set(), [], start, set(), [], []
+    # wars from other countries' frames: declared on us (defence), or a faction leader's war we are called to
+    pending += [dict(x) for x in external or []]
     capital_of = {}
     extra = []          # focuses opened by a war (war_focuses), run as soon as available
 
@@ -747,7 +749,32 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None):
         for w in due:
             groups.setdefault((w["focus"], w["day"]), []).append(w)
         for (fid, d), ws in sorted(groups.items(), key=lambda x: x[0][1]):
-            ws = [w for w in ws if cp.exists(w["target"]) and w["target"] not in cp.at_war]
+            ws = [w for w in ws if cp.exists(w["target"]) and w["target"] not in cp.at_war and w["target"] != tag]
+            # a call to arms holds only while we are in the caller's faction and not allied to the target
+            ws = [w for w in ws if w.get("external") != "call" or (cp.factions.get(tag) == cp.factions.get(w["leader"], w["leader"])
+                                                                   and w["target"] not in cp.allies())]
+            ws = [w for w in ws if w.get("external") != "defence" or w["target"] not in cp.allies()]
+            world_ev = [w for w in ws if w.get("external") == "world"]
+            ws = [w for w in ws if w.get("external") != "world"]
+            for w in world_ev:
+                # another country's war we take no part in: its partition, as its own frame computed it
+                if set(w["targets_all"]) & (set(cp.at_war) | cp.allies() | {tag}):
+                    continue
+                got = sorted(st for st, o in w["moved"].items() if o == tag)
+                for st, o in w["moved"].items():
+                    if cp.owner.get(st) in set(w["targets_all"]):
+                        cp.owner[st] = o
+                for t in w["targets_all"]:
+                    if not cp.exists(t):
+                        cp.wars = {p_ for p_ in cp.wars if t not in p_}
+                        for dd in (cp.factions, cp.subjects, cp.guarantees):
+                            dd.pop(t, None)
+                cp.notes.append({"note": f"{w['focus_name']}: {', '.join(w['targets_all'])} partitioned by its own frame"
+                                         + (f"; {len(got)} states to us (treaty claims)" if got else ""), "expected": fmt_day(d)})
+                if got:
+                    cp.assumptions.append({"id": f"world_{w['leader'].lower()}_{'_'.join(t.lower() for t in w['targets_all'])}",
+                                           "expected": fmt_day(d), "states": got, "watch": [f"state_owner:{x}={tag}" for x in got[:8]],
+                                           "why": f"{w['why']}: the treaty's claims pass to us at that conquest"})
             if not ws:
                 continue
             for w in ws:
@@ -759,8 +786,27 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None):
                 why.update(w["joiners_why"])
             entry = war_entry(d, ws[0], targets, join, why)
             wars.append(entry)
+            ext = ws[0].get("external")
+            if ext == "defence":
+                # the attacker's war on us: its outcome is no frame's to decide; it stays at war and is an
+                # assumption with a watch (the closing steps and the planner take it from here)
+                entry["kind"] = f"war declared on us by {ws[0]['target']} (its own frame)"
+                cp.assumptions.append({"id": f"defence_{ws[0]['target'].lower()}", "expected": fmt_day(d),
+                                       "watch": f"at_war_with:{ws[0]['target']}", "why": ws[0].get("why"),
+                                       "outcome": "open: the defence holds the front the theatre names"})
+                continue
+            if ext == "call":
+                entry["kind"] = f"war of our faction leader {ws[0]['leader']} (called to arms)"
             for t in sorted(set(targets) | set(entry["attacked_with"]) - set(entry["theatre"].get("sea_targets") or [])):
+                since_of[t] = cp.at_war.get(t)
                 moved = cp.conquer({t}, d)
+                if ext == "call":   # the leader takes what is not ours by core or claim
+                    for st in list(moved):
+                        r_ = mp.states.get(st) or {}
+                        if tag not in (r_.get("cores") or []) and tag not in (r_.get("claims") or []):
+                            cp.owner[st] = ws[0]["leader"]
+                            moved[st] = ws[0]["leader"]
+                capitulate(entry, t, d, moved)
                 others = {}
                 for st, o in moved.items():
                     if o != tag:
@@ -774,6 +820,94 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None):
                     if f not in have() and f not in extra:
                         extra.append(f)
 
+    _conts = {}
+    since_of = {}
+    exiled = set()
+
+    def continent_of_states():
+        """state -> continent name (map/continent.txt order, the continent column of map/definition.csv)."""
+        if _conts:
+            return _conts
+        try:
+            names = [n for n in re.findall(r"\b(\w+)\b", open(world.game.file("map/continent.txt")).read())
+                     if n != "continents"]
+            pc = {}
+            for line in open(world.game.file("map/definition.csv"), encoding="latin-1"):
+                f = line.strip().split(";")
+                if len(f) >= 8 and f[0].isdigit() and f[7].isdigit() and int(f[7]) > 0:
+                    pc[int(f[0])] = names[int(f[7]) - 1] if int(f[7]) - 1 < len(names) else None
+            for p_, st in world.game.province_state().items():
+                if p_ in pc and st not in _conts:
+                    _conts[st] = pc[p_]
+        except Exception:  # noqa: BLE001
+            pass
+        return _conts
+
+    def capitulate(entry, t, d, moved):
+        """The game's own capitulation chain for t (common/on_actions on_capitulation and the events it fires,
+        answered by their AI weights). A successor country the chain creates takes the states its body names
+        (neither ours nor hostile); the frame has no war lengths, so the fall itself is an assumption with a watch
+        on t's capital and the flags the chain sets."""
+        recs, cond = cp.capitulation(t, tag, d)
+        cap_t = capital_of.get(t) if isinstance(capital_of, dict) else None
+        succ = [r for r in recs if r["kind"] == "dynamic"]
+        given = []
+        conts = continent_of_states()
+        for r in succ:
+            name = f"{t}_successor"
+            named = set(r["states"])
+            # the body's own rules: states on the named continents, or cores of the named countries, held by t
+            for st, rr in mp.states.items():
+                if (st in moved or cp.owner.get(st) == t) and (
+                        conts.get(st) in set(r["continents"])
+                        or set(rr.get("cores") or []) & (set(r["cores_of"]) - {t})):
+                    named.add(st)
+            for st in sorted(named):
+                if st in moved or cp.owner.get(st) == t:
+                    cp.owner[st] = name
+                    moved.pop(st, None)
+                    given.append(st)
+        # capitulation is not peace: while t's side fights on, the winner holds only what its armies reach by land;
+        # t keeps the overseas rest as a government in exile (they pass at the peace, when the whole side is down)
+        was_at_war = since_of.get(t)
+        side_on = [e for e in cp.at_war if e != t and cp.factions.get(e) and
+                   (cp.factions.get(e) == (cond or {}).get("if_in_faction_of") or cp.factions.get(e) == cp.factions.get(t))]
+        exile = []
+        if side_on:
+            ours = {s_ for s_, o in cp.owner.items() if o == tag and s_ not in moved}
+            reach = set(mp.bfs(ours, set(moved) | ours))
+            for st in sorted(moved):
+                if moved[st] == tag and st not in reach:
+                    cp.owner[st] = t
+                    moved.pop(st)
+                    exile.append(st)
+            if exile:   # the government in exile stays at war with us
+                exiled.add(t)
+                cp.at_war[t] = was_at_war or fmt_day(d)
+                cp.wars.add(frozenset((tag, t)))
+        flags = sorted({f for r in recs if r["kind"] == "flags" for f in r["flags"]})
+        chain = [f"{r['event']}#{r['option']}({r['by']})" for r in recs if r["kind"] == "answer"]
+        if not chain and not succ:
+            if exile:
+                entry.setdefault("capitulation", {})[t] = {"kept_in_exile": exile, "fights_on_with": sorted(side_on)}
+            cp.assumptions.append({"id": f"fall_{t.lower()}", "expected": fmt_day(d), "kind": "conquest",
+                                      "watch": f"state_fully_controlled:{cap_t}" if cap_t else None,
+                                      "why": "the frame has no war lengths: the conquest is assumed on the war's day; "
+                                             "re-plan when the next war needs this front free and the watch is false"})
+            return
+        rec = {"events": chain, "successor_states": sorted(given), "flags": flags, "kept_in_exile": exile,
+               "fights_on_with": sorted(side_on),
+               "successor_also": [{"continents": r["continents"], "cores_of": r["cores_of"]} for r in succ],
+               "condition": cond}
+        entry.setdefault("capitulation", {})[t] = rec
+        cp.assumptions.append({"id": f"fall_{t.lower()}", "expected": fmt_day(d), "kind": "capitulation chain",
+                                  "watch": [f"state_fully_controlled:{cap_t}"] + [f"has_global_flag:{f}" for f in flags[:3]],
+                                  "chain": chain, "successor_states": sorted(given),
+                                  "why": "files: on_capitulation and its events; the conquest day is assumed (no war "
+                                         "lengths in the frame)" + (f"; holds only if {', '.join(cond['members'])} joined "
+                                                                     f"{cond['if_in_faction_of']}'s faction (AI invitation, "
+                                                                     "in no file)" if cond else "")})
+
     def fold_minor_tails(leader, d):
         """Members of a fallen leader's faction worth under a tenth of it leave the war with it (they hold no
         front of their own); a note records it."""
@@ -782,6 +916,8 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None):
             if cp.factions.get(e) in (None,) and e not in cp.at_war:
                 continue
             ew = sum(mp.worth(s) for s, o in cp.owner.items() if o == e)
+            if e in exiled:
+                continue        # a government in exile fights on with its faction (its fall was recorded)
             if e != leader and lw and ew < 0.1 * lw and any(w["targets"] and leader in w["targets"] and e in w["joiners"] for w in wars):
                 cp.at_war.pop(e, None)
                 cp.wars = {p for p in cp.wars if e not in p}
@@ -894,6 +1030,7 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None):
                          "answers": r["answers"], "theatre": {"land": True}})
     wars.sort(key=lambda w: derive.day(w["expected"]))
     return {"path": rows, "blocked": sorted(skipped - taken), "wars": wars, "cp": cp, "mp": mp, "capital_of": capital_of,
+            "exiled": sorted(exiled),
             "factions": [r for r in cp.records if r["kind"] == "faction"]}
 
 
@@ -1039,6 +1176,14 @@ def closing(world, tag, sim, horizon_day, ally_runs=None, directives=None):
     lt = landing_techs(world)
     steps, lever_rows = [], []
     assumptions = list(cp.assumptions)
+    # a fall the frame assumes on the war's day is re-planned when the next war that needs the front free comes
+    # and its watch is still false
+    days = sorted({w["expected"] for w in sim["wars"] if not w["kind"].startswith("demand")})
+    for a in assumptions:
+        if a.get("kind") in ("conquest", "capitulation chain"):
+            nxt = next((x for x in days if derive.day(x) > derive.day(a["expected"])), None)
+            a["replan_if"] = {"watch_false_on": nxt or "the horizon",
+                              "then": "re-run the route from the save: the next war's start and layout move"}
     # G1 great powers
     gp = majors(world, mp)
     mine = cp.allies() | {tag}
@@ -1063,8 +1208,8 @@ def closing(world, tag, sim, horizon_day, ally_runs=None, directives=None):
     me_states = {s for s, o in cp.owner.items() if o in ours}
     for e in sorted(cp.at_war, key=lambda e: -sum(mp.worth(s) for s, o in cp.owner.items() if o == e)):
         es = {s for s, o in cp.owner.items() if o == e}
-        if not es:
-            continue
+        if not es or e in sim.get("exiled", ()):
+            continue    # a government in exile: its overseas states pass at the peace with the side it fights on with
         try:
             capital = world.country(e)["capital"]["v"]
         except Exception:  # noqa: BLE001
@@ -1269,12 +1414,104 @@ def targets_and_weights(world, tag, wars, path, levers):
                    for w in wars if stake[id(w)]}}}
 
 
+# ---------------------------------------------------------------- D11 army layout (theatres, for the allocator)
+def _regions_of(mp, states):
+    g = mp.graph
+    if not g:
+        return []
+    return sorted({g["provinces"][p]["region"] for s_ in states if s_ in mp.states for p in mp.states[s_]["provinces"]
+                   if g["provinces"].get(p, {}).get("region")})
+
+
+def _split(seq, n):
+    n = max(1, min(n, len(seq) or 1))
+    k, r = divmod(len(seq), n)
+    out, i = [], 0
+    for j in range(n):
+        m = k + (1 if j < r else 0)
+        out.append(seq[i:i + m])
+        i += m
+    return [x for x in out if x]
+
+
+def army_layout(wars, targets, mp):
+    """D11: which theatres exist when, what each must break or hold, and with which force target. One entry per
+    war theatre: its window (prepare -> execute -> the next theatre that takes its forces), its army groups (the
+    target line split along its length, each with the axis candidates nearest its segment), the holds with their
+    need, the air regions, and the target ids that size it. No armies are named: the allocator places them, these
+    are its priors (the order of theatres, the objectives, the needs)."""
+    tby = {}
+    for t in targets:
+        tby.setdefault(t.get("war"), []).append(t["id"])
+    order = sorted([w for w in wars if (w["theatre"].get("land") or "sea" in w["kind"]) and not w["kind"].startswith("demand")],
+                   key=lambda w: derive.day(w["expected"]))
+    out = []
+    for i, w in enumerate(order):
+        th = w["theatre"]
+        key = "_".join(t.lower() for t in w["targets"])
+        f = th.get("force") or {}
+        groups = max(1, int(f.get("army_groups") or 1))
+        sea = "sea" in w["kind"]
+        line = list(th.get("sea_landing_states") or []) if sea else list(th.get("target_line") or [])
+        axes = [] if sea else list(th.get("axes") or [])
+        chosen = th.get("axis_chosen")
+        segs = _split(line, groups) if line else [[]]
+        gl = []
+        for j, seg in enumerate(segs):
+            cand = sorted(axes, key=lambda a: (a["to"] not in seg, a.get("rough_share", 0)))[:2]
+            if j == 0 and chosen:
+                cand = [{"states": chosen["states"], "to": chosen["states"][-1], "by": chosen.get("by")}] + cand
+            gl.append({"group": f"ag_{key}_{j + 1}", "target_line": seg, "axis_candidates": [a["states"] for a in cand][:3],
+                       "attack_divisions": round((f.get("attack_divisions") or 0) / len(segs))})
+        nxt = next((x for x in order[i + 1:] if x["theatre"].get("land") or "sea" in x["kind"]), None)
+        out.append({
+            "id": f"th_{key}", "war": f"war_{key}", "kind": "sea" if "sea" in w["kind"] else "land",
+            "enemies": sorted(set(w["targets"]) | set(w.get("attacked_with") or [])),
+            "prepare_from": fmt_day(derive.day(w["expected"]) - PREPARE_DAYS), "execute": w["expected"],
+            "execute_on": w["condition"] if isinstance(w["condition"], str) else f"at_war_with:{w['targets'][0]}",
+            "forces_go_to": f"th_{'_'.join(t.lower() for t in nxt['targets'])}" if nxt else None,
+            "front_states": th.get("front_states") or [], "landing_states": th.get("sea_landing_states") or [],
+            "groups": gl,
+            "holds": [{"id": f"hold_{key}_{h['facing'].lower()}", "facing": [h["facing"]], "states": h["states"],
+                       "need_divisions": h["divisions"], "border_provinces": h["border_provinces"]} for h in th.get("holds") or []],
+            "air_regions": sorted(set(_regions_of(mp, line)) | set((w.get("window_choice") or {}).get("sea_regions") or [])),
+            "targets": tby.get(w.get("focus") or w["kind"], []),
+            "why": f"{w['kind']} expected {w['expected']}; {len(gl)} group(s) from the force target"})
+    return out
+
+
 # ---------------------------------------------------------------- D7 rows
 LATE_DAYS = 60   # a row counts as late this long after its expected date (the plan's `latest`; the planner is told)
 
 
 def _plus(day_str, n):
     return fmt_day(derive.day(day_str) + n)
+
+
+def layout_rows(rows, layout):
+    """The skeleton's operation rows get the layout's group-level fields (war, group, prepare_from, air,
+    on_capitulation, success, hold ids); `formations` stay to the allocator (`allocate: true`)."""
+    by_enemy = {}
+    for th in layout:
+        for e in th["enemies"]:
+            by_enemy.setdefault(e, th)
+    fd = []
+    for op in rows["operations"]:
+        th = next((by_enemy[e] for e in op["enemies"] if e in by_enemy), None)
+        if not th:
+            continue
+        nxt = th.get("forces_go_to")
+        op.update({"war": th["war"], "group": th["groups"][0]["group"], "prepare_from": f"date >= {th['prepare_from']}",
+                   "execution": "auto", "air": {"regions": th["air_regions"] or [0], "superiority": True, "cas": True},
+                   "supply": {"motorization": 1, "floor": 30},
+                   "on_capitulation": {"next": ("op_" + nxt[3:]) if nxt and any(o["id"] == "op_" + nxt[3:] for o in rows["operations"]) else None},
+                   "success": {"capitulated_by": _plus(th["execute"], LATE_DAYS)}, "allocate": True})
+        for h, lh in zip(op.get("holds") or [], th["holds"]):
+            h["id"] = lh["id"]
+        fd.append({"id": th["war"], "enemies": th["enemies"], "start": th["execute"], "kind": "offensive",
+                   "axes": len(th["groups"])})
+    rows["force_design_wars"] = fd
+    return rows
 
 
 def plan_rows(tag, wars):
@@ -1349,15 +1586,56 @@ def judge_default(wars, after):
 
 
 def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="1946.1.1", knowledge_paths=(), mode="FAIR",
-        allies_depth=1, light=False, directives=None, judge_mode="offline", judge_dir=None):
-    world = World(Game(game_dir, list(mods)), tag, date, (), "fair")
+        allies_depth=1, light=False, directives=None, judge_mode="offline", judge_dir=None, dlcs=None):
+    from hoi4facts.content import installed_dlcs
+    if dlcs is None:
+        dlcs = installed_dlcs(game_dir)      # the DLCs the game is played with decide has_dlc branches
+    world = World(Game(game_dir, list(mods)), tag, date, list(dlcs), "fair")
     order, src, hints = frame_path(world, tag, frame)
     source = f"ai_strategy_plans {src}" if order else "none: focus tree by value (no frame file)"
     if not order:
         tree = FO.tree(world, tag)["focuses"]
         order = sorted(tree, key=lambda f: (tree[f].get("y") or 0, tree[f].get("x") or 0))
     start = derive.day(date)
-    sim = simulate(world, tag, order, hints, start, derive.day(horizon))
+    major_runs, external = {}, []
+    if allies_depth > 0:
+        # every great power's own frame (light): wars it declares on us, and wars we may be called to
+        mp0 = Map(world)
+        for m in majors(world, mp0):
+            if m == tag:
+                continue
+            try:
+                major_runs[m] = run(game_dir, m, date, mods, frame, horizon, (), mode, 0, light=True, dlcs=dlcs)
+            except Exception as e:  # noqa: BLE001
+                major_runs[m] = {"wars": [], "error": str(e)[:200]}
+            for w in major_runs[m].get("wars", []):
+                if w["kind"].startswith("demand") or "sea" in w["kind"]:
+                    continue
+                d = derive.day(w["expected"])
+                if tag in w["targets"]:
+                    external.append({"focus": None, "focus_name": f"{m}'s {w.get('focus') or w['kind']}", "target": m,
+                                     "day": d, "type": "defence", "expire": 0, "declared_by": m, "via": [],
+                                     "external": "defence", "why": f"{m}'s own frame: {w.get('focus')} on {w['targets']}"})
+                else:
+                    # the war as a world event: its partition changes the map we plan on (when we take no part)
+                    moved = {}
+                    for t, pt in (w.get("partition") or {}).items():
+                        for st in pt.get("to_us") or []:
+                            moved[int(st)] = m
+                        for o, sts in (pt.get("to_others") or {}).items():
+                            for st in sts:
+                                moved[int(st)] = o
+                    if moved:
+                        external.append({"focus": None, "focus_name": f"{m}'s {w.get('focus') or w['kind']}",
+                                         "target": w["targets"][0], "targets_all": w["targets"], "day": d, "type": "world",
+                                         "expire": 0, "declared_by": m, "via": [], "external": "world", "leader": m,
+                                         "moved": moved, "why": f"{m}'s own frame: {w.get('focus')} on {w['targets']}"})
+                    for t in w["targets"]:
+                        external.append({"focus": None, "focus_name": f"{m}'s {w.get('focus') or w['kind']}", "target": t,
+                                         "day": d + 1, "type": "call", "expire": 0, "declared_by": tag, "via": [],
+                                         "external": "call", "leader": m,
+                                         "why": f"{m}'s own frame: {w.get('focus')} on {w['targets']}"})
+    sim = simulate(world, tag, order, hints, start, derive.day(horizon), None, external)
     # dated directives: a war on a target at a date (a prior with a latest date). The focus that opens that war
     # gets a hint so it finishes before the date, and the declaration waits for it; then the frame is re-run.
     dated, dated_notes = {}, []
@@ -1374,21 +1652,12 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
         dated_notes.append({"directive": dv.get("id"), "focus": w0["focus"], "was": w0["expected"], "set": dv["expect"],
                             "latest": dv.get("latest")})
     if dated:
-        sim = simulate(world, tag, order, hints, start, derive.day(horizon), dated)
+        sim = simulate(world, tag, order, hints, start, derive.day(horizon), dated, external)
         for n in dated_notes:
             w1 = next((w for w in sim["wars"] if w.get("focus") == n.get("focus")), None)
             n["now"] = w1["expected"] if w1 else None
     sim["dated"] = dated_notes
-    ally_runs = {}
-    if allies_depth > 0:
-        cp0 = sim["cp"]
-        gp = majors(world, sim["mp"])
-        for a in sorted(cp0.allies()):
-            if a in gp:
-                try:
-                    ally_runs[a] = run(game_dir, a, date, mods, frame, horizon, (), mode, allies_depth - 1, light=True)
-                except Exception as e:  # noqa: BLE001
-                    ally_runs[a] = {"wars": [], "error": str(e)[:200]}
+    ally_runs = {a: r for a, r in major_runs.items() if a in sim["cp"].allies()}
     directives = list(directives or [])
     steps, assumptions, gp, levers = closing(world, tag, sim, derive.day(horizon), ally_runs, directives)
     judged = {}
@@ -1412,11 +1681,52 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
     owner = sim["cp"].owner
     notes = sim["cp"].notes
     if light:
-        return {"tag": tag, "wars": [{k: w[k] for k in ("focus", "kind", "expected", "targets", "joiners")} for w in wars]}
+        return {"tag": tag, "wars": [dict({k: w[k] for k in ("focus", "kind", "expected", "targets", "joiners")},
+                                          partition=w.get("partition") or {}) for w in wars]}
     after = after_goals(world, tag, owner)
     dwars = decision_wars(world, tag)
     rows = plan_rows(tag, wars)
     tw = targets_and_weights(world, tag, wars, sim["path"], levers)
+    research = {"claims": [], "source": "offline", "note": "no web research offline"}
+    if not light:
+        from strategist import judge as JG
+        # J2: the axis each land war's main body drives on, among the computed candidates (default: the first,
+        # the least rough). The model sees the candidates with their roughness, the target line and the force.
+        land = [w for w in wars if w["theatre"].get("land") and w["theatre"].get("axes") and not w["kind"].startswith("demand")]
+        p2 = {"tag": tag, "wars": [{"focus": w.get("focus") or w["kind"], "targets": w["targets"], "expected": w["expected"],
+                                    "axis_candidates": [{"index": i, **a} for i, a in enumerate(w["theatre"]["axes"][:4])],
+                                    "target_line": w["theatre"].get("target_line"), "force": w["theatre"].get("force"),
+                                    "per_enemy": w["theatre"].get("per_enemy")} for w in land]}
+        d2 = {"axes": [{"war": w.get("focus") or w["kind"], "axis": 0, "reason": "default: least rough candidate"} for w in land]}
+        judged["J2_axes"] = JG.judge("J2_axes", p2, d2, judge_mode, judge_dir)
+        pick = {a["war"]: a for a in judged["J2_axes"]["answer"]["axes"]}
+        for w in land:
+            a = pick.get(w.get("focus") or w["kind"])
+            if not a:
+                continue
+            ax = w["theatre"]["axes"][a["axis"]]
+            w["theatre"]["axis_chosen"] = {"index": a["axis"], "states": ax["states"], "why": a.get("reason"),
+                                           "by": judged["J2_axes"]["source"]}
+            for op in rows["operations"]:
+                if set(op["enemies"]) & set(w["targets"]):
+                    if op["offensive"].get("axis") != ax["states"]:
+                        op["offensive"]["axis"] = ax["states"]
+                        op["prior_source"] = op.get("prior_source", "") + f"; axis by J2 ({judged['J2_axes']['source']}): {a.get('reason', '')[:120]}"
+        # J3: contingencies per war (when a gate slips or an assumption breaks, what to revise)
+        p3 = {"tag": tag, "wars": [{"focus": w.get("focus") or w["kind"], "expected": w["expected"], "condition": w["condition"],
+                                    "joiners": w["joiners"], "gates": w.get("gates")} for w in wars],
+              "assumptions": [{k: a.get(k) for k in ("id", "country", "enters_against_us", "watch", "expected")} for a in assumptions]}
+        judged["J3_contingencies"] = JG.judge("J3_contingencies", p3, {"contingencies": judge_default(wars, after)["J3_contingencies"]
+                                              and [c for x in judge_default(wars, after)["J3_contingencies"]
+                                                   for c in [dict(c0, war=x["war"]) for c0 in x["contingencies"]]]},
+                                              judge_mode, judge_dir)
+        # web research, one question per sea step (the least-known operations); claims stay unverified
+        seas = [w for w in wars if "sea" in w["kind"]][:1]
+        if seas:
+            q = (f"Hearts of Iron IV, game version {world.game.version() if hasattr(world.game, 'version') else 'current'}: "
+                 f"how do players prepare and execute a naval invasion of {', '.join(seas[0]['targets'])} as {tag} "
+                 f"(dominance, air, landing techs, divisions, timing)? Cite sources.")
+            research = JG.research(q, {"gates": seas[0].get("gates")}, judge_mode, judge_dir)
     for lv in levers:
         rows["diplomacy"].append({"id": f"dip_declare_{lv['target'].lower()}", "action": "declare", "target": lv["target"],
                                   "when": lv["condition"], "expect": lv["expected"], "latest": _plus(lv["expected"], LATE_DAYS),
@@ -1424,12 +1734,18 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
                                   "why": f"route lever, expected {lv['expected']}: {lv['why']}"})
         rows["_route_expect"].append({"row": f"dip_declare_{lv['target'].lower()}", "expect": lv["expected"],
                                       "condition": lv["condition"], "latest": "the sea step's window"})
+    layout = army_layout(wars, tw["targets"], sim["mp"])
+    rows = layout_rows(rows, layout)
     res = {"tag": tag, "date": date, "frame": frame, "frame_source": source, "path": sim["path"], "blocked": sim["blocked"],
            "wars": wars, "factions": sim["factions"], "assumptions": assumptions, "great_powers": gp, "levers": levers,
-           "targets": tw["targets"], "weights": tw["weights"],
+           "targets": tw["targets"], "weights": tw["weights"], "layout": layout,
            "directives": directives or [], "dated": sim.get("dated", []),
            "allies_frames": {a: r.get("wars", []) for a, r in ally_runs.items()},
-           "decision_wars": dwars, "notes": notes, "after": after, "rows": rows, "judgement": dict(judge_default(wars, after), **{k: v for k, v in judged.items()})}
+           "major_frames": {a: {"wars": [(w["expected"], w["targets"], w.get("focus")) for w in r.get("wars", [])],
+                                "error": r.get("error")} for a, r in major_runs.items()},
+           "external_wars": [{k: x[k] for k in ("external", "target", "focus_name", "day")} for x in external],
+           "decision_wars": dwars, "notes": notes, "after": after, "rows": rows, "judgement": dict(judge_default(wars, after), **{k: v for k, v in judged.items()}),
+           "research": research}
     from strategist import knowledge as KN
     kn = KN.attach(res, list(knowledge_paths) or KN.default_paths(), mode=mode)
     res["sources"] = {"game_files": True, "knowledge": kn, "store": False, "web": False, "judgement": judge_mode,
@@ -1453,11 +1769,14 @@ def main(argv=None):
     ap.add_argument("--judge", choices=("offline", "model"), default="offline",
                     help="model: J1-J3 through the logged-in agent CLI (never an API key), validated, default on failure")
     ap.add_argument("--judge-dir", help="where judgement prompts and answers are kept (default a temp folder)")
+    ap.add_argument("--dlc", action="append", default=None,
+                    help="DLC display names to plan with (default: those installed with the game; 'none' for none)")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     dirs = json.load(open(a.directives)) if a.directives else []
     res = run(a.game, a.tag, a.date, a.mod, a.frame, a.horizon, a.knowledge, a.mode, directives=dirs,
-              judge_mode=a.judge, judge_dir=a.judge_dir)
+              judge_mode=a.judge, judge_dir=a.judge_dir,
+              dlcs=None if a.dlc is None else [d for d in a.dlc if d.lower() != "none"])
     text = json.dumps(res, ensure_ascii=False, indent=1, default=lambda o: sorted(o) if isinstance(o, set) else str(o))
     if a.out:
         os.makedirs(a.out, exist_ok=True)

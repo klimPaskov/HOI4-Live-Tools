@@ -35,7 +35,9 @@ SCHEMAS = {
         "out": {"axes": "[{war, axis (int), reason}]"}},
     "J3_contingencies": {
         "ask": "For each war give the contingencies: when (a predicate) and what to revise.",
-        "out": {"contingencies": "[{war, when, revise (quick|full), reason}]"}},
+        "out": {"contingencies": "[{war, when (a plan predicate: an atom string such as 'date >= 1938.5.12', "
+                                 "'focus_completed:<id>', 'at_war_with:<TAG>', 'capitulated:<TAG>', or an object "
+                                 "{\"all\": [...]}, {\"any\": [...]}, {\"not\": ...}), revise (quick|full), reason}]"}},
     "research": {
         "ask": "Answer the question from current sources (patch notes, wiki, forum, guides). Cite each claim.",
         "out": {"claims": "[{text, source_url, game_version, confidence (0-1)}]"}},
@@ -78,6 +80,15 @@ def validate(kind, ans, payload):
         cs = ans.get("contingencies")
         if not isinstance(cs, list) or any(not isinstance(c, dict) or c.get("revise") not in ("quick", "full") for c in cs):
             return False, "contingencies malformed"
+        try:   # `when` must be a plan predicate the planner can evaluate
+            from hoi4facts import validate as V
+            table = V.predicate_table()
+            for c in cs:
+                _atoms, probs = V.parse_predicate(c.get("when"), table)
+                if probs:
+                    return False, f"when is no plan predicate: {c.get('when')!r} ({probs[0][1][:80]})"
+        except ImportError:
+            pass
         return True, ""
     if kind == "research":
         cs = ans.get("claims")

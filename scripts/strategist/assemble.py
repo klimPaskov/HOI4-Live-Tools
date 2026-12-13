@@ -17,6 +17,7 @@ import argparse
 import copy
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -94,12 +95,30 @@ def with_reference(route, ref):
         _f1(op, w, assumes=True)
         covered.add(id(w))
         report.append({"row": op.get("id"), "match": w["focus"] or w["kind"], "expect": w["expected"]})
+    # owners the route predicts by the war day (a treaty's claims passing to the claimant) become the operation's
+    # own assumptions, so the lint checks its lines under them and the planner re-plans when one breaks
+    moved = {}
+    for a in route.get("assumptions", []):
+        m = re.match(r"treaty_([a-z0-9]{3})_takes_claims$", str(a.get("id")))
+        if m:
+            for st in a.get("states") or []:
+                moved[st] = m.group(1).upper()
+    for op in plan.get("operations", []):
+        drawn = set()
+        for blk in [op] + list(op.get("formations") or []):
+            off = blk.get("offensive") if isinstance(blk.get("offensive"), dict) else {}
+            drawn |= set(off.get("axis") or []) | set(off.get("target_line") or [])
+        add = sorted(f"owner:{st} == {moved[st]}" for st in drawn if moved.get(st) in set(op.get("enemies") or []))
+        if add:
+            op["assumes"] = sorted(set(op.get("assumes") or []) | set(add))
+            op["prior_source"] = (op.get("prior_source") or "") + "; assumes the treaty's claims pass before the war day (route W4)"
     # expect/latest/prior_source sit on the rows; the rest of the overlay beside them
     plan["_route_rows"] = over
     unplaced = [_route_note(w) for w in route["wars"] if id(w) not in covered]
     plan["_route_unplaced_wars"] = unplaced
     plan["_route_focus_schedule"] = [r for r in route["path"] if r.get("id")][:200]
     plan["_route_open_goals"] = route.get("after", [])
+    plan["_layout"] = route.get("layout", [])     # the allocator's prior: theatres, groups, holds, force targets
     plan["_targets"] = route.get("targets", [])      # becomes `targets` / `weights` once the schema takes them
     plan["_weights"] = route.get("weights", {})
     plan["_route_decision_wars"] = route.get("decision_wars", [])
@@ -110,8 +129,14 @@ def with_reference(route, ref):
         if k in ("diplomacy", "operations"):
             sections[k] = ("route+reference (route in _route_rows: condition, expected date, force, axes, assumptions, "
                            "claim ids; reference: the rows and formations)")
+        elif k in ("invasions", "goals", "checkpoints", "focus_path"):
+            sections[k] = "reference rows, route dates where matched (prior)"
         else:
-            sections[k] = "reference (carried)"
+            sections[k] = ("prior from the reference plan: the slot and pool owners value the game's options against "
+                           "_targets/_weights; a row here only raises an option's value")
+    plan["_route_decisions"] = {"levers": route.get("levers", []), "dated": route.get("dated", []),
+                                "directives": route.get("directives", []),
+                                "sea_windows": [w.get("window_choice") for w in route["wars"] if w.get("window_choice")]}
     plan["_route_meta"] = {"knowledge": (route.get("sources") or {}).get("knowledge"), "route_file": route.get("_file"), "frame": route.get("frame_source"),
                            "sources": route.get("sources"), "sections": sections, "match": report,
                            "judgement": {k: v.get("status", "default") if isinstance(v, dict) else v
@@ -136,6 +161,8 @@ def skeleton(route):
     plan = {"tag": route["tag"], "start": route["date"],
             "focus_path": [x["id"] for x in route["path"] if x.get("id")],
             "diplomacy": r.get("diplomacy", []), "operations": r.get("operations", []),
+            "force_design": {"wars": r.get("force_design_wars", [])},
+            "_layout": route.get("layout", []),
             "invasions": r.get("invasions", []), "goals": r.get("goals", []),
             "checkpoints": [{"id": f"cp_{w['focus'] or w['targets'][0].lower()}", "by": w["expected"],
                              "must": [w["condition"]] if w["focus"] else [f"at_war_with:{w['targets'][0]}"],
