@@ -100,6 +100,8 @@ pub struct HourReport {
     pub speed: Option<u8>,
     pub speed_reason: Option<String>,
     pub speed_verdict: Option<Value>,
+    /// which term decided the speed this hour (input_route, units_at_war, owner_orders_only, nothing waits)
+    pub speed_term: Option<String>,
     pub speed_hours: BTreeMap<String, GameHour>,
     pub faults: Vec<String>,
 }
@@ -111,7 +113,7 @@ impl HourReport {
             "ms": {"picture": self.picture_ms, "picture_parts": self.picture_parts, "decide": self.decide_ms, "lanes": self.lanes_ms, "records": self.records_ms, "send": self.send_ms, "total": self.total_ms, "between": self.between},
             "lanes": self.lanes_run, "sent": self.sent, "alone": self.alone, "unreceipted": self.unreceipted,
             "refused": self.refused, "deferred": self.deferred,
-            "judged": self.judged, "settled_at_send": self.settled_at_send, "speed_order": self.speed_order, "missed_with_work": self.missed_with_work, "speed": self.speed, "speed_reason": self.speed_reason, "speed_verdict": self.speed_verdict, "speed_hours": self.speed_hours, "faults": self.faults})
+            "judged": self.judged, "settled_at_send": self.settled_at_send, "speed_order": self.speed_order, "missed_with_work": self.missed_with_work, "speed": self.speed, "speed_reason": self.speed_reason, "speed_verdict": self.speed_verdict, "speed_term": self.speed_term, "speed_hours": self.speed_hours, "faults": self.faults})
     }
 }
 
@@ -151,7 +153,7 @@ impl Default for SpeedPolicy {
         Self {
             // the read's and hoi4_time's speed is the INTERNAL index 0..4 (the game's speeds 1 to
             // 5); 4 is the game's top speed. 0 is the slowest speed, never a pause: the pause is
-            // the read's own `paused` flag (live q52: 0 read as paused, the bed crawled at speed 1)
+            // the read's own `paused` flag (a live 1939 war bed: 0 read as paused, the bed crawled at speed 1)
             max: 4,
             hour_ms: BTreeMap::new(),
             loop_ms: VecDeque::new(),
@@ -424,9 +426,64 @@ impl HourSignal for PollSignal {
     }
 }
 
-/// The core on its own thread beside the old tick (CONTRACT "the core owns the loop"): woken by
-/// the hour signal, it takes the lock only for its own hour. `key` names the core in the map (a
-/// turn with none registered yet does nothing). Returns the hours it ran.
+/// THE INPUT LANE of this process: every input-route call (a tool that takes a lease and is not
+/// an in-process post or a pure read), from the player's calls, the old tick, the core's input
+/// worker and the speed writer, runs under this one lock, so no key press or click ever
+/// interleaves with another. Reentrant per thread (a worker's call may call the server again).
+static INPUT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+thread_local! {
+    static INPUT_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f` holding the input lane (waits for it).
+pub fn with_input<T>(f: impl FnOnce() -> T) -> T {
+    if INPUT_DEPTH.with(|d| d.get()) > 0 {
+        return f();
+    }
+    let _g = INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    INPUT_DEPTH.with(|d| d.set(1));
+    let out = f();
+    INPUT_DEPTH.with(|d| d.set(0));
+    out
+}
+
+/// Runs `f` holding the input lane if it is free now; None when another holds it.
+pub fn try_with_input<T>(f: impl FnOnce() -> T) -> Option<T> {
+    if INPUT_DEPTH.with(|d| d.get()) > 0 {
+        return Some(f());
+    }
+    let _g = match INPUT_LOCK.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    INPUT_DEPTH.with(|d| d.set(1));
+    let out = f();
+    INPUT_DEPTH.with(|d| d.set(0));
+    Some(out)
+}
+
+/// Whether a call takes the input lane: a lease-taking action, not an in-process batch, a
+/// snapshot, a plan run (its own calls take it one by one) or a pure read.
+pub fn is_input_call(name: &str, args: &Value) -> bool {
+    args.get("lease_token").is_some()
+        && !matches!(name, "hoi4_orders" | "hoi4_snapshot" | "hoi4_plan_run" | "hoi4_input_lease")
+        && !(name == "hoi4_time" && args.get("paused").is_none() && args.get("speed").is_none())
+}
+
+/// The core is hosted by the server for the whole run (not inside a plan-run call): set while
+/// the host runs it. The old tick then neither runs core hours nor the core's input orders.
+pub static CORE_HOSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The plan and lease the last plan-run call attached (the host core runs with them).
+pub static ATTACH: std::sync::Mutex<Option<(std::path::PathBuf, String)>> = std::sync::Mutex::new(None);
+
+/// A plan-run call attaches its plan and lease to the hosted core.
+pub fn attach(plan: &std::path::Path, lease: &str) {
+    *ATTACH.lock().unwrap_or_else(|e| e.into_inner()) = Some((plan.to_path_buf(), lease.to_string()));
+}
+
+/// Runs the core beside a plan-run call (until `stop`): see [`run_core`].
 pub fn run_beside(
     cores: &std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Core>>,
     key: &std::path::Path,
@@ -435,6 +492,26 @@ pub fn run_beside(
     lease: &str,
     signal: &dyn HourSignal,
     stop: &std::sync::atomic::AtomicBool,
+) -> usize {
+    let l = || Some(lease.to_string());
+    run_core(cores, key, tools, plan, &l, signal, stop, false)
+}
+
+/// The core's own loop: each signal (or poll) one `Core::hour`, its batches on a poster thread;
+/// with `input_worker`, ONE input worker runs the core's input-route orders one at a time from
+/// its own queue under the input lane, so no hour ever waits on a click. Before an input order
+/// the worker sets the fastest speed whose game day holds the order's measured duration (the
+/// writer raises it again once nothing waits).
+#[allow(clippy::too_many_arguments)]
+pub fn run_core(
+    cores: &std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Core>>,
+    key: &std::path::Path,
+    tools: &(dyn Tools + Sync),
+    plan: &(dyn Fn() -> Option<Value> + Sync),
+    lease: &(dyn Fn() -> Option<String> + Sync),
+    signal: &dyn HourSignal,
+    stop: &std::sync::atomic::AtomicBool,
+    input_worker: bool,
 ) -> usize {
     let mut hours = 0;
     // the poster: batches run here, so no core hour waits on a tool's settle read
@@ -448,7 +525,7 @@ pub fn run_beside(
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
-                // batches queued behind a slow post go out together as one (live q52: 41 batches,
+                // batches queued behind a slow post go out together as one (a live 1939 war bed: 41 batches,
                 // 23 answered by the bed's end, the rest waiting behind posts of 5 and 16 s)
                 for more in post_rx.try_iter() {
                     if let (Some(a), Some(m)) = (b.args["orders"].as_array_mut(), more.args["orders"].as_array()) {
@@ -464,12 +541,16 @@ pub fn run_beside(
                 }
             }
         });
+        if input_worker {
+            scope.spawn(move || input_loop(cores, key, tools, lease, stop));
+        }
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             let _ = signal.wait(std::time::Duration::from_millis(100));
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
             let Some(plan) = plan() else { continue };
+            let Some(lease) = lease() else { continue };
             let lw = Instant::now();
             let mut guard = cores.lock().unwrap_or_else(|e| e.into_inner());
             let Some(c) = guard.get_mut(key) else { continue };
@@ -479,7 +560,7 @@ pub fn run_beside(
                 c.post = Some(post_tx.clone());
                 c.answers = Some(rx);
             }
-            match c.hour(tools, &plan, lease) {
+            match c.hour(tools, &plan, &lease) {
                 Ok(Some(rep)) => {
                     hours += 1;
                     eprintln!("[core] {}", rep.json());
@@ -511,8 +592,62 @@ pub fn run_beside(
         for (_, o, h) in dropped {
             c.outcome(&o, h, Result_::Diverged("never_ran:run_call_ended".into()));
         }
+        // the input worker's orders still queued at the stop: never ran (decided again next
+        // time). Without a worker the queue is the plan-run call's to run, and stays.
+        for (o, h) in if input_worker { c.take_ui_queue() } else { Vec::new() } {
+            c.outcome(&o, h, Result_::Diverged("never_ran:run_call_ended".into()));
+        }
     }
     hours
+}
+
+/// The core's input worker: takes the core's input-route orders and runs them one at a time,
+/// each under the input lane, never holding the cores lock while one runs.
+fn input_loop(
+    cores: &std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Core>>,
+    key: &std::path::Path,
+    tools: &(dyn Tools + Sync),
+    lease: &(dyn Fn() -> Option<String> + Sync),
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let Some(lease) = lease() else { continue };
+        // one order at a time from the queue: what is still queued at the stop gets its outcome
+        // there (run_core), never lost with a list in hand
+        loop {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            let next = {
+                let mut guard = cores.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(c) = guard.get_mut(key) else { break };
+                let Some((o, h)) = c.take_ui_first() else { break };
+                let a = c.ui_args(&o, h, &lease);
+                let slow = c.input_speed(&o.tool);
+                c.input_running = Some(o.tool.clone());
+                (o, h, a, slow)
+            };
+            let (o, h, args, slow) = next;
+            let t = Instant::now();
+            let out = with_input(|| {
+                // the speed that keeps this order inside a game day, set before it (its own key)
+                if let Some((v, why)) = &slow {
+                    let r = write_clock(tools, &json!({"speed": v, "lease_token": lease, "request_id": format!("input-speed:{h}:{}", o.id)}));
+                    eprintln!("[core] {}", json!({"input_speed": v, "for": o.tool, "why": why, "ok": r.is_ok()}));
+                }
+                tools.call(&o.tool, &args)
+            });
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("[core] {}", json!({"input_order": o.tool, "ms": ms, "ok": out.is_ok()}));
+            let mut guard = cores.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = guard.get_mut(key) {
+                c.input_ran_ms(&o.tool, ms);
+                c.input_running = None;
+                c.ui_ran(o, h, out);
+            }
+        }
+    }
 }
 
 /// Runs the loop until `stop` says so: each signal (or poll) one `Core::hour`. Returns the reports.
@@ -600,7 +735,7 @@ impl SendReport {
 
 /// Order kinds that post through the in-process module: when the batch could not run one in
 /// process it is NOT sent by the input instead (a posted line is judged later from the armies
-/// read; live q52: offensives 3.4-6.5 s, training up to 20 s, decisions 9 s and diplomacy acts
+/// read; a live 1939 war bed: offensives 3.4-6.5 s, training up to 20 s, decisions 9 s and diplomacy acts
 /// 11-14 s by the input, 40-200 game hours each at the top speed, holding the server's other
 /// calls). They go again by their lane after a game day. Other kinds the server refuses
 /// `ui_route_only` (a create that absorbs an army, a landing by army) keep the slow path.
@@ -660,6 +795,9 @@ pub struct Core {
     last_speed_write_ms: f64,
     /// a clock write not read back yet: asked again every hour until it is (target, failures)
     speed_unwritten: Option<(Value, u32)>,
+    /// the input order the worker runs now, and each input tool's measured wall ms (smoothed)
+    pub input_running: Option<String>,
+    input_ms: BTreeMap<String, f64>,
     /// the game's refusals at the post (tool, code, hour)
     refusals: Vec<Value>,
     /// verdict records of the judging (written with the hour's records)
@@ -697,6 +835,8 @@ impl Core {
             lock_wait_ms: 0.0,
             last_speed_write_ms: 0.0,
             speed_unwritten: None,
+            input_running: None,
+            input_ms: BTreeMap::new(),
             refusals: Vec::new(),
             judge_records: Vec::new(),
         }
@@ -737,7 +877,7 @@ impl Core {
     pub fn hour(&mut self, tools: &dyn Tools, plan: &Value, lease: &str) -> Result<Option<HourReport>> {
         let began = Instant::now();
         // a cheap clock probe first: with nothing waiting for a verdict, a picture of the same
-        // hour is not built (live R39: same-hour snapshots of 100-700 ms took most of the wall)
+        // hour is not built (a live 1939 declaration bed: same-hour snapshots of 100-700 ms took most of the wall)
         if let Some(last) = self.last_hour {
             if self.in_flight.is_empty() && self.pending.is_empty() {
                 if let Ok(t) = tools.call("hoi4_time", &json!({})) {
@@ -897,11 +1037,11 @@ impl Core {
 
         // speed: an order like any other, from the core (the one writer; see SpeedPolicy::want)
         // the pressure reads the same counter the row prints (missed_with_work): hours missed
-        // while orders waited (live R39: 2,147 such hours and the writer said "nothing waits",
+        // while orders waited (a live 1939 declaration bed: 2,147 such hours and the writer said "nothing waits",
         // its war test read a section shape the picture does not have)
         let missed = self.last_hour.is_some_and(|h| pic.hour - h > 1);
         let waiting = self.in_flight.len() + self.pending.len() + deferred.len();
-        if waiting == 0 && self.ui_queue.iter().all(|(o, _)| o.tool == "hoi4_time") {
+        if waiting == 0 && self.input_running.is_none() && self.ui_queue.iter().all(|(o, _)| o.tool == "hoi4_time") {
             self.speed.clear();
         }
         // THE CORE'S OWN WORK PER GAME HOUR, smoothed: the last hour's row less its clock write,
@@ -915,14 +1055,38 @@ impl Core {
         self.last_speed_write_ms = 0.0;
         // an order with ONLY an input route is work that does not fit the top speed: the writer
         // steps down while it waits for the slow path and back once it ran
-        let input_only: Vec<&str> = self.ui_queue.iter().map(|(o, _)| o.tool.as_str()).filter(|t| *t != "hoi4_time").collect();
-        let pressure = if !input_only.is_empty() {
-            Some(format!("input-only orders wait for the slow path: {}", input_only.join(", ")))
+        let mut input_only: Vec<&str> = self.ui_queue.iter().map(|(o, _)| o.tool.as_str()).filter(|t| *t != "hoi4_time").collect();
+        if let Some(t) = &self.input_running {
+            input_only.push(t.as_str());
+        }
+        // WHAT AN HOUR OF DELAY COSTS, by the orders themselves: at war, unit orders and verdicts
+        // lose ground by the hour (each waiting unit order is a division or army without its
+        // current order); an owner lane's order (research, construction, production, politics)
+        // a few hours late costs those hours of one slot, a few hundredths of the slot's day,
+        // never more than the wall time a slower speed costs the whole run. So the writer steps
+        // down only for unit orders waiting at war across an unseen hour, or for an input-route
+        // order (always, for its duration); the row names the term that decided.
+        let at_war = pic
+            .get("wars")
+            .is_some_and(|w| w["wars"]["enemies"].as_array().or(w["enemies"].as_array()).is_some_and(|e| !e.is_empty()));
+        let units_waiting = self.in_flight.values().filter(|(o, _)| o.lane == "units").count()
+            + self.pending.iter().filter(|p| p.order.lane == "units").count()
+            + deferred.iter().filter(|(o, _)| o.lane == "units").count();
+        let owners_waiting = waiting.saturating_sub(units_waiting);
+        let unseen = pic.hour - self.last_hour.unwrap_or(pic.hour);
+        let (pressure, term) = if !input_only.is_empty() {
+            (Some(format!("input-route order running or queued: {}", input_only.join(", "))), "input_route")
+        } else if missed && at_war && units_waiting > 0 {
+            (Some(format!("at war {unseen} game hours went by unseen while {units_waiting} unit orders waited")), "units_at_war")
+        } else if missed && owners_waiting > 0 {
+            (None, "owner_orders_only: an hour late costs an hour of a slot, not worth a slower game")
         } else {
-            (missed && waiting > 0).then(|| {
-                format!("{} game hours went by unseen while {waiting} orders waited", pic.hour - self.last_hour.unwrap_or(pic.hour))
-            })
+            (None, "nothing waits")
         };
+        if pressure.is_none() && units_waiting == 0 && input_only.is_empty() {
+            self.speed.clear();
+        }
+        rep.speed_term = Some(term.to_string());
         let hold = plan["speed"]["hold_pause"] == json!(true)
             || self.record.as_ref().and_then(|r| r.parent()).is_some_and(|d| d.join("HOLD").exists());
         if let Some(h) = self.last_hour {
@@ -946,7 +1110,10 @@ impl Core {
             // core order, and read back from the tool's receipt
             let args = speed_args(&target, &self.run, pic.hour, lease);
             let t = Instant::now();
-            let answer = write_clock(tools, &args);
+            // under the process's input lane: never interleaved with an input order (the input
+            // worker sets the speed its order needs itself); busy = written next hour
+            let answer = try_with_input(|| write_clock(tools, &args))
+                .unwrap_or_else(|| Err(crate::error::Error::new("input_busy", "an input order holds the input lane: written next hour")));
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             self.last_speed_write_ms = ms;
             let verdict = match &answer {
@@ -1303,7 +1470,7 @@ impl Core {
         for o in orders {
             match by_id.get(&o.id) {
                 // an order with an in-process route never falls back to the input on its own (live
-                // q52: offensives, training and diplomacy acts went by the input for 3-15 s each,
+                // a live 1939 war bed: offensives, training and diplomacy acts went by the input for 3-15 s each,
                 // 40-200 game hours at the top speed): it did not run, and goes again by its lane
                 Some(r) if r["code"] == "ui_route_only"
                     && (NO_INPUT_FALLBACK.contains(&o.tool.as_str())
@@ -1418,6 +1585,29 @@ impl Core {
     }
 
     /// The orders queued for the slow path (taken out: the caller runs them without the lock).
+    /// An input tool's measured duration (smoothed).
+    pub fn input_ran_ms(&mut self, tool: &str, ms: f64) {
+        let e = self.input_ms.entry(tool.to_string()).or_insert(ms);
+        *e = 0.7 * *e + 0.3 * ms;
+    }
+
+    /// The speed to set before an input order: the fastest under the ceiling whose game day
+    /// (24 measured game hours) holds the order's measured duration; None when the current speed
+    /// already does, or nothing is measured.
+    pub fn input_speed(&self, tool: &str) -> Option<(u8, String)> {
+        let d = *self.input_ms.get(tool)?;
+        let v = (0..=self.speed.max).rev().find(|v| self.speed.hour_ms_at(*v).is_some_and(|h| 24.0 * h >= d))?;
+        if v >= self.speed.max {
+            return None;
+        }
+        Some((v, format!("{tool} takes {d:.0} ms: a game day at speed {} holds it", u32::from(v) + 1)))
+    }
+
+    /// The first queued input-route order, taken off the queue.
+    pub fn take_ui_first(&mut self) -> Option<(Order, GameHour)> {
+        (!self.ui_queue.is_empty()).then(|| self.ui_queue.remove(0))
+    }
+
     pub fn take_ui_queue(&mut self) -> Vec<(Order, GameHour)> {
         std::mem::take(&mut self.ui_queue)
     }

@@ -122,7 +122,7 @@ fn poland_war(hour: i64) -> Picture {
     )
 }
 
-/// The live 1939 Poland bed (K1): 14 days at war and no attack order. The lane, given the war hour
+/// The live 1939 Poland bed: 14 days at war and no attack order. The lane, given the war hour
 /// as the game read it (six armies on the Polish border, the war with Poland in the wars read),
 /// must name an operation against Poland at once and send the orders that fight it.
 #[test]
@@ -393,7 +393,7 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
     assert_eq!(drawers.len(), 1, "one group draws the war's offensives: {objectives:?}");
 }
 
-/// The live q52 war bed went backwards: Poland ended holding Ermland-Masuren (5, walked into
+/// A live 1939 Poland war bed went backwards: Poland ended holding Ermland-Masuren (5, walked into
 /// empty) and Koenigsberg (763); Army 11 drew its offensive into our own state 5; Army 19 (19
 /// divisions) had no front; the border toward France had no army. From its last reads: every
 /// hostile border state (Poland's and France's) is in exactly one army's share (the draw asserts

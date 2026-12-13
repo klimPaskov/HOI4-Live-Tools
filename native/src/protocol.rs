@@ -124,8 +124,61 @@ impl crate::plan_run::Tools for Internal<'_> {
                 Error::new("capability_unavailable", "No server-side date watcher")
             });
         }
+        // every input-route call takes the process's one input lane (exec_loop::with_input)
+        if crate::exec_loop::is_input_call(name, args) {
+            return crate::exec_loop::with_input(|| crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands))));
+        }
         crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands)))
     }
+}
+
+/// THE HOSTED CORE (CONTRACT "the core owns the loop"): the server runs the executor core on its
+/// own thread from the run's start to its stop, whether or not a plan-run call is in flight (a
+/// player takes seconds to minutes between calls; a live 1939 declaration bed: no core row for 80 s, then 1,575
+/// hours missed). A plan-run call only attaches its plan and lease. The core's input-route
+/// orders run on one input worker under the input lane.
+pub fn core_host(server: &Server, commands: &dyn Commands, stop: &std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering;
+    let tools = Internal { server, commands };
+    crate::exec_loop::CORE_HOSTED.store(true, Ordering::Relaxed);
+    // until a plan-run call attaches a plan with executor.core on
+    let key = loop {
+        if stop.load(Ordering::Relaxed) {
+            crate::exec_loop::CORE_HOSTED.store(false, Ordering::Relaxed);
+            return;
+        }
+        if let Some((p, _)) = crate::exec_loop::ATTACH.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            break p;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    crate::plan_run::cores()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key.clone())
+        .or_insert_with(|| crate::plan_run::new_core(&key));
+    let cached: std::sync::Mutex<(Option<std::time::SystemTime>, Option<Value>)> = std::sync::Mutex::new((None, None));
+    let plan = || -> Option<Value> {
+        let m = std::fs::metadata(&key).and_then(|m| m.modified()).ok();
+        let mut c = cached.lock().unwrap_or_else(|e| e.into_inner());
+        if c.1.is_none() || c.0 != m {
+            *c = (m, std::fs::read_to_string(&key).ok().and_then(|t| serde_json::from_str(&t).ok()));
+        }
+        c.1.clone().filter(|p| p["executor"]["core"] == json!(true))
+    };
+    let lease = || crate::exec_loop::ATTACH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|a| a.1.clone());
+    #[cfg(target_os = "macos")]
+    let ring = crate::launch::macos::hour_ring::RingSignal::start(5).ok();
+    #[cfg(not(target_os = "macos"))]
+    let ring: Option<crate::exec_loop::PollSignal> = None;
+    let poll = crate::exec_loop::PollSignal { every: Duration::from_millis(50) };
+    let signal: &dyn crate::exec_loop::HourSignal = match &ring {
+        Some(r) => r,
+        None => &poll,
+    };
+    let hours = crate::exec_loop::run_core(crate::plan_run::cores(), &key, &tools, &plan, &lease, signal, stop, true);
+    eprintln!("[core] {}", json!({"hosted": true, "hours": hours}));
+    crate::exec_loop::CORE_HOSTED.store(false, Ordering::Relaxed);
 }
 /// The server's read tools for a rule that only reads (with or without a command adapter).
 struct Reads<'a> {

@@ -465,7 +465,7 @@ fn the_clean_1939_start_creates_armies_once_and_every_order_is_judged() {
     // the structure follows: 22 small armies for 122 divisions at a limit of 24 are merged
     assert!(!game.sent("hoi4_army_merge").is_empty(), "merges follow the created armies");
     assert!(game.armies.borrow().len() < 22);
-    // K1 ended with 2 of 3 armies over their limit and R39 with an army outside every group:
+    // A live 1939 war bed ended with 2 of 3 armies over their limit and a declaration bed with an army outside every group:
     // after three days no army is over its general's limit and every army is in a group of at
     // most five
     for (name, divs) in game.armies.borrow().iter() {
@@ -556,7 +556,7 @@ fn an_order_without_a_receipt_or_a_verdict_raises_a_fault() {
     assert!(core.mem.contains_key("fault:order_unanswered:hoi4_army_move"));
 }
 
-/// The live 1939 Poland bed at war (K1: 14 days at war, no attack order) as a regression scenario
+/// The live 1939 Poland bed at war (14 days at war, no attack order) as a regression scenario
 /// through the core: the war hour as the game read it (six fresh armies on the Polish border, no
 /// front, no plan). The game model applies fronts, offensives and plan execution to the armies
 /// read; verdicts come from the orders section one picture later.
@@ -721,7 +721,7 @@ fn at_war_every_border_army_gets_a_front_an_offensive_and_executes_within_two_da
     assert_eq!(core.pending(), 0);
 }
 
-/// The live answers of K1, R36 and R39 judged nothing (sent 56, 35, 40; judged 0) with no fault:
+/// The live answers of three 1939 beds judged nothing (sent 56, 35, 40; judged 0) with no fault:
 /// every receipt was already final at the post (the in-process tools read the game back at once
 /// and answer Verified), so no order waited for a verdict and the loop counted only its pending
 /// list. The server now hands each result final at the send over once more in the orders section

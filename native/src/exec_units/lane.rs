@@ -561,7 +561,7 @@ impl UnitsLane {
             let mut sp = alloc::structure_with(&w, &out.task_armies, &out.busy, &alloc::hold_needs(&w, &m));
             // at war the structure never strips a border: a merge or transfer out of an army on a
             // hostile border state goes only to an army on the same piece (a shared state);
-            // armies behind the line move freely (live q52: East Prussia uncovered while armies
+            // armies behind the line move freely (a live 1939 war bed: East Prussia uncovered while armies
             // re-formed, Poland walked into an empty German state)
             let border = super::lines::hostile_border(&m);
             // no division leaves an operation's group for an army outside it while it runs
