@@ -558,6 +558,359 @@ def table(res):
     return "\n".join(lines)
 
 
+
+# ---------------------------------------------------------------- closing the conservative gaps (coordinator, 13 Dec)
+CLOSE_QUEUE = (1.25, 1.5, 2.0, 3.0)
+SWITCH_STEP = 182         # days between the switch dates tried
+EQUIP_LINES = ("infantry_equipment", "artillery_equipment", "support_equipment")
+
+
+def _observed_adjusted(plan, base_plan, game):
+    """force_design.observed is a live run's army on its date (evidence the runtime fields less than the
+    forecast). A changed plan keeps that evidence: its observation becomes observed + (forecast change at that
+    date without the observation) x (observed / forecast without it), per template. Returns the evaluation copy."""
+    fd = plan.get("force_design") or {}
+    ob = fd.get("observed") if isinstance(fd, dict) else None
+    if not isinstance(ob, dict) or not ob.get("divisions"):
+        return plan
+
+    def bare(p):
+        q = copy.deepcopy(p)
+        q["force_design"].pop("observed", None)
+        c = Ctx(q, game)
+        return c.fc["by_template"][c.idx(derive.day(ob["date"]))]
+
+    b0, b1 = bare(base_plan), bare(plan)
+    out = copy.deepcopy(plan)
+    divs = out["force_design"]["observed"]["divisions"]
+    for t in set(b0) | set(b1):
+        d = (b1.get(t, 0) - b0.get(t, 0))
+        if abs(d) < 0.5:
+            continue
+        ratio = min(1.5, divs.get(t, 0) / b0[t]) if b0.get(t) else 1.0
+        divs[t] = max(0, int(round(divs.get(t, 0) + d * ratio)))
+    return out
+
+
+def _fielded(plan, base_plan, game, dates):
+    c = Ctx(_observed_adjusted(plan, base_plan, game), game)
+    out = {}
+    for d in dates:
+        i = c.idx(derive.day(d))
+        out[d] = {"divisions": round(sum(c.fc["by_template"][i].values())), "limits": c.fc["limits"][i],
+                  "manpower": round(c.fc["rows"][i][2]),
+                  "attack": round(sum(c.fc["by_template"][i].get(t, 0) for t in ATT_T))}
+    return out
+
+
+def _scale_queue(plan, template, f, lo, hi):
+    """The template's training stages that start in [lo, hi) raised by f (pauses at 0 stay paused)."""
+    p = copy.deepcopy(plan)
+    for row in p.get("training") or []:
+        if row.get("template") != template:
+            continue
+        first = derive.day((row.get("when") or "").split(">=")[-1].strip()) if isinstance(row.get("when"), str) else None
+        first = first or derive.day(p.get("start_date") or "1936.1.1") or 0
+        if lo <= first < hi and row.get("queue"):
+            row["queue"] = math.ceil(row["queue"] * f)
+        for s in row.get("queue_from") or []:
+            d = derive.day(s.get("from"))
+            if d is not None and lo <= d < hi and s.get("queue"):
+                s["queue"] = math.ceil(s["queue"] * f)
+        if isinstance(row.get("cap"), int):
+            row["cap"] = max(row["cap"], math.ceil(row["cap"] * f))
+    return p
+
+
+def _switch_rows(plan, game, sw_day):
+    """The plan with its civilian-to-military switch moved to sw_day, and the military factories that move
+    gains put on the line template's equipment lines (infantry, artillery, support by their IC per division)
+    from each quarter; a loss is taken from the lines last in production_priority (the runtime's cut).
+    Returns (plan, {quarter date: mil change}, displaced text) or None when the plan dates no switch."""
+    from hoi4facts import economy as E
+    p = copy.deepcopy(plan)
+    ph = next((x for x in p.get("phases") or [] if isinstance(x, dict) and
+               re.fullmatch(r"\s*date\s*>=\s*\S+\s*", str(x.get("enter") or "")) and
+               "arms_factory" in {e.get("building") for e in (x.get("overrides") or {}).get("construction") or []}
+               and "industrial_complex" not in {e.get("building") for e in (x.get("overrides") or {}).get("construction") or []}),
+              None)
+    if ph is None:
+        return None
+    c0 = Ctx(plan, game)
+    e0 = E.forecast(c0.lt, c0.tl)
+    was = ph["enter"]
+    ph["enter"] = "date >= " + derive.fmt(derive.date_of(sw_day))
+    if isinstance(ph.get("why"), str):
+        ph["why"] = (f"feasibility close_gaps: the switch moved from '{was}' by payback against the theatre dates "
+                     f"(_route_feasibility.close) | " + ph["why"])
+    c1 = Ctx(p, game)
+    e1 = E.forecast(c1.lt, c1.tl)
+    start = c0.tl.start
+    end = c0.tl.forecast_end()
+    need = c0.tl.template_need(LINE_T[0]) if LINE_T else {}
+    from hoi4facts import force as forcemod
+    lines = {}
+    for x in p.get("production") or []:
+        eq = x.get("equipment")
+        if isinstance(eq, str) and derive.equipment_family(game, eq) in EQUIP_LINES:
+            lines.setdefault(derive.equipment_family(game, eq), eq)
+    ic = {}
+    for fam, eq in lines.items():
+        ic[fam] = (need.get(fam) or 0) * (forcemod.unit_cost(c0.lt, eq)[0] or 0)
+    tot = sum(ic.values()) or 1
+    gains = {}
+    day = start
+    while day <= end:
+        dm = E.at(e1["rows"], day)["mil"] - E.at(e0["rows"], day)["mil"]
+        gains[day] = dm
+        day += 91
+    shares = {lines[f]: ic[f] / tot for f in lines}
+    added = _place_gain(p, game, gains, shares, sw_day)
+    losses = {derive.fmt(derive.date_of(q)): dm for q, dm in gains.items() if dm < 0}
+    return p, {derive.fmt(derive.date_of(q)): dm for q, dm in gains.items() if dm}, added, losses
+
+
+SOURCE = "[NONE: feasibility close_gaps toward the conservative bound (coordinator 10, ruling 2, 13 Dec)]"
+BALANCE_MAX = 2.4         # a family stays under lint_economy FAR_ABOVE (2.5) of its need
+
+
+def _lines_lint(p, game):
+    """(room by date {day: military factories free}, production_need rows) by the lint's own production
+    model (focus timeline first: the law and gate facts the economy reads)."""
+    from hoi4facts import lint_plan as L, conditions as C, lint_economy as LE
+    lt = L.Lint(p, game)
+    lt.focus()
+    lt.findings = []
+    start = derive.day(lt.start)
+    dates = sorted({start} | {derive.day(x["from"]) for x in lt.list_of("production") if derive.day(x.get("from")) is not None})
+    room = {}
+    for d in dates:
+        if d == start:
+            continue
+        cap = lt.military_on(d)
+        if cap is None:
+            continue
+        used = sum(lt.pool_lines(d)["military"].values())
+        room[d] = int(cap) - used
+    LE.need_balance(lt, C.Timeline(lt))
+    return room, (lt.facts.get("production_need") or {}).get("rows") or [], lt
+
+
+def _place_gain(p, game, gains, shares, sw_day):
+    """Put the military factories a switch gains on the given lines (shares), quarter by quarter, never more
+    than the lint's production model has free on any production date (production.factories), and never a
+    family above BALANCE_MAX of its need (production.need_balance): the rest goes to the family furthest below
+    its need. Rows: the line's existing dated rows raised, a new dated row where the gain changes."""
+    prod = p.setdefault("production", [])
+    quarters = sorted(gains)
+    room, need_rows, lt = _lines_lint(p, game)
+    days = sorted(set(room) | set(quarters))
+
+    def gain_at(d):
+        q = max((x for x in quarters if x <= d), default=None)
+        return max(0, gains[q]) if q is not None else 0
+
+    def free_at(d):
+        r = max((x for x in room if x <= d), default=None)
+        return room[r] if r is not None else 0
+
+    shares = dict(shares)
+    ratio = {r["family"]: r["ratio"] for r in need_rows}
+    low = sorted((r for r in need_rows if r["ratio"] < 1.0), key=lambda r: r["ratio"])
+    added = []
+    for attempt in range(3):
+        q2 = copy.deepcopy(prod)
+        inc = {}
+        for d in days:
+            k = min(gain_at(d), max(0, free_at(d)))
+            inc[d] = {eq: int(math.floor(k * sh)) for eq, sh in shares.items()}
+        rows = q2
+        out = []
+        for eq in shares:
+            prev = 0
+            base_rows = {derive.day(x["from"]): x for x in rows if x.get("equipment") == eq and
+                         isinstance(x.get("factories"), int) and derive.day(x.get("from")) is not None}
+            for d in days:
+                k = inc[d][eq]
+                if d in base_rows:
+                    if k:
+                        base_rows[d]["factories"] += k
+                        base_rows[d]["why"] = f"feasibility close_gaps +{k} | " + str(base_rows[d].get("why") or "")
+                        if SOURCE not in base_rows[d]["why"]:
+                            base_rows[d]["why"] += " " + SOURCE
+                elif k != prev:
+                    have = lt.active_lines(d).get(eq, 0)
+                    rows.append({"equipment": eq, "factories": have + k, "from": derive.fmt(derive.date_of(d)),
+                                 "why": f"feasibility close_gaps: +{k} military factories the switch on "
+                                        f"{derive.fmt(derive.date_of(sw_day))} frees by this date, within the factories "
+                                        f"the economy forecast has free {SOURCE}"})
+                    out.append((derive.fmt(derive.date_of(d)), eq, k))
+                prev = k
+        p["production"] = q2
+        _, rows_after, _ = _lines_lint(p, game)
+        fams = {derive.equipment_family(game, eq) for eq in shares}
+        over = [r for r in rows_after if r["ratio"] > BALANCE_MAX and r["family"] in fams]
+        added = out
+        if not over or not low:
+            break
+        # move the over family's share to the family furthest below its need (its line, if the plan has one)
+        tgt = next((x for x in (lt.list_of("production")) if x.get("equipment") and
+                    derive.equipment_family(game, x["equipment"]) == low[0]["family"]), None)
+        for r in over:
+            eq = next((e for e in shares if derive.equipment_family(game, e) == r["family"]), None)
+            if eq is None:
+                continue
+            moved = shares[eq] * (1 - BALANCE_MAX / r["ratio"]) * 2
+            shares[eq] = max(0.0, shares[eq] - moved)
+            if tgt:
+                shares[tgt["equipment"]] = shares.get(tgt["equipment"], 0.0) + moved
+        p["production"] = prod
+        prod = p["production"]
+    return added
+
+
+LINE_T = []
+ATT_T = []
+
+
+def close_gaps(plan, game, res):
+    """Apply the R3 levers to the plan's own rows toward the conservative bound of every theatre, in date order:
+    (1) the line template's training queue, stage by stage up to each theatre (factors CLOSE_QUEUE), (2) the
+    civilian-to-military switch date chosen by payback against the theatre dates (every SWITCH_STEP days from
+    the start to the first war; the gained factories go to the line equipment), (3) the law path is checked
+    against the conservative force's manpower. Every candidate is scored by the plan's own forecast (with the
+    live observation carried, _observed_adjusted). Returns the record and the changed plan."""
+    th = sorted([r for r in res["theatres"] if r.get("band")], key=lambda r: derive.day(r["date"]))
+    if not th:
+        return {"applied": []}, plan
+    line = next((r["line"].get("hold_template") for r in th if r["line"].get("hold_template")), None)
+    LINE_T[:] = [line]
+    ATT_T[:] = sorted({r["line"].get("attack_template") for r in th if r["line"].get("attack_template")})
+    dates = [r["date"] for r in th]
+    cons = {r["date"]: r["band"]["conservative"]["need"] for r in th}
+    opt = {r["date"]: r["band"]["optimistic"]["need"] for r in th}
+    base = plan
+    before = _fielded(base, base, game, dates)
+
+    def score(f):
+        # the attack template never pays for the holds: a lever that fields fewer of it on any date is refused
+        if any(f[d]["attack"] < before[d]["attack"] for d in dates):
+            return (0, -10 ** 9, -10 ** 9)
+        met = sum(1 for d in dates if f[d]["divisions"] >= cons[d])
+        short = sum(max(0, cons[d] - f[d]["divisions"]) for d in dates)
+        return (1, met, -short)
+
+    cur, cur_f = base, before
+    applied = []
+    # (1) the training queue: for each theatre in date order, the stages from the start to its training day
+    c0 = Ctx(base, game)
+    train = 90
+
+    def queue_pass(cur, cur_f, tag):
+        for r in th:
+            d = r["date"]
+            lo, hi = c0.tl.start, derive.day(d) - train
+            if cur_f[d]["divisions"] >= cons[d] or hi <= lo:
+                continue
+            best = None
+            for f in CLOSE_QUEUE:
+                p = _scale_queue(cur, line, f, lo, hi)
+                fl = _fielded(p, base, game, dates)
+                if best is None or score(fl) > score(best[1]):
+                    best = (f, fl, p)
+                if fl[d]["divisions"] >= cons[d]:
+                    break
+            if best and score(best[1]) > score(cur_f):
+                cur, cur_f = best[2], best[1]
+                applied.append({"lever": "training.queue", "pass": tag, "template": line, "factor": best[0],
+                                "for": r["theatre"], "stages_from": derive.fmt(derive.date_of(lo)),
+                                "stages_until": derive.fmt(derive.date_of(hi))})
+        return cur, cur_f
+
+    cur, cur_f = queue_pass(cur, cur_f, "first")
+    # (2) the switch date by payback against the theatre dates
+    from hoi4facts import economy as E
+    sw0 = E.plan_switch(Ctx(cur, game).lt)
+    tried = []
+    if sw0 is not None:
+        first_war = min(derive.day(x) for x in dates)
+        best = None
+        for sw in range(c0.tl.start, first_war, SWITCH_STEP):
+            if abs(sw - sw0) < 30:
+                continue
+            got = _switch_rows(cur, game, sw)
+            if not got:
+                break
+            p, gains, added, losses = got
+            fl = _fielded(p, base, game, dates)
+            tried.append({"switch": derive.fmt(derive.date_of(sw)),
+                          "fielded": {d: fl[d]["divisions"] for d in dates}})
+            if score(fl) > score(cur_f) and (best is None or score(fl) > score(best[1])):
+                best = (sw, fl, p, gains, added, losses)
+        if best:
+            cur, cur_f = best[2], best[1]
+            applied.append({"lever": "economy.switch", "from": derive.fmt(derive.date_of(sw0)),
+                            "to": derive.fmt(derive.date_of(best[0])), "mil_change_by_quarter": best[3],
+                            "lines_added": best[4],
+                            "displaces": ("military factories lost later are cut from the lines last in production_priority "
+                                          "(the runtime's cut): " + json.dumps(best[5])) if best[5] else "nothing later"})
+    # the switch's equipment may let a larger queue pay off: one more queue pass
+    cur, cur_f = queue_pass(cur, cur_f, "after the switch")
+    # (3) the law path against the conservative force
+    laws = []
+    for r in th:
+        d = r["date"]
+        tot = max(1, cur_f[d]["divisions"])
+        mp = _manpower(Ctx(cur, game), derive.day(d), cur_f[d]["manpower"] * cons[d] / tot)
+        laws.append({"date": d, "law": (mp or {}).get("law"), "ok": (mp or {}).get("ok"),
+                     "needs": round(cur_f[d]["manpower"] * cons[d] / tot)})
+    rows = []
+    for r in th:
+        d = r["date"]
+        a = cur_f[d]["divisions"]
+        gap = max(0, cons[d] - a)
+        row = {"theatre": r["theatre"], "date": d, "conservative": cons[d], "optimistic": opt[d],
+               "fielded_before": before[d]["divisions"], "fielded_after": a, "gap_conservative": gap,
+               "limit_after": cur_f[d]["limits"].get(line)}
+        if gap:
+            row["unit_lane"] = _fallback(r, gap)
+        rows.append(row)
+    return {"line_template": line, "applied": applied, "switch_tried": tried, "laws": laws, "theatres": rows,
+            "method": "every lever scored by the plan's own forecast (conditions.Timeline), the live observation "
+                      "force_design.observed carried by the realization ratio (_observed_adjusted)"}, cur
+
+
+def _fallback(r, gap):
+    """What the unit lane does when the conservative gap stays open: the package model carries the war, the axes
+    go in sequence, and the holds thin in the order that risks least (coast, then quiet borders, then running
+    fronts; never the line facing the enemy)."""
+    n = r["need"]
+    order, left = [], gap
+    for name, k in (("coast", n.get("coast") or 0), ("borders", n.get("holds_other_borders") or 0),
+                    ("running_fronts", sum(x["hold"] for x in n.get("running_fronts") or []))):
+        take = min(k, left)
+        if take:
+            order.append({"hold": name, "thin_by": take, "of": k})
+            left -= take
+    return {"rely_on": "the package model (optimistic need %d)" % r["band"]["optimistic"]["need"],
+            "axes": r["axes"]["sequence"], "thin_first": order, "still_short_after_thinning": left,
+            "note": "the decisive package and the line facing the enemy are never thinned"}
+
+
+def close_table(cl):
+    out = ["", "levers applied to the plan's rows: " + "; ".join(
+        (f"queue x{a['factor']} for {cl['line_template']} ({a['for']}, {a['pass']}) stages {a['stages_from']}..{a['stages_until']}"
+         if a["lever"] == "training.queue" else f"switch {a['from']} -> {a['to']} (lines +{sum(k for _, _, k in a['lines_added'])} factory-steps; displaces: {a['displaces']})")
+        for a in cl["applied"]) or "none improved the forecast"]
+    out.append("switch dates tried: " + ", ".join(f"{t['switch']} {list(t['fielded'].values())}" for t in cl["switch_tried"]))
+    out.append("laws (conservative manpower): " + ", ".join(f"{x['date']} {x['law']} ok={x['ok']}" for x in cl["laws"]))
+    for r in cl["theatres"]:
+        out.append(f"{r['theatre']} {r['date']}: conservative {r['conservative']} / optimistic {r['optimistic']} | fielded "
+                   f"before {r['fielded_before']} -> after {r['fielded_after']} | gap to conservative {r['gap_conservative']}"
+                   f" (limit {r['limit_after']})" + (f" | unit lane: {json.dumps(r['unit_lane'])}" if r.get("unit_lane") else ""))
+    return "\n".join(out)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("plan")
@@ -565,6 +918,7 @@ def main(argv=None):
     ap.add_argument("--game", required=True)
     ap.add_argument("--out")
     ap.add_argument("--no-levers", action="store_true")
+    ap.add_argument("--no-close", action="store_true", help="name the levers as targets only; leave the plan's rows")
     ap.add_argument("--no-ally-rows", action="store_true", help="leave the R2 ally levers as targets only")
     a = ap.parse_args(argv)
     from hoi4facts.game import Game
@@ -572,6 +926,17 @@ def main(argv=None):
     route = json.load(open(a.route, encoding="utf-8"))
     game = Game(a.game, [])
     res = check(plan, route, game, not a.no_levers)
+    if not a.no_levers and not a.no_close:
+        # the levers applied to the plan's own rows (a prior the route may change), then the theatres again
+        res0 = res
+        plan0 = plan
+        close, plan = close_gaps(plan, game, res)
+        ev = _observed_adjusted(plan, plan0, game)
+        res = check(ev, route, game, True)
+        plan["_layout"] = ev.get("_layout")
+        res["close"] = close
+        res["before_close"] = {r["theatre"]: {"verdict": r["verdict"], "fielded": r["fielded"]["divisions"]}
+                               for r in res0["theatres"]}
     plan["_route_feasibility"] = res
     write_targets(plan, res)
     write_units_templates(plan, res)
@@ -580,9 +945,17 @@ def main(argv=None):
         res["ally_rows_added"] = write_ally_rows(plan, res, route)
         new_ids = {d.get("id") for d in plan.get("diplomacy") or []} - before
         res["ally_rows_refused_by_fair"] = fair_filter(plan, game, new_ids) if new_ids else []
+        # a country outside the faction cannot be called: a call row goes with its refused invite (coordinator 10)
+        refused = {rid for rid, _ in res["ally_rows_refused_by_fair"]}
+        tags = {rid.split("_")[-1].upper() for rid in refused}
+        plan["diplomacy"] = [d for d in plan.get("diplomacy") or []
+                             if not (d.get("id") in new_ids and d.get("action") == "call_to_arms" and d.get("target") in tags)]
+        res["ally_rows_added"] = [x for x in res["ally_rows_added"] if x.split(" ", 1)[1] not in tags]
     with open(a.out or a.plan, "w", encoding="utf-8") as fh:
         json.dump(plan, fh, ensure_ascii=False, indent=1)
     print(table(res))
+    if res.get("close"):
+        print(close_table(res["close"]))
     return 0
 
 
