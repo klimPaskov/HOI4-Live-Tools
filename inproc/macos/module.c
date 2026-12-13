@@ -29,6 +29,7 @@
 #include "../core/testload.h" /* test-bed save load */
 #include "../core/oready.h" /* order readiness */
 #include "../core/capture.h"
+#include "../core/clock.h"
 #include <sys/mman.h>
 #include <semaphore.h>
 #include <dispatch/dispatch.h>
@@ -229,6 +230,26 @@ static int code_ptr(uint64_t a) { /* inside the game image's __text (slid) */
     return a >= g_im.text_addr + (uint64_t)g_slide && a < g_im.text_addr + g_im.text_size + (uint64_t)g_slide;
 }
 
+/* Why the toggle's own gate held (core/clock.h, scanned): the game state's "session started" byte (0: the game's start
+ * step has not run, e.g. after a load that skipped it), else the gate's member objects by class (the window that holds the
+ * pause key is one of them). Reads only. */
+static void gate_reason(uint64_t gs, uint64_t idler, int b, char *out, size_t n) {
+    uint8_t st = 2; uint64_t holder = 0;
+    if (!g_t.clock[2].ok) { snprintf(out, n, "the game's own pause gate kept it %s (gate not resolved on this build)", b ? "paused" : "running"); return; }
+    if (sread(gs + g_t.clock[2].value, &st, 1) && st == 0) {
+        snprintf(out, n, "the game's own pause gate kept it %s: the session is not started (game state +0x%llx = 0: the game's start step has not run)",
+                 b ? "paused" : "running", (unsigned long long)g_t.clock[2].value);
+        return;
+    }
+    size_t at = (size_t)snprintf(out, n, "the game's own pause gate kept it %s: session started %d; a window of the gate holds it:", b ? "paused" : "running", st);
+    char cls[64] = "";
+    if (sq(idler + g_t.clock[2].extra, &holder) && dyn_type(holder, cls, sizeof cls) && at < n) at += (size_t)snprintf(out + at, n - at, " %s", cls);
+    for (int i = 0; i < g_gate_nmembers && at < n; i++) {
+        uint64_t mo = 0; char mc[64] = "";
+        if (holder && sq(holder + g_gate_members[i], &mo) && mo && dyn_type(mo, mc, sizeof mc)) at += (size_t)snprintf(out + at, n - at, " +0x%x %s", g_gate_members[i], mc);
+    }
+}
+
 static void run_job(void *ctx) {
     job_t *j = (job_t *)ctx;
     long long now = mono_us();
@@ -292,9 +313,7 @@ static void run_job(void *ctx) {
         b = 2;
         sread(idler + off, &b, 1);
         j->paused_after = b;
-        if (b != j->pause_target)
-            snprintf(j->reason, sizeof j->reason, "the game's own pause gate kept it %s (a window that blocks the pause key is open, or the session is not running)",
-                     b ? "paused" : "running");
+        if (b != j->pause_target) gate_reason(gs, idler, b, j->reason, sizeof j->reason);
         finish(j); return;
     }
     int32_t snd = -1;
@@ -565,6 +584,8 @@ typedef struct {
     /* units (engineer 75): each division's army before the post (the read-back compares), a new name (std::string
      * short form: at most 22 bytes), divisions not yet in an army are legal for a new army / a transfer */
     uint64_t grp_before[J2_DIVS]; char name[24]; int nname; int allow_free;
+    /* units.leader: the group's commander field before the post; army group ops: each army's parent before (grp_before) */
+    uint64_t lead_before; int lead_read, par_read;
     /* engineer 125: justify: the war goal type's key (the game's own key, e.g. take_state) */
     char wgkey[64];
     /* events (engineer 76): the window's pending id, event, its handle, the country, the option chosen (shown place ->
@@ -2520,6 +2541,15 @@ static job2_t *post2_prepare(const char *op, const char *objs, const char *vals,
             else if (parse_list_u64(obj2, o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0];
         }
         if (!why && !strcmp(op, "units.to_army_group") && !j->obj2) why = "obj2: the army group";
+        /* the before-state the module's own read-back compares (a leader: the group's commander field; an army group op:
+         * each army's parent group) */
+        if (!why && !strcmp(op, "units.leader") && g_t.st2.army.ok && g_t.st2.army.grp_leader_off)
+            j->lead_read = sq(j->obj[0] + g_t.st2.army.grp_leader_off, &j->lead_before);
+        if (!why && (!strcmp(op, "units.army_group_new") || !strcmp(op, "units.to_army_group") || !strcmp(op, "units.from_army_group")) &&
+            g_t.st2.fronts.ok && g_t.st2.fronts.group_parent_off) {
+            j->par_read = 1;
+            for (int k = 0; k < j->n && k < J2_DIVS; k++) if (!sq(j->obj[k] + g_t.st2.fronts.group_parent_off, &j->grp_before[k])) j->par_read = 0;
+        }
     } else if (!strncmp(op, "politics.", 9)) {
         /* engineer 79: objs = ONE idea (exact CIdea); replace: obj2 = the slot's current idea (same class) */
         int rep = !strcmp(op, "politics.replace");
@@ -3109,6 +3139,47 @@ static int post2_finish(job2_t *j, const char *op, long id, long long t0, char *
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
         }
     }
+    /* units.leader: the group's own commander field holds the leader sent (NULL = unassigned); units.army_group_new /
+     * to_army_group / from_army_group: every army's parent group changed from before (new: to ONE common group that none
+     * of them had; to: to the named army group). 3 s, paused-aware. The armies list of army_group_new was moved into divs */
+    if ((!strcmp(op, "units.leader") && j->lead_read) && j->posted) {
+        uint64_t cur = 0;
+        long long start = mono_us();
+        pending = 1;
+        if (j->lead_before == j->obj2) { pending = 0; snprintf(rbx, sizeof rbx, ",\"leader\":\"0x%llx\",\"already\":true", (unsigned long long)j->obj2); }
+        while (pending && mono_us() - start < 3000000) {
+            pending = !(sq(j->obj[0] + g_t.st2.army.grp_leader_off, &cur) && cur == j->obj2);
+            if (pending) usleep(2000);
+        }
+        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; if (!rbx[0]) snprintf(rbx, sizeof rbx, ",\"leader\":\"0x%llx\",\"leader_before\":\"0x%llx\"", (unsigned long long)j->obj2, (unsigned long long)j->lead_before); }
+        else {
+            reads_t r; do_reads(&r);
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the group's commander is not the leader sent after 3 s in a running game (it holds 0x%llx)", (unsigned long long)cur);
+            else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
+        }
+    }
+    if ((!strcmp(op, "units.army_group_new") || !strcmp(op, "units.to_army_group") || !strcmp(op, "units.from_army_group")) && j->posted && j->par_read) {
+        const uint32_t po = g_t.st2.fronts.group_parent_off;
+        int na = !strcmp(op, "units.army_group_new") ? j->ndiv : j->n;
+        const uint64_t *arm = !strcmp(op, "units.army_group_new") ? j->divs : j->obj;
+        uint64_t p0 = 0;
+        long long start = mono_us();
+        pending = 1;
+        int kind = !strcmp(op, "units.army_group_new") ? UNITS_RB_GROUP_NEW : !strcmp(op, "units.to_army_group") ? UNITS_RB_TO_GROUP : UNITS_RB_FROM_GROUP;
+        uint64_t after[J2_DIVS];
+        if (na > J2_DIVS) na = J2_DIVS;
+        while (pending && mono_us() - start < 3000000) {
+            for (int a = 0; a < na; a++) if (!sq(arm[a] + po, &after[a])) after[a] = 0;
+            pending = !units_parents_moved(kind, na, j->grp_before, after, j->obj2, &p0);
+            if (pending) usleep(2000);
+        }
+        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"parent\":\"0x%llx\",\"armies\":%d", (unsigned long long)p0, na); }
+        else {
+            reads_t r; do_reads(&r);
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the armies' parent group did not change as asked after 3 s in a running game");
+            else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
+        }
+    }
     /* holds (engineer 79): every posted state is in the area order (an existing order: its own list; a new order: the
      * one area order of the army that was not there before holds the state, and its id is returned). 3 s, paused-aware */
     if (!strncmp(op, "holds.", 6) && j->posted) {
@@ -3252,6 +3323,13 @@ static int post2_finish(job2_t *j, const char *op, long id, long long t0, char *
             if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, slot ? "posted; the faction's slot does not hold our advisor after 3 s in a running game" : "posted; the faction's joint research does not list the facility after 3 s in a running game");
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
         }
+    }
+    /* every posted request ends in a named outcome: a request the module has no read-back for says so (the MCP tool's
+     * own read-back is then the judge; its verdict reaches the snapshot's orders section) instead of an empty reason */
+    if (j->ran && j->posted && !executed && rb_us < 0 && !j->reason[0] && j->flag != 2 && j->flag != 3) {
+        snprintf(j->reason, sizeof j->reason, "posted; the module has no read-back of this effect: the MCP tool's read-back judges");
+        size_t r0 = strlen(rbx);
+        if (r0 < sizeof rbx) snprintf(rbx + r0, sizeof rbx - r0, ",\"module_readback\":false");
     }
     *unexplained = j->unexplained;
     if (!strcmp(op, "picks.focus") && j->fwhy[0]) { /* bridge c9 slice 2: the game's own answer and reason */

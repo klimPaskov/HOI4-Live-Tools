@@ -41,7 +41,9 @@ typedef struct {
     stage2_table st2;
     scan_cap intel[3];
     scan_cap surrender[2];              /* surrender progress, surrender limit (not in CAP_COUNT) */
-    scan_cap clock[2];                  /* the idler's pause toggle (slot, pause byte), the update-in-progress byte
+    scan_cap clock[4];                  /* [2] the toggle's gate (started byte, holder), [3] the game's start step */
+    uint64_t gate_fn, gate_gs_global;   /* the gate's predicate and the global it reads (unslid) */
+    /* clock[0] the idler's pause toggle (slot, pause byte), clock[1] the update-in-progress byte
                                          * (core/clock.h; not in CAP_COUNT) */
     scan_cap dominance[3];              /* naval dominance: own side, enemy side, record lookup (not in CAP_COUNT) */                  /* bridge c9 F73: ledger army getter, intel level, tag index (not in CAP_COUNT) */
 } caps_table;

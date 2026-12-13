@@ -713,8 +713,12 @@ pub fn orders(
         let answers = image::flusher().map(|f| f(&collected));
         Some((answers, ms(t)))
     };
+    let hour_now = live_hour();
     for (r, w) in results.iter_mut().zip(waits) {
-        let Some((p, range)) = w else { continue };
+        let Some((p, range)) = w else {
+            hand_over_at_send(r, rid, hour_now);
+            continue;
+        };
         if let (false, Some((answers, _))) = (range.is_empty(), &flushed) {
             match answers {
                 Some(Ok(a)) => {
@@ -736,6 +740,7 @@ pub fn orders(
                         };
                         r["result"] = json!("refused");
                         r["code"] = json!(code);
+                        hand_over_at_send(r, rid, hour_now);
                         continue;
                     }
                 }
@@ -754,6 +759,33 @@ pub fn orders(
             "ms": flushed.as_ref().map(|f| f.1)},
         "ms": {"total": ms(began)}, "results": results}),
     )
+}
+
+/// Every order of a batch ends in one recorded outcome in the snapshot's `orders` section: an order
+/// whose result was final in the batch's own answer (applied by its tool's read-back, refused by a
+/// guard, the game's check or the module) is handed over there too, marked `at_send`, so a consumer
+/// that reads only the section sees every outcome once. An order refused `ui_route_only` is not an
+/// outcome (its sender runs it alone) and is not handed over.
+fn hand_over_at_send(r: &Value, rid: &str, hour: Option<i32>) {
+    let result = r["result"].as_str().unwrap_or("");
+    if result == "pending" || r["code"] == "ui_route_only" || r["code"] == "invalid_arguments" && r["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("twice"))
+    {
+        return;
+    }
+    let mut v = r.clone();
+    if let Some(m) = v.as_object_mut() {
+        m.remove("receipt");
+        m.remove("module");
+        m.insert("at_send".into(), json!(true));
+        m.insert(
+            "request_id".into(),
+            json!(format!("{rid}:{}", r["id"].as_str().unwrap_or(""))),
+        );
+        m.insert("judged_at".into(), json!({"generation": image::store().generation(), "hour": hour}));
+    }
+    pending().deliver(v);
 }
 
 /// An order whose verdict waits for a newer image.
@@ -1027,6 +1059,8 @@ pub fn step(
 
 #[cfg(test)]
 mod tests {
+    /// the tests that post into or drain the one pending table run one at a time
+    static PENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]
     fn a_step_checks_its_arguments_and_its_gate_before_anything_moves() {
         let call =
@@ -1062,6 +1096,7 @@ mod tests {
 
     #[test]
     fn a_batch_refuses_ui_only_kinds_and_maps_receipts() {
+        let _one = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         let args: Map<String, Value> =
             serde_json::from_value(json!({"lease_token":"l","request_id":"r",
             "orders":[{"id":"a","tool":"hoi4_design_create","args":{}},
@@ -1091,7 +1126,42 @@ mod tests {
     }
 
     #[test]
+    fn an_order_final_in_the_batch_answer_is_handed_over_once_in_the_orders_section() {
+        let _one = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        let args: Map<String, Value> =
+            serde_json::from_value(json!({"lease_token":"l","request_id":"hs",
+            "orders":[{"id":"a","tool":"hoi4_design_create","args":{}},
+                      {"id":"b","tool":"hoi4_army_commander","args":{"army":"X","general":"G"}},
+                      {"id":"c","tool":"hoi4_army_commander","args":{"army":"Y","general":"G"}}]}))
+            .unwrap();
+        let call = |_: &str, a: &Value| -> Result<Value> {
+            if a["army"] == "Y" {
+                return Err(Error::new("unknown_commander", "no such general"));
+            }
+            Ok(json!({"status":"Verified"}))
+        };
+        orders(&args, &call).unwrap();
+        let g = image::store().generation();
+        let mine = |v: &Value| -> Vec<Value> {
+            v["verdicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x["request_id"].as_str().is_some_and(|r| r.starts_with("hs:")))
+                .cloned()
+                .collect()
+        };
+        let got = mine(&judge_pending(g, 1, &|_, _| unreachable!()));
+        assert_eq!(got.len(), 2, "applied and refused, not the ui_route_only one: {got:?}");
+        assert!(got.iter().all(|v| v["at_send"] == true));
+        assert!(got.iter().any(|v| v["id"] == "b" && v["result"] == "applied"));
+        assert!(got.iter().any(|v| v["id"] == "c" && v["result"] == "refused" && v["code"] == "unknown_commander"));
+        assert!(mine(&judge_pending(g, 1, &|_, _| unreachable!())).is_empty(), "handed over once");
+    }
+
+    #[test]
     fn a_batch_answers_at_once_and_the_verdict_comes_with_a_newer_image() {
+        let _one = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         let args: Map<String, Value> =
             serde_json::from_value(json!({"lease_token":"l","request_id":"pv",
             "orders":[{"id":"m1","tool":"hoi4_army_move","args":{"army":"X","province_id":5}}]}))

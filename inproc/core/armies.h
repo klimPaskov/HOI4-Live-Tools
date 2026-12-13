@@ -97,4 +97,11 @@ uint32_t armies_track_update(armies_track *t, const army_read *r);
  * written, -1 when the buffer was too small (nothing usable written). */
 int armies_json(const army_facts *f, const armies_track *t, const army_read *r, uint64_t since_epoch, int64_t since,
                 char *out, size_t n);
+/* The module's own read-back of an army-structure command (pure: the caller reads the fields).
+ *   op 0 a new army group: every army's parent is ONE group none of them had before;
+ *   op 1 into an army group: every army's parent is `target` and differs from before;
+ *   op 2 out of an army group: every army's parent differs from before.
+ * Returns 1 when the effect is seen, 0 when not (yet). `common` gets the shared parent (op 0/1). */
+enum { UNITS_RB_GROUP_NEW, UNITS_RB_TO_GROUP, UNITS_RB_FROM_GROUP };
+int units_parents_moved(int op, int n, const uint64_t *before, const uint64_t *after, uint64_t target, uint64_t *common);
 #endif

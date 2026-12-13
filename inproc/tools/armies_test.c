@@ -156,6 +156,23 @@ int main(void) {
         check("a template name cut inside a UTF-8 character drops the partial character", found);
         w64(d1 + 0x3b0, tmpl);
     }
+    /* the module's read-back of army-group commands: a new group is ONE parent none had; into a named group; out of it */
+    {
+        uint64_t b[3] = {0x100, 0x100, 0x200}, a[3] = {0x900, 0x900, 0x900}, cm = 0;
+        check("a new army group: every army under one parent none had before", units_parents_moved(UNITS_RB_GROUP_NEW, 3, b, a, 0, &cm) == 1 && cm == 0x900);
+        uint64_t a2[3] = {0x900, 0x900, 0x200};
+        check("a new army group: an army still under its old parent is not executed", units_parents_moved(UNITS_RB_GROUP_NEW, 3, b, a2, 0, &cm) == 0);
+        uint64_t a3[3] = {0x900, 0x901, 0x900};
+        check("a new army group: two different new parents is not one group", units_parents_moved(UNITS_RB_GROUP_NEW, 3, b, a3, 0, &cm) == 0);
+        uint64_t b4[2] = {0x100, 0x200}, a4[2] = {0x200, 0x200};
+        check("a new army group: a parent one army already had is not new", units_parents_moved(UNITS_RB_GROUP_NEW, 2, b4, a4, 0, &cm) == 0);
+        check("into a named army group: the target is the parent", units_parents_moved(UNITS_RB_TO_GROUP, 3, b, a, 0x900, &cm) == 1);
+        check("into a named army group: another parent is not executed", units_parents_moved(UNITS_RB_TO_GROUP, 3, b, a, 0x901, &cm) == 0);
+        uint64_t a5[3] = {0x50, 0x51, 0x52};
+        check("out of an army group: each parent changed", units_parents_moved(UNITS_RB_FROM_GROUP, 3, b, a5, 0, &cm) == 1);
+        check("out of an army group: an unreadable (0) parent is not executed", units_parents_moved(UNITS_RB_FROM_GROUP, 1, b, (uint64_t[]){0}, 0, &cm) == 0);
+        check("no armies: nothing executed", units_parents_moved(UNITS_RB_GROUP_NEW, 0, b, a, 0, &cm) == 0);
+    }
     army_facts off = f; off.ok = 0;
     check("unresolved facts read nothing", armies_read(&off, &of, rd, vt, country, TAG, &r) == -1);
     printf("%s\n", fails ? "ARMIES FAIL" : "ARMIES ALL PASS");
