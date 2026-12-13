@@ -481,7 +481,7 @@ impl Learner {
         self.store
             .calibration
             .get(kind.name())
-            .map_or(false, |c| c.n >= MIN_TRUST_N && c.platt.map_or(false, |(a, _)| a >= MIN_INFORMATIVE_SLOPE))
+            .is_some_and(|c| c.n >= MIN_TRUST_N && c.platt.is_some_and(|(a, _)| a >= MIN_INFORMATIVE_SLOPE))
     }
 
     pub fn join_rate(&self, bond: &str) -> Option<f64> {
