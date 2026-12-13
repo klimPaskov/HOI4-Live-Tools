@@ -14,6 +14,8 @@ pub mod combat;
 pub mod content;
 pub mod defines;
 pub mod division;
+pub mod observe;
+pub mod odds;
 pub mod search;
 pub mod seen;
 pub mod units;

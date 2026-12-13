@@ -6,9 +6,13 @@
 static oready_facts g_oready;
 typedef char (*ready_fn)(void *order, void *why);
 typedef void (*opdel_fn)(void *);
+typedef void *(*rdy_country_fn)(const int32_t *tag);
+typedef int (*rdy_cap_fn)(void *country);
+typedef char (*rdy_full_fn)(void *country);
 
 typedef struct {
     int refs, ok, ready, kind, executing;
+    int caps, assigned, div_cap, plan_cap, plan_full; /* caps: 1 when read (invasions) */
     uint64_t group; int32_t order_id;
     char reason[160];
     char *text; size_t cap;
@@ -55,6 +59,20 @@ static void run_jobrdy(void *ctx) {
         oready_plain_json(txt, len, j->text, j->cap);
         if (heap) opdel(heap);
         j->kind = kind; j->executing = ex; j->ok = 1;
+        /* the capacities, by the game's own getters on the order's country (a pure computation) */
+        uint64_t sl = (uint64_t)g_slide, grp = 0; int32_t as = -1;
+        if (kind == 3 && g_oready.caps_ok && code_ptr(g_oready.country_of + sl) && code_ptr(g_oready.div_cap + sl) &&
+            code_ptr(g_oready.plan_cap + sl) && code_ptr(g_oready.plan_full + sl) && sq(o + g_oready.group_off, &grp) && grp == j->group &&
+            sread(o + g_oready.assigned_off, &as, 4) && as >= 0) {
+            void *c = ((rdy_country_fn)(uintptr_t)(g_oready.country_of + sl))((const int32_t *)(uintptr_t)(grp + g_oready.tag_off));
+            if (c) {
+                j->assigned = as;
+                j->div_cap = ((rdy_cap_fn)(uintptr_t)(g_oready.div_cap + sl))(c);
+                j->plan_cap = ((rdy_cap_fn)(uintptr_t)(g_oready.plan_cap + sl))(c);
+                j->plan_full = ((rdy_full_fn)(uintptr_t)(g_oready.plan_full + sl))(c) != 0;
+                j->caps = 1;
+            }
+        }
     }
     dispatch_semaphore_signal(j->done);
     jobrdy_release(j);
@@ -72,9 +90,14 @@ static int be_order_ready(const char *group, int64_t order_id, char *out, size_t
         snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\""); jobrdy_release(j); return 0;
     }
     int ok = j->ok;
-    if (ok) snprintf(out, n, "\"group\":\"0x%llx\",\"order_id\":%d,\"kind\":%d,\"kind_name\":\"%s\",\"executing\":%s,\"ready\":%s,\"why\":\"%s\",\"read_ms\":%.2f",
-                     (unsigned long long)g[0], j->order_id, j->kind, j->kind == 3 ? "naval_invasion" : j->kind == 4 ? "paradrop" : "other",
-                     j->executing ? "true" : "false", j->ready ? "true" : "false", j->text, (mono_us() - t0) / 1000.0);
+    if (ok) {
+        char caps[200] = "";
+        if (j->caps) snprintf(caps, sizeof caps, "\"divisions_assigned\":%d,\"division_cap\":%d,\"plan_cap\":%d,\"plan_cap_reached\":%s,",
+                              j->assigned, j->div_cap, j->plan_cap, j->plan_full ? "true" : "false");
+        snprintf(out, n, "\"group\":\"0x%llx\",\"order_id\":%d,\"kind\":%d,\"kind_name\":\"%s\",\"executing\":%s,\"ready\":%s,%s\"why\":\"%s\",\"read_ms\":%.2f",
+                 (unsigned long long)g[0], j->order_id, j->kind, j->kind == 3 ? "naval_invasion" : j->kind == 4 ? "paradrop" : "other",
+                 j->executing ? "true" : "false", j->ready ? "true" : "false", caps, j->text, (mono_us() - t0) / 1000.0);
+    }
     else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
     logj("\"event\":\"order_ready\",\"group\":\"0x%llx\",\"order\":%d,\"ok\":%s,\"ready\":%s,\"ms\":%.2f", (unsigned long long)g[0],
          j->order_id, ok ? "true" : "false", j->ready ? "true" : "false", (mono_us() - t0) / 1000.0);

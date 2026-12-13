@@ -198,10 +198,17 @@ fn fighting(u: &Unit) -> bool {
 
 /// The line of a side: the divisions in it keep their places; the next fighting ones join while
 /// the line is narrower than the battle and the over-width penalty stays at or above its cap.
-fn fill(line: &mut Vec<usize>, units: &[Unit], rules: &Rules, width: f64) {
+fn fill(
+    line: &mut Vec<usize>,
+    units: &[Unit],
+    rules: &Rules,
+    width: f64,
+    join: &[usize],
+    hour: usize,
+) {
     line.retain(|i| fighting(&units[*i]));
     for (i, u) in units.iter().enumerate() {
-        if line.contains(&i) || !fighting(u) {
+        if line.contains(&i) || !fighting(u) || join.get(i).is_some_and(|h| *h > hour) {
             continue;
         }
         let used: f64 = line.iter().map(|j| units[*j].width).sum();
@@ -324,8 +331,22 @@ fn side_hour(
 /// One hit row of an hour: (target, then the four damage numbers the hour sums).
 type Hit = (usize, f64, f64, f64, f64);
 
-#[allow(clippy::needless_range_loop)] // s indexes both sides (units, lines, outcome)
+/// One hour-by-hour battle, every unit in line from the start.
 pub fn run(rules: &Rules, setup: &Setup, attacker: &Side, defender: &Side) -> Outcome {
+    run_joined(rules, setup, attacker, defender, [&[], &[]])
+}
+
+/// [`run`] with the first hour each unit may enter the line (per side, index = unit; missing = 0,
+/// at once). Observed battles: the game's reserves join by NMilitary.REINFORCE_CHANCE per hour,
+/// not at once.
+#[allow(clippy::needless_range_loop)]
+pub fn run_joined(
+    rules: &Rules,
+    setup: &Setup,
+    attacker: &Side,
+    defender: &Side,
+    joins: [&[usize]; 2],
+) -> Outcome {
     let mut units = [attacker.units.clone(), defender.units.clone()];
     let mults = [
         (attacker.attack_mult, attacker.defence_mult),
@@ -335,7 +356,7 @@ pub fn run(rules: &Rules, setup: &Setup, attacker: &Side, defender: &Side) -> Ou
     let mut out = Outcome::default();
     for hour in 0..setup.hours {
         for s in 0..2 {
-            fill(&mut lines[s], &units[s], rules, setup.width);
+            fill(&mut lines[s], &units[s], rules, setup.width, joins[s], hour);
         }
         let wf = [
             width_factor(&lines[0], &units[0], rules, setup),

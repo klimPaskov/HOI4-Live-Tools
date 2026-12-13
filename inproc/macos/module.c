@@ -4374,6 +4374,7 @@ static void *worker(void *arg) {
     /* ---- order readiness */
     oready_scan(&g_im, &g_oready);
     logj("\"event\":\"order_ready_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.ok ? "true" : "false", g_oready.evidence);
+    logj("\"event\":\"order_caps_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.caps_ok ? "true" : "false", g_oready.cap_evidence);
     logj("\"event\":\"load_save_scan\",\"ok\":%s,\"lock\":%s,\"evidence\":\"%s\"", g_load.ok ? "true" : "false", g_testbed_lock ? "true" : "false", g_load.evidence);
     long long t1 = now_ms();
     static char js[65536];
