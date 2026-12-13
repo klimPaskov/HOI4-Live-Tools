@@ -149,14 +149,77 @@ fn has_construction_rows(plan: &Value) -> bool {
 /// The core lanes of the pool owners, in the order of their measured idle days.
 pub fn lanes() -> Vec<Box<dyn Lane>> {
     vec![
-        Box::new(ResearchLane::default()),
-        Box::new(ConstructionLane::default()),
-        Box::new(FactoriesLane::default()),
-        Box::new(TrainingLane::default()),
-        Box::new(DecisionsLane::default()),
-        Box::new(OfficerCorpsLane::default()),
+        Box::new(Routed(ResearchLane::default())),
+        Box::new(Routed(ConstructionLane::default())),
+        Box::new(Routed(FactoriesLane::default())),
+        Box::new(Routed(TrainingLane::default())),
+        Box::new(Routed(DecisionsLane::default())),
+        Box::new(Routed(OfficerCorpsLane::default())),
     ]
 }
+
+/// A pool lane whose choose records name the route each of its orders takes (`routes`: tool ->
+/// in_process or input), so the record says what an order costs the server.
+pub struct Routed<L: Lane>(pub L);
+
+impl<L: Lane> Lane for Routed<L> {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn sections(&self) -> &[&'static str] {
+        self.0.sections()
+    }
+    fn extra_reads(&self, pic: &Picture, mem: &dyn Memory) -> Vec<(String, Value)> {
+        self.0.extra_reads(pic, mem)
+    }
+    fn due(&self, pic: &Picture, mem: &dyn Memory) -> bool {
+        self.0.due(pic, mem)
+    }
+    fn assumptions(&self, mem: &dyn Memory) -> Vec<crate::exec_core::Assumption> {
+        self.0.assumptions(mem)
+    }
+    fn decide(
+        &mut self,
+        pic: &Picture,
+        mem: &dyn Memory,
+        plan: &Value,
+        outcomes: &[Outcome],
+        broken: &[crate::exec_core::Assumption],
+    ) -> Decision {
+        let mut d = self.0.decide(pic, mem, plan, outcomes, broken);
+        if !d.orders.is_empty() {
+            let routes: serde_json::Map<String, Value> =
+                d.orders.iter().map(|o| (o.tool.clone(), json!(route_of(&o.tool)))).collect();
+            for r in d.records.iter_mut().filter(|r| r["kind"] == "choose") {
+                r["routes"] = json!(routes);
+            }
+        }
+        d
+    }
+}
+
+/// The lanes of the pool owners (their names as orders carry them).
+pub const OWNER_LANES: [&str; 6] = ["research", "construction", "factories", "training", "decisions", "officer_corps"];
+
+/// How an order kind reaches the game: "in_process" (a batch takes it: the game's own command,
+/// milliseconds) or "input" (the panels and the mouse: seconds of the whole server).
+pub fn route_of(tool: &str) -> &'static str {
+    if crate::image_route::BATCH_ORDERS.contains(&tool) {
+        "in_process"
+    } else {
+        "input"
+    }
+}
+
+/// Whether a pool owner's order the batch refused `ui_route_only` stays refused instead of going
+/// alone by the input route: every kind with an in-process route (its family switched off or not
+/// live-passed is a refusal the lane holds, never seconds of input on its own).
+pub fn no_input_fallback(lane: &str, tool: &str) -> bool {
+    OWNER_LANES.contains(&lane) && route_of(tool) == "in_process"
+}
+
+/// A branch's best spirit: (rank, score, spirit, slot arg, category, cost, why).
+type SpiritPick = (u8, f64, String, String, String, f64, String);
 
 /// The game year of an hour (365-day calendar from year -5000, as `date.raw`).
 fn year_of(hour: GameHour) -> i64 {
@@ -835,27 +898,39 @@ impl Lane for FactoriesLane {
             .get("stockpile")
             .and_then(|s| s["equipment"].as_array().cloned())
             .unwrap_or_default();
-        let draw: HashMap<String, f64> = mem
-            .get(TRAINING_DRAW)
-            .and_then(|v| serde_json::from_value(v["draw"].clone()).ok())
-            .unwrap_or_default();
+        let row = mem.get(TRAINING_DRAW).cloned().unwrap_or(Value::Null);
+        let draw: HashMap<String, f64> = serde_json::from_value(row["draw"].clone()).unwrap_or_default();
         let lines: Vec<(i64, String, i64, f64)> = Self::lines(pic);
-        let needs = factory_needs(&rows, &draw, &lines, plan);
+        let needs = factory_needs(&rows, &draw, &row["goal"], &lines, plan);
         let mut left = idle;
         let mut chosen: Vec<String> = Vec::new();
         let mut rejected: Vec<Value> = Vec::new();
-        // the lacking archetypes share the idle factories by the factory-days each lacks (a need
-        // no line makes yet takes an equal share: its output per factory is unread)
-        let known: f64 = needs.iter().filter_map(|n| n.factory_days).sum();
-        let count = needs.len() as i64;
+        // rank by rank (what nothing makes, what lacks now, the force goal, a drained stock), the
+        // needs of a rank share what is left by the factory-days each lacks (a need no line makes
+        // yet takes an equal share: its output per factory is unread)
+        let mut group: Option<(u8, i64, f64, i64)> = None;
         for n in &needs {
             if left <= 0 {
                 rejected.push(json!({"id": n.archetype, "value": n.lack, "why": "no idle factory left"}));
                 continue;
             }
-            let share = match n.factory_days {
-                Some(fd) if known > 0.0 && n.line.is_some() => ((idle as f64) * fd / known).ceil() as i64,
-                _ => (idle + count - 1) / count.max(1),
+            if group.is_none_or(|g| g.0 != n.rank) {
+                let same: Vec<&FactoryNeed> = needs.iter().filter(|m| m.rank == n.rank).collect();
+                let known: f64 = same.iter().filter(|m| m.line.is_some()).filter_map(|m| m.factory_days).sum();
+                group = Some((n.rank, left, known, same.len() as i64));
+            }
+            let (_, pool, known, count) = group.unwrap_or((n.rank, left, 0.0, 1));
+            let all = needs.len() as i64;
+            let share = match (&n.line, n.factory_days) {
+                // the plan's train line: its own size (logistics.trains.factories), else the one
+                // factory the owner's standing rule puts on trains
+                (None, _) if n.archetype.starts_with("train_equipment") => {
+                    plan["logistics"]["trains"]["factories"].as_i64().unwrap_or(1)
+                }
+                // a new line's output per factory is unread: an equal share of the idle ones
+                (None, _) => (idle + all - 1) / all.max(1),
+                (Some(_), Some(fd)) if known > 0.0 => ((pool as f64) * fd / known).ceil() as i64,
+                _ => (pool + count - 1) / count.max(1),
             }
             .clamp(1, left);
             let order = match &n.line {
@@ -930,6 +1005,8 @@ impl Lane for FactoriesLane {
 /// logistics asks while none runs.
 #[derive(Debug, Clone)]
 pub struct FactoryNeed {
+    /// 0 nothing makes it, 1 lacking now, 2 the force goal ahead, 3 a drained stock
+    pub rank: u8,
     pub archetype: String,
     /// the amount lacking (equipment units)
     pub lack: f64,
@@ -941,10 +1018,13 @@ pub struct FactoryNeed {
 }
 
 /// The equipment needs, most urgent first: what nothing makes yet, then the lack in factory-days,
-/// then the drained stocks by their days of cover. Pure.
+/// then what the land force goal still wants by its date (`goal`: the training lane's
+/// goal_demand) beyond the stock and the lines' output until then, then the drained stocks by
+/// their days of cover. Pure.
 pub fn factory_needs(
     rows: &[Value],
     draw: &HashMap<String, f64>,
+    goal: &Value,
     lines: &[(i64, String, i64, f64)],
     plan: &Value,
 ) -> Vec<FactoryNeed> {
@@ -989,7 +1069,29 @@ pub fn factory_needs(
                 _ => {}
             }
             let (rank, key) = if line.is_none() { (0, lack) } else { (1, fd.unwrap_or(lack)) };
-            out.push((rank, key, FactoryNeed { archetype: a.into(), lack, factory_days: fd, line, why }));
+            out.push((rank, key, FactoryNeed { rank, archetype: a.into(), lack, factory_days: fd, line, why }));
+            continue;
+        }
+        // the force goal: its divisions' equipment by its date, beyond the spare stock and what
+        // the lines make until then
+        let days = goal["days"].as_f64().unwrap_or(0.0);
+        let wanted = goal["need"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| k.as_str() == a || k.starts_with(a))
+            .filter_map(|(_, v)| v.as_f64())
+            .sum::<f64>();
+        let ahead = wanted - (-lack) - made * days;
+        if wanted > 0.0 && days > 0.0 && ahead > 0.0 {
+            let fd = per_factory.map(|p| ahead / p);
+            let mut why = format!("{a}: the {}-division goal in {days:.0} days wants {wanted:.0} more ({} short at the {} need); {:.0} spare + {made:.1} a day leaves {ahead:.0}",
+                goal["goal"], goal["short"], goal["template"].as_str().unwrap_or("?"), -lack);
+            if line.is_none() {
+                why.push_str(": no line makes it");
+            }
+            let (rank, key) = if line.is_none() { (0, ahead) } else { (2, fd.unwrap_or(ahead)) };
+            out.push((rank, key, FactoryNeed { rank, archetype: a.into(), lack: ahead, factory_days: fd, line, why }));
             continue;
         }
         // a stock a war drains (the measured net is negative) runs out in its days of cover
@@ -998,7 +1100,7 @@ pub fn factory_needs(
             let spare = -lack;
             let days = spare / -net;
             let fd = per_factory.map(|p| -net / p);
-            out.push((2, -days, FactoryNeed { archetype: a.into(), lack: -net, factory_days: fd, line,
+            out.push((3, -days, FactoryNeed { rank: 3, archetype: a.into(), lack: -net, factory_days: fd, line,
                 why: format!("{a} drains {:.1} a day: {spare:.0} spare lasts {days:.0} days", -net) }));
         }
     }
@@ -1009,7 +1111,7 @@ pub fn factory_needs(
         && !out.iter().any(|n| n.2.archetype.starts_with("train_equipment"))
         && rows.iter().any(|r| r["archetype"].as_str().is_some_and(|a| a.starts_with("train_equipment")))
     {
-        out.push((0, 0.0, FactoryNeed { archetype: "train_equipment".into(), lack: 0.0,
+        out.push((0, 0.0, FactoryNeed { rank: 0, archetype: "train_equipment".into(), lack: 0.0,
             factory_days: None, line: None,
             why: "the plan's logistics asks a train line and none runs".into() }));
     }
@@ -1042,6 +1144,8 @@ pub struct TrainingLane {
     /// an event window refused the last order (events_open): no order until an events read shows
     /// none open
     events_block: bool,
+    /// the hour the in-process route refused a train order (ui_route_only): none for a game day
+    route_block: Option<GameHour>,
     /// order id -> template
     sent: HashMap<String, String>,
     /// the hour a train order went out (the templates are read again before the next)
@@ -1325,6 +1429,25 @@ impl TrainingLane {
         }
         out
     }
+    /// The equipment the next land force goal still wants: the divisions short of it (fielded and
+    /// queued counted) at the most fielded template's need, by the goal's date. A goal, never a
+    /// gate: it is demand for the factories months ahead. Null without a goal ahead.
+    fn goal_demand(&self, plan: &Value, now: GameHour) -> Value {
+        let (ahead, _) = land_goals(plan, now);
+        let Some((goal, at)) = ahead.first().copied() else { return Value::Null };
+        let short = goal.saturating_sub(self.fielded_all() + self.queued_all());
+        let Some((_, d)) = self.details.as_ref() else { return Value::Null };
+        let Some(t) = d["templates"].as_array().and_then(|a| a.iter().max_by_key(|r| r["divisions_using_template"].as_u64().unwrap_or(0))) else {
+            return Value::Null;
+        };
+        let need: serde_json::Map<String, Value> = t["totals"]["equipment_need"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, per)| Some((k.clone(), json!(per.as_f64()? * short as f64))))
+            .collect();
+        json!({"goal": goal, "short": short, "days": (at - now) as f64 / 24.0, "template": t["template"], "need": need})
+    }
     fn detail(&self, template: &str) -> Option<&Value> {
         let (_, d) = self.details.as_ref()?;
         d["templates"].as_array()?.iter().find(|r| r["template"] == json!(template))
@@ -1456,7 +1579,7 @@ impl Lane for TrainingLane {
         if pic.extra(TEMPLATES_READ, &json!({})).is_some() || pic.extra(DETAILS_READ, &json!({})).is_some() {
             d.writes.push(MemoryWrite {
                 key: TRAINING_DRAW.into(),
-                value: json!({"hour": h, "draw": self.queued_draw()}),
+                value: json!({"hour": h, "draw": self.queued_draw(), "goal": self.goal_demand(plan, h)}),
             });
         }
         let reads_sig = |l: &Self| {
@@ -1467,7 +1590,13 @@ impl Lane for TrainingLane {
         };
         for o in outcomes {
             if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) = (&o.result, self.sent.get(&o.id).cloned()) {
-                if why == "events_open" {
+                if why == "ui_route_only" {
+                    // the in-process route is switched off (not live-passed): no input fallback;
+                    // asked again in a game day
+                    self.route_block = Some(h);
+                    d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
+                        "why": "the in-process training route refused it (ui_route_only: its family is not switched on): no input fallback, asked again in a game day"}));
+                } else if why == "events_open" {
                     // the template is not at fault: an event window stands; wait for it to close
                     self.events_block = true;
                     d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
@@ -1513,6 +1642,10 @@ impl Lane for TrainingLane {
         }
         if self.events_block {
             self.quiet(&mut d, h, "nothing trains while an event window stands (the last order was refused events_open)".into());
+            return d;
+        }
+        if self.route_block.is_some_and(|at| h - at < DAY) {
+            self.quiet(&mut d, h, "nothing trains: the in-process training route refused the last order (ui_route_only) and input is never its fallback".into());
             return d;
         }
         if self.templates.is_none() || self.details.is_none() {
@@ -2361,7 +2494,7 @@ impl Lane for OfficerCorpsLane {
         let mut why_not: Vec<String> = Vec::new();
         let mut index: HashMap<String, usize> = HashMap::new();
         // (branch) -> best (rank, score, spirit, slot arg, category, cost, why)
-        let mut best: std::collections::BTreeMap<String, (u8, f64, String, String, String, f64, String)> = Default::default();
+        let mut best: std::collections::BTreeMap<String, SpiritPick> = Default::default();
         for slot in read["slots"].as_array().into_iter().flatten() {
             let branch = slot["branch"].as_str().unwrap_or("army").to_string();
             let category = slot["slot"].as_str().unwrap_or("").to_string();
@@ -2419,8 +2552,16 @@ impl Lane for OfficerCorpsLane {
                 }
             }
         }
+        // the pick goes by the input route (seconds of the whole server): one at a time, the
+        // best branch first, the rest wait for its verdict
+        let mut best: Vec<_> = best.into_iter().collect();
+        best.sort_by(|a, b| (b.1 .0, b.1 .1).partial_cmp(&(a.1 .0, a.1 .1)).unwrap_or(std::cmp::Ordering::Equal));
         for (branch, (rank, score, spirit, slot_arg, category, cost, why)) in best {
             if self.waiting.contains_key(&branch) {
+                continue;
+            }
+            if !self.waiting.is_empty() || !d.orders.is_empty() {
+                why_not.push(format!("{branch}: {spirit} waits for the verdict of the pick out (the input route takes one at a time)"));
                 continue;
             }
             let xp = Self::xp(&read, &branch).unwrap_or(0.0);

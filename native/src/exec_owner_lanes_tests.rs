@@ -420,7 +420,7 @@ fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
         // army's best value per experience (d_big, the command slot: index 2) unless a plan row
         // names an offered spirit (Political Loyalty in the Saturday plan: army:0); the air
         // academy saves (10 of 50 air experience)
-        assert_eq!(g.calls("hoi4_officer_corps_state") >= 1, true, "{label}");
+        assert!(g.calls("hoi4_officer_corps_state") >= 1, "{label}");
         let picked = g.spirits.borrow().clone();
         let names_loyalty = plan["officer_corps"].as_array().is_some_and(|r| r.iter().any(|x| x["spirit"] == "Political Loyalty"));
         assert_eq!(picked, vec![if names_loyalty { "a_loyal" } else { "d_big" }.to_string()], "{label}");
@@ -570,9 +570,8 @@ fn decisions_are_held_by_what_refused_them_and_offered_again_when_it_changes() {
     let row = |k: &str, enabled: bool, cost: f64| json!({"decision": k, "enabled": enabled, "cost": cost,
         "active_timer": false, "effects": {"once": {"building:industrial_complex": 2.0}}});
     let no_events = json!({"events": []});
-    let mut lane = DecisionsLane::default();
     // the panel fallback (the pure read is the default: see the test after the next)
-    lane.state_failed = Some(GameHour::MAX / 2);
+    let mut lane = DecisionsLane { state_failed: Some(GameHour::MAX / 2), ..Default::default() };
     let mut mem: std::collections::BTreeMap<String, Value> = Default::default();
     let a = ["decisions_available"];
     let h0 = crate::plan_predicate::date_hour("1937.3.1").unwrap();
@@ -877,14 +876,24 @@ fn idle_military_factories_go_to_what_the_fielded_and_queued_divisions_lack() {
         (2, "motorized_equipment_1".to_string(), 1, 90.0),
     ];
     let plan = json!({"executor": {"core": true}});
-    let needs = factory_needs(&rows, &draw, &lines, &plan);
+    let needs = factory_needs(&rows, &draw, &Value::Null, &lines, &plan);
     let order: Vec<&str> = needs.iter().map(|n| n.archetype.as_str()).collect();
     assert_eq!(order, ["support_equipment", "train_equipment", "infantry_equipment", "artillery_equipment"], "{needs:?}");
     assert!((needs[2].lack - 1300.0).abs() < 1e-6 && (needs[2].factory_days.unwrap() - 650.0).abs() < 1e-6, "{needs:?}");
     assert!(needs[2].why.contains("queued lines draw 2000"), "{}", needs[2].why);
+    // the force goal ahead is demand months before the divisions exist: 10 divisions short of
+    // the 100-division goal in 30 days at 1100 rifles each want 11000; the 1000 spare and 600
+    // made by then leave 9400 (4700 factory-days at 2 a factory a day)
+    let calm = vec![json!({"archetype": "infantry_equipment", "stockpile": 1000.0, "fielded_short": 0.0,
+        "produced_per_day": 20.0, "factories": 10})];
+    let goal = json!({"goal": 100, "short": 10, "days": 30.0, "template": "Inf", "need": {"infantry_equipment": 11000.0}});
+    let g = factory_needs(&calm, &HashMap::new(), &goal, &lines, &json!({"logistics": {"trains": false}}));
+    assert_eq!(g.len(), 1, "{g:?}");
+    assert_eq!((g[0].rank, g[0].lack.round(), g[0].factory_days.map(f64::round)), (2, 9400.0, Some(4700.0)), "{g:?}");
+    assert!(g[0].why.contains("100-division goal in 30 days"), "{}", g[0].why);
     // a plan that declines trains opens none
     let off = json!({"executor": {"core": true}, "logistics": {"trains": false}});
-    assert!(!factory_needs(&rows, &draw, &lines, &off).iter().any(|n| n.archetype == "train_equipment"));
+    assert!(!factory_needs(&rows, &draw, &Value::Null, &lines, &off).iter().any(|n| n.archetype == "train_equipment"));
 
     // the lane: 20 idle (33 military, 13 on lines)
     let h0 = crate::plan_predicate::date_hour("1939.8.14").unwrap();
@@ -902,12 +911,13 @@ fn idle_military_factories_go_to_what_the_fielded_and_queued_divisions_lack() {
     let mut lane = FactoriesLane::default();
     let d = lane.decide(&pic(h0, 1), &mem, &plan, &[], &[]);
     let sent: Vec<(String, Value)> = d.orders.iter().map(|o| (o.tool.clone(), o.args.clone())).collect();
-    // support and trains take an equal share each (20 / 4 = 5); the rest by factory-days:
-    // rifles ceil(20 x 650/1050) = 13 but only 10 are left; guns get none
+    // support takes an equal share of the 20 (20 / 4 = 5), the train line the one factory of the
+    // standing rule; the 14 left go by factory-days: rifles ceil(14 x 650/1050) = 9, guns the 5 left
     assert_eq!(sent, vec![
         ("hoi4_production_add".to_string(), json!({"equipment": "support_equipment", "factories": 5})),
-        ("hoi4_production_add".to_string(), json!({"equipment": "train_equipment", "factories": 5})),
-        ("hoi4_production_set".to_string(), json!({"line": 0, "equipment": "infantry_equipment_1", "factories": 20})),
+        ("hoi4_production_add".to_string(), json!({"equipment": "train_equipment", "factories": 1})),
+        ("hoi4_production_set".to_string(), json!({"line": 0, "equipment": "infantry_equipment_1", "factories": 19})),
+        ("hoi4_production_set".to_string(), json!({"line": 1, "equipment": "artillery_equipment_1", "factories": 7})),
     ], "{:?}", d.records);
     let why = d.records.iter().find(|r| r["kind"] == "choose").unwrap()["why"].as_str().unwrap().to_string();
     assert!(why.contains("20 idle military factories") && why.contains("no line makes it"), "{why}");
@@ -958,4 +968,27 @@ fn a_priced_cost_against_an_unpriced_gain_is_recorded_unpriced_with_its_effects(
     assert!(d.orders.iter().any(|o| o.tool == "hoi4_decisions_list"), "{:?}", d.orders);
     assert!(d.records.iter().any(|r| r["why"].as_str().is_some_and(|w| w.contains("panel listing stands in"))), "{:?}", d.records);
     assert!(!lane.extra_reads(&pic_of(h0 + 2, &a, &[]), &mem).iter().any(|(t, _)| t == "hoi4_decisions_state"));
+}
+
+/// A pool owner's order with an in-process route is never sent alone by the input route: the
+/// batch's ui_route_only is its refusal; the officer corps pick (input only) goes one at a time;
+/// the choose records name the route.
+#[test]
+fn owner_orders_never_fall_back_to_input_and_input_picks_go_one_at_a_time() {
+    assert!(no_input_fallback("training", "hoi4_train"));
+    assert!(no_input_fallback("decisions", "hoi4_decision_take"));
+    assert!(!no_input_fallback("officer_corps", "hoi4_officer_corps"));
+    assert!(!no_input_fallback("units", "hoi4_train"));
+    assert_eq!(route_of("hoi4_production_add"), "in_process");
+    assert_eq!(route_of("hoi4_officer_corps"), "input");
+    // training: the refusal holds the kind for a game day, with no input order
+    let mut lane = TrainingLane::default();
+    lane.sent.insert("train:x".into(), "Inf".into());
+    let o = Outcome { id: "train:x".into(), lane: "training", tool: "hoi4_train".into(), hour: 10, result: Result_::Refused("ui_route_only".into()) };
+    let plan = json!({"executor": {"core": true}});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let d = lane.decide(&pic_of(10, &["no_divisions_in_training"], &[]), &mem, &plan, &[o], &[]);
+    assert!(d.orders.is_empty());
+    assert!(d.records.iter().any(|r| r["why"].as_str().is_some_and(|w| w.contains("no input fallback"))), "{:?}", d.records);
+    assert_eq!(lane.route_block, Some(10));
 }

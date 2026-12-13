@@ -1082,6 +1082,14 @@ impl Core {
             .collect();
         for o in orders {
             match by_id.get(&o.id) {
+                // a pool owner's order with an in-process route never falls back to the input
+                // route on its own (seconds of the whole server): refused, the lane decides
+                Some(r) if r["code"] == "ui_route_only" && crate::exec_owner_lanes::no_input_fallback(o.lane, &o.tool) => {
+                    rep.receipts += 1;
+                    rep.refused += 1;
+                    self.refusals.push(json!({"tool": o.tool, "code": "ui_route_only", "hour": hour}));
+                    self.outcome(&o, hour, Result_::Refused("ui_route_only".into()));
+                }
                 Some(r) if r["code"] == "ui_route_only" => alone.push(o),
                 Some(r) => {
                     rep.receipts += 1;
