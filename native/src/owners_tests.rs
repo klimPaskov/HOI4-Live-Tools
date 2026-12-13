@@ -314,6 +314,25 @@ fn with_no_construction_row_the_queue_builds_what_the_nearest_target_calls_for()
 }
 
 #[test]
+fn a_dated_naval_target_brings_dockyards_while_their_ships_can_still_arrive() {
+    let now = crate::plan_predicate::date_hour("1937.1.1").unwrap();
+    let plan = |navy: &str, w: f64| json!({"_targets": [
+        {"id": "t_sea", "kind": "force.navy", "weight": w, "expect": navy},
+        {"id": "t_land", "kind": "force.land", "weight": 0.1, "expect": "1937.6.1"}]});
+    // the crossing is years away and weighs more: dockyards first, then military factories
+    let (jobs, why) = construction_default(&plan("1939.6.1", 0.9), now, false);
+    let b: Vec<&str> = jobs.iter().map(|j| j["building"].as_str().unwrap()).collect();
+    assert_eq!(b, vec!["dockyard", "arms_factory"], "{why}");
+    assert!(why.contains("t_sea") && why.contains("not read"), "{why}");
+    // a lighter crossing: dockyards after the factories
+    let (jobs, _) = construction_default(&plan("1939.6.1", 0.01), now, false);
+    assert_eq!(jobs.last().unwrap()["building"], "dockyard");
+    // too close for a dockyard's ships to arrive: no dockyards
+    let (jobs, why) = construction_default(&plan("1937.3.1", 0.9), now, false);
+    assert!(jobs.iter().all(|j| j["building"] != "dockyard"), "{why}");
+}
+
+#[test]
 fn doctrines_with_modifiers_are_valued_by_them_against_the_targets() {
     let held = HashMap::new();
     let mut read = doctrines();
