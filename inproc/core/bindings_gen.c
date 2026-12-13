@@ -2,7 +2,7 @@
  * authorisation slot (slot.command.auth) and the command type ids (cmd.<class>.type_id), pinned values only. */
 #include "bindings.h"
 
-static const bind_tid T0[] = { /* None */
+static const bind_tid T0[] = { /* 1.20.3.0 */
     {"CActivateActiveDecryptionBonuses", 19072},
     {"CAddConstructionCommand", 12151},
     {"CAddConveyorLineCommand", 13484},
@@ -155,7 +155,7 @@ static const bind_tid T0[] = { /* None */
     {"N9NFactions30CFactionAttachScientistCommandE", 10513},
     {"N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE", 10500},
 };
-static const bind_tid T1[] = { /* None */
+static const bind_tid T1[] = { /* 1.20.2.0 */
     {"CActivateActiveDecryptionBonuses", 19072},
     {"CAddConstructionCommand", 12151},
     {"CAddConveyorLineCommand", 13484},
@@ -308,7 +308,7 @@ static const bind_tid T1[] = { /* None */
     {"N9NFactions30CFactionAttachScientistCommandE", 10513},
     {"N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE", 10500},
 };
-static const bind_tid T2[] = { /* None */
+static const bind_tid T2[] = { /* 1.20.1.0 */
     {"CActivateActiveDecryptionBonuses", 19072},
     {"CAddConstructionCommand", 12151},
     {"CAddConveyorLineCommand", 13484},
@@ -461,7 +461,7 @@ static const bind_tid T2[] = { /* None */
     {"N9NFactions30CFactionAttachScientistCommandE", 10513},
     {"N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE", 10500},
 };
-static const bind_tid T3[] = { /* None */
+static const bind_tid T3[] = { /* 1.19.4.1 */
     {"CActivateActiveDecryptionBonuses", 19072},
     {"CAddConstructionCommand", 12151},
     {"CAddConveyorLineCommand", 13484},
@@ -614,7 +614,7 @@ static const bind_tid T3[] = { /* None */
     {"N9NFactions30CFactionAttachScientistCommandE", 10513},
     {"N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE", 10500},
 };
-static const bind_tid T4[] = { /* None */
+static const bind_tid T4[] = { /* 1.20.0.0 */
     {"CActivateActiveDecryptionBonuses", 19072},
     {"CAddConstructionCommand", 12151},
     {"CAddConveyorLineCommand", 13484},
@@ -768,10 +768,10 @@ static const bind_tid T4[] = { /* None */
     {"N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE", 10500},
 };
 const bind_build BIND_BUILDS[] = {
-    {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "None", 0xa8, T0, 151},
-    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "None", 0xa8, T1, 151},
-    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "None", 0xa0, T2, 151},
-    {"DFA875A5-25BA-35E0-9736-627F8A5C4396", "None", 0x98, T3, 151},
-    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "None", 0xa0, T4, 151},
+    {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0", 0xa8, T0, 151},
+    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0", 0xa8, T1, 151},
+    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0", 0xa0, T2, 151},
+    {"DFA875A5-25BA-35E0-9736-627F8A5C4396", "1.19.4.1", 0x98, T3, 151},
+    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0", 0xa0, T4, 151},
 };
 const int BIND_BUILDS_COUNT = (int)(sizeof BIND_BUILDS / sizeof BIND_BUILDS[0]);

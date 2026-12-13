@@ -25,6 +25,9 @@
 #include "../core/policy.h"
 #include "../core/mio.h"
 #include "../core/focus.h"
+#include "../core/gcmds.h" /* ---- command rows */
+#include "../core/testload.h" /* test-bed save load */
+#include "../core/oready.h" /* order readiness */
 #include "../core/capture.h"
 #include <sys/mman.h>
 #include <semaphore.h>
@@ -1533,6 +1536,7 @@ static void focus_parts(job2_t *j, uint64_t focus, int valid) {
 /* the reason text of a refused focus: the key and the part, for the receipt's reason */
 static void focus_reason(job2_t *j) { focus_reason_text(j->fwhy, j->reason, sizeof j->reason); }
 
+#include "g_module.inc" /* command-row constructors: the GCTOR_* builders and their read-back */
 static void run_job2(void *ctx) {
     job2_t *j = (job2_t *)ctx;
     const stage2_common *c = &g_t.st2.common;
@@ -1889,6 +1893,8 @@ static void run_job2(void *ctx) {
                 /* no list: every handle still empty */
                 for (int k = 0; k < ct->spec->nf && ok; k++)
                     if (ct->spec->f[k].kind == FK_REF) ok = sq((uint64_t)(uintptr_t)cmd + ct->spec->f[k].off, &data) && data == nullref;
+            } else if (gcmd_is_ctor(ct->spec->ctor)) { /* command-row constructors: what the factory leaves (g_module.inc g_fresh) */
+                ok = g_fresh(ct, cmd);
             } else
                 ok = sq((uint64_t)(uintptr_t)cmd + ct->spec->f[0].off, &data) && data == 0 &&
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[0].count_off, &size, 4) && size == 0;
@@ -1957,8 +1963,18 @@ static void run_job2(void *ctx) {
                     pdx_array a = {(void **)(uintptr_t)j->obj, j->n, j->n}; /* the game's CPdxArray<T *> {data, capacity, size} */
                     ((ctor_array)(uintptr_t)ctor)(cmd, &a); break;
                 }
-                default: ok = 0;
+                default:
+                    if (!gcmd_is_ctor(ct->spec->ctor)) { ok = 0; break; }
+                    { /* command-row constructors: a refusal of the request is a refusal, not an unexplained one */
+                        int r = g_build(j, ct, cmd, obj, nullref);
+                        if (r < 0) {
+                            void **vt0 = *(void ***)cmd; ((delete_fn2)vt0[c->delete_slot / 8])(cmd);
+                            j->res[i] = R_INVALID; j->refused++; cmd = NULL;
+                        }
+                        ok = r > 0;
+                    }
                 }
+                if (!cmd) continue; /* command-row constructors: refused above, the object freed */
             } else ok = 0;
             if (ok && ct->spec->ctor == CTOR_ADDLINE) { /* tag = player, variant = this object's handle, no organisation, the flag */
                 int32_t tg = 0; uint64_t hv = 0, ho = 0; uint8_t top = 9;
@@ -2054,6 +2070,7 @@ static void run_job2(void *ctx) {
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[4].off, b, 2) && b[0] == 0 && b[1] == 1 &&
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[3].off, &st, 4) && st == j->hold_setting;
                 if (!ok) { j->res[i] = R_UNEXPECTED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the constructor built an unexpected payload"); break; }
+            } else if (ok && gcmd_is_ctor(ct->spec->ctor)) { /* command-row constructors: g_build checked the payload itself */
             } else if (ok && ct->spec->ctor >= CTOR_DIVS_THEATRE) { /* engineer 75: army structure */
                 int filtered = 0;
                 const char *bad = sq((uint64_t)(uintptr_t)cmd, &cvp) && cvp == ct->vtable + (uint64_t)g_slide
@@ -2828,7 +2845,10 @@ static job2_t *post2_prepare(const char *op, const char *objs, const char *vals,
          * the rule below and every act with a value was refused ("this op takes no vals"); their rule is the row's own
          * value fields (core/cmd2.c cmd2_fields_args, the same function the offline gate test runs) */
         why = cmd2_fields_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
+        if (!why) gcmd_str_copy(ct->spec, nv, j->val, j->wgkey, sizeof j->wgkey); /* command rows: a G_STR row's name */
         if (!why && ct->spec->obj2 != OBJ2_NONE) { uint64_t o2[1]; if (parse_list_u64(obj2, o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0]; }
+    } else if (gcmd_is_ctor(ct->spec->ctor)) { /* command-row constructors: the GCTOR_* rows' own rule (core/gcmds.c gcmd_args) */
+        why = gcmd_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
     } else if (nv) why = "this op takes no vals";
     /* engineer 125 (live 126, S25 V1): the diplomatic division lists (send / recall volunteers, expeditionary force) are
      * checked in the diplomacy branch above (its own allow-list by constructor); this generic rule refused them */
@@ -3395,6 +3415,11 @@ static void run_jobt(void *ctx) {
 static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n) {
     const cmd_type *ct = stage2_find(&g_t.st2, cmd);
     const typed_rb *rb = typed_find(&g_t.st2.typed, cmd);
+    if (!rb) rb = gcmd_find(cmd); /* command rows: the G_READ rows (core/gcmds.c) */
+    if (ct && ct->ok && gcmd_is_ctor(ct->spec->ctor)) /* ---- command rows */
+        return ct->spec->ctor == GCTOR_FLEET ? g_fleet_read(cmd, objs, out, n) :
+               ct->spec->ctor == GCTOR_AIR_DEPLOY ? (snprintf(out, n, "\"reason\":\"no typed read for air.deploy: read the air bases (a new wing at the base)\""), 0) :
+               g_tmpl_read(cmd, objs, out, n);
     if (!ct || !ct->ok || ct->spec->auth_kind != AUTH_HANDLE) { snprintf(out, n, "\"reason\":\"%s: no typed read-back on this build\"", cmd); return 0; }
     if (!rb || !rb->ok) { snprintf(out, n, "\"reason\":\"%s: its execution's store was not proven on this build\"", cmd); return 0; }
     jobt_t *j = (jobt_t *)calloc(1, sizeof *j);
@@ -4313,6 +4338,9 @@ static int be_capture(const char *name, char *out, size_t n) {
     return ok;
 }
 
+#include "testload.inc" /* test-bed save load */
+#include "orderready.inc" /* order readiness */
+
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
     static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_surrender,
@@ -4323,7 +4351,11 @@ static void *ipc_thread(void *arg) {
         /* ---- seat T2 */
         be_navair_read,
         /* ---- c10 seat H */
-        be_capture, be_post_many, be_produce, be_produce_stats};
+        be_capture, be_post_many, be_produce, be_produce_stats,
+        /* ---- test-bed save load */
+        be_load_save,
+        /* ---- order readiness */
+        be_order_ready};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }
@@ -4344,6 +4376,13 @@ static void *worker(void *arg) {
         return NULL;
     }
     int resolved = caps_resolve(&g_im, t);
+    /* ---- test-bed save load */
+    testload_scan(&g_im, &g_load);
+    /* ---- order readiness */
+    oready_scan(&g_im, &g_oready);
+    logj("\"event\":\"order_ready_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.ok ? "true" : "false", g_oready.evidence);
+    logj("\"event\":\"order_caps_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.caps_ok ? "true" : "false", g_oready.cap_evidence);
+    logj("\"event\":\"load_save_scan\",\"ok\":%s,\"lock\":%s,\"evidence\":\"%s\"", g_load.ok ? "true" : "false", g_testbed_lock ? "true" : "false", g_load.evidence);
     long long t1 = now_ms();
     static char js[65536];
     logj("\"event\":\"capabilities\",\"resolved\":%d,\"of\":%d,\"scan_ms\":%lld,\"slide\":\"0x%llx\",\"table\":%s",
@@ -4458,6 +4497,8 @@ __attribute__((constructor)) static void inproc_load(void) {
     if (sp && strlen(sp) < sizeof g_sock_env) snprintf(g_sock_env, sizeof g_sock_env, "%s", sp);
     if (pp && strlen(pp) < sizeof g_post_env) snprintf(g_post_env, sizeof g_post_env, "%s", pp);
     unsetenv("HOI4_INPROC_SOCK"); unsetenv("HOI4_INPROC_POST");
+    /* ---- test-bed save load: the launcher's test-bed lock (the accelerated clock's variable; one read for both) */
+    { const char *tl = getenv("HOI4_INPROC_ACCEL"); g_testbed_lock = tl && !strcmp(tl, "1"); unsetenv("HOI4_INPROC_ACCEL"); }
     logj("\"event\":\"loaded\",\"module\":\"%s\",\"pid\":%d,\"exe\":\"%s\",\"post_opt_in\":%s,\"channel\":%s", MODULE_VERSION,
          (int)getpid(), exe, g_post_env[0] ? "true" : "false", g_sock_env[0] ? "true" : "false");
     if (killed()) { logj("\"event\":\"inert\",\"reason\":\"kill switch\""); return; }

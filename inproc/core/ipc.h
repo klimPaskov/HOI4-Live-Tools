@@ -100,6 +100,14 @@ typedef struct {
      * semaphore, optional), segment /hoi4c-... (capture each new hour, optional), every_ms the date check period */
     int (*produce)(int on, const char *ring, const char *wake, const char *segment, int64_t every_ms, char *out, size_t n);
     int (*produce_stats)(char *out, size_t n);
+    /* ---- test-bed save load */
+    /* TESTS ONLY (core/testload.h): load the save `name` (a file of the game's own save folder) inside the running
+     * session, as the in-game load window does; tag = the country the player takes (0: the current player's). Off unless
+     * the launcher passed the test-bed lock (HOI4_INPROC_ACCEL=1); never on the posting allow-list. */
+    int (*load_save)(const char *name, int64_t tag, char *out, size_t n);
+    /* ---- order readiness */
+    /* why the game will not run an own order yet (core/oready.h): the game's own readiness check, its reasons as text */
+    int (*order_ready)(const char *group, int64_t order_id, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */

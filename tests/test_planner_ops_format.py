@@ -81,10 +81,12 @@ class RetryOnce(unittest.TestCase):
         good = {"summary": "focus F_b", "ops": [{"op": "extend", "key": "focus_path", "items": ["F_b"]}]}
         entry, m, b = self.run_with([bad, good])
         self.assertEqual(len(m.prompts), 2)
-        self.assertIn("was refused", m.prompts[1])
+        self.assertIn("REFUSED", m.prompts[1])
         self.assertIn("needs op", m.prompts[1])
-        self.assertTrue(entry["proposals"][0]["result"].startswith("refused"))
-        self.assertEqual(entry["proposals"][1]["retry"], 1)
+        rec = entry["proposals"][-1]
+        self.assertEqual(rec["ops_applied"], 1)              # the repaired op went in
+        self.assertTrue(rec["result"].startswith("applied"), rec)
+        self.assertIn("after repair", rec["result"])
         self.assertEqual(len(b.calls), 2)                     # the retry is counted in the budget
 
     def test_only_one_retry(self):

@@ -13,8 +13,12 @@ SEATS+=(core/raids.c core/typed.c)
 SEATS+=(core/landspec.c)
 # ---- seat T2
 SEATS+=(core/navair.c)
-# ---- seat G
+# ---- command rows
 SEATS+=(core/gcmds.c)
+# ---- test-bed save load
+SEATS+=(core/testload.c)
+# ---- order readiness
+SEATS+=(core/oready.c)
 # ---- end of the seat sources
 xcrun clang $CF -o build/scan_file tools/scan_file.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS
 xcrun clang $CF -dynamiclib -fvisibility=hidden -install_name @rpath/libhoi4live_inproc.dylib \
@@ -27,6 +31,8 @@ xcrun clang $CF -o build/capture_test tools/capture_test.c core/capture.c # c10 
 xcrun clang $CF -o build/fake_host tools/fake_host.c
 xcrun clang $CF -o build/ipc_selftest tools/ipc_selftest.c core/ipc.c
 xcrun clang $CF -o build/gate_test tools/gate_test.c core/policy.c core/ipc.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS
+# ---- command rows: the command-row argument rules
+xcrun clang $CF -o build/gcmd_test tools/gcmd_test.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS
 # Seat test programs: each seat adds ONLY directly under its own anchor line.
 # ---- seat T
 xcrun clang $CF -o build/raids_test tools/raids_test.c core/raids.c core/mio.c core/scan.c core/cmd.c # seat T, 10 Dec
@@ -35,6 +41,10 @@ xcrun clang $CF -o build/typed_test tools/typed_test.c core/typed.c core/scan.c 
 xcrun clang $CF -o build/landspec_test tools/landspec_test.c core/landspec.c core/scan.c core/cmd.c # seat T3
 # ---- seat T2
 xcrun clang $CF -o build/navair_test tools/navair_test.c core/navair.c core/scan.c core/cmd.c # seat T2, 10 Dec
+# ---- test-bed save load
+xcrun clang $CF -o build/testload_test tools/testload_test.c core/testload.c core/scan.c core/cmd.c
+# ---- order readiness
+xcrun clang $CF -o build/oready_test tools/oready_test.c core/oready.c core/scan.c core/cmd.c
 # ---- end of the seat tests
 xcrun clang -arch x86_64 -mmacosx-version-min=11.0 -O2 -fobjc-arc -framework AppKit -o build/pump_host tools/pump_host.m
 codesign --force --sign - build/libhoi4live_inproc.dylib 2>/dev/null

@@ -23,14 +23,10 @@ const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwi
     "typed_land",
     /* ---- seat T2 */
     "typed_navair",
-    /* ---- seat G */
+    /* ---- command rows */
 #define G_FAMILY(name) name,
-#define G_SPEC(...)
-#define G_RANGE(op, vi, lo, hi)
 #include "gcmd_all.inc"
 #undef G_FAMILY
-#undef G_SPEC
-#undef G_RANGE
 };
 /* counted, so no seat edits a shared number */
 const int IPC_ALLOWED_COUNT = (int)(sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0]);
@@ -142,14 +138,10 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                 0 /* typed_navair (seat T2, 10 Dec): fleet and air wing settings without a tool (task force
                                    * engagement, underway replenishment, auto-reinforcement; wing day/night and
                                    * aggressiveness); S-TYPED, the same scenario */,
-    /* ---- seat G: every seat G family starts OFF in auto until its live bed (W/c10/commands/BED-commands.md) passes */
+    /* ---- command rows: every command-row family starts OFF in auto until its live bed passes */
 #define G_FAMILY(name) 0,
-#define G_SPEC(...)
-#define G_RANGE(op, vi, lo, hi)
 #include "gcmd_all.inc"
 #undef G_FAMILY
-#undef G_SPEC
-#undef G_RANGE
 };
 _Static_assert(sizeof IPC_LIVE_PASSED / sizeof IPC_LIVE_PASSED[0] == sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0],
                "IPC_LIVE_PASSED needs one entry per IPC_ALLOWED family");
@@ -591,6 +583,20 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                                                   ev ? ev->num : 5, frag, sizeof frag) : 0;
             }
             else if (!strcmp(op->str, "produce_stats")) ok = b->produce_stats ? b->produce_stats(frag, sizeof frag) : 0;
+            /* ---- order readiness */
+            else if (!strcmp(op->str, "order_ready")) { /* a pure read: the game's own readiness check of an own order */
+                const ipc_member *gr = get(m, nm, "group"), *oi = get(m, nm, "order_id");
+                if (!gr || gr->is_num || !gr->str[0]) err = "order_ready: group, the hex address of an own army or army group";
+                else if (!oi || !oi->is_num || oi->num < 1 || oi->num > 0x7fffffff) err = "order_ready: order_id, the order's id (from orders)";
+                else ok = b->order_ready ? b->order_ready(gr->str, oi->num, frag, sizeof frag) : 0;
+            }
+            /* ---- test-bed save load */
+            else if (!strcmp(op->str, "load_save")) { /* TESTS ONLY (core/testload.h): the module refuses unless launched for a test bed */
+                const ipc_member *nmb = get(m, nm, "name"), *tg = get(m, nm, "tag");
+                if (!nmb || nmb->is_num || !nmb->str[0]) err = "load_save: name, a .hoi4 file of the game's own save folder (6..22 bytes)";
+                else if (tg && (!tg->is_num || tg->num < 0 || tg->num > 4095)) err = "load_save: tag, a country tag id 1..4095 (0 or absent: the current player's)";
+                else ok = b->load_save ? b->load_save(nmb->str, tg ? tg->num : 0, frag, sizeof frag) : 0;
+            }
             else if (!strcmp(op->str, "capture")) { /* c10 seat H: the coherent image capture (a pure read) */
                 const ipc_member *sg = get(m, nm, "segment");
                 if (!sg || sg->is_num || !sg->str[0]) err = "capture: segment, the shared-memory name /hoi4c-...";

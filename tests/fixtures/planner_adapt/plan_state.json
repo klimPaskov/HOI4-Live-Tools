@@ -1,0 +1,28 @@
+{
+ "game_hour": 0,
+ "failures": {
+  "hoi4_focus_start {\"focus\":\"AAA_iron_path\"}": [
+   1,
+   2,
+   3
+  ],
+  "hoi4_production_add {\"equipment\":\"heavy_tank_chassis_1\",\"factories\":8}": [
+   4,
+   5
+  ]
+ },
+ "repeats_stopped": {
+  "hoi4_politics_choose {\"category\":\"military_staff\",\"idea\":\"adv_iron_marshal\",\"slot\":2}": {
+   "by_ledger": 12,
+   "by_lesson": 0
+  }
+ },
+ "strategy": {
+  "checkpoint_unmet": {
+   "cp_war": [
+    3,
+    3
+   ]
+  }
+ }
+}

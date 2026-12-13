@@ -9,10 +9,10 @@
   "sha256": "d440ad8823e1ca5106b2ff87bc5135acf1b40d56f6bf0a76b52b5b247a668e07",
   "size": 75115160,
   "name": "hoi4.bin",
-  "label": null
+  "label": "1.19.4.1"
  },
  "timing_seconds": {
-  "stage1": 15.2,
+  "stage1": 12.8,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",

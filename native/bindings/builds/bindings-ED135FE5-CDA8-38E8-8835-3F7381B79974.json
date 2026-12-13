@@ -9,10 +9,10 @@
   "sha256": "9727f0933a0286b94d815c34211e1c25c25830385b58b56db5a647ffe52aaba5",
   "size": 75133664,
   "name": "hoi4",
-  "label": null
+  "label": "1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 11.4,
+  "stage1": 15.0,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
