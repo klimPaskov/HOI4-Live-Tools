@@ -527,5 +527,4 @@ batches, the two-year run and full campaign qualification remain required.
 
 Generated tests cover persistence, ownership, chronology, slot waits, typed
 proofs, unchanged allocations, original deadlines, cancellation and shutdown.
-Live results belong in [CLAUSEWITZ_VALIDATION.md](CLAUSEWITZ_VALIDATION.md).
 A bounded worker test does not establish campaign acceptance.

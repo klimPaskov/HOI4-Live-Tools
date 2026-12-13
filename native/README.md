@@ -2,8 +2,7 @@
 
 `hoi4-live-native` is the Rust runtime behind the campaign tools. It reads the game's state directly from the game
 process (no screenshots, no save parsing), acts through ordinary player input or the experimental in-game command
-module, verifies every effect from memory, and serves the tools over MCP on standard input and output. The full
-developer notes are in [docs/dev/NATIVE_RUNTIME.md](../docs/dev/NATIVE_RUNTIME.md).
+module, verifies every effect from memory, and serves the tools over MCP on standard input and output.
 
 Users install it with the release installer ([docs/INSTALL.md](../docs/INSTALL.md)); `hoi4-live play` and the
 `hoi4-live-play` server start it. You do not need to run it by hand.

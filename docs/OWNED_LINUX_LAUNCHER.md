@@ -10,13 +10,13 @@ catalogs, GUI diagnostics and bounded waits. An explicit
 owned binding can additionally enable exclusive leases and ordinary clock keys.
 Engine commands, strategic actions, daily automation, display provisioning and
 recording integration remain unfinished. Windows/macOS launch adapters return an explicit
-unavailable error. See [current live evidence](dev/CLAUSEWITZ_VALIDATION.md).
+unavailable error.
 
 ## Prerequisites
 
 - Rust 1.86+, an ordinary Linux user, a licensed installed game and its normal
   runtime libraries.
-- The exact Linux x86_64 build identified in [native setup](dev/NATIVE_RUNTIME.md).
+- The exact Linux x86_64 build listed in [Game versions](GAME_VERSIONS.md).
   A different executable hash or GNU build ID is refused before launch.
 - A task-owned local X11 server with its actual PID, creation ticks, executable
   and UID, plus a private Xauthority file. The current launcher accepts this
@@ -118,8 +118,7 @@ startup at 1920×1080. Own-state reads passed, but the retained-goal Research
 action still timed out; gameplay performance and campaign acceptance remain
 unqualified. A later private bounded probe observed changing own animation
 values without a settled panel. Registration and raw values do not establish
-update cadence. See [the animation check](dev/CLAUSEWITZ_VALIDATION.md#fex-bounded-animation-diagnostic--24-october-2026)
-and [the preceding installed-game check](dev/CLAUSEWITZ_VALIDATION.md#fex-unified-profile-installed-game-check--24-october-2026).
+update cadence.
 
 Readiness waits only for missing initial guest load coverage, within one ten-second
 deadline. Wrong hashes, ownership, offsets and permission errors do not retry.
@@ -143,8 +142,7 @@ disabled and guest llvmpipe reached the native 1920x1080 frontend in 50.7 second
 and exited normally through ordinary window close. A prior attempt exhausted the
 four-GiB VM; temporary guest swap was present in the successful run. These startup checks
 were followed by own-country reads, ordinary menu navigation and stationary
-Research open/close qualification at 1080p with a diagnostic recording. See
-[the measured results](dev/CLAUSEWITZ_VALIDATION.md#fex-own-state-and-stationary-input-qualification--22-october-2026).
+Research open/close qualification at 1080p with a diagnostic recording.
 
 Translated input remains disabled by default. For controlled Rust-adapter validation,
 add `"translated_input_profile": "fex_2610_x11_1920x1080_validation_v1"` to the
@@ -227,7 +225,7 @@ severed or withheld server replies, without a second request. These tests use
 generated clients. A fresh recorded installed-game check subsequently verified
 one window-close request in 2.31 seconds, with actual exit code 0, no signal and
 no core dump. No signal fallback or replay occurred; previous nonzero signal-close
-incidents remain unexplained. See [the recorded result](dev/CLAUSEWITZ_VALIDATION.md#recorded-receiver-and-window-close-check--13-october-2026).
+incidents remain unexplained.
 
 ### Display notes (HOI4 1.19.4.1)
 
@@ -293,8 +291,7 @@ The production preview requires the chosen owned client and matching logical
 graphics. Its `production-actions.jsonl` keeps the original line identity and
 count before a click. An unresolved intent blocks all shared input domains;
 do not delete it, change request IDs or create a fresh binding to bypass it.
-See [the tool contract](dev/NATIVE_RUNTIME.md#tools) for arguments and recovery
-limits. The separate opening tool can open production; equipment-line creation
+The [tool reference](TOOL_REFERENCE.md) lists the arguments. The separate opening tool can open production; equipment-line creation
 remains unavailable.
 
 The MCP then advertises `hoi4_input_lease` and `hoi4_time`. Acquire with
@@ -326,8 +323,7 @@ strategic actions and campaign acceptance remain open gates.
 A recorded clock test passed speed changes, unpause, a server wait
 to 3 January 1936 and verified pause under unchanged Yama 1. It used no screenshots
 or cursor movement. This verifies the installed-game clock adapter on that build;
-it does not verify strategic actions or a complete campaign. See the
-[actual calls and measurements](dev/CLAUSEWITZ_VALIDATION.md#passed-luna-rust-clock-test--13-october-2026).
+it does not verify strategic actions or a complete campaign.
 
 ## Ordinary research preview
 
@@ -338,8 +334,7 @@ above. Installed-game qualification of this resolution remains pending. A record
 run used the older diagnostic profile and passed the assembled owner adapter with
 exclusive player input: exact-ID selection/assignment, independent canonical
 slot readback and counter advancement. Later runs verified panel opening and
-empty-slot navigation. Full campaign acceptance remains unfinished. See
-[live evidence](dev/CLAUSEWITZ_VALIDATION.md).
+empty-slot navigation. Full campaign acceptance remains unfinished.
 
 `hoi4_research_attempt` takes the planned `technology_id`, own `slot`,
 `stage` (`select_slot`, `view` or `research`), a separate stable `request_id`

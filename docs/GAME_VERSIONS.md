@@ -77,8 +77,7 @@ Everything below reads the game files as data; nothing runs the game until the l
    count, an army's division count, the research slots, the national focus and the interface tree
    through the native tools, save the game as text at the same moment, and compare with
    `python3 scripts/layout_selfcheck.py SAVE TAG MEMORY.json`. A module that disagrees with the save
-   stays disabled. Then the live validation queue (`docs/dev/LIVE_VALIDATION_QUEUE.md`) is the regression
-   suite for the tools.
+   stays disabled. Then each tool family's live test is run again as the regression suite for the tools.
 5. With the same system's table for the previous build, `--previous TABLE` carries its values into
    classes whose mapped fields did not move, and its live-measured entries with them (confidence
    `carried` or `live`).
