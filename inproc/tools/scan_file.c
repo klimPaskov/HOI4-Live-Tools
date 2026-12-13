@@ -127,6 +127,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "speed_gs_global")) got = t.speed.ok ? t.speed.gs_global : 0;
         else if (!strcmp(argv[a], "forbid_desc")) got = t.forbid.ok ? t.forbid.desc : 0;
         else if (!strcmp(argv[a], "fields")) got = t.fields != NULL;
+        else if (!strcmp(argv[a], "pause_slot")) got = t.clock[0].ok ? t.clock[0].value : 0;
+        else if (!strcmp(argv[a], "pause_byte")) got = t.clock[0].ok ? t.clock[0].extra : 0;
+        else if (!strcmp(argv[a], "pause_table")) got = t.fields ? t.fields->paused : 0;
+        else if (!strcmp(argv[a], "update_byte")) got = t.clock[1].ok ? t.clock[1].value : 0;
+        else if (!strcmp(argv[a], "clock_fn")) got = t.clock[1].ok ? t.clock[1].extra : 0;
         else if (!strcmp(argv[a], "stage2_on")) got = t.cap[CAP_STAGE2_COMMON].value;
         else if (!strcmp(argv[a], "valid_slot")) got = t.st2.common.valid_slot;
         else if (!strcmp(argv[a], "exec_flag")) got = t.st2.common.exec_flag_off;

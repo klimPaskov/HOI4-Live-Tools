@@ -129,6 +129,13 @@ r = ch.call('post', cmd='set_game_speed', speed=2, extra=1); check('extra member
 r = ch.call('post', cmd='set_game_speed', speed=2); check('valid post executed', r['ok'] and r['speed_after'] == 2)
 r = ch.call('post', cmd='set_game_speed', speed=1); check('second post inside 200 ms rate-limited', 'rate limit' in r['error'])
 time.sleep(0.25)
+# seat H, 13 Dec: the pause, the clock family's other control
+r = ch.call('post', cmd='set_game_speed', pause=2); check('pause: only 0 or 1', 'pause' in r.get('error', ''))
+r = ch.call('post', cmd='set_game_speed', pause=0, speed=2); check('pause and speed in one request refused', 'unexpected members' in r.get('error', ''))
+r = ch.call('post', cmd='set_game_speed', pause=0); check('pause 0 runs the game (executed)', r['ok'] and r['paused_after'] == 0 and r['result'] == 'executed')
+time.sleep(0.25)
+r = ch.call('post', cmd='set_game_speed', pause=0); check('pause 0 again answers already', r['ok'] and r['result'] == 'already')
+time.sleep(0.25)
 r = ch.call('read'); check('read answers', r['ok'] and r['speed'] == 2)
 r = ch.call('orders', group='0x1234'); check('the order-tree read answers (engineer 73)', r['ok'] and r['group'] == '0x1234' and r['lists'][0]['list'] == 'top')
 r = ch.call('orders'); check('the order-tree read needs a group', 'group' in r.get('error', ''))
