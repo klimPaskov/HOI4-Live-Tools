@@ -68,7 +68,8 @@ pub struct UnitsMemory {
     pub sea: BTreeMap<String, SeaOp>,
     pub graph_states: BTreeSet<u32>,
     /// the last own-states read (centres, infrastructure) and its hour: asked once a game day
-    pub states_body: Option<std::sync::Arc<Value>>,
+    /// the last states reads (own, and each enemy at war: centres, victory points, controllers)
+    pub states_bodies: Vec<std::sync::Arc<Value>>,
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
@@ -245,6 +246,17 @@ impl UnitsLane {
             if let Some(tag) = pic.body("clock").and_then(|c| c["player"].as_str().or(c["tag"].as_str())) {
                 out.push(("hoi4_states".into(), json!({"query": tag, "owned_only": true, "limit": 1000})));
             }
+            // each enemy at war: its states' victory points and controllers (the objectives' value)
+            let enemies: BTreeSet<String> = pic
+                .body("wars")
+                .and_then(|w| w["wars"]["enemies"].as_array().cloned())
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.as_str().map(str::to_string))
+                .collect();
+            for e in enemies.into_iter().take(8) {
+                out.push(("hoi4_states".into(), json!({"query": e, "limit": 300})));
+            }
         }
         if self.mem.weather_day.is_none_or(|d| pic.hour - d >= DAY) {
             let axis: BTreeSet<u32> = self
@@ -271,8 +283,10 @@ impl UnitsLane {
                 }
             }
         }
-        if let Some(b) = pic.extra.iter().find(|(k, _)| k.starts_with("hoi4_states ")).map(|(_, v)| v.clone()) {
-            self.mem.states_body = Some(b);
+        let bodies: Vec<std::sync::Arc<Value>> =
+            pic.extra.iter().filter(|(k, _)| k.starts_with("hoi4_states ")).map(|(_, v)| v.clone()).collect();
+        if !bodies.is_empty() {
+            self.mem.states_bodies = bodies;
             self.mem.states_day = Some(pic.hour);
         }
         if pic.extra_of("hoi4_weather").next().is_some() {
@@ -308,7 +322,7 @@ impl UnitsLane {
         // what marches: the reserve's slowest division, whether all of it is fast, and whether
         // strategic redeployment is offered; the states read of today (or the last one)
         if !pic.extra.keys().any(|k| k.starts_with("hoi4_states ")) {
-            if let Some(b) = &self.mem.states_body {
+            for b in &self.mem.states_bodies {
                 w.read_states(b);
             }
         }
@@ -506,7 +520,13 @@ impl UnitsLane {
         rep.orders = c.orders.clone();
         // command structure once a game day
         let army_set: BTreeSet<String> = w.armies.iter().filter(|a| !a.divs.is_empty()).map(|a| a.name.clone()).collect();
+        // never on a world that structure orders still in flight will change (merges of armies
+        // already merged were refused army_unknown, merges past the cap over_cap)
+        let structure_in_flight = self.mem.ledger.sent.iter().any(|(k, s)| {
+            s.state == control::SentState::Pending && hour - s.hour < 24 && ["|merge|", "|spill|", "|group", "|join|"].iter().any(|t| k.contains(t))
+        });
         if (self.mem.structure_day.is_none_or(|d| hour - d >= DAY) || army_set != self.mem.structure_armies)
+            && !structure_in_flight
             && offered("structure", &caps).is_ok()
         {
             self.mem.structure_day = Some(hour);
