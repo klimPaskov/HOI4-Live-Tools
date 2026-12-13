@@ -182,12 +182,26 @@ impl Lane for ResearchLane {
             .filter_map(|r| r["researching"].as_str())
             .collect();
         let year = year_of(pic.hour);
-        let rows: Vec<String> = plan["research"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| r.as_str().or(r["technology"].as_str()).map(str::to_string))
-            .collect();
+        // the plan's rows: `research_path` entries due by their year or `not_before` date, in
+        // order, then `research_priority`
+        let words = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect()
+        };
+        let mut rows: Vec<String> = Vec::new();
+        for step in plan["research_path"].as_array().into_iter().flatten() {
+            let due = match step["not_before"].as_str().and_then(crate::plan_predicate::date_hour) {
+                Some(at) => pic.hour >= at,
+                None => step["year"].as_i64().unwrap_or(0) <= year,
+            };
+            if due {
+                rows.extend(words(&step["techs"]));
+            }
+        }
+        rows.extend(words(&plan["research_priority"]));
         let open: Vec<String> = offer["technologies"]
             .as_array()
             .into_iter()
