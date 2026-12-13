@@ -3417,7 +3417,9 @@ static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n)
     const typed_rb *rb = typed_find(&g_t.st2.typed, cmd);
     if (!rb) rb = gcmd_find(cmd); /* command rows: the G_READ rows (core/gcmds.c) */
     if (ct && ct->ok && gcmd_is_ctor(ct->spec->ctor)) /* ---- command rows */
-        return ct->spec->ctor == GCTOR_FLEET ? g_fleet_read(cmd, objs, out, n) : g_tmpl_read(cmd, objs, out, n);
+        return ct->spec->ctor == GCTOR_FLEET ? g_fleet_read(cmd, objs, out, n) :
+               ct->spec->ctor == GCTOR_AIR_DEPLOY ? (snprintf(out, n, "\"reason\":\"no typed read for air.deploy: read the air bases (a new wing at the base)\""), 0) :
+               g_tmpl_read(cmd, objs, out, n);
     if (!ct || !ct->ok || ct->spec->auth_kind != AUTH_HANDLE) { snprintf(out, n, "\"reason\":\"%s: no typed read-back on this build\"", cmd); return 0; }
     if (!rb || !rb->ok) { snprintf(out, n, "\"reason\":\"%s: its execution's store was not proven on this build\"", cmd); return 0; }
     jobt_t *j = (jobt_t *)calloc(1, sizeof *j);

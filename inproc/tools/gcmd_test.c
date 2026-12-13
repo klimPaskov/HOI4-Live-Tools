@@ -50,5 +50,19 @@ int main(void) {
         const cmd_spec *s = find("template.create");
         if (s) { const char *r = gcmd_args(s, 1, 36, many, 0, 0, 0, 0); if (!r) bad++; printf("%s template.create 9 edits -> %s\n", r ? "ok  " : "FAIL", r ? r : "accepted"); }
     }
+    { /* air.deploy: one air base, the design as obj2, the number of planes */
+        const cmd_spec *s = find("air.deploy");
+        if (s) {
+            struct { int n, nv; int64_t v; int obj2, flag, want; const char *what; } t[] = {
+                {1, 1, 50, 1, 0, 1, "50 planes of a design"}, {1, 1, 0, 1, 0, 0, "0 planes"}, {1, 1, 1001, 1, 0, 0, "1001 planes"},
+                {1, 1, 50, 0, 0, 0, "no design"}, {2, 1, 50, 1, 0, 0, "two bases"}, {1, 0, 0, 1, 0, 0, "no number"},
+                {1, 1, 50, 1, 1, 0, "a flag"}};
+            for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+                const char *r = gcmd_args(s, t[i].n, t[i].nv, &t[i].v, t[i].flag, t[i].obj2, 0, 0);
+                int okk = (r == NULL) == t[i].want; if (!okk) bad++;
+                printf("%s air.deploy %s -> %s\n", okk ? "ok  " : "FAIL", t[i].what, r ? r : "accepted");
+            }
+        }
+    }
     printf(bad ? "GRANGE FAILED\n" : "GRANGE ALL PASS\n"); return bad != 0;
 }
