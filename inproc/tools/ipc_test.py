@@ -39,7 +39,7 @@ SEAT_FAMILIES += ['typed']
 SEAT_FAMILIES += ['typed_land']
 # ---- seat T2
 SEAT_FAMILIES += ['typed_navair']
-# ---- seat G: the families of the present row files, in core/gcmd_all.inc order
+# ---- command rows: the families of the present row files, in core/gcmd_all.inc order
 import os as _os, re as _re
 _core = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'core')
 for _f in _re.findall(r'#include "(g_[a-z0-9_]+\.inc)"', open(_os.path.join(_core, 'gcmd_all.inc')).read()):

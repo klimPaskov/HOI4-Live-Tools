@@ -13,7 +13,7 @@ SEATS+=(core/raids.c core/typed.c)
 SEATS+=(core/landspec.c)
 # ---- seat T2
 SEATS+=(core/navair.c)
-# ---- seat G
+# ---- command rows
 SEATS+=(core/gcmds.c)
 # ---- end of the seat sources
 xcrun clang $CF -o build/scan_file tools/scan_file.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS
@@ -27,7 +27,7 @@ xcrun clang $CF -o build/capture_test tools/capture_test.c core/capture.c # c10 
 xcrun clang $CF -o build/fake_host tools/fake_host.c
 xcrun clang $CF -o build/ipc_selftest tools/ipc_selftest.c core/ipc.c
 xcrun clang $CF -o build/gate_test tools/gate_test.c core/policy.c core/ipc.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS
-# ---- seat G: the seat G rows' argument rules
+# ---- command rows: the command-row argument rules
 xcrun clang $CF -o build/gcmd_test tools/gcmd_test.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS
 # Seat test programs: each seat adds ONLY directly under its own anchor line.
 # ---- seat T

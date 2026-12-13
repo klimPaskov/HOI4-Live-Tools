@@ -1,4 +1,4 @@
-/* HOI4 Live Tools in-process module: seat G value ranges (see gcmds.h). Seat G, c10, 13 Dec 2026. */
+/* HOI4 Live Tools in-process module: command rows: value ranges, read-backs and constructors (see gcmds.h). */
 #include "gcmds.h"
 #include <stdio.h>
 #include <string.h>
@@ -34,7 +34,7 @@ const char *gcmd_range_check(const cmd_spec *s, int nv, const int64_t *val) {
         if (r->vi < 1 || r->vi > nv) return "vals: the wrong number of values for this op";
         if (val[r->vi - 1] < r->lo || val[r->vi - 1] > r->hi) return "vals: a value outside the range the game's own UI gives";
     }
-    if (op && gcmd_is_vlist(op)) { /* seat G constructors: the list after the row's own numbers */
+    if (op && gcmd_is_vlist(op)) { /* command-row constructors: the list after the row's own numbers */
         int m = cmd2_fields_nvals(s), max = gcmd_is_vlist(op);
         if (nv - m > max) return "vals: too many values for this op";
         if ((s->ctor == GCTOR_TEMPLATE_CREATE || s->ctor == GCTOR_TEMPLATE_UPDATE) && gcmd_tmpl_edits(val + m, nv - m) < 0)
@@ -89,7 +89,7 @@ void gcmd_scan(const scan_image *im, const stage2_table *t) {
 
 const typed_rb *gcmd_find(const char *op) { return typed_find(&g_reads, op); }
 
-/* ---- seat G constructors (gcmds.h GCTOR_*) */
+/* ---- command-row constructors (gcmds.h GCTOR_*) */
 typedef struct { const char *op; int max; } gcmd_vlist;
 static const gcmd_vlist VLISTS[] = {
 #define G_VLIST(op, max) {op, max},
@@ -295,7 +295,7 @@ int gcmd_auth(const scan_image *im, const cmd_spec *s, cmd_type *o) {
 /* the request rule of a GCTOR_* row: one object (a template of the player's own), no flag, obj2, provs or divs; the
  * row's value list (gcmd_range_check) */
 const char *gcmd_args(const cmd_spec *s, int n, int nv, const int64_t *val, int64_t flag, int has_obj2, int has_provs, int has_divs) {
-    if (!s || !gcmd_is_ctor(s->ctor)) return "not a seat G constructor row";
+    if (!s || !gcmd_is_ctor(s->ctor)) return "not a command-row constructor row";
     if (s->ctor == GCTOR_FLEET) { /* the selected task forces, nothing else */
         if (n < 1 || n > 32) return "1 to 32 own task forces";
         if (nv || flag || has_obj2 || has_provs || has_divs) return "this op takes no vals, flag, obj2, provs or divs";

@@ -23,7 +23,7 @@ const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwi
     "typed_land",
     /* ---- seat T2 */
     "typed_navair",
-    /* ---- seat G */
+    /* ---- command rows */
 #define G_FAMILY(name) name,
 #include "gcmd_all.inc"
 #undef G_FAMILY
@@ -138,7 +138,7 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                 0 /* typed_navair (seat T2, 10 Dec): fleet and air wing settings without a tool (task force
                                    * engagement, underway replenishment, auto-reinforcement; wing day/night and
                                    * aggressiveness); S-TYPED, the same scenario */,
-    /* ---- seat G: every seat G family starts OFF in auto until its live bed (W/c10/commands/BED-commands.md) passes */
+    /* ---- command rows: every command-row family starts OFF in auto until its live bed passes */
 #define G_FAMILY(name) 0,
 #include "gcmd_all.inc"
 #undef G_FAMILY

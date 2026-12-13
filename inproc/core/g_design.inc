@@ -1,4 +1,4 @@
-/* seat G family `design` (c10, 13 Dec 2026; 1.20.2.0 static analysis, W/c10/commands/COMMANDS.md group 5).
+/* family `design` (1.20.2.0 static analysis).
  * obsolete: CSetObsoleteEquipmentVariantCommand 13225 (0x30): the design +0x24 (0x2f4e), obsolete byte +0x2c (0x306c); the
  *           designer / production / equipment list's obsolete toggle (5 UI sites, constructor 0x1011db2c0 (cmd, variant,
  *           bool)). "Can do": the handle casts to CEquipmentVariant.

@@ -1,4 +1,4 @@
-/* seat G family `template_build` (c10, 13 Dec 2026; 1.20.2.0 static analysis, W/c10/commands/COMMANDS.md group 4).
+/* family `template_build` (1.20.2.0 static analysis).
  * A new template or an edited one, from the nearest existing template of the player's own: the module copies that
  * template's data with the game's own copy constructor, sets the asked cells (sub-unit by id from the game's sub-unit
  * database), prices the change with the designer's own cost functions and builds the command with the designer's own

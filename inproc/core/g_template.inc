@@ -1,4 +1,4 @@
-/* seat G family `template` (c10, 13 Dec 2026; 1.20.2.0 static analysis, W/c10/commands/COMMANDS.md group 4).
+/* family `template` (1.20.2.0 static analysis).
  * delete:   CRemoveDivisionTemplateCommand 13574 (0x30): the template +0x24 (0x3142). The designer's delete (UI 0x10245bf50:
  *           new, constructor 0x1005e6020 (cmd, template), then the confirmation dialog posts it). "Can do": the handle
  *           resolves and casts to CReferencedDivisionTemplate.

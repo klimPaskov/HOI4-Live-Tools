@@ -1,4 +1,4 @@
-/* seat G (c10, 13 Dec 2026): the seat G rows' argument rules (core/gcmds.c ranges through cmd2_fields_args), offline. */
+/* the command-row argument rules (core/gcmds.c ranges through cmd2_fields_args), offline. */
 #include "../core/cmd2.h"
 #include "../core/gcmds.h"
 #include <stdio.h>

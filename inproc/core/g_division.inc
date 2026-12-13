@@ -1,4 +1,4 @@
-/* seat G family `division` (c10, 13 Dec 2026; 1.20.2.0 static analysis).
+/* family `division` (1.20.2.0 static analysis).
  * disband: CDeleteUnitCommand 12448 (0x38): the division +0x24 (0x28a3), the "check the owner may disband" byte +0x2c
  *          (0x29ca) the disband dialog sets 1, the player's tag +0x30 (0x289a). UI 0x102499070 -> constructor
  *          0x100b35890 (cmd, const tag *, CUnit *, 1), one command per division. "Can do": the division resolves (cast

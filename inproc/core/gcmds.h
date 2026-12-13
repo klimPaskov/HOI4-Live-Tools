@@ -1,4 +1,4 @@
-/* HOI4 Live Tools in-process module: seat G (c10, 13 Dec 2026) command families.
+/* HOI4 Live Tools in-process module: command rows (command families of the game's own commands).
  *
  * Each family is ONE row file core/g_<family>.inc listed in core/gcmd_all.inc. A row file holds three kinds of lines,
  * expanded by the file that includes it:
@@ -36,7 +36,7 @@ void gcmd_scan(const scan_image *im, const stage2_table *t);
 /* the proven read-back of op, or NULL */
 const typed_rb *gcmd_find(const char *op);
 
-/* ---- seat G constructors (c10, 13 Dec 2026): commands the UI builds from a whole data object, not from fields.
+/* ---- command-row constructors: commands the UI builds from a whole data object, not from fields.
  * G_VLIST("op", max) rows take a list of values the row's builder checks (gcmd_range_check), not a fixed count. */
 enum { GCTOR_BASE = 200,
        GCTOR_TEMPLATE_CREATE = 200, /* (cmd, const CDivisionTemplateData *, int64 cost, const tag *, base template) */

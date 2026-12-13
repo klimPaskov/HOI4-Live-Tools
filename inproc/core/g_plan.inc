@@ -1,4 +1,4 @@
-/* seat G family `plan` (c10, 13 Dec 2026; 1.20.2.0 AA9181B3 static analysis, anchors in W/c10/commands/COMMANDS.md).
+/* family `plan` (1.20.2.0 AA9181B3 static analysis).
  * The battle plan bar and the unit card, each the UI's own post of the same command (new, constructor, CSession::Post):
  * mode:         CSetOrderGroupExecutionTypeCommand 13992 (0x30): group +0x24 (0x3f), execution type +0x2c (0xe1);
  *               the bar's three buttons (careful 0, balanced 1, rush 2; UI 0x1020074e0 refuses > 2, the command does not

@@ -1,4 +1,4 @@
-/* HOI4 Live Tools in-process module: seat G (c10, 13 Dec 2026) constructors that need the game's own data objects
+/* HOI4 Live Tools in-process module: command-row constructors that need the game's own data objects
  * (core/gcmds.h GCTOR_*). Included once by macos/module.c (it uses that file's readers and its stage-2 job). Every game
  * function called here is one the division designer itself calls for the same button; the only memory written is our
  * own copy of a template's data (made by the game's own copy constructor) and our own fresh command object. */

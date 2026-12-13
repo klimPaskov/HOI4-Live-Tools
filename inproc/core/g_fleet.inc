@@ -1,4 +1,4 @@
-/* seat G family `fleet` (c10, 13 Dec 2026; 1.20.2.0 static analysis, W/c10/commands/COMMANDS.md group 3).
+/* family `fleet` (1.20.2.0 static analysis).
  * navy.new_fleet: CCreateFleetCommand 15158 (0x88): tag +0x24 (0x289a; the first task force's owner), the naval base
  * handle +0x28 (0x35d1; the constructor takes it from the task forces' base), task force handles +0x30 (count +0x3c,
  * 0x3b35), flags +0x64 (bit 8: a new fleet). The navy view's "new fleet from the selected task forces" (UI 0x1021f9700):

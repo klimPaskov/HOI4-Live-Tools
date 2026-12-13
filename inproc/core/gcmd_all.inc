@@ -1,4 +1,4 @@
-/* seat G (c10, 13 Dec 2026): the seat G family row files, one per family (see gcmds.h). Included several times; each
+/* command rows: the command-row family files, one per family (see gcmds.h). Included several times; each
  * includer defines only the row kinds it takes (G_FAMILY, G_SPEC, G_RANGE, G_STR, G_READ), the rest expand to nothing here.
  * No include guard on purpose. */
 #ifndef G_FAMILY
