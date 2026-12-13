@@ -10064,10 +10064,47 @@ impl MacClock {
                 None
             };
             let through = through.or(chosen);
-            let by_line = line_route.is_some() && through.is_some();
+            // a line across states side by side goes in process too: the game's NewFront with a connected target line
+            // through each state's objective in the order given (the war bed's offensives came with `states` and,
+            // having no route, were refused in every batch and drawn by mouse at 3.4-6.5 s each)
+            let across_line: Option<Vec<i32>> = across
+                .as_ref()
+                .filter(|_| {
+                    across_by_command(
+                        target.is_some(),
+                        spearhead,
+                        replace_order.is_some(),
+                        inproc::route("orders").is_some(),
+                    )
+                })
+                .and_then(|states| {
+                    let vps = mapdata::state_victory_points(&game_dir).ok();
+                    let pos = mapdata::positions(&game_dir).ok();
+                    let front: Vec<(f64, f64)> = plan_line_ids(&plan_before)
+                        .iter()
+                        .filter_map(|p| pos.as_ref().and_then(|m| m.get(p).copied()))
+                        .collect();
+                    let mut inside = std::collections::BTreeSet::new();
+                    let mut stops = Vec::new();
+                    for s in states {
+                        let provs = mapdata::state_provinces(&game_dir, *s).ok()?;
+                        inside.extend(provs.iter().copied());
+                        stops.push(default_objective(
+                            false,
+                            vps.as_ref().and_then(|v| v.get(s)).map(Vec::as_slice),
+                            &provs,
+                            &front,
+                            |p| pos.as_ref().and_then(|m| m.get(&p).copied()),
+                        )?);
+                    }
+                    let nb = reach::neighbours(&game_dir).ok()?;
+                    reach::line_through(&stops, &inside, &nb).filter(|l| (1..=1024).contains(&l.len()))
+                });
+            let line_route = line_route.or_else(|| across_line.as_ref().and_then(|_| inproc::route("orders")));
+            let by_line = line_route.is_some() && (through.is_some() || across_line.is_some());
             // the group's offensive is proven only as the module's NewFront under its root (w19a's four NotApplied
-            // were the click stroke across states 97/10/90/88: no child came)
-            if group_post && !by_line && !actions.receipt_exists(id) {
+            // were the click stroke across states 97/10/90/88: no child came); one objective only
+            if group_post && (!by_line || across.is_some()) && !actions.receipt_exists(id) {
                 return Err(Error::new(
                     "army_group_not_army",
                     format!(
@@ -10078,7 +10115,9 @@ impl MacClock {
                 .with_data(json!({"army_group": army, "why": "group_offensive_needs_in_process",
                     "alternative": [{"tool": "hoi4_army_offensive", "army": army, "state_id": state}]})));
             }
-            let target = if by_line {
+            let target = if across_line.is_some() {
+                across_line
+            } else if by_line {
                 through.map(|p| vec![p])
             } else {
                 target
@@ -13035,6 +13074,23 @@ fn wider_front(before: &[i32], now: &[i32], plan: &Value) -> Option<Value> {
 /// victory point, else the state's province farthest from the army's front line, else None (the old stroke).
 /// live F23: for the stroke (`stroke`: no in-process line) the state's province NEAREST the front instead (a stroke
 /// at the far side's depth was taken to another state; A3's near one reached the state).
+/// Whether an offensive with `states` (a line across states side by side) goes by the game's NewFront command
+/// (pure): a plain new line (no exact target line, no spearhead, no replace_order) whenever family orders serves.
+/// Before, every `states` offensive took the X stroke, so a batch refused it ui_route_only.
+fn across_by_command(target_given: bool, spearhead: bool, replace: bool, orders_route: bool) -> bool {
+    !target_given && !spearhead && !replace && orders_route
+}
+
+#[cfg(test)]
+#[test]
+fn an_offensive_across_states_goes_by_command_when_orders_serves() {
+    assert!(across_by_command(false, false, false, true));
+    assert!(!across_by_command(false, false, false, false), "no route: the stroke, as before");
+    assert!(!across_by_command(true, false, false, true), "an exact line keeps its own route");
+    assert!(!across_by_command(false, true, false, true), "a spearhead keeps orders2");
+    assert!(!across_by_command(false, false, true, true), "a new path keeps set_path");
+}
+
 fn default_objective(
     stroke: bool,
     vps: Option<&[(i32, f64)]>,
