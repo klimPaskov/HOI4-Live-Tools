@@ -128,3 +128,4 @@ pub(super) fn politics_step(
     }
     plan_manage::politics_auto_step(state, tools, plan, lease, now)
 }
+

@@ -499,12 +499,7 @@ pub(super) const AIR_CLAIM_IDLE: GameHour = 2 * DAY;
 /// Wings one air mission order takes at most (`hoi4_air_mission` wings).
 pub(super) const AIR_BATCH: usize = 12;
 
-pub(super) fn air_target(
-    hostile: &[&Value],
-    operation: &[i64],
-    base: Option<i64>,
-    first_front: i64,
-) -> i64 {
+pub(super) fn air_target(hostile: &[&Value], operation: &[i64], base: Option<i64>, first_front: i64) -> i64 {
     let across: Vec<i64> = hostile
         .iter()
         .filter(|b| base.is_some_and(|s| ints(&b["own_border_states"]).contains(&s)))
@@ -534,3 +529,4 @@ pub(super) fn ints_any(hostile: &[&Value], state: i64) -> bool {
         .iter()
         .any(|b| ints(&b["own_border_states"]).contains(&state))
 }
+

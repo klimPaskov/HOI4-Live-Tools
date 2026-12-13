@@ -929,6 +929,7 @@ pub(super) fn focus_lane_inner(
     Ok(None)
 }
 
+
 /// What `hoi4_focus_available` settles about focus keys without input.
 #[derive(Default)]
 pub(super) struct FocusVerdicts {
@@ -1015,3 +1016,4 @@ pub(super) fn focus_blocked(state: &State, plan: &Value, now: GameHour) -> Vec<S
         })
         .collect()
 }
+

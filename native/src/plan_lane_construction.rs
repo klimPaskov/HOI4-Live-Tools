@@ -351,14 +351,7 @@ pub(super) const LEG_DAYS: i64 = 14;
 /// given-up item is reported (urgent feed change and alarm `construction_item_blocked`) so the
 /// player or a plan revision picks another way to the same purpose, and is never sent again
 /// until the plan's item changes.
-pub(super) fn item_failed(
-    state: &mut State,
-    item: &Value,
-    key: &str,
-    label: &str,
-    why: &str,
-    now: GameHour,
-) {
+pub(super) fn item_failed(state: &mut State, item: &Value, key: &str, label: &str, why: &str, now: GameHour) {
     let code = why.split(':').next().unwrap_or("").trim();
     // the land between is not held yet: the item waits for it, the tries are not spent
     // a hold (the game refused it and nothing it meets has changed) is a try that failed: it
@@ -422,6 +415,7 @@ pub(super) fn supply_line_to_raise(lines: &[Value]) -> Option<usize> {
         .find(|(_, l)| supply(l))
         .map(|(i, _)| i)
 }
+
 
 /// Buildings that share a state's building slots: one state is "full" for all.
 pub(super) const SHARED_SLOT_BUILDINGS: [&str; 7] = [
@@ -530,12 +524,7 @@ pub(super) fn resolve_state(
 }
 
 /// Own states of the player (for the fallback), read at most every 5 game days.
-pub(super) fn own_states(
-    state: &mut State,
-    tools: &dyn Tools,
-    tag: &str,
-    now: GameHour,
-) -> Vec<i64> {
+pub(super) fn own_states(state: &mut State, tools: &dyn Tools, tag: &str, now: GameHour) -> Vec<i64> {
     if let Some((at, ids)) = &state.con.own {
         if now - *at < 5 * DAY {
             return ids.clone();
