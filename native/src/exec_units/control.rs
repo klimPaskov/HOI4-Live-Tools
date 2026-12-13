@@ -189,6 +189,17 @@ impl Ledger {
         }
     }
 
+    /// As `may_send`, for an order whose effect the armies read shows (a front, an offensive
+    /// line, a plan executing): one still pending after a game day, while the read still lacks
+    /// the effect, is judged by the world and may go again (the module answers "posted; not seen
+    /// executed" for most line orders and no later verdict may come).
+    pub fn may_send_judged_by_world(&self, key: &str, cause: &str, hour: GameHour, settle: GameHour) -> bool {
+        match self.sent.get(key) {
+            Some(s) if s.state == SentState::Pending => hour - s.hour >= settle.max(24),
+            _ => self.may_send(key, cause, hour, settle),
+        }
+    }
+
     /// Fold this lane's outcomes in.
     pub fn absorb(&mut self, outcomes: &[Outcome]) {
         // an order that was not sent leaves no row: it may go again next hour
@@ -208,6 +219,11 @@ impl Ledger {
                         OutcomeResult::Pending => SentState::Pending,
                         // the picture already shows it: as taken
                         OutcomeResult::Refused(c) if c == "already_so" => SentState::Applied,
+                        // posted, its effect not seen within the module's wait (the bridge before
+                        // 90f2fae9 answered these "refused"): never a refusal; the armies read of a
+                        // later picture judges it (may_send_judged_by_world: again only after a
+                        // game day without the effect)
+                        OutcomeResult::Refused(c) if c == "inproc_refused" || c == "not_seen" || c == "posted_not_seen" => SentState::Pending,
                         OutcomeResult::Refused(c) => SentState::Refused(c.clone()),
                         // the core saw no sign of it in two pictures: treated as taken; the settle
                         // time decides whether it may go again while the division still differs
@@ -606,10 +622,13 @@ pub fn control_with(
         if army.orders.is_empty() {
             continue;
         }
+        // once per plan: the key names the army's newest plan order (a new line is a new plan);
+        // the army's executing flag in the armies read judges it
+        let plan_id = army.orders.iter().map(|o| o.id).max().unwrap_or(0);
         if let Some((want, why)) = armies_want.get(&army.name) {
             if *want != army.executing {
-                let key = format!("army:{}|execute|{want}", army.name);
-                if ledger.may_send(&key, why, hour, p.settle_hours) {
+                let key = format!("army:{}|execute|{want}|plan:{plan_id}", army.name);
+                if ledger.may_send_judged_by_world(&key, why, hour, p.settle_hours) {
                     let id = format!("u:{hour}:{:016x}", fxhash(&key));
                     ledger.sent.insert(
                         key,
@@ -655,10 +674,10 @@ pub fn control_with(
             odds >= p.stop_odds + p.band && supply >= p.stop_supply + p.band
         };
         if want != army.executing {
-            let key = format!("army:{}|execute|{want}", army.name);
+            let key = format!("army:{}|execute|{want}|plan:{plan_id}", army.name);
             let cause = format!("odds {:.2} supply {:.2} on {} segments", odds, supply, war.len());
             let cause_key = format!("execute:{want}:{}", (odds * 10.0).round());
-            if ledger.may_send(&key, &cause_key, hour, p.settle_hours) {
+            if ledger.may_send_judged_by_world(&key, &cause_key, hour, p.settle_hours) {
                 let id = format!("u:{hour}:{:016x}", fxhash(&key));
                 ledger.sent.insert(
                     key,

@@ -236,6 +236,9 @@ pub struct World {
     pub states: HashMap<StateId, StateInfo>,
     /// state adjacency (symmetric) as far as the reads give it
     pub adj: HashMap<StateId, BTreeSet<StateId>>,
+    /// enemy-held state -> the own states it truly touches (hoi4_wars enemy_held_adjacent_states;
+    /// `adj` also links every border state of a country to every other)
+    pub touch: HashMap<StateId, BTreeSet<StateId>>,
     pub borders: Vec<Border>,
     /// countries at war with us
     pub enemies: BTreeSet<String>,
@@ -637,6 +640,7 @@ impl World {
                 s.vp = vp;
             }
             for o in states_of(&row["adjacent_own_states"]) {
+                self.touch.entry(id).or_default().insert(o);
                 self.link(id, o);
                 // the read calls it own: controlled by us unless another read said otherwise
                 let os = self.state_mut(o);
@@ -717,6 +721,24 @@ impl World {
             }
             if let Some(i) = r["buildings"]["infrastructure"].as_f64().or_else(|| r["infrastructure"].as_f64()) {
                 self.state_infra.insert(s, i);
+            }
+            // victory points (a number, or [{province, value, controller}]) and who holds the state
+            let vp = r["victory_points"].as_f64().or_else(|| {
+                r["victory_points"].as_array().map(|a| a.iter().filter_map(|v| v["value"].as_f64().or(v.as_f64())).sum())
+            });
+            let owner = r["owner"].as_str().or(r["owner"]["tag"].as_str()).map(str::to_string);
+            let controller = r["controller"].as_str().or(r["controller"]["tag"].as_str()).map(str::to_string);
+            if vp.is_some() || owner.is_some() || controller.is_some() {
+                let st = self.state_mut(s);
+                if let Some(v) = vp {
+                    st.vp = st.vp.max(v);
+                }
+                if st.owner.is_none() {
+                    st.owner = owner;
+                }
+                if st.controller.is_none() {
+                    st.controller = controller;
+                }
             }
         }
     }

@@ -546,6 +546,56 @@ pub fn structure(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<Stri
             break;
         }
     }
+    // 2b. a remnant (under a sixth of the limit, at least 4 divisions) goes into a neighbour with
+    // room even when the army count is not over the need: a 2-division army has no front worth
+    // a general
+    let remnant = (limit / 6).max(4);
+    for i in alive.clone() {
+        let n = size[&w.armies[i].name];
+        if n == 0 || n >= remnant || busy.contains(&w.armies[i].name) {
+            continue;
+        }
+        let target = alive
+            .iter()
+            .copied()
+            .filter(|j| *j != i && !busy.contains(&w.armies[*j].name) && size[&w.armies[*j].name] >= remnant && room(&size, *j) >= n)
+            .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == w.armies[i].group, room(&size, *j)));
+        if let Some(j) = target {
+            let (from, into) = (w.armies[i].name.clone(), w.armies[j].name.clone());
+            *size.get_mut(&into).unwrap() += n;
+            size.insert(from.clone(), 0);
+            plan.orders.push((
+                StructOrder::Merge { from: from.clone(), into: into.clone() },
+                format!("{from} is a remnant of {n} divisions (under {remnant}): it joins {into}"),
+            ));
+            alive.retain(|x| *x != i);
+        } else {
+            // no neighbour has room (every other army at its limit): the remnant is filled to the
+            // even share from the fullest armies instead, so no army stands with no weight
+            let even = divs.div_ceil(alive.len().max(1));
+            let mut need = even.saturating_sub(n);
+            let mut donors: Vec<usize> = alive.iter().copied().filter(|j| *j != i && !busy.contains(&w.armies[*j].name)).collect();
+            donors.sort_by_key(|j| (std::cmp::Reverse(size[&w.armies[*j].name]), !shares_state(i, *j)));
+            for j in donors {
+                if need == 0 {
+                    break;
+                }
+                let give = size[&w.armies[j].name].saturating_sub(even).min(need);
+                if give == 0 {
+                    continue;
+                }
+                let ids: Vec<String> = w.armies[j].divs.iter().rev().take(give).map(|d| w.divs[*d].id.clone()).collect();
+                *size.get_mut(&w.armies[j].name).unwrap() -= give;
+                *size.get_mut(&w.armies[i].name).unwrap() += give;
+                need -= give;
+                plan.orders.push((
+                    StructOrder::Detach { from: w.armies[j].name.clone(), into: w.armies[i].name.clone(), divisions: ids },
+                    format!("{} is a remnant of {n} divisions and no army has room: {give} come from {} (even share {even})",
+                        w.armies[i].name, w.armies[j].name),
+                ));
+            }
+        }
+    }
     // 3. ungrouped line armies: into new groups filled to the marshal limit (any number of them)
     let glimit = w.groups.iter().map(|g| g.limit as usize).max().unwrap_or(5).max(2);
     let ungrouped: Vec<String> = alive
@@ -605,7 +655,22 @@ pub fn structure(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<Stri
         }
     } else {
         for a in rest {
-            plan.kept.push((a, "alone without a group and no group has room under its marshal's limit".into()));
+            // every group full and one army left over (6 armies at a limit of 5): it forms a new
+            // group with the grouped army nearest to it (a shared state, else the smallest), so
+            // no army stands outside a group (live R39: 5 + 1 alone at the end)
+            let ai = w.army_index[&a];
+            let donor = alive
+                .iter()
+                .map(|i| &w.armies[*i])
+                .filter(|b| b.name != a && b.group.is_some() && !busy.contains(&b.name) && !b.divs.is_empty())
+                .max_by_key(|b| (b.states.keys().any(|s| w.armies[ai].states.contains_key(s)), std::cmp::Reverse(b.divs.len())));
+            match donor {
+                Some(b) => plan.orders.push((
+                    StructOrder::Group { armies: vec![a.clone(), b.name.clone()] },
+                    format!("{a} is alone and every group is full: it forms a new group with {} (from {})", b.name, b.group.as_deref().unwrap_or("")),
+                )),
+                None => plan.kept.push((a, "alone without a group and no grouped army to pair with".into())),
+            }
         }
     }
     plan
