@@ -108,6 +108,11 @@ pub fn executor_lane(lane: &str) -> &str {
 }
 
 impl Issues {
+    /// The run folder, once set.
+    pub fn run_dir(&self) -> Option<&Path> {
+        self.run_dir.as_deref()
+    }
+
     /// The run folder (the plan's folder); the store follows the learned-skills rule.
     pub fn set_run_dir(&mut self, dir: &Path) {
         if self.run_dir.as_deref() != Some(dir) {
