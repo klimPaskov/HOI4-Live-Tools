@@ -41,6 +41,9 @@ Rules:
   date >= today>", "why": "<value against its cost>"}}}}; never: "when": "never" with the reason); with power
   idle above the cap, the ones that add building slots, resources or trade are taken unless you show from their
   effect and cost that they are worth less than the alternatives;
+* every production, politics, design, doctrine, template or research entry you add names its source in its why:
+  a playbook row [P file#row], a decision row [D row], a research row [R report row], a guide [G guide section],
+  or [NONE: <the reason, e.g. the menu's numbers>];
 * no other output file. If nothing should change, write {{"summary": "no change", "ops": []}}.
 """
 STRATEGY_ALLOWED = """

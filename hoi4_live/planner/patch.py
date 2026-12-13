@@ -39,7 +39,7 @@ OPS = ("extend", "replace_tail", "set", "add", "remove")
 # Lists whose items carry an `id` in the schema (the executor keys its memory on it); an added item gets one.
 ID_KEYS = {"construction_plan", "politics", "templates", "designs", "diplomacy", "army_group", "hold_targets",
            "invasions", "doctrines", "trade", "contingencies", "checkpoints", "phases", "horizons", "goals",
-           "operations"}
+           "operations", "decision_rules", "volunteers", "defense_lines"}
 
 
 class PatchError(ValueError):

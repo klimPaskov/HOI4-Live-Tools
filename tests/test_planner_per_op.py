@@ -193,5 +193,21 @@ class Health(unittest.TestCase):
         self.assertEqual(h["retried"], 2 * len(TRIG))
 
 
+class IdKeys(unittest.TestCase):
+    def test_every_list_whose_items_the_schema_requires_an_id_for_gets_one_on_add(self):
+        """stream 2 replay with the planning tools: 72 refused ops were decision_rules adds with no id."""
+        from hoi4_live.planner import patch as pt
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "skills", "hoi4-campaign-playbook", "plan.schema.json")) as f:
+            d = json.load(f)
+        defs = d.get("definitions") or d.get("$defs") or {}
+
+        def res(v):
+            return defs.get(v["$ref"].split("/")[-1], {}) if isinstance(v, dict) and "$ref" in v else v
+        need = {k for k, v in d["properties"].items() if isinstance(res(v), dict) and
+                isinstance(res(res(v).get("items")), dict) and "id" in (res(res(v)["items"]).get("required") or [])}
+        self.assertEqual(need - set(pt.ID_KEYS), set())
+
+
 if __name__ == "__main__":
     unittest.main()
