@@ -823,12 +823,15 @@ mod tests {
 
     #[test]
     fn a_doctrine_carries_what_its_script_grants_and_its_rewards_summed() {
-        let subs = script::parse(
-            "sub_x = { track = infantry name = X xp_cost = 100 xp_type = army \
-             available = { always = yes } ai_will_do = { base = 1 } \
-             army_org_factor = 0.05 category_infantry = { attack = 0.1 } \
-             rewards = { r1 = { mastery = 150 land_reinforce_rate = 0.02 } r2 = { land_reinforce_rate = 0.01 } } }",
+        // every source line balances its own braces (the build-variant generator counts them
+        // line by line)
+        let body = concat!(
+            "track = infantry name = X xp_cost = 100 xp_type = army ",
+            "available = { always = yes } ai_will_do = { base = 1 } ",
+            "army_org_factor = 0.05 category_infantry = { attack = 0.1 } ",
+            "rewards = { r1 = { mastery = 150 land_reinforce_rate = 0.02 } r2 = { land_reinforce_rate = 0.01 } }",
         );
+        let subs = script::parse(&format!("sub_x = {{ {body} }}"));
         let c = catalog_from(&[], &[], &[("land".to_string(), subs)], 100.0);
         let m = &c.sub[0].modifiers;
         assert_eq!(m.get("army_org_factor"), Some(&0.05));
