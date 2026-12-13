@@ -594,6 +594,10 @@ pub(super) fn construction_step(
     now: GameHour,
     economy: &Value,
 ) -> Result<Option<String>> {
+    // one writer per pool: the core's construction lane owns a queue the plan gives no rows
+    if crate::exec_owner_lanes::owned_by_core(plan, "construction") {
+        return Ok(None);
+    }
     // the construction owner: with no row the queue still gets the best default the targets
     // call for (civilian or military factories, any own state with room)
     let defaults: Vec<Value>;

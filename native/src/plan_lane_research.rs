@@ -200,6 +200,10 @@ pub(super) fn research_lane(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // one writer per pool: the core's research lane owns the slots while the core is on
+    if crate::exec_owner_lanes::owned_by_core(plan, "research") {
+        return Ok(None);
+    }
     let research = tools.call("hoi4_research", &json!({"limit": 1}))?;
     let slots: Vec<Option<String>> = list(&research, "slots")
         .iter()

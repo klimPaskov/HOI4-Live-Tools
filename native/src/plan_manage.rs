@@ -10959,6 +10959,9 @@ pub(super) fn rebalance_step(
     now: GameHour,
     economy: &Value,
 ) -> Result<Option<String>> {
+    if crate::exec_owner_lanes::owned_by_core(plan, "factories") {
+        return Ok(None);
+    }
     let (military, idle) = military_lines(tools, economy)?;
     // at least one idle factory whatever the plan's minimum: with `production_min_idle` 0 and
     // none idle the step "gave" +0 to a line every tick, a Verified order that changes nothing
@@ -14168,6 +14171,11 @@ fn balance_rule(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // one writer per pool: the core's factories lane owns the military factories of a plan
+    // with no production rows
+    if crate::exec_owner_lanes::owned_by_core(plan, "factories") {
+        return Ok(None);
+    }
     let mut lines: Vec<String> = Vec::new();
     while lines.len() < BALANCE_TURN_SETS {
         let Some(line) = balance_once(state, tools, plan, lease, now)? else {
