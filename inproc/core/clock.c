@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+uint32_t g_gate_members[4]; int g_gate_nmembers; /* the gate predicate's member offsets (scan_pause_gate) */
+
 static uint32_t d32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 /* a memory operand [base + disp32] with no index: mod 10, rm != 100 (SIB) */
 static int mem32(uint8_t m) { return (m & 0xc0) == 0x80 && (m & 7) != 4; }
@@ -134,4 +136,98 @@ int scan_update_flag(const scan_image *im, uint32_t speed_field, scan_cap *u) {
     snprintf(u->evidence, sizeof u->evidence, "clock 0x%llx reads speed +0x%x, resets +0x%x to 1.0 and checks byte +0x%x",
              (unsigned long long)clock, speed_field, acc, found);
     return 1;
+}
+
+size_t clock_match_gate_call(const uint8_t *code, size_t n, uint32_t *holder) {
+    /* within the prologue: mov rdi, [rdi + disp32] (48 8b bf) directly followed by call rel32 (e8) */
+    for (size_t i = 0; i + 12 <= n && i < 48; i++) {
+        if (code[i] == 0x48 && code[i + 1] == 0x8b && code[i + 2] == 0xbf && code[i + 7] == 0xe8) {
+            uint32_t h = d32(code + i + 3);
+            if (h < 0x10 || h > 0x4000) return 0;
+            *holder = h;
+            return i + 7;
+        }
+    }
+    return 0;
+}
+
+uint32_t clock_match_started(const uint8_t *code, size_t n, size_t *glob_at, int32_t *glob_rel) {
+    /* lea rax, [rip + X] (48 8d 05); mov rax, [rax] (48 8b 00); ... cmp byte [rax + S], 0 (80 b8 disp32 00) */
+    for (size_t i = 0; i + 10 <= n && i < 64; i++) {
+        if (code[i] != 0x48 || code[i + 1] != 0x8d || code[i + 2] != 0x05 || code[i + 7] != 0x48 || code[i + 8] != 0x8b || code[i + 9] != 0x00)
+            continue;
+        for (size_t k = i + 10; k + 7 <= n && k < i + 40; k++) {
+            if (code[k] == 0x80 && code[k + 1] == 0xb8 && code[k + 6] == 0x00) {
+                uint32_t s = d32(code + k + 2);
+                if (s < 0x10 || s > 0x10000) return 0;
+                *glob_at = i; *glob_rel = (int32_t)d32(code + i + 3);
+                return s;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
+int scan_pause_gate(const scan_image *im, uint64_t toggle_fn, scan_cap *g, uint64_t *gate_fn, uint64_t *gs_global) {
+    memset(g, 0, sizeof *g);
+    g->name = "pause_gate";
+    snprintf(g->source, sizeof g->source, "scan");
+    *gate_fn = 0; *gs_global = 0;
+    if (!toggle_fn || !in_text(im, toggle_fn)) { snprintf(g->evidence, sizeof g->evidence, "no pause toggle"); return 0; }
+    const uint8_t *code = scan_ptr(im, toggle_fn, 64);
+    uint32_t holder = 0;
+    size_t at = code ? clock_match_gate_call(code, 64, &holder) : 0;
+    if (!at) { snprintf(g->evidence, sizeof g->evidence, "the toggle does not open with a member predicate call"); return 0; }
+    uint64_t fn = toggle_fn + at + 5 + (uint64_t)(int64_t)(int32_t)d32(code + at + 1);
+    const uint8_t *gc = in_text(im, fn) ? scan_ptr(im, fn, 96) : NULL;
+    size_t gat = 0; int32_t rel = 0;
+    uint32_t started = gc ? clock_match_started(gc, 96, &gat, &rel) : 0;
+    if (!started) { snprintf(g->evidence, sizeof g->evidence, "predicate 0x%llx reads no started byte", (unsigned long long)fn); return 0; }
+    *gate_fn = fn; *gs_global = fn + gat + 7 + (uint64_t)(int64_t)rel;
+    g_gate_nmembers = 0;
+    {
+        uint64_t e = fn_end(im, fn, 0x200);
+        const uint8_t *body = e > fn ? scan_ptr(im, fn, (size_t)(e - fn)) : NULL;
+        if (body) g_gate_nmembers = clock_match_gate_members(body, (size_t)(e - fn), g_gate_members, 4);
+    }
+    g->ok = 1; g->value = started; g->extra = holder;
+    snprintf(g->evidence, sizeof g->evidence, "toggle 0x%llx calls 0x%llx on idler +0x%x; it reads global 0x%llx and its +0x%x byte",
+             (unsigned long long)toggle_fn, (unsigned long long)fn, holder, (unsigned long long)*gs_global, started);
+    return 1;
+}
+
+int scan_start_step(const scan_image *im, uint64_t gs_global, scan_cap *st) {
+    scan_cap vt;
+    memset(st, 0, sizeof *st);
+    st->name = "start_step";
+    snprintf(st->source, sizeof st->source, "rtti");
+    if (!scan_class_vtable(im, "17CStartGameCommand", &vt)) { snprintf(st->evidence, sizeof st->evidence, "start-game command: %s", vt.evidence); return 0; }
+    uint64_t fn = 0;
+    if (!scan_q(im, vt.value + 0x58, &fn) || !in_text(im, fn)) { snprintf(st->evidence, sizeof st->evidence, "execute slot not code"); return 0; }
+    /* the step reads the same game-state global as the gate (a RIP-relative load of it) */
+    uint64_t end = fn_end(im, fn, 0x400);
+    const uint8_t *code = end > fn ? scan_ptr(im, fn, (size_t)(end - fn)) : NULL;
+    int reads = 0;
+    for (size_t i = 0; code && i + 7 <= (size_t)(end - fn) && !reads; i++)
+        if (code[i] == 0x48 && (code[i + 1] == 0x8d || code[i + 1] == 0x8b) && (code[i + 2] & 0xc7) == 0x05 &&
+            fn + i + 7 + (uint64_t)(int64_t)(int32_t)d32(code + i + 3) == gs_global) reads = 1;
+    if (!reads) { snprintf(st->evidence, sizeof st->evidence, "execute 0x%llx does not read the game-state global", (unsigned long long)fn); return 0; }
+    st->ok = 1; st->value = fn;
+    snprintf(st->evidence, sizeof st->evidence, "17CStartGameCommand vtable 0x%llx execute 0x%llx reads global 0x%llx",
+             (unsigned long long)vt.value, (unsigned long long)fn, (unsigned long long)gs_global);
+    return 1;
+}
+
+int clock_match_gate_members(const uint8_t *code, size_t n, uint32_t *out, int max) {
+    int k = 0;
+    for (size_t i = 0; i + 7 <= n && k < max; i++) {
+        /* 49 8b be / 49 8b 86 disp32: mov rdi / rax, [r14 + disp32] */
+        if (code[i] != 0x49 || code[i + 1] != 0x8b || (code[i + 2] != 0xbe && code[i + 2] != 0x86)) continue;
+        uint32_t o = d32(code + i + 3), seen = 0;
+        if (o < 0x8 || o > 0x4000) continue;
+        for (int e = 0; e < k; e++) if (out[e] == o) seen = 1;
+        if (!seen) out[k++] = o;
+    }
+    return k;
 }

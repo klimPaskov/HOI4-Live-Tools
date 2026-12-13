@@ -361,3 +361,18 @@ int armies_json(const army_facts *f, const armies_track *t, const army_read *r, 
     PUT("]");
     return (int)at;
 }
+
+int units_parents_moved(int op, int n, const uint64_t *before, const uint64_t *after, uint64_t target, uint64_t *common) {
+    uint64_t p0 = 0;
+    if (n < 1) return 0;
+    for (int a = 0; a < n; a++) {
+        uint64_t p = after[a];
+        if (!p || p == before[a]) return 0;
+        if (!a) p0 = p;
+        else if (op != UNITS_RB_FROM_GROUP && p != p0) return 0;
+        if (op == UNITS_RB_GROUP_NEW) for (int e = 0; e < n; e++) if (before[e] == p) return 0;
+        if (op == UNITS_RB_TO_GROUP && p != target) return 0;
+    }
+    if (common) *common = op == UNITS_RB_FROM_GROUP ? 0 : p0;
+    return 1;
+}

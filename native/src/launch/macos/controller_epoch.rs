@@ -393,8 +393,10 @@ pub(super) fn set_aside_after_load(
 
 /// (pure) the record is of this very game process and the live game is another playthrough or timeline: a load.
 fn loaded_over(record: &Record, game: &Identity, context: &ClockContext) -> bool {
+    // the same save loaded as another country keeps playthrough, roots, setup and date: only the player moved
     record.epoch.game == *game
         && (context.playthrough_id != record.playthrough
+            || context.player != record.epoch.player
             || context.anchors != record.anchors
             || context.difficulty != record.difficulty
             || context.historical_raw != record.historical_raw
@@ -745,6 +747,25 @@ mod tests {
             .expect("rebased back");
         guard.observe(&back, &context()).expect("observed after the backward load");
         assert!(fs::read_dir(t.0.join("loads")).unwrap().count() >= 1);
+    }
+
+    #[test]
+    fn a_load_of_the_same_save_as_another_country_rebases_instead_of_quarantining() {
+        let t = Temp::new();
+        let mut guard = t.open();
+        let game = epoch('a').game;
+        // the same playthrough, roots, setup and date: only the player differs (load_save with another tag)
+        let mut other = context();
+        other.player = "ITA".into();
+        let moved = guard
+            .rebase_after_load(&game, &other, &"e".repeat(32))
+            .unwrap()
+            .expect("a load as another country is a load");
+        assert_eq!(moved.player, "ITA");
+        guard
+            .observe(&moved, &other)
+            .expect("the controller follows the loaded country, not quarantined");
+        assert!(!guard.blocked());
     }
 
     #[test]
