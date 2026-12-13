@@ -709,7 +709,15 @@ impl Tools for Timed<'_> {
 /// twelve tools were shared and every order cleared them all.
 struct TickReads<'a> {
     inner: &'a dyn Tools,
-    seen: std::cell::RefCell<HashMap<String, (Wall, Value)>>,
+    /// key -> (the game hour the tick's clock showed when it was read, the answer)
+    seen: std::cell::RefCell<HashMap<String, (Option<GameHour>, Value)>>,
+    /// the keys an order forgot in this tick -> that order's tool (why a read was made again)
+    forgotten: std::cell::RefCell<HashMap<String, String>>,
+    /// the keys an army's order made stale but the tick keeps serving: they are dropped when
+    /// the tick ends, so the next tick's read is the orders' verification
+    dirty: std::cell::RefCell<HashSet<String>>,
+    /// the keys this tick read from the game
+    made: std::cell::RefCell<HashSet<String>>,
     /// THE TICK'S BUDGET as a game hour (see [`tick_stop_at`]): once the game's clock reaches it
     /// the tick's reads fail `tick_budget` and its orders are deferred; the tick ends and what
     /// it did not reach goes next tick.
@@ -717,6 +725,16 @@ struct TickReads<'a> {
     /// The last clock read of the budget check (they are throttled to TICK_CLOCK_EVERY).
     clock_at: std::cell::Cell<Option<Wall>>,
 }
+
+/// F2 (coordinator 10, 13 Dec 2026, FUNDAMENTALS.md: "each fact read once per tick, shared by
+/// all lanes"; S1936 war weeks: hoi4_armies 4.1 and hoi4_wars 3.4 calls a step, hoi4_states 34.5,
+/// 46% of the step time in reads): a read is the game's state at a GAME hour, not at a wall
+/// second. It is shared for the whole tick while the game clock the budget reads stays within
+/// READ_SHARE_HOURS of the hour it was taken at, and an army's order no longer forgets the land
+/// reads: the next tick's read is the orders' verification. Two lanes never act on one object in
+/// a tick (`claim_keys`) and the same order is never sent twice in a tick, so a lane deciding on
+/// the tick's read never doubles another's order.
+const READ_SHARE_HOURS: GameHour = 6;
 
 thread_local! {
     /// The running tick reached its budget (set by [`TickReads`], cleared at each tick's start):
@@ -765,29 +783,6 @@ fn budget_exempt(name: &str) -> bool {
             | "hoi4_diplomacy_incoming"
     )
 }
-const TICK_READ_FRESH: Duration = Duration::from_secs(2);
-/// builder 286c: the economy and research reads (production, stockpile, supply, states, trade,
-/// research...) move by the game day, not by the second: shared for this long in a tick unless
-/// an order of their family forgets them (p10a, October 1939: ticks of 8.2 s re-read them after
-/// every 2 s).
-const TICK_SLOW_FRESH: Duration = Duration::from_secs(8);
-/// How long a tick shares read `name` (see TICK_READ_FRESH, TICK_SLOW_FRESH); pure.
-fn tick_read_fresh(name: &str) -> Duration {
-    if ECONOMY_READS.contains(&name)
-        || RESEARCH_READS.contains(&name)
-        || SLOW_LAND_READS.contains(&name)
-    {
-        TICK_SLOW_FRESH
-    } else {
-        TICK_READ_FRESH
-    }
-}
-/// The land reads that cost the most, shared as long as the economy's in a tick (a land order still
-/// forgets them, see [`read_survives`]): J2c (10 Dec 2026) read hoi4_wars 199 times in 22 runs at
-/// 375 ms each, 75 of the executor's 274 wall seconds, about 9 times a tick.
-/// J2e (11 Dec 2026): one 61-second tick read hoi4_supply 35 times (13.7 s) and hoi4_states 54
-/// times (11.9 s): shared for TICK_SLOW_FRESH too.
-const SLOW_LAND_READS: [&str; 3] = ["hoi4_wars", "hoi4_supply", "hoi4_states"];
 /// Reads that are never shared: the change feed and the date stop's state.
 const TICK_UNSHARED_READS: [&str; 3] = ["hoi4_observe", "hoi4_wait_change", "hoi4_date_stop"];
 /// Memory reads an order cannot move, whatever it is: the map's province graph.
@@ -841,6 +836,9 @@ enum OrderFamily {
     Research,
     Air,
     Land,
+    /// a focus begun: its effects come when it completes, so it moves the focus reads and the
+    /// country status only
+    Focus,
 }
 fn order_family(action: &str) -> Option<OrderFamily> {
     const ECONOMY: [&str; 10] = [
@@ -873,6 +871,11 @@ fn order_family(action: &str) -> Option<OrderFamily> {
     if action.starts_with("hoi4_army_") && action != "hoi4_army_disband" {
         return Some(OrderFamily::Land);
     }
+    // F2 replay of the war weeks (13 Dec 2026): a focus begun forgot the tick's armies and wars,
+    // which three more lanes then read again
+    if action == "hoi4_focus_start" {
+        return Some(OrderFamily::Focus);
+    }
     None
 }
 /// Whether the read `read` stays valid in the tick's snapshot after the order `action`; pure. An
@@ -882,6 +885,11 @@ fn order_family(action: &str) -> Option<OrderFamily> {
 fn read_survives(action: &str, read: &str) -> bool {
     if STATIC_READS.contains(&read) {
         return true;
+    }
+    // the speed and the view move no game fact but the clock's (S1936 replay: a speed order
+    // forgot every read of the tick)
+    if VIEW_ORDERS.contains(&action) {
+        return !CLOCK_READS.contains(&read);
     }
     let Some(family) = order_family(action) else {
         return false;
@@ -899,7 +907,13 @@ fn read_survives(action: &str, read: &str) -> bool {
             land || air || (economy && !matches!(read, "hoi4_country_status" | "hoi4_alerts"))
         }
         OrderFamily::Air => land || research || (economy && read != "hoi4_alerts"),
-        OrderFamily::Land => !land && (economy || research || air) && read != "hoi4_alerts",
+        // an army's order keeps the tick's land reads too (F2): its effect is read next tick
+        OrderFamily::Land => (land && LAND_KEEP.with(|c| c.get())) || economy || research || air,
+        OrderFamily::Focus => {
+            land || air
+                || (economy && read != "hoi4_country_status")
+                || (research && !read.starts_with("hoi4_focus_"))
+        }
     }
 }
 impl Tools for TickReads<'_> {
@@ -928,6 +942,9 @@ impl Tools for TickReads<'_> {
                     .call("hoi4_overview", &json!({}))
                     .ok()
                     .and_then(|o| o["date"]["raw"].as_i64());
+                if let Some(h) = hour {
+                    TICK_HOUR.with(|c| c.set(Some(h)));
+                }
                 if hour.is_some_and(|h| h >= stop) {
                     TICK_CUT.with(|c| c.set(true));
                     return Err(Error::new(
@@ -938,8 +955,18 @@ impl Tools for TickReads<'_> {
             }
         }
         if args.get("request_id").is_some() {
+            let mut forgotten = self.forgotten.borrow_mut();
+            let mut dirty = self.dirty.borrow_mut();
             self.seen.borrow_mut().retain(|key, _| {
-                read_survives(name, key.split_once(' ').map_or(key.as_str(), |(n, _)| n))
+                let read = key.split_once(' ').map_or(key.as_str(), |(n, _)| n);
+                if !read_survives(name, read) {
+                    forgotten.insert(key.clone(), name.to_string());
+                    return false;
+                }
+                if !read_outlasts(name, read) {
+                    dirty.insert(key.clone());
+                }
+                true
             });
             return self.inner.call(name, args);
         }
@@ -948,22 +975,79 @@ impl Tools for TickReads<'_> {
             return self.inner.call(name, args);
         }
         let key = format!("{name} {args}");
+        let hour = TICK_HOUR.with(|c| c.get());
         if let Some((at, v)) = self.seen.borrow().get(&key) {
-            if at.elapsed() < tick_read_fresh(name) {
+            if read_shared(*at, hour) {
                 TICK_READS.with(|c| c.set((c.get().0 + 1, c.get().1)));
                 return Ok(v.clone());
             }
         }
+        // made again in this tick: this tick read it from the game already (a read carried from
+        // an earlier tick and grown old is that tick's, not a repeat)
+        let again = !self.made.borrow_mut().insert(key.clone());
         TICK_READS.with(|c| c.set((c.get().0, c.get().1 + 1)));
+        if again && !CLOCK_READS.contains(&name) {
+            TICK_REREADS.with(|c| c.set(c.get() + 1));
+            let why = match self.forgotten.borrow_mut().remove(&key) {
+                Some(order) => format!("{name} after {order}"),
+                None => format!("{name} aged"),
+            };
+            REREAD_TOOLS.with(|m| *m.borrow_mut().entry(why).or_insert(0) += 1);
+        }
+        READ_TOOLS.with(|m| *m.borrow_mut().entry(name.to_string()).or_insert(0) += 1);
         let out = self.inner.call(name, args)?;
-        self.seen
-            .borrow_mut()
-            .insert(key, (Wall::now(), out.clone()));
+        self.seen.borrow_mut().insert(key, (hour, out.clone()));
         Ok(out)
     }
 }
 
+/// Orders that move the view or the speed only.
+const VIEW_ORDERS: [&str; 4] = [
+    "hoi4_time",
+    "hoi4_camera",
+    "hoi4_map_mode",
+    "hoi4_map_daynight",
+];
+
+/// The clock: read again whenever asked (its hour is the point), never counted as a re-read.
+const CLOCK_READS: [&str; 2] = ["hoi4_overview", "hoi4_time"];
+
+/// Whether the read `read` is still valid in the NEXT tick after the order `action` (within the
+/// tick [`read_survives`] decides); pure. An army's order leaves the land reads to its own tick
+/// only.
+fn read_outlasts(action: &str, read: &str) -> bool {
+    if STATIC_READS.contains(&read) {
+        return true;
+    }
+    if order_family(action) == Some(OrderFamily::Land) {
+        return !(LAND_READS.contains(&read) || read == "hoi4_events" || read == "hoi4_alerts");
+    }
+    read_survives(action, read)
+}
+
+/// Whether a read taken at game hour `at` is still the tick's at hour `now` (unknown hours: yes,
+/// the tick is the unit); pure.
+fn read_shared(at: Option<GameHour>, now: Option<GameHour>) -> bool {
+    match (at, now) {
+        (Some(a), Some(n)) => n.saturating_sub(a) < READ_SHARE_HOURS,
+        _ => true,
+    }
+}
+
 thread_local! {
+    /// Tests only: false brings back the old rule (an army's order forgets the land reads) for
+    /// the pace gate's before-and-after.
+    static LAND_KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// The game hour the running tick's clock last showed (its start, then the budget's reads).
+    static TICK_HOUR: std::cell::Cell<Option<GameHour>> = const { std::cell::Cell::new(None) };
+    /// F2's counter: reads of a key made again inside one tick (after an order forgot it, or past
+    /// READ_SHARE_HOURS); the run reports it on its [step] line.
+    static TICK_REREADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Every tick's wall seconds on this thread (the pace gate's step times; bounded).
+    static TICK_WALLS: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Per tool: the reads made again inside a tick, and every read made (the pace gate's table).
+    static REREAD_TOOLS: std::cell::RefCell<BTreeMap<String, u64>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    static READ_TOOLS: std::cell::RefCell<BTreeMap<String, u64>> = const { std::cell::RefCell::new(BTreeMap::new()) };
     /// builder 286c: the tick snapshot's reads on this thread so far: (shared, read from the game)
     static TICK_READS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
     /// The executor's tool calls that needed the game's input (see [`Metered`]).
@@ -28237,6 +28321,7 @@ pub fn run(
     };
     let tools: &dyn Tools = &timed;
     let start = Wall::now();
+    let reads_at = (TICK_READS.with(|c| c.get()), TICK_REREADS.with(|c| c.get()));
     let deadline = start + Duration::from_secs(seconds);
     let mut actions: Vec<String> = Vec::new();
     let mut construction: Option<String> = None;
@@ -28250,6 +28335,10 @@ pub fn run(
         state.issues.set_run_dir(dir);
     }
     state.stage.path = Some(plan_path.to_path_buf());
+    // F2: the reads one tick made serve the next ticks of this run while the game is within
+    // READ_SHARE_HOURS of them and no order made them stale (a new run reads afresh: the player
+    // and other callers order between runs)
+    let mut carry: HashMap<String, (Option<GameHour>, Value)> = HashMap::new();
     let reason = loop {
         // a next stage written outside the runtime is merged before the plan is read
         let last_hour = state.last_hour;
@@ -28280,11 +28369,19 @@ pub fn run(
         let stop_at = tick_stop_at(plan_affairs::next_dated_day(state, &plan, now), now, span);
         let shared = TickReads {
             inner: tools,
-            seen: Default::default(),
+            seen: std::cell::RefCell::new(if LAND_KEEP.with(|c| c.get()) {
+                std::mem::take(&mut carry)
+            } else {
+                HashMap::new()
+            }),
+            forgotten: Default::default(),
+            dirty: Default::default(),
+            made: Default::default(),
             stop_at: Some(stop_at),
             clock_at: Default::default(),
         };
         TICK_CUT.with(|c| c.set(false));
+        TICK_HOUR.with(|c| c.set(Some(now)));
         let tick_began = Wall::now();
         let step = match tick(state, &shared, &plan, lease, now) {
             // what the tick did not reach goes in the next one (its lane is offered first)
@@ -28302,9 +28399,19 @@ pub fn run(
             other => other,
         };
         TICK_CUT.with(|c| c.set(false));
-        state
-            .round
-            .step_took(now, tick_began.elapsed().as_secs_f64());
+        {
+            let dirty = shared.dirty.take();
+            carry = shared.seen.take();
+            carry.retain(|k, _| !dirty.contains(k));
+        }
+        let took = tick_began.elapsed().as_secs_f64();
+        TICK_WALLS.with(|w| {
+            let mut w = w.borrow_mut();
+            if w.len() < 100_000 {
+                w.push(took);
+            }
+        });
+        state.round.step_took(now, took);
         // the camera returns once a burst of acting ticks is over (or the run yields), never
         // between two orders of the burst, and never after a slow tick (J2e, 11 Dec 2026: a
         // 46-second tick formed an army by mouse, which moved the view, and the camera's way back
@@ -28471,6 +28578,11 @@ pub fn run(
         .map(|(k, v)| (k.clone(), v.0, v.1))
         .collect();
     timing.sort_by_key(|t| std::cmp::Reverse(t.2));
+    // F2's measure on every step: reads answered from the tick's snapshot, made from the game,
+    // and made again inside a tick
+    let (now_reads, now_rereads) = (TICK_READS.with(|c| c.get()), TICK_REREADS.with(|c| c.get()));
+    result["reads"] = json!({"shared": now_reads.0 - reads_at.0.0,
+        "made": now_reads.1 - reads_at.0.1, "made_again": now_rereads - reads_at.1});
     result["timing_ms"] = json!(timing
         .iter()
         .take(8)
@@ -32677,6 +32789,9 @@ mod tests {
         let shared = TickReads {
             inner: &tools,
             seen: Default::default(),
+            forgotten: Default::default(),
+            dirty: Default::default(),
+            made: Default::default(),
             stop_at: Some(0),
             clock_at: Default::default(),
         };
@@ -32712,6 +32827,9 @@ mod tests {
         let shared = TickReads {
             inner: &tools,
             seen: Default::default(),
+            forgotten: Default::default(),
+            dirty: Default::default(),
+            made: Default::default(),
             stop_at: Some(0),
             clock_at: Default::default(),
         };
