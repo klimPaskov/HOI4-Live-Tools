@@ -58,7 +58,7 @@ impl Game {
 fn fixture(name: &str) -> (Value, Value) {
     let f: Value = serde_json::from_str(include_str!("fixtures/declaration_1940.json")).unwrap();
     let m = f["moments"][name].clone();
-    let sections = json!({"clock": {"player": m["player"], "speed": 5, "paused": false},
+    let sections = json!({"clock": {"player": m["player"], "speed": 4, "paused": false},
         "armies": m["armies"], "wars": m["wars"]});
     (sections, m["supply"].clone())
 }
@@ -129,7 +129,7 @@ fn an_hour_with_300_divisions_goes_out_as_one_batch() {
     for k in pic.sections.keys() {
         sections[k] = body(k);
     }
-    sections["clock"] = json!({"player": synth::PLAYER, "speed": 5, "paused": false});
+    sections["clock"] = json!({"player": synth::PLAYER, "speed": 4, "paused": false});
     let supply = pic.extra_of("hoi4_supply").next().cloned().unwrap();
     let graph = pic.extra_of("hoi4_province_graph").next().cloned().unwrap();
     let game = Game::new(2_000, sections.clone(), vec![("hoi4_supply", supply), ("hoi4_province_graph", graph)]);
@@ -190,7 +190,7 @@ fn first_hour_on_a_start_the_lane_has_never_seen_builds_the_command_structure() 
     }
     let mut sections = json!({"wars": body("wars"), "battles": body("battles"),
         "armies": {"armies": armies, "army_groups": [], "unassigned": unassigned}});
-    sections["clock"] = json!({"player": synth::PLAYER, "speed": 5, "paused": false});
+    sections["clock"] = json!({"player": synth::PLAYER, "speed": 4, "paused": false});
     let graph = pic.extra_of("hoi4_province_graph").next().cloned().unwrap();
     let game = Game::new(3_000, sections, vec![("hoi4_supply", rows), ("hoi4_province_graph", graph)]);
     let mut core = Core::new("t", None);
@@ -301,7 +301,7 @@ impl StartGame {
             })
             .collect();
         let unassigned: Vec<&String> = army_of.iter().filter(|(_, a)| a.is_none()).map(|(d, _)| d).collect();
-        json!({"clock": {"player": self.player, "speed": 5, "paused": false},
+        json!({"clock": {"player": self.player, "speed": 4, "paused": false},
             "armies": {"armies": list, "army_groups": group_of.values().collect::<BTreeSet<_>>().into_iter()
                 .map(|g| json!({"army_group": g, "army_limit": 5, "field_marshal": null, "plan": []})).collect::<Vec<_>>(),
                 "unassigned": unassigned},
@@ -500,7 +500,7 @@ fn an_order_without_a_receipt_or_a_verdict_raises_a_fault() {
             let h = *self.hour.borrow();
             match name {
                 "hoi4_snapshot" => Ok(json!({"date_raw": h, "image": {"generation": h}, "sections": {
-                    "clock": {"counter": h, "changed": true, "body": {"player": "P", "speed": 5}},
+                    "clock": {"counter": h, "changed": true, "body": {"player": "P", "speed": 4}},
                     "orders": {"counter": h, "changed": true, "body": {"verdicts": []}}}})),
                 "hoi4_orders" => {
                     let rows: Vec<Value> = if self.answer_rows {
@@ -617,7 +617,7 @@ impl Tools for WarGame {
         let h = *self.hour.borrow();
         match name {
             "hoi4_snapshot" => {
-                let secs = json!({"clock": {"player": "GER", "speed": 5, "paused": false},
+                let secs = json!({"clock": {"player": "GER", "speed": 4, "paused": false},
                     "armies": self.armies.borrow().clone(), "wars": self.f["wars"], "battles": {"list": []},
                     "divisions": self.f["divisions"],
                     "orders": {"verdicts": std::mem::take(&mut *self.verdicts.borrow_mut())}});

@@ -88,7 +88,7 @@ impl Tools for Game {
         match name {
             "hoi4_snapshot" => {
                 let mut sections = json!({"clock": {"counter": h, "changed": true,
-                    "body": {"speed": 5, "paused": false}}});
+                    "body": {"speed": 4, "paused": false}}});
                 for want in args["sections"].as_array().into_iter().flatten() {
                     let body = match want.as_str().unwrap_or("") {
                         "research" if self.image_slots => self.research(),

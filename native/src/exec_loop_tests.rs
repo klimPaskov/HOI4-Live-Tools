@@ -117,15 +117,16 @@ fn the_loop_runs_on_a_new_hour_only_and_sends_one_batch() {
     let path = dir.join("decisions.jsonl");
     let _ = std::fs::remove_file(&path);
     let mut core = Core::new("t", Some(path.clone()));
-    // the game already at the policy's top: no speed order beside the probe's
-    core.speed.max = 3;
+    // the game already at the plan's ceiling (speed.max 4 = internal 3): no speed write
+    let plan = json!({"speed": {"max": 4}});
     core.add_lane(Box::new(Probe { order: Some(research_order("c1")), seen: vec![], request: None }));
     s.at(100, 3, json!({"research": {"slots": [{"tech": null}]}}));
-    let rep = core.hour(&s, &json!({}), "L").unwrap().expect("a new hour");
+    let rep = core.hour(&s, &plan, "L").unwrap().expect("a new hour");
+    assert_eq!(rep.speed_order, None, "{:?}", rep.speed_reason);
     assert_eq!(rep.sent, 1);
     assert_eq!(s.sent("hoi4_research_start").len(), 1);
     // the same hour again: nothing decided, nothing sent
-    assert!(core.hour(&s, &json!({}), "L").unwrap().is_none());
+    assert!(core.hour(&s, &plan, "L").unwrap().is_none());
     assert_eq!(s.sent("hoi4_research_start").len(), 1);
     // the record names the choice
     let text = std::fs::read_to_string(&path).unwrap();
@@ -243,32 +244,65 @@ fn a_guard_whose_border_is_held_is_dropped() {
     assert!(!core.mem.contains_key("intent:guard:FRA"));
 }
 
+/// Live R39 at the top speed: a game hour of about 70 ms, a core cycle of about 750 ms, 2,147
+/// hours missed while orders waited. Under that pressure the writer picks the fastest speed whose
+/// measured (or, below it, doubled) game hour holds a core cycle, says both figures, and returns
+/// to the top when the queue drains.
+#[test]
+fn the_speed_under_pressure_is_derived_from_the_cycle_and_the_game_hour() {
+    let t0 = Instant::now();
+    let mut p = SpeedPolicy::default();
+    for h in 0..30 {
+        p.observe(h, Some(4), false, 700.0, t0 + std::time::Duration::from_millis(h as u64 * 70));
+    }
+    p.cycle_ms = 750.0;
+    let w = p.want(40, Some(4), false, Some("12 game hours went by unseen while 9 orders waited".into()), false, Instant::now());
+    // 70 ms at 4, 140 at 3, 280 at 2, 560 at 1, 1120 at 0: the fastest holding 750 ms is 0
+    assert_eq!(w, Some(json!({"speed": 0})), "{}", p.last_reason);
+    assert!(p.last_reason.contains("750") && p.last_reason.contains("1120"), "{}", p.last_reason);
+    p.cycle_ms = 200.0;
+    // a faster cycle while orders still wait: the speed it fits (280 ms at speed 2 holds 200)
+    assert_eq!(p.want(50, Some(0), false, None, false, Instant::now()), Some(json!({"speed": 2})), "{}", p.last_reason);
+    p.clear();
+    assert_eq!(p.want(60, Some(2), false, None, false, Instant::now()), Some(json!({"speed": 4})), "the queue drained: the top");
+}
+
+/// The clock's answer as the live bed's `hoi4_time` gave it (q52 K1 calls.jsonl, request
+/// c3083604): internal speed 0 (the game's slowest), NOT paused. The core read it as a pause,
+/// ordered nine resumes and never a speed; the bed crawled at speed 1.
+const LIVE_TIME_SLOWEST: &str = r#"{"date": {"day": 14, "display_hour": 12, "month": 8, "raw": 60791051, "text": "1939.08.14.12", "year": 1939}, "paused": false, "read": true, "speed": 0}"#;
+const LIVE_TIME_PAUSED: &str = r#"{"date": {"day": 14, "display_hour": 12, "month": 8, "raw": 60791051, "text": "1939.08.14.12", "year": 1939}, "paused": true, "read": true, "speed": 0}"#;
+
 #[test]
 fn the_speed_is_the_top_unless_war_work_waits_then_one_step_down_and_back() {
     let now = Instant::now();
+    let clock = |body: &str| clock_of(&serde_json::from_str::<Value>(body).unwrap());
     let mut p = SpeedPolicy::default();
-    // a peaceful month at speed 3 with spare hours (hours missed, nothing due): up to the top,
-    // and it stays there
-    assert_eq!(p.want(0, Some(3), false, None, false, now), Some(json!({"speed": 5})));
+    // the live answer at the slowest speed, running: the first hour orders the top (internal 4)
+    let (s0, paused) = clock(LIVE_TIME_SLOWEST);
+    assert!(!paused);
+    assert_eq!(p.want(0, s0, paused, None, false, now), Some(json!({"speed": 4})), "{}", p.last_reason);
+    // a peaceful month at the top with spare hours (hours missed, nothing due): it stays there
     for h in 1..(30 * 24) {
-        p.count(Some(5), false, 2);
-        assert_eq!(p.want(h * 2, Some(5), false, None, false, now), None, "hour {h}");
+        p.count(Some(4), false, 2);
+        assert_eq!(p.want(h * 2, Some(4), false, None, false, now), None, "hour {h}");
     }
-    assert!(p.hours_at[&5] >= 1400);
+    assert!(p.hours_at["speed 5"] >= 1400, "{:?}", p.hours_at);
     // war, an hour unseen while unit orders waited: one step down, only one
-    let w = p.want(2000, Some(5), false, Some("2 hours unseen, 3 orders waited".into()), false, now);
-    assert_eq!(w, Some(json!({"speed": 4})));
+    let w = p.want(2000, Some(4), false, Some("2 hours unseen, 3 orders waited".into()), false, now);
+    assert_eq!(w, Some(json!({"speed": 3})));
     assert!(p.last_reason.contains("orders waited"), "{}", p.last_reason);
-    assert_eq!(p.want(2003, Some(4), false, Some("again".into()), false, now), None, "never two steps");
+    assert_eq!(p.want(2003, Some(3), false, Some("again".into()), false, now), None, "never two steps");
     // the orders judged: back to the top at once
     p.clear();
-    assert_eq!(p.want(2004, Some(4), false, None, false, now), Some(json!({"speed": 5})));
-    // an unmarked pause is resumed after the grace; a marked one stands
+    assert_eq!(p.want(2004, Some(3), false, None, false, now), Some(json!({"speed": 4})));
+    // the live paused answer: resumed after the grace; a marked pause stands; never a speed order
+    let (s1, paused1) = clock(LIVE_TIME_PAUSED);
     let mut q = SpeedPolicy::default();
-    assert_eq!(q.want(10, Some(5), true, None, false, now), None);
+    assert_eq!(q.want(10, s1, paused1, None, false, now), None);
     let later = now + std::time::Duration::from_secs(SpeedPolicy::PAUSE_GRACE_S + 1);
-    assert_eq!(q.want(10, Some(5), true, None, true, later), None, "marked: stands");
-    assert_eq!(q.want(10, Some(5), true, None, false, later), Some(json!({"paused": false})));
+    assert_eq!(q.want(10, s1, paused1, None, true, later), None, "marked: stands");
+    assert_eq!(q.want(10, s1, paused1, None, false, later), Some(json!({"paused": false})));
 }
 
 #[test]
@@ -367,7 +401,7 @@ fn beside_run(settle_ms: u64) {
     let key = std::path::PathBuf::from("/beside/plan.json");
     let cores = Mutex::new(std::collections::HashMap::new());
     let mut core = Core::new("t", None);
-    core.speed.max = 5;
+    core.speed.max = 4;
     core.add_lane(Box::new(Hourly { judged: judged.clone() }));
     cores.lock().unwrap().insert(key.clone(), core);
     let stop = AtomicBool::new(false);
