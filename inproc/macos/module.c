@@ -147,6 +147,20 @@ typedef struct {
     char date_s[24], tag_s[8];
 } reads_t;
 
+/* The idler's pause byte from the scanned pause toggle (core/clock.c); the build table's column only
+ * when the scan did not resolve (1.20.3's row had the 1.20.2 offset: the idler grew before it). */
+static uint64_t paused_off(void) { return g_t.clock[0].ok ? g_t.clock[0].extra : g_t.fields ? g_t.fields->paused : 0; }
+
+/* The game is inside an update that pumps frames from within itself ("frame smoothing" sets the
+ * byte the hour clock checks, core/clock.c). A main-thread job run from such a pumped frame would read or post into a
+ * half-updated hour: every core job waits for the next pump instead. 0 when the byte is not resolved or unreadable. */
+static int mid_update(void) {
+    if (!g_t.clock[1].ok || !g_gs_glob) return 0;
+    uint64_t gs; uint8_t b = 0;
+    if (!sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sread(gs + g_t.clock[1].value, &b, 1)) return 0;
+    return b != 0;
+}
+
 /* The stage-0 reads, plus the speed through the scanned Execute field when no per-build table exists. */
 static int do_reads(reads_t *r) {
     memset(r, 0, sizeof *r);
@@ -158,7 +172,7 @@ static int do_reads(reads_t *r) {
     uint64_t speed_off = g_t.speed.ok ? g_t.speed.speed_field : (f ? f->speed : 0);
     if (!speed_off || !sread(gs + speed_off, &r->speed, 4) || r->speed < 0 || r->speed > 4) return 0;
     if (f) {
-        if (!sread(gs + f->date, &r->date, 4) || !sread(idler + f->paused, &r->paused, 1) ||
+        if (!sread(gs + f->date, &r->date, 4) || !sread(idler + paused_off(), &r->paused, 1) ||
             !sread(gs + f->player_tag, &r->tag, 4) || !date_text(r->date, r->date_s, sizeof r->date_s) || r->paused > 1 ||
             r->tag <= 0 || r->tag >= 4096)
             return 0;
@@ -198,6 +212,8 @@ typedef struct {
     /* results */
     int ran, main_thread, forbid, requeues, posted, post_ret, refused, unexplained;
     int sender; int32_t speed_before;
+    int pause_target;          /* -1 a speed job; 0/1 the pause job's target */
+    int paused_before, paused_after, pause_called, mid_requeues;
     long long ran_us, post_us;
     char reason[200], queue_type[64], server_type[64];
     dispatch_semaphore_t done;
@@ -227,13 +243,15 @@ static void run_job(void *ctx) {
     int32_t fc = -1;
     if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4)) { snprintf(j->reason, sizeof j->reason, "thread-forbid count unreadable"); j->unexplained = 1; finish(j); return; }
     j->forbid = fc;
-    if (fc != 0) {
+    int mid = fc == 0 && mid_update();
+    if (fc != 0 || mid) {
         if (now + 3000 < j->deadline_us) { /* not now: try again at the next pump, until the deadline */
-            j->requeues++;
+            j->requeues++; j->mid_requeues += mid;
             dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC), dispatch_get_main_queue(), j, run_job);
             return;
         }
-        snprintf(j->reason, sizeof j->reason, "game-state access forbidden on the main thread until the deadline (count %d)", fc);
+        if (mid) snprintf(j->reason, sizeof j->reason, "the game stayed inside an update until the deadline");
+        else snprintf(j->reason, sizeof j->reason, "game-state access forbidden on the main thread until the deadline (count %d)", fc);
         finish(j); return;
     }
     /* the game is loaded and the roots are what the scan says */
@@ -256,6 +274,27 @@ static void run_job(void *ctx) {
     }
     if (strcmp(j->server_type, "12CDummyServer")) { /* stage 1: single player only */
         snprintf(j->reason, sizeof j->reason, "not single player (server %s): stage 1 never posts in multiplayer", j->server_type);
+        finish(j); return;
+    }
+    if (j->pause_target >= 0) { /* the pause: the idler's own toggle, as the pause key and the top bar's button call it */
+        uint8_t b = 2;
+        uint64_t off = paused_off(), fn = 0;
+        if (!g_t.clock[0].ok) { snprintf(j->reason, sizeof j->reason, "the pause toggle did not resolve on this build"); finish(j); return; }
+        if (!off || !sread(idler + off, &b, 1) || b > 1) { snprintf(j->reason, sizeof j->reason, "pause byte unreadable"); j->unexplained = 1; finish(j); return; }
+        j->paused_before = b;
+        if (b == j->pause_target) { snprintf(j->reason, sizeof j->reason, "already %s", b ? "paused" : "running"); finish(j); return; }
+        if (j->probe_only) { snprintf(j->reason, sizeof j->reason, "probe: every check passed, nothing called"); finish(j); return; }
+        if (!sq(vp + g_t.clock[0].value, &fn) || !code_ptr(fn)) { snprintf(j->reason, sizeof j->reason, "the toggle slot is not game code"); j->unexplained = 1; finish(j); return; }
+        long long t0 = mono_us();
+        ((void (*)(void *, int))(uintptr_t)fn)((void *)(uintptr_t)idler, 1); /* reason 1: the player's (the key's and button's) */
+        j->post_us = mono_us() - t0;
+        j->pause_called = 1;
+        b = 2;
+        sread(idler + off, &b, 1);
+        j->paused_after = b;
+        if (b != j->pause_target)
+            snprintf(j->reason, sizeof j->reason, "the game's own pause gate kept it %s (a window that blocks the pause key is open, or the session is not running)",
+                     b ? "paused" : "running");
         finish(j); return;
     }
     int32_t snd = -1;
@@ -287,10 +326,11 @@ static void run_job(void *ctx) {
 }
 
 /* Queue a job on the main thread and wait for it (at most 1.5 s; the job's own deadline is 1 s). */
-static job_t *run_on_main(int probe_only, int32_t speed, long id) {
+static job_t *run_on_main_as(int probe_only, int32_t speed, int pause_target, long id) {
     job_t *j = (job_t *)calloc(1, sizeof *j);
     if (!j) return NULL;
-    j->refs = 2; j->probe_only = probe_only; j->speed = speed; j->id = id;
+    j->refs = 2; j->probe_only = probe_only; j->speed = speed; j->id = id; j->pause_target = pause_target;
+    j->paused_before = j->paused_after = -1;
     j->done = dispatch_semaphore_create(0);
     j->queued_us = mono_us(); j->deadline_us = j->queued_us + 1000000;
     dispatch_async_f(dispatch_get_main_queue(), j, run_job);
@@ -301,6 +341,7 @@ static job_t *run_on_main(int probe_only, int32_t speed, long id) {
     }
     return j;
 }
+static job_t *run_on_main(int probe_only, int32_t speed, long id) { return run_on_main_as(probe_only, speed, -1, id); }
 
 static int be_hello(char *out, size_t n) {
     size_t at = (size_t)snprintf(out, n, "\"module\":\"%s\",\"uuid\":\"%s\",\"capabilities\":{", MODULE_VERSION, g_im.uuid);
@@ -311,6 +352,14 @@ static int be_hello(char *out, size_t n) {
                  "\"game_loaded\":%s,\"armies_read\":%s,\"raids_read\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
                  g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false", g_t.st2.army.ok ? "true" : "false",
                  g_t.st2.raids.ok ? "true" : "false");
+    /* the clock controls (core/clock.h): the pause the module can set, the byte every job waits out */
+    at = strlen(out);
+    if (at < n)
+        at += (size_t)snprintf(out + at, n - at, ",\"clock\":{\"pause\":%s,\"pause_slot\":%llu,\"pause_byte\":%llu,\"pause_source\":\"%s\","
+                               "\"update_guard\":%s,\"update_byte\":%llu}",
+                               g_t.clock[0].ok ? "true" : "false", (unsigned long long)g_t.clock[0].value, (unsigned long long)paused_off(),
+                               g_t.clock[0].ok ? "scan" : g_t.fields ? "table" : "none", g_t.clock[1].ok ? "true" : "false",
+                               (unsigned long long)g_t.clock[1].value);
     /* ---- seat T */
     /* seat T, 10 Dec: which typed read-backs this build proved (optional for the runtime: absent = none) */
     at = strlen(out);
@@ -405,6 +454,32 @@ static int be_post_speed(int64_t value, long id, char *out, size_t n, int *unexp
     return ok;
 }
 
+/* The pause through the game's own toggle (core/clock.h), the clock family's other control. Pausing
+ * and running need no command in single player: the toggle flips the idler's byte and refreshes the top bar, and the
+ * module reads it back in the same job. A toggle the game's own gate keeps (a blocking window) answers why. */
+static int be_post_pause(int64_t paused, long id, char *out, size_t n, int *unexplained) {
+    if (!g_policy.build_verified) {
+        snprintf(out, n, "\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"");
+        return 0;
+    }
+    long long t0 = mono_us();
+    job_t *j = run_on_main_as(0, 0, (int)paused, id);
+    if (!j) return 0;
+    int already = j->ran && !j->pause_called && j->paused_before == (int)paused;
+    int ok = already || (j->pause_called && j->paused_after == (int)paused);
+    *unexplained = j->unexplained;
+    const char *result = !j->ran ? "not_run" : already ? "already" : !j->pause_called ? "refused" : ok ? "executed" : "refused_by_game";
+    const char *stage = IPC_STAGE_NAMES[ok ? IPC_STAGE_EXECUTED : IPC_STAGE_NONE];
+    snprintf(out, n, "\"cmd\":\"set_game_speed\",\"fields\":{\"pause\":%lld},\"result\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\","
+             "\"paused_before\":%d,\"paused_after\":%d,\"main_wait_ms\":%.2f,\"requeues\":%d,\"mid_update_requeues\":%d,"
+             "\"forbid\":%d,\"call_us\":%lld,\"total_ms\":%.2f,\"toggle_slot\":%llu,\"pause_byte\":%llu",
+             (long long)paused, result, stage, j->reason, j->paused_before, j->pause_called ? j->paused_after : j->paused_before,
+             j->ran_us / 1000.0, j->requeues, j->mid_requeues, j->forbid, j->post_us, (mono_us() - t0) / 1000.0,
+             (unsigned long long)g_t.clock[0].value, (unsigned long long)paused_off());
+    logj("\"event\":\"pause\",\"id\":%ld,%s", id, out);
+    job_release(j);
+    return ok;
+}
 
 /* ======================= STAGE 2: the families, posted the way the UI posts them =======================
  * One request = one family op over up to 32 own objects, run as ONE main-thread job (one command per object, as the
@@ -1563,9 +1638,11 @@ static void run_job2(void *ctx) {
     if (!dyn_type(q, j->queue_type, sizeof j->queue_type) || strcmp(j->queue_type, "8CSession")) { snprintf(j->reason, sizeof j->reason, "the queue is not a CSession"); j->unexplained = 1; finish2(j); return; }
     uint8_t gate = 0, executing = 1;
     if (!sread(q + c->gate_flag_off, &gate, 1) || !sread(q + c->exec_flag_off, &executing, 1)) { snprintf(j->reason, sizeof j->reason, "session flags unreadable"); finish2(j); return; }
-    if (fc != 0 || executing) { /* not a point where the UI could post: try again at the next pump, until the deadline */
+    int mid = !fc && !executing && mid_update();
+    if (fc != 0 || executing || mid) { /* not a point where the UI could post: try again at the next pump, until the deadline */
         if (now + 3000 < j->deadline_us) { j->requeues++; dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC), dispatch_get_main_queue(), j, run_job2); return; }
-        snprintf(j->reason, sizeof j->reason, "%s until the deadline", fc ? "game-state access forbidden" : "the session was executing commands");
+        snprintf(j->reason, sizeof j->reason, "%s until the deadline", fc ? "game-state access forbidden" : executing ? "the session was executing commands"
+                                                                         : "the game stayed inside an update");
         finish2(j); return;
     }
     if (!sq(q + g_t.post.server_off, &server) || !dyn_type(server, j->server_type, sizeof j->server_type)) { snprintf(j->reason, sizeof j->reason, "no server on the session"); j->unexplained = 1; finish2(j); return; }
@@ -4003,7 +4080,7 @@ static void run_jobmany(void *ctx) {
     int32_t fc = -1;
     uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
     int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
-    if (pc && sread((uint64_t)(uintptr_t)pc, &fc, 4) && fc != 0 && now + 3000 < m->deadline_us) {
+    if (pc && sread((uint64_t)(uintptr_t)pc, &fc, 4) && (fc != 0 || mid_update()) && now + 3000 < m->deadline_us) {
         m->requeues++; /* not a point where the UI could post: the next pump */
         dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_MSEC), dispatch_get_main_queue(), m, run_jobmany);
         return;
@@ -4129,13 +4206,15 @@ static void run_jobc_capture(void *ctx) {
         int32_t fc = -1;
         if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4)) { snprintf(j->reason, sizeof j->reason, "thread-forbid count unreadable"); goto out; }
         j->forbid = fc;
-        if (fc != 0) {
+        int mid = fc == 0 && mid_update();
+        if (fc != 0 || mid) {
             if (now + 3000 < j->deadline_us) {
                 j->requeues++;
                 dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_MSEC), dispatch_get_main_queue(), j, run_jobc_capture);
                 return;
             }
-            snprintf(j->reason, sizeof j->reason, "game-state access forbidden on the main thread until the deadline");
+            snprintf(j->reason, sizeof j->reason, mid ? "the game stayed inside an update until the deadline"
+                                                      : "game-state access forbidden on the main thread until the deadline");
             goto out;
         }
     }
@@ -4161,7 +4240,7 @@ typedef struct {
     uint8_t *cap; size_t cap_size;
     sem_t *wake;
     int32_t last_hour; int last_paused, last_speed, primed;
-    uint64_t ticks, unsafe_ticks, captures, events; uint32_t cap_us_max; uint64_t cap_us_sum;
+    uint64_t ticks, unsafe_ticks, mid_update_ticks, captures, events; uint32_t cap_us_max; uint64_t cap_us_sum;
     char why[120];
 } producer_t;
 static producer_t g_prod;
@@ -4201,6 +4280,7 @@ static void prod_tick(void *ctx) {
     int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
     int32_t fc = -1;
     if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4) || fc != 0) { g_prod.unsafe_ticks++; return; }
+    if (mid_update()) { g_prod.mid_update_ticks++; return; } /* a pumped frame inside an update: the next tick */
     reads_t r;
     if (!do_reads(&r) || !r.has_date) return;
     int woke = 0;
@@ -4293,9 +4373,10 @@ static int be_produce(int on, const char *ring, const char *wake, const char *se
 /* the producer's counters (hello-free diagnostics for the bed) */
 static int be_produce_stats(char *out, size_t n) {
     snprintf(out, n, "\"producing\":%s,\"ticks\":%llu,\"unsafe_ticks\":%llu,\"captures\":%llu,\"events\":%llu,\"capture_us_max\":%u,"
-             "\"capture_us_mean\":%.1f,\"why\":\"%s\"", g_prod.on ? "true" : "false", (unsigned long long)g_prod.ticks,
+             "\"capture_us_mean\":%.1f,\"why\":\"%s\",\"mid_update_ticks\":%llu", g_prod.on ? "true" : "false", (unsigned long long)g_prod.ticks,
              (unsigned long long)g_prod.unsafe_ticks, (unsigned long long)g_prod.captures, (unsigned long long)g_prod.events,
-             g_prod.cap_us_max, g_prod.captures ? (double)g_prod.cap_us_sum / (double)g_prod.captures : 0.0, g_prod.why);
+             g_prod.cap_us_max, g_prod.captures ? (double)g_prod.cap_us_sum / (double)g_prod.captures : 0.0, g_prod.why,
+             (unsigned long long)g_prod.mid_update_ticks);
     return 1;
 }
 
@@ -4355,7 +4436,9 @@ static void *ipc_thread(void *arg) {
         /* ---- test-bed save load */
         be_load_save,
         /* ---- order readiness */
-        be_order_ready};
+        be_order_ready,
+        /* ---- the clock's pause */
+        be_post_pause};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

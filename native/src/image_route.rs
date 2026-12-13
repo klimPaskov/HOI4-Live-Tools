@@ -546,6 +546,14 @@ pub const BATCH_ORDERS: &[&str] = &[
     "hoi4_army_plan",
     "hoi4_army_split",
     "hoi4_army_merge",
+    // army structure by the game's own commands (family units): a new group of existing armies, armies into an
+    // existing group, a commander or field marshal. A group made in this batch exists only after the game runs the
+    // command: its field marshal goes in a later batch.
+    "hoi4_army_group_create",
+    "hoi4_army_commander",
+    // a landing of named divisions by the game's own commands (orders2 invasion source and target); a landing by
+    // army goes by the plan bar and is refused ui_route_only here
+    "hoi4_naval_invasion",
     "hoi4_air_mission",
     "hoi4_air_hold",
     "hoi4_air_rebase",

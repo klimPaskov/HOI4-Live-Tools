@@ -1,6 +1,7 @@
 /* HOI4 Live Tools in-process module: the capability table. See caps.h. */
 #include "caps.h"
 #include "bindings.h"
+#include "clock.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -19,7 +20,10 @@ static const caps_fields FIELDS[] = {
     /* 1.20.3.0 open beta e297: code moved, a new linker layout (classic external relocations); fields unchanged (no
      * field binding changed); the tag array root by the chained map (macos-DFA875A5-to-A7252CC4, signature, medium),
      * the same +0x28 from the scanned tactic database as on 1.20.2 */
-    {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 e297 macOS (open beta)", 0x428, 0x47c, 0x4d8, 0x679, 0x10387ad90, 24},
+    {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 e297 macOS (open beta)", 0x428, 0x47c, 0x4d8, 0x691, 0x10387ad90, 24},
+    /* (the idler grew 0x18 bytes before its pause byte on 1.20.3 (+0x679 -> +0x691, as the runtime's layout
+     *  table already says); the row said +0x679. The pause byte now comes from the scanned pause toggle
+     *  (core/clock.c) when it resolves, this column only when it does not.) */
 };
 
 int caps_resolve(const scan_image *im, caps_table *t) {
@@ -96,6 +100,9 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     c->ok = t->st2.common.ok; c->value = (uint64_t)on; c->extra = (uint64_t)t->st2.n;
     snprintf(c->evidence, sizeof c->evidence, "%.159s", t->st2.common.evidence);
     ok += c->ok;
+    /* the clock controls (optional, never counted in resolved) */
+    scan_pause_toggle(im, t->cap[CAP_IDLER_VTABLE].ok ? t->cap[CAP_IDLER_VTABLE].value : 0, &t->clock[0]);
+    scan_update_flag(im, t->speed.ok ? t->speed.speed_field : 0, &t->clock[1]);
     return ok;
 }
 

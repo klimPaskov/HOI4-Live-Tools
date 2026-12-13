@@ -854,6 +854,7 @@ fn create(args: &Map<String, Value>, env: Env<'_>) -> Result<Value> {
             token: &token,
             seconds: 240,
             action,
+            keyless: false,
         },
         &|p| {
             let member = faction_now(p)?;
@@ -895,6 +896,7 @@ fn leave(args: &Map<String, Value>, env: Env<'_>) -> Result<Value> {
             token: &token,
             seconds: 120,
             action,
+            keyless: false,
         },
         &|p| {
             let member = faction_now(p)?;
@@ -958,6 +960,7 @@ fn answer(args: &Map<String, Value>, env: Env<'_>, faction_only: bool) -> Result
             token: &token,
             seconds: 90,
             action,
+            keyless: false,
         },
         &|p| {
             let list = read(p, proposals_in)?;

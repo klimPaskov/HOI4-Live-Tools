@@ -886,6 +886,101 @@ impl ClockBackend<'_> {
         }
     }
 }
+/// What the module's clock route did with one clock action.
+enum ModuleClock {
+    /// the target read back from the game
+    Done,
+    /// no module, the clock family not opted in, or a refusal before the game was reached: the keys run
+    Keys,
+}
+
+/// The module request for one clock action, or None when the state already matches (pure).
+fn module_clock_request(action: &Action, state: &State) -> Option<Value> {
+    match action {
+        Action::SetPaused(target) if *target != state.paused => {
+            Some(json!({"op": "post", "cmd": "set_game_speed", "pause": i64::from(*target)}))
+        }
+        Action::SetSpeed(target) if *target != state.speed => {
+            Some(json!({"op": "post", "cmd": "set_game_speed", "speed": i64::from(*target)}))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a module hello serves this clock request: posting on, the clock on the allow-list, and for a pause the
+/// scanned pause toggle (pure).
+fn module_clock_served(hello: &Value, req: &Value) -> bool {
+    // post.enabled is required of every module; the allow-list and the clock block are optional (an older module
+    // without them is served by the keys)
+    let allowed = hello["post"]["enabled"].as_bool() == Some(true)
+        && hello
+            .pointer("/post/allow")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|x| x == "set_game_speed"));
+    allowed
+        && (req.get("pause").is_none()
+            || hello.pointer("/clock/pause").and_then(Value::as_bool) == Some(true))
+}
+
+impl ClockBackend<'_> {
+    fn module_clock(&mut self, action: &Action, before: &State) -> Result<ModuleClock> {
+        let Some(req) = module_clock_request(action, before) else {
+            return Ok(ModuleClock::Done);
+        };
+        if inproc::mode() == inproc::Mode::Gui || inproc::os_unavailable().is_some() {
+            return Ok(ModuleClock::Keys);
+        }
+        let Some(mut ch) = inproc::Channel::connect() else {
+            return Ok(ModuleClock::Keys);
+        };
+        if !module_clock_served(&ch.hello, &req) {
+            return Ok(ModuleClock::Keys);
+        }
+        self.live(&before.epoch)?;
+        let reply = match ch.post_raw(req) {
+            Ok(r) => r,
+            // the request may have reached the game: never press a key on top of an unknown outcome
+            Err(e) if inproc::maybe_sent(&e) => return Err(e),
+            Err(_) => return Ok(ModuleClock::Keys),
+        };
+        let result = reply["result"].as_str().unwrap_or("");
+        if reply["ok"].as_bool() != Some(true) {
+            if result == "refused_by_game" {
+                return Err(Error::new(
+                    "clock_refused_by_game",
+                    format!(
+                        "the game's own pause control refused: {}",
+                        reply["reason"].as_str().unwrap_or("no reason given")
+                    ),
+                ));
+            }
+            // refused before the game was reached (rate limit, posting off, not resolved): the keys
+            if reply.get("stage").and_then(Value::as_str).is_none_or(|s| s == "none") {
+                return Ok(ModuleClock::Keys);
+            }
+            return Err(Error::new(
+                "input_readback_failed",
+                format!("the module's clock request did not read back: {reply}"),
+            ));
+        }
+        // the module read the game back; the guard's own read confirms (and checks the campaign identity)
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            let now = self.guard.observe(self.process)?;
+            if module_clock_request(action, &now).is_none() {
+                return Ok(ModuleClock::Done);
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::new(
+                    "input_readback_failed",
+                    "the module answered but the clock read differs",
+                ));
+            }
+            crate::phase::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 impl Backend for ClockBackend<'_> {
     fn observe(&mut self) -> Result<State> {
         self.guard.observe(self.process)
@@ -896,7 +991,13 @@ impl Backend for ClockBackend<'_> {
         // The game menu pauses the game and swallows the clock keys.
         ui::close_menu(self.process, self.keys)
     }
-    fn dispatch(&mut self, action: &Action, _before: &State) -> Result<()> {
+    fn dispatch(&mut self, action: &Action, before: &State) -> Result<()> {
+        // the game's own controls through the module first (no key, no window focus: the route that
+        // still works after an in-session load); the ordinary keys only when the module cannot serve the clock
+        match self.module_clock(action, before)? {
+            ModuleClock::Done => return Ok(()),
+            ModuleClock::Keys => {}
+        }
         for _ in 0..4 {
             if self.step(action)? {
                 return Ok(());
@@ -1354,7 +1455,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_air_attach","description":"Attach own air wings to an army the game's way: each wing is selected alone (its Air Forces Overview row) and the army's card is right-clicked (\"Right-Click to attach Airwings to Army\"). An attached wing flies for that army's battles and follows it. Fighters and close air support attach; naval and strategic bombers and wings in pilot exercises cannot. Read back from memory: the wing's attached-army link must name the army's object after the click (a wing already linked to it is left alone, already:true); the result lists per wing attached and ms. Attaching to another army moves the wing. A wing loaded attached from a save may read unlinked and is then attached again. Refused before input: an unknown army.","inputSchema":{"type":"object","properties":{"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24},"army":{"type":"string","maxLength":128},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wings","army","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_region_probe","description":"What the player's air map shows for one strategic air region: Find view centres `state_id`, a left click on the region opens the game's region window, which is read (region name, active aircraft by type for us and the enemy: fighters, bombers, close air support, anti-air guns; detection and efficiency percentages) and closed again; `region` (id or display name) instead of `state_id` picks a state inside it from the game files. Adds enemy_air_superiority_estimate: the enemy's share of the active fighters weighted by each side's efficiency shown (theirs / (ours + theirs)), null with no fighter on either side; an estimate from what the window shows, not the game's own superiority figure (not located in memory). Orders nothing; moves the cursor and clicks, so it needs the input lease. Only what the air map displays; no hidden enemy information.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"region":{"anyOf":[{"type":"string","maxLength":96},{"type":"integer","minimum":1,"maximum":4095}]},"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_regions","description":"Own wings and air bases grouped by strategic air region, read from memory and the game's map files (no input, never pauses): per region its name, own wings assigned (aircraft, type, missions, base state), aircraft total and the own air bases inside with capacity, aircraft stationed and free capacity; plus the wings that have no region. Enemy presence is not in memory: use hoi4_air_region_probe for the regions that matter. regions[].enemy_air_superiority is not yet built: always null with enemy_air_superiority_reason.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
-        json!({"name":"hoi4_army_group_create","description":"Group two or more own armies into a new army group (army cards with Shift, then the new-army-group card). Give it a field marshal with hoi4_army_commander using the army group's name. Verified when all the armies belong to one new army group.","inputSchema":{"type":"object","properties":{"armies":{"type":"array","items":{"type":"string"},"minItems":2,"maxItems":12},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["armies","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_army_group_create","description":"Group two or more own armies into a new army group (army cards with Shift, then the new-army-group card). Give it a field marshal with hoi4_army_commander using the army group's name. Verified when all the armies belong to one new army group. With group (the name of an existing own army group) the listed armies (one or more) join that group instead, by the game's own assign command (in-process family units; refused without it); verified when every listed army has that group as parent.","inputSchema":{"type":"object","properties":{"armies":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":12},"group":{"type":"string","description":"an existing own army group the armies join (in process only)"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["armies","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_rename","description":"Rename an own army with the game's own control: the army's card selects it, its badge's name box takes a click, the old name is erased and the new one typed key by key (each key verified in the box), then Return. Verified when the army carries the new name. `army` may be the army's name or its plan role (army_layout name_hint). Refused before input with army_unknown, name_taken (another army or army group has it) or name_not_typable (letters, digits, space and - _ . , / ' ( ), at most 20 characters: the game keeps no more).","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"name":{"type":"string","minLength":1,"maxLength":20},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","name","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_motorization","description":"Set an army's supply motorization: 0 none, 1 partial, 2 full. The supply hubs the army draws from then use trucks (about 40 per level per hub) to carry supply much farther into roadless land; it costs trucks from the stockpile (keep truck production running) and fuels nothing. With the game's ordinary control: the army's card selects it, then the motorization button on its badge is clicked until the level is reached, each click verified from memory. Read the current level in hoi4_armies (motorization). Refused before input with army_unknown or invalid_arguments.","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"level":{"type":"integer","minimum":0,"maximum":2},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","level","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_division_disband","description":"Disband own divisions of one army (the division list's delete button; their equipment and manpower go back to the pool). Use it to cut useless divisions that only eat equipment, manpower and supply: tiny starting divisions (2-4 battalions), cavalry or irregulars a strong player would not keep, once the army has enough good divisions. `divisions` are ids as hoi4_armies / hoi4_supply list them; listing every division of the army disbands the whole army in one press. Each division is verified gone. Refused before input when a division is not in that army.","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"divisions":{"type":"array","items":{"type":"string","maxLength":32},"minItems":1,"maxItems":24},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","divisions","request_id","lease_token"],"additionalProperties":false}}),
@@ -8905,12 +9006,27 @@ impl MacClock {
             return Ok(with_inproc(receipt, units_reply));
         }
         if name == "hoi4_army_group_create" {
-            allowed(args, &["armies", "request_id", "lease_token"])?;
+            allowed(args, &["armies", "group", "request_id", "lease_token"])?;
+            let join = match args.get("group") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(g))
+                    if !g.is_empty() && g.len() <= 128 && !g.chars().any(char::is_control) =>
+                {
+                    Some(g.clone())
+                }
+                Some(_) => return Err(Error::new("invalid_arguments", "Invalid army group name")),
+            };
+            let least = if join.is_some() { 1 } else { 2 };
             let names: Vec<String> = args
                 .get("armies")
                 .and_then(Value::as_array)
-                .filter(|a| (2..=12).contains(&a.len()))
-                .ok_or_else(|| Error::new("invalid_arguments", "armies must list 2..12 names"))?
+                .filter(|a| (least..=12).contains(&a.len()))
+                .ok_or_else(|| {
+                    Error::new(
+                        "invalid_arguments",
+                        format!("armies must list {least}..12 names"),
+                    )
+                })?
                 .iter()
                 .map(|v| {
                     v.as_str()
@@ -8928,6 +9044,53 @@ impl MacClock {
             let retry = actions.receipt_exists(id);
             let mut units_route = inproc::route("units");
             let had_route = units_route.is_some();
+            if let Some(group) = join {
+                // existing armies into an existing group: by command only (the badge drag has no mouse path here)
+                let Some(mut ch) = units_route else {
+                    return Err(Error::new(
+                        "inproc_refused",
+                        format!(
+                            "armies join an existing army group by command (in-process family units), which is not usable here{}",
+                            inproc::os_unavailable().map(|r| format!(": {r}")).unwrap_or_default()
+                        ),
+                    ));
+                };
+                if names.contains(&group) {
+                    return Err(Error::new("invalid_arguments", "an army group cannot join itself"));
+                }
+                let action = json!({"kind":"army_group_join","armies":names,"group":group});
+                let before = settle::Roster::from_view(&armies::armies(process)?);
+                let mut settle = || {
+                    let now = armies::armies(process)?;
+                    let verdict =
+                        settle::group_join(&before, &settle::Roster::from_view(&now), &names, &group);
+                    Ok(verdict.outcome(now))
+                };
+                let mut reply = None;
+                let mut dispatch = || {
+                    authority.authorize(token, &epoch)?;
+                    let (armies_at, group_at) = ui::read(process, |r, i| {
+                        let a = names
+                            .iter()
+                            .map(|n| armies::group_address(r, i, n))
+                            .collect::<Result<Vec<_>>>()?;
+                        Ok((a, armies::group_address(r, i, &group)?))
+                    })?;
+                    match inproc_units::to_army_group(&mut ch, &armies_at, group_at) {
+                        inproc::Routed::Done(v) => {
+                            reply = Some(v);
+                            Ok(())
+                        }
+                        inproc::Routed::Refused(what) => Err(inproc::refused_error(&what)),
+                        inproc::Routed::Gui => Err(Error::new(
+                            "inproc_refused",
+                            "the module did not post the assign into the army group",
+                        )),
+                    }
+                };
+                let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+                return Ok(with_inproc(receipt, reply));
+            }
             if !retry && !had_route {
                 self.keys.preflight()?;
             }
@@ -15111,5 +15274,27 @@ mod move_settle_tests {
         assert_eq!(move_settled(0, false, true), MoveSettled::Diverged);
         assert_eq!(move_settled(2, false, false), MoveSettled::Reached);
         assert_eq!(move_settled(0, true, false), MoveSettled::Reached);
+    }
+}
+
+#[cfg(test)]
+mod module_clock_tests {
+    use super::module_clock_served;
+    use serde_json::json;
+
+    #[test]
+    fn the_module_serves_the_clock_only_with_posting_on_and_the_pause_scanned() {
+        let speed = json!({"op": "post", "cmd": "set_game_speed", "speed": 4});
+        let pause = json!({"op": "post", "cmd": "set_game_speed", "pause": 0});
+        let on = json!({"post": {"enabled": true, "allow": ["set_game_speed", "production"]}, "clock": {"pause": true}});
+        assert!(module_clock_served(&on, &speed) && module_clock_served(&on, &pause));
+        let no_toggle = json!({"post": {"enabled": true, "allow": ["set_game_speed"]}, "clock": {"pause": false}});
+        assert!(module_clock_served(&no_toggle, &speed) && !module_clock_served(&no_toggle, &pause));
+        let older = json!({"post": {"enabled": true, "allow": ["set_game_speed"]}});
+        assert!(!module_clock_served(&older, &pause));
+        let off = json!({"post": {"enabled": false, "allow": ["set_game_speed"]}, "clock": {"pause": true}});
+        assert!(!module_clock_served(&off, &speed));
+        let not_opted = json!({"post": {"enabled": true, "allow": ["production"]}, "clock": {"pause": true}});
+        assert!(!module_clock_served(&not_opted, &speed));
     }
 }

@@ -290,9 +290,11 @@ impl Channel {
 }
 
 /// The module ops whose post is final on its own (no later post of the same tool reads its reply):
-/// these may be collected into one post_many inside a batch.
+/// these may be collected into one post_many inside a batch. A battle plan's execute or stop
+/// (hoi4_army_plan execute) is one command on the army's plan; its verdict is the executing state
+/// read in a later picture, so several armies' executes go to the game in one frame.
 pub(super) fn batched_op(op: &str) -> bool {
-    matches!(op, "move.division")
+    matches!(op, "move.division" | "orders.execute")
 }
 
 /// c10: the collected posts of a batch in module requests of up to 1024 orders each (post_many):
@@ -1250,6 +1252,13 @@ mod tests {
             run_channel(Some(&json!({"channel": ""})), None, None),
             (None, None)
         );
+    }
+
+    #[test]
+    fn a_batch_collects_moves_and_plan_executes_only() {
+        assert!(batched_op("move.division") && batched_op("orders.execute"));
+        // a new front or an assign reads its own reply (ids, counts) before the next post
+        assert!(!batched_op("orders.new_front") && !batched_op("orders2.assign") && !batched_op("set_game_speed"));
     }
 
     #[test]

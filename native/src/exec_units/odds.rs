@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn two_to_one_gives_four_fifths() {
         let r = GroundRules::vanilla();
-        let o = closed_form(&vec![Fighter::infantry(); 4], &vec![Fighter::infantry(); 2], &g(3.0), &r);
+        let o = closed_form(&[Fighter::infantry(); 4], &[Fighter::infantry(); 2], &g(3.0), &r);
         assert!((o.p - 0.8).abs() < 1e-9, "{o:?}");
     }
 
@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn defenders_needed_grows_with_the_threat() {
         let r = GroundRules::vanilla();
-        let few = defenders_needed(&vec![Fighter::infantry(); 2], Fighter::infantry(), &g(3.0), &r, 0.6, 30);
+        let few = defenders_needed(&[Fighter::infantry(); 2], Fighter::infantry(), &g(3.0), &r, 0.6, 30);
         let many = defenders_needed(&vec![Fighter::infantry(); 8], Fighter::infantry(), &g(3.0), &r, 0.6, 30);
         assert!(few < many, "{few} {many}");
         assert_eq!(defenders_needed(&[], Fighter::infantry(), &g(3.0), &r, 0.6, 30), 0);

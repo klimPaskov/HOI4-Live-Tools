@@ -638,12 +638,13 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
             }
             else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, sizeof frag) : 0; /* engineer 122: the scan's catalog */
             else if (!strcmp(op->str, "post")) {
-                const ipc_member *c = get(m, nm, "cmd"), *sp = get(m, nm, "speed"), *ridm = get(m, nm, "rid");
+                const ipc_member *c = get(m, nm, "cmd"), *sp = get(m, nm, "speed"), *ridm = get(m, nm, "rid"),
+                                 *pz = get(m, nm, "pause");
                 int allowed = 0, fam = c && !c->is_num ? ipc_family_of(c->str) : -1, reached = 0;
                 for (int i = 0; c && !c->is_num && i < 1; i++) if (!strcmp(c->str, IPC_ALLOWED[i])) allowed = 1;
                 /* bridge c9: the request's identity over what it asks (cmd and every argument; not v, id or rid) */
                 uint64_t rh = 1469598103934665603ull;
-                static const char *const AK[] = {"cmd", "objs", "vals", "obj2", "provs", "divs", "flag", "speed"};
+                static const char *const AK[] = {"cmd", "objs", "vals", "obj2", "provs", "divs", "flag", "speed", "pause"};
                 for (size_t k = 0; k < sizeof AK / sizeof AK[0]; k++) {
                     const ipc_member *a = get(m, nm, AK[k]); char num[24] = "";
                     if (a && a->is_num) snprintf(num, sizeof num, "#%lld", (long long)a->num);
@@ -696,14 +697,17 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 } else if (!p->post_enabled) { snprintf(why, sizeof why, "posting off: %s", p->post_off_reason); err = why; }
                 else if (!allowed) err = "command not on the allow-list";
                 else if (!p->fam_on[0]) err = "set_game_speed not named in the launcher's opt-in";
-                else if (nm != 4 + (idm ? 1 : 0) + (ridm ? 1 : 0)) err = "unexpected members for set_game_speed";
-                else if (!sp || !sp->is_num || sp->num < 0 || sp->num >= p->speed_max) err = "speed out of the scanned range";
+                else if (nm != 4 + (idm ? 1 : 0) + (ridm ? 1 : 0) || (sp && pz)) err = "unexpected members for set_game_speed";
+                else if (pz && (!pz->is_num || pz->num < 0 || pz->num > 1)) err = "pause: 0 (run) or 1 (pause)";
+                else if (pz && !b->post_pause) err = "pause: not served by this module";
+                else if (!pz && (!sp || !sp->is_num || sp->num < 0 || sp->num >= p->speed_max)) err = "speed out of the scanned range";
                 else if (!rate_ok(rs, p, why, sizeof why)) err = why;
                 else {
                     int unexplained = 0;
                     rs->in_flight = 1;
                     long long t0 = mono_ms();
-                    ok = b->post_speed(sp->num, id, frag, sizeof frag, &unexplained);
+                    ok = pz ? b->post_pause(pz->num, id, frag, sizeof frag, &unexplained)
+                            : b->post_speed(sp->num, id, frag, sizeof frag, &unexplained);
                     reached = 1;
                     rs->in_flight = 0;
                     rs->last_post = t0;

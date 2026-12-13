@@ -193,6 +193,7 @@ impl SeaOp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn order(op_id: &str, hour: GameHour, what: &str, army: &str, tool: &str, args: Value, cause: String, value: f64) -> Order {
         Order {
             id: format!("u:{hour}:sea:{op_id}:{what}:{army}"),

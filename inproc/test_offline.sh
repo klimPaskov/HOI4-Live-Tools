@@ -201,16 +201,20 @@ S2_120+=(stage2_on=$S2_ON)
 # country record 0x1025f1380 before the "NAVAL_DOMINANCE_CURRENT_VALUE" formatter 0x1025ee9b0)
 IN_1194=(intel_army=0x100239cc0 intel_level=0x1002380e0 intel_tag_index=0x1012782b0 dom_own=0x1025eea40 dom_enemy=0x1025eeb50 dom_lookup=0x1025ee300 sur_progress=0x10123c370 sur_limit=0x1012604b0)
 IN_120=(intel_army=0x10023a400 intel_level=0x100238820 intel_tag_index=0x10127b7e0 dom_own=0x1025f1ac0 dom_enemy=0x1025f1bd0 dom_lookup=0x1025f1380 sur_progress=0x10123f8a0 sur_limit=0x1012639e0)
+# the clock controls (core/clock.c): the idler's pause toggle (the virtual the pause key and the top bar call; in the
+# disassembly 1.20.2 0x1007bf560, 1.20.3 0x1007c4170) with its pause byte, and the byte the hour clock checks before
+# posting an hour (clock_fn per build below)
+CLK=(pause_slot=0x260 pause_byte=0x679 update_byte=0x480)
 fail=0
 echo "== 1.19.4.1 f584 ($NEW)"
 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \
   research_factory=0x10022bb70 research_vtable=0x1034b7fa8 research_type_id=0x2f70 \
-  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $S1 $S2 $S2N $S2_1194 $IN_1194 | grep -E "^expect|resolved" || fail=1
+  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $CLK $S1 $S2 $S2N $S2_1194 $IN_1194 | grep -E "^expect|resolved" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "== 1.19.3 c01a ($OLD): same scans, different addresses; no field table (reads off by design)"
 ./build/scan_file $OLD command_post=0x1026d57a0 queue_root=0x1035196c0 queue_slot=0x90 \
   research_factory=0x100218c50 research_vtable=0x1032ba448 research_type_id=0x2f70 \
-  gamestate_vtable=0x103306260 idler_vtable=0x103308f90 fields=0 auth_slot=0 speed_type_id=0 forbid_desc=0x103505990 stage2_on=0 \
+  gamestate_vtable=0x103306260 idler_vtable=0x103308f90 fields=0 auth_slot=0 speed_type_id=0 forbid_desc=0x103505990 stage2_on=0 pause_slot=0x258 pause_byte=0x679 update_byte=0 \
   intel_army=0x100226a40 intel_level=0x100224e60 intel_tag_index=0x1011d76d0 dom_own=0x102477030 dom_enemy=0x102477140 dom_lookup=0x1024768f0 sur_progress=0x10119ba30 sur_limit=0x1011bf800 | grep -E "^expect|resolved" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "   (1.19.3's Post has no authorisation step: post_layout and speed_command stay OFF there, by design)"
@@ -219,7 +223,7 @@ if [ -f "$V120" ]; then
   ./build/scan_file $V120 command_post=0x1028505d0 queue_root=0x103730150 queue_slot=0x90 research_factory=0x10022c2b0 \
     research_vtable=0x1034bc180 research_type_id=0x2f70 gamestate_vtable=0x103508988 idler_vtable=0x10350cea0 fields=1 \
     auth_slot=0xa0 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x1037301d0 \
-    forbid_desc=0x10371a988 $S2 $S2N $S2_120 $IN_120 | grep -E "^expect|resolved" || fail=1
+    forbid_desc=0x10371a988 $CLK clock_fn=0x1006fe6e0 $S2 $S2N $S2_120 $IN_120 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 if [ -f "$V1201" ]; then
@@ -227,7 +231,7 @@ if [ -f "$V1201" ]; then
   ./build/scan_file $V1201 command_post=0x1028505d0 queue_root=0x103730150 queue_slot=0x90 research_factory=0x10022c2b0 \
     research_vtable=0x1034bc180 research_type_id=0x2f70 gamestate_vtable=0x103508988 idler_vtable=0x10350cea0 fields=1 \
     auth_slot=0xa0 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x1037301d0 \
-    forbid_desc=0x10371a988 $S2 $S2N $S2_120 $IN_120 | grep -E "^expect|resolved" || fail=1
+    forbid_desc=0x10371a988 $CLK clock_fn=0x1006fe6e0 $S2 $S2N $S2_120 $IN_120 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 
@@ -242,7 +246,7 @@ if [ -f "$V1202" ]; then
   ./build/scan_file $V1202 command_post=0x1028571b0 queue_root=0x1037393c0 queue_slot=0x90 research_factory=0x10022e1a0 \
     research_vtable=0x1034c4358 research_type_id=0x2f70 gamestate_vtable=0x103510f88 idler_vtable=0x1035154c8 fields=1 \
     auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x103739440 \
-    forbid_desc=0x103723b88 \
+    forbid_desc=0x103723b88 $CLK clock_fn=0x100701d10 \
     $S2 $S2N $E1202 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
@@ -258,7 +262,7 @@ if [ -f "$V1203" ] && [ -f "$V1202" ]; then
   ./build/scan_file $V1203 command_post=0x102866db0 queue_root=0x10388e070 queue_slot=0x90 research_factory=0x10022f3e0 \
     research_vtable=0x10360cf08 research_type_id=0x2f70 gamestate_vtable=0x103659aa0 idler_vtable=0x10365dfe0 fields=1 \
     auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10388e0f8 \
-    forbid_desc=0x103878788 \
+    forbid_desc=0x103878788 pause_slot=0x260 pause_byte=0x691 pause_table=0x691 update_byte=0x480 clock_fn=0x100706bf0 \
     $S2 $S2N $E1203 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
@@ -293,7 +297,7 @@ echo "== the own raid reader (seat T) on a synthetic image laid out with the sca
 echo "== 1.19.4.1 through the PROCESS view (segments laid out at a nonzero slide, as dyld maps them)"
 SCAN_AS_PROCESS=1 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \
   research_factory=0x10022bb70 research_vtable=0x1034b7fa8 research_type_id=0x2f70 \
-  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $S1 $S2 $S2N $S2_1194 2>&1 | grep -E "^expect|resolved|process view" || fail=1
+  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $CLK $S1 $S2 $S2N $S2_1194 2>&1 | grep -E "^expect|resolved|process view" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 
 echo "== load test: stand-in host, not the game"

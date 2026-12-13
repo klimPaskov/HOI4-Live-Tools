@@ -25,6 +25,15 @@ static int post(int64_t v, long id, char *o, size_t n, int *unexplained) {
     snprintf(o, n, "\"result\":\"executed\",\"stage\":\"executed\",\"speed_after\":%d,\"post_us\":3,\"main_wait_ms\":8.0,\"readback_ms\":12.0,\"total_ms\":20.0,\"requeues\":0", g_speed);
     return 1;
 }
+/* the pause mock (the toggle reads back as asked; already-set answers "already") */
+static int g_paused = 1;
+static int pause_mock(int64_t v, long id, char *o, size_t n, int *unexplained) {
+    (void)unexplained;
+    int before = g_paused; g_paused = (int)v;
+    snprintf(o, n, "\"result\":\"%s\",\"stage\":\"executed\",\"paused_before\":%d,\"paused_after\":%d,\"id\":%ld",
+             before == (int)v ? "already" : "executed", before, g_paused, id);
+    return 1;
+}
 /* stage 2 mock: objects "0x1".."0x20" are own and valid; 0xbad is foreign (refused before posting); 0xdead makes the
  * game's own check say no; 0x666 simulates an unexplained refusal (the family must switch off) */
 static int post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs, int64_t flag, long id,
@@ -90,5 +99,6 @@ int main(int argc, char **argv) {
     p.stage2_jobs_per_minute = 600; p.stage2_cmds_per_minute = 2400; p.stage2_min_gap_ms = 50;
     ipc_backend b = {hello, rd, probe, post, post2, orders, fronts, mios, dacts, killed, lg};
     b.post_many = post_many;
+    b.post_pause = pause_mock;
     return ipc_serve(g_sock, &b, &p) ? 0 : 1;
 }

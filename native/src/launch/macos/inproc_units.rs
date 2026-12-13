@@ -165,6 +165,18 @@ pub(super) fn army_group_new(ch: &mut Channel, armies: &[u64]) -> Routed {
     )
 }
 
+/// Existing armies into an existing army group (the badge's drag onto a group: AssignToArmyGroup, index -1).
+pub(super) fn to_army_group(ch: &mut Channel, armies: &[u64], group: u64) -> Routed {
+    if armies.is_empty() || armies.len() > MAX_OBJS {
+        return Routed::Gui;
+    }
+    post(
+        ch,
+        request("units.to_army_group", armies, &[], &[], Some(group)),
+        "these armies into this army group",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
