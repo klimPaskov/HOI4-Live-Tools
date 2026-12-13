@@ -247,6 +247,11 @@ fn train_line_step(
     // beginning"); `logistics.trains: false` (with its why) is the plan's way to decline it.
     // t1939n had no `logistics` key: no train line all war, the stock fell 246 -> 216.
     let cfg = &plan["logistics"]["trains"];
+    // one writer per pool: the core's factories lane opens the train line of a plan with no
+    // production rows
+    if crate::exec_owner_lanes::owned_by_core(plan, "factories") {
+        return Ok(None);
+    }
     if *cfg == json!(false) || state.skipped(now, "logi", "trains") {
         return Ok(None);
     }

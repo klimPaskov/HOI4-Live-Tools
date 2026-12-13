@@ -80,6 +80,8 @@ enum Base {
     All,
     Dockyards,
     Slots,
+    /// a modifier already counted in factories (civilian_factory_use: factories taken)
+    One,
 }
 
 /// The value model: factory-years per +1.0 of a modifier held a year, as a share of a base of
@@ -112,6 +114,8 @@ const WEIGHTS: &[(&str, Base, f64)] = &[
         0.05,
     ),
     ("consumer_goods_factor", Base::All, -1.0),
+    // civilian factories a decision occupies while it runs (state development, trade drives)
+    ("civilian_factory_use", Base::One, -1.0),
     ("production_speed_buildings_factor", Base::Civilian, 0.9),
     (
         "production_speed_industrial_complex_factor",
@@ -230,7 +234,8 @@ fn add(map: &mut BTreeMap<String, f64>, key: &str, v: f64) {
     *map.entry(key.to_string()).or_insert(0.0) += v;
 }
 
-/// The effects of a scripted effect block into `item`; `ideas` gives an added idea's modifiers.
+/// The effects of a scripted effect block into `item`; `ideas` gives an added idea's (and a
+/// dynamic modifier's) modifiers.
 fn effects(block: &[Entry], ideas: &HashMap<String, BTreeMap<String, f64>>, item: &mut Item) {
     for e in block {
         let key = e.key.as_str();
@@ -258,6 +263,13 @@ fn effects(block: &[Entry], ideas: &HashMap<String, BTreeMap<String, f64>>, item
             ("add_ideas", Val::Block(list)) => {
                 for i in list.iter().filter(|i| i.op.is_empty()) {
                     add_idea(&i.key, None, ideas, item);
+                }
+            }
+            // a dynamic modifier (common/dynamic_modifiers) held for its days, else while set;
+            // a modifier whose value is a variable reads as no number and stays named
+            ("add_dynamic_modifier", Val::Block(b)) => {
+                if let Some(m) = b.text("modifier") {
+                    add_idea(m, b.number("days"), ideas, item);
                 }
             }
             ("add_timed_idea", Val::Block(b)) => {
@@ -318,6 +330,18 @@ fn add_idea(
     }
 }
 
+/// Every dynamic modifier's numeric modifiers (common/dynamic_modifiers: `<key> = { enable ..
+/// icon .. <modifier> = <number> }`), added to the idea table: an effect adds them alike.
+fn dynamic_of(entries: &[Entry], into: &mut HashMap<String, BTreeMap<String, f64>>) {
+    for e in entries {
+        let b = e.val.block();
+        if b.is_empty() || into.contains_key(&e.key) {
+            continue;
+        }
+        into.insert(e.key.clone(), numbers(b));
+    }
+}
+
 /// Every idea's modifiers and cost (common/ideas: `ideas = { <category> = { <idea> = {..} } }`).
 fn ideas_of(entries: &[Entry]) -> (HashMap<String, BTreeMap<String, f64>>, HashMap<String, f64>) {
     let mut mods = HashMap::new();
@@ -367,8 +391,11 @@ pub(crate) fn catalog_of(
     ideas: &[Entry],
     characters: &[Entry],
     traits: &[Entry],
+    dynamic: &[Entry],
 ) -> Catalog {
     let (idea_mods, idea_costs) = ideas_of(ideas);
+    let mut effect_mods = idea_mods.clone();
+    dynamic_of(dynamic, &mut effect_mods);
     let trait_mods = traits_of(traits);
     let mut items: HashMap<String, Item> = HashMap::new();
     for (key, m) in &idea_mods {
@@ -442,7 +469,7 @@ pub(crate) fn catalog_of(
             }
             for k in ["complete_effect", "remove_effect"] {
                 if let Some(e) = b.find_val(k) {
-                    effects(e.block(), &idea_mods, &mut item);
+                    effects(e.block(), &effect_mods, &mut item);
                 }
             }
             items.insert(d.key.clone(), item);
@@ -459,6 +486,7 @@ pub(crate) fn load(dir: &Path) -> Catalog {
         &p("common/ideas"),
         &p("common/characters"),
         &p("common/country_leader"),
+        &p("common/dynamic_modifiers"),
     )
 }
 
@@ -478,6 +506,7 @@ fn base(ctx: &Ctx, b: Base) -> f64 {
         Base::All => ctx.military + ctx.civilian,
         Base::Dockyards => ctx.dockyards,
         Base::Slots => ctx.research_slots,
+        Base::One => 1.0,
     }
 }
 
@@ -491,6 +520,31 @@ fn weight(key: &str, ctx: &Ctx, plan: &Value) -> Option<f64> {
         .iter()
         .find(|(k, _, _)| *k == key)
         .map(|(_, b, share)| share * base(ctx, *b))
+}
+
+/// The effects of a pick (`effects` as [`item_json`] lists it) by name: its modifiers, its
+/// one-off effects and the scripted effects the reader does not value (for a record that says
+/// what an unpriced pick does).
+pub(crate) fn named(effects: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in effects["parts"].as_array().into_iter().flatten() {
+        for (k, v) in part["modifiers"].as_object().into_iter().flatten() {
+            out.push(match part["days"].as_f64().filter(|d| *d > 0.0) {
+                Some(d) => format!("{k} {} for {d:.0} days", v),
+                None => format!("{k} {v}"),
+            });
+        }
+    }
+    for (k, v) in effects["once"].as_object().into_iter().flatten() {
+        out.push(format!("{k} {v}"));
+    }
+    for u in effects["unread"].as_array().into_iter().flatten() {
+        if let Some(u) = u.as_str() {
+            out.push(u.to_string());
+        }
+    }
+    out.dedup();
+    out
 }
 
 /// The value of a pick's effects (`effects` as [`item_json`] lists it) in factory-years, with
@@ -626,7 +680,7 @@ mod tests {
 
     fn cat() -> Catalog {
         let p = crate::script::parse;
-        catalog_of(&p(DECISIONS), &p(IDEAS), &p(CHARS), &p(TRAITS))
+        catalog_of(&p(DECISIONS), &p(IDEAS), &p(CHARS), &p(TRAITS), &[])
     }
 
     #[test]
@@ -655,6 +709,46 @@ mod tests {
         assert!(!s.parts[0].modifiers.contains_key("sprite"));
         assert_eq!(c.items["GER_hjalmar_schacht"], *s);
         assert_eq!(c.items["free_trade"].cost, Some(150.0));
+    }
+
+    /// A state development decision: it occupies civilian factories while it runs (priced: a
+    /// cost) and leaves slots and a dynamic modifier on the states (the dynamic modifier's own
+    /// numbers are read; a state-scoped factor and the slots stay named, never guessed).
+    #[test]
+    fn occupied_factories_are_a_cost_and_dynamic_modifiers_are_read() {
+        let dec = crate::script::parse(r#"
+        cat = {
+            dev_north = {
+                cost = 50
+                days_remove = 30
+                modifier = { civilian_factory_use = 3 }
+                remove_effect = {
+                    every_core_state = {
+                        limit = { OR = { state = 1 state = 2 } }
+                        add_extra_state_shared_building_slots = 1
+                        add_dynamic_modifier = { modifier = labour_drive days = 545 }
+                    }
+                }
+            }
+        }"#);
+        let dynamic = crate::script::parse(r#"
+        labour_drive = {
+            enable = { always = yes }
+            icon = GFX_x
+            remove_trigger = { always = no }
+            state_production_speed_buildings_factor = 0.1
+        }"#);
+        let c = catalog_of(&dec, &[], &[], &[], &dynamic);
+        let item = &c.items["dev_north"];
+        let json = item_json(item);
+        let (v, terms, unvalued) = value(&json, &ctx(), &json!({})).unwrap();
+        // 3 factories for 30 days: -3 x 30/365
+        assert!((v + 3.0 * 30.0 / 365.0).abs() < 1e-9, "{v} {terms:?}");
+        assert!(unvalued.iter().any(|u| u.starts_with("state_production_speed_buildings_factor")), "{unvalued:?}");
+        assert!(unvalued.iter().any(|u| u == "add_extra_state_shared_building_slots"), "{unvalued:?}");
+        let names = named(&json);
+        assert!(names.iter().any(|n| n.starts_with("civilian_factory_use 3") && n.ends_with("for 30 days")), "{names:?}");
+        assert!(names.iter().any(|n| n.contains("for 545 days")), "{names:?}");
     }
 
     #[test]

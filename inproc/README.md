@@ -17,6 +17,14 @@ orders section) never queues for the session's connection: it takes a one-off co
 the parent field that AssignToArmyGroup's own execution compares (`group_parent_ptr_off`), not the orders-group
 constructor's parent argument.
 
+The player's decisions are one read (`{"op":"decisions"}`, core/decisions.c): the decision database by its own symbol,
+the array its FindInArray reads, the availability function the select-decision command's "can do" calls first (it
+opens the "is_available" scope), the country's decision status by that check's getter, and the status lists by the
+status writer; list entries are told apart by their exact class (CDecisionInstance running, CDecisionCooldown with its
+days). Each available decision gets the command's own "can do" on a factory-built command that is never posted. Note
+that a one-off connection still waits for the module: the module accepts one client at a time and yields only between
+requests, so a look queued behind a long post waits for that post.
+
 ## Status
 
 - **macOS only.** Builds covered by the field table in `core/caps.c`: 1.19.4.1 (f584), 1.20.0.0 (0c4f)

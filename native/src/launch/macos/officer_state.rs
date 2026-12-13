@@ -123,6 +123,7 @@ pub(super) fn catalog(tags: &[Entry], ideas: &[Entry]) -> Vec<Category> {
 }
 
 /// The answer (pure): per category the taken spirit(s) among the active ideas and every spirit offered.
+#[cfg(test)]
 pub(super) fn assemble(cats: &[Category], active: Option<&[String]>, xp: Option<[f64; 3]>) -> Value {
     assemble_named(cats, active, xp, &HashMap::new())
 }

@@ -20,6 +20,7 @@ SEATS+=(core/testload.c)
 # ---- order readiness
 SEATS+=(core/oready.c)
 SEATS+=(core/clock.c) # the pause toggle and the update-in-progress byte
+SEATS+=(core/decisions.c) # the decisions read without the view
 # ---- end of the seat sources
 xcrun clang $CF -o build/scan_file tools/scan_file.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS
 xcrun clang $CF -dynamiclib -fvisibility=hidden -install_name @rpath/libhoi4live_inproc.dylib \

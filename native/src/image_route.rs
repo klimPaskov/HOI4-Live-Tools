@@ -51,6 +51,7 @@ pub const IMAGE_READS: &[&str] = &[
     "hoi4_division_templates",
     "hoi4_pockets",
     "hoi4_officer_corps_state",
+    "hoi4_decisions_state",
     "hoi4_encirclement_candidates",
     "hoi4_intelligence",
     "hoi4_convoys",
@@ -674,6 +675,8 @@ pub const BATCH_ORDERS: &[&str] = &[
     "hoi4_decision_take",
     "hoi4_diplomacy_act",
     "hoi4_train",
+    // the training lines without a location get one by the location command (family training); no mouse path in a batch
+    "hoi4_deploy_locations",
     "hoi4_railway_build",
     "hoi4_fleet_mission",
     "hoi4_fleet_region",

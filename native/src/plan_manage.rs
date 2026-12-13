@@ -11188,6 +11188,11 @@ fn stockpile_rule(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // one writer per pool: the core's factories lane answers the shortages of a plan with no
+    // production rows
+    if crate::exec_owner_lanes::owned_by_core(plan, "factories") {
+        return Ok(None);
+    }
     let m = &plan["manage"];
     let (stock_on, trucks_on) = (!off(plan, "stockpile"), !off(plan, "trucks"));
     if !m.is_object() || !(stock_on || trucks_on) || state.skipped(now, "mstock", "x") {
