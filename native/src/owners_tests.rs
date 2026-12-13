@@ -241,3 +241,57 @@ fn the_plans_harmless_list_ranks_above_the_owners_own_value() {
     let sv = owner.verdict(&focus_pic(), &json!({"focus_harmless": ["f_unknown"]}));
     assert_eq!(focus_take(&sv).as_deref(), Some("f_unknown"));
 }
+
+#[test]
+fn a_focus_is_valued_by_what_it_unlocks_toward_the_targets_and_the_shortest_only_breaks_ties() {
+    let held = HashMap::new();
+    let completed: BTreeSet<String> = ["f_done".to_string()].into();
+    let none = |_: &str, _: Option<f64>| None;
+    let owner = Focus {
+        held: &held,
+        completed: &completed,
+        rows: BTreeSet::new(),
+        filler: &none,
+    };
+    // a war target due when f_war completes; the files say f_long serves f_war (two steps)
+    let plan = json!({"_targets": [
+        {"id": "t_war_land", "kind": "force.land", "weight": 0.3, "expect": "1939.7.13",
+         "by_condition": "focus_completed:f_war"},
+        {"id": "t_gate", "kind": "politics.war_support", "weight": 0.0,
+         "by_condition": "focus_available:f_short"}]});
+    assert_eq!(target_focuses(&plan, &completed), vec!["f_war"]);
+    let now = crate::plan_predicate::date_hour("1939.1.1").unwrap();
+    let pic = picture_with(
+        now,
+        &[
+            (focus_rows_key(), focus_rows()),
+            (focus_target_rows_key(), json!({"focuses": [
+                {"focus": "f_war", "state": "unavailable", "chain": ["f_long", "f_war"],
+                 "serving": ["f_war", "f_long"]}]})),
+        ],
+    );
+    let sv = owner.verdict(&pic, &plan).unwrap();
+    // f_long (70 days) unlocks toward the war: before the shorter f_short; a weight-0 gate
+    // adds nothing
+    assert_eq!(focus_take(&Some(sv.clone())).as_deref(), Some("f_long"));
+    let rec = record("focus", now, &sv, "hoi4_focus_start", json!({}));
+    assert!(rec["why"].as_str().unwrap().contains("unlocks toward t_war_land"), "{rec}");
+    // with no target touching any offer: no valuation, the shortest certain one, said so
+    let sv = owner.verdict(&pic, &json!({})).unwrap();
+    assert_eq!(focus_take(&Some(sv.clone())).as_deref(), Some("f_short"));
+    let rec = record("focus", now, &sv, "hoi4_focus_start", json!({}));
+    assert!(rec["why"].as_str().unwrap().contains("no valuation"), "{rec}");
+}
+
+#[test]
+fn doctrine_experience_is_valued_by_the_targets_its_folder_serves() {
+    let held = HashMap::new();
+    let plan = json!({"_targets": [{"id": "t_air", "kind": "force.air", "weight": 0.2, "expect": "1940.1.1"}]});
+    let v = doctrine_owner(&held).verdicts(&pic_of(doctrines()), &plan);
+    let why = |slot: &str| match &v.iter().find(|sv| sv.slot.contains(slot)).unwrap().verdict {
+        Verdict::Take { why, .. } | Verdict::Hold { why } => why.clone(),
+    };
+    assert!(why("air").contains("serves t_air"), "{}", why("air"));
+    assert!(why("land").contains("no target this experience serves; no valuation: cheapest"), "{}", why("land"));
+    assert_eq!(taken(&v), vec!["b", "gb"]);
+}

@@ -116,7 +116,7 @@ pub fn record(
            "assumptions": [], "facts": {}, "rule": null, "refs": refs})
 }
 
-/// Append records to RUN/decisions.jsonl (append-only; a run without a folder keeps none).
+/// Append records to RUN/decision_record.jsonl (the executor's decision record) (append-only; a run without a folder keeps none).
 pub fn append_records(dir: Option<&Path>, records: &[Value]) {
     let Some(dir) = dir else { return };
     if records.is_empty() {
@@ -125,7 +125,7 @@ pub fn append_records(dir: Option<&Path>, records: &[Value]) {
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("decisions.jsonl"))
+        .open(dir.join("decision_record.jsonl"))
     {
         for r in records {
             let _ = writeln!(f, "{r}");
@@ -142,13 +142,89 @@ fn arr(v: &Value) -> &[Value] {
 }
 
 /// Sort scored choices best first: rank, then value, then id (stable and total).
+/// Rank, then value, then the choice's own tie-break (`data.tie`, lower first: a price, a
+/// duration; used only when the values are equal), then id (stable and total).
 fn best_first(scored: &mut [((u8, f64), Choice)]) {
+    let tie = |c: &Choice| c.data["tie"].as_f64().unwrap_or(0.0);
     scored.sort_by(|a, b| {
         b.0 .0
             .cmp(&a.0 .0)
             .then(b.0 .1.total_cmp(&a.0 .1))
+            .then(tie(&a.1).total_cmp(&tie(&b.1)))
             .then_with(|| a.1.id.cmp(&b.1.id))
     });
+}
+
+// ------------------------------------------------------------------------------------------------
+// Targets (CONTRACT "targets and weights for the pool owners")
+
+/// One target of the plan's route: what must hold by when, and its stake.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub id: String,
+    pub kind: String,
+    pub weight: f64,
+    /// game hour of `expect` (None: no date)
+    pub expect: Option<i64>,
+    /// the focuses its `by_condition` names (the focus whose completion or availability makes
+    /// the target due): what a focus unlocks toward it
+    pub focuses: Vec<String>,
+}
+
+fn focus_atoms(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(t) => {
+            for atom in t.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',') {
+                for prefix in ["focus_completed:", "focus_available:"] {
+                    if let Some(key) = atom.strip_prefix(prefix) {
+                        if !key.is_empty() && !out.iter().any(|k| k == key) {
+                            out.push(key.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| focus_atoms(x, out)),
+        Value::Object(m) => m.values().for_each(|x| focus_atoms(x, out)),
+        _ => {}
+    }
+}
+
+/// The plan's targets (`targets`, else the route's `_targets`), weight 0 (gate-only) left out.
+pub fn targets(plan: &Value) -> Vec<Target> {
+    let list = if plan["targets"].is_array() { &plan["targets"] } else { &plan["_targets"] };
+    arr(list)
+        .iter()
+        .filter_map(|t| {
+            let weight = t["weight"].as_f64().filter(|w| w.is_finite() && *w > 0.0)?;
+            let mut focuses = Vec::new();
+            focus_atoms(&t["by_condition"], &mut focuses);
+            Some(Target {
+                id: s(&t["id"]).to_string(),
+                kind: s(&t["kind"]).to_string(),
+                weight,
+                expect: t["expect"].as_str().and_then(crate::plan_predicate::date_hour),
+                focuses,
+            })
+        })
+        .collect()
+}
+
+/// urgency(t) = 1 / max(1, days from now to t.expect / 30) (a target past due is most urgent).
+pub fn urgency(t: &Target, now: i64) -> f64 {
+    match t.expect {
+        Some(at) if now > 0 => 1.0 / (((at - now) as f64 / 24.0 / 30.0).max(1.0)),
+        _ => 1.0,
+    }
+}
+
+/// The target kinds a doctrine folder's experience serves.
+pub fn folder_serves(folder: &str, kind: &str) -> bool {
+    match xp_kind(folder) {
+        "air" => kind.starts_with("force.air"),
+        "navy" => kind.starts_with("force.navy"),
+        _ => kind.starts_with("force.land") || kind.starts_with("force.hold"),
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -229,10 +305,16 @@ impl Doctrines<'_> {
             // one); inside it the best option the experience pays for, else the folder waits
             // for the best of that rank (saving for it)
             let top = scored[0].0 .0;
+            let served: Vec<String> = targets(plan)
+                .iter()
+                .filter(|t| folder_serves(name, &t.kind))
+                .map(|t| format!("{} (weight {:.3}, urgency {:.2})", t.id, t.weight, urgency(t, pic.hour)))
+                .collect();
             let source = match top {
-                3 => "a plan row",
-                2 => "the plan's preference for the folder",
-                _ => "no plan row: the cheapest the game offers fills an empty slot soonest",
+                3 => "a plan row".to_string(),
+                2 => "the plan's preference for the folder".to_string(),
+                _ if served.is_empty() => "no plan row, no target this experience serves; no valuation: cheapest".to_string(),
+                _ => format!("no plan row; serves {}; no valuation per option: cheapest", served.join(", ")),
             };
             let pays = |c: &Choice| xp - reserve >= c.data["cost"].as_f64().unwrap_or(f64::INFINITY);
             let taken = scored.iter().find(|((r, _), c)| *r == top && pays(c));
@@ -325,7 +407,7 @@ impl Pool for Doctrines<'_> {
                     id: id.to_string(),
                     cause: format!("{slot}:{id}"),
                     data: json!({"folder": name, "track": track, "slot": slot,
-                                 "cost": Self::price(o), "grand": grand_id,
+                                 "cost": Self::price(o), "tie": Self::price(o), "grand": grand_id,
                                  "offered": offered}),
                 };
                 if !is_held(self.held, "doctrines", id, Self::dependency(&c)) {
@@ -357,7 +439,7 @@ impl Pool for Doctrines<'_> {
         out.retain(|c| !c.id.is_empty());
         out
     }
-    fn value(&self, c: &Choice, _pic: &Picture, _plan: &Value) -> (u8, f64) {
+    fn value(&self, c: &Choice, pic: &Picture, plan: &Value) -> (u8, f64) {
         let cost = c.data["cost"].as_f64().unwrap_or(f64::INFINITY);
         if !cost.is_finite() {
             return (1, f64::NAN);
@@ -372,7 +454,15 @@ impl Pool for Doctrines<'_> {
         {
             return (2, -(at as f64));
         }
-        (1, -cost)
+        // the folder's share of the unmet targets its experience serves; the doctrines read
+        // carries no effects per option, so inside a folder the price breaks the tie
+        let folder = s(&c.data["folder"]);
+        let v: f64 = targets(plan)
+            .iter()
+            .filter(|t| folder_serves(folder, &t.kind))
+            .map(|t| t.weight * urgency(t, pic.hour))
+            .sum();
+        (1, v)
     }
     fn order(&self, c: &Choice, _pic: &Picture) -> Order {
         let args = match c.data["track"].as_str() {
@@ -396,6 +486,26 @@ pub fn focus_rows_key() -> (&'static str, Value) {
     ("hoi4_focus_available", json!({"focuses": "tree"}))
 }
 
+/// The extra-read key of the files' rows of the focuses the targets name (their `chain` and
+/// `serving`: what leads to each).
+pub fn focus_target_rows_key() -> (&'static str, Value) {
+    ("hoi4_focus_available", json!({"focuses": "targets"}))
+}
+
+/// The focuses the plan's targets name, not completed (the caller asks the files about them).
+pub fn target_focuses(plan: &Value, completed: &BTreeSet<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in targets(plan) {
+        for f in t.focuses {
+            if !completed.contains(&f) && !out.contains(&f) {
+                out.push(f);
+            }
+        }
+    }
+    out.truncate(32);
+    out
+}
+
 /// The national focus slot: never empty while the tree offers a focus.
 pub struct Focus<'a> {
     pub held: &'a HashMap<String, u64>,
@@ -409,6 +519,33 @@ pub struct Focus<'a> {
 }
 
 impl Focus<'_> {
+    /// What this focus unlocks toward each unmet target: weight x urgency / the focuses its
+    /// chain still needs, for every target whose focus it is or serves (the files' `serving`).
+    pub fn contribution(&self, c: &Choice, pic: &Picture, plan: &Value) -> Vec<(String, f64)> {
+        let (tool, args) = focus_target_rows_key();
+        let rows = pic.extra(tool, &args);
+        let mut out = Vec::new();
+        for t in targets(plan) {
+            let mut best = 0.0f64;
+            for x in &t.focuses {
+                if self.completed.contains(x) {
+                    continue;
+                }
+                let row = rows.and_then(|r| arr(&r["focuses"]).iter().find(|r| s(&r["focus"]) == x));
+                let serves = x == &c.id
+                    || row.is_some_and(|r| arr(&r["serving"]).iter().any(|k| s(k) == c.id));
+                if serves {
+                    let steps = row.map_or(1, |r| arr(&r["chain"]).len().max(1)) as f64;
+                    best = best.max(t.weight * urgency(&t, pic.hour) / steps);
+                }
+            }
+            if best > 0.0 {
+                out.push((t.id.clone(), best));
+            }
+        }
+        out
+    }
+
     /// The signature a focus refusal depends on: what is completed.
     pub fn dependency(completed: &BTreeSet<String>) -> u64 {
         signature(completed)
@@ -447,10 +584,18 @@ impl Focus<'_> {
         }
         best_first(&mut scored);
         let ((rank, value), best) = scored[0].clone();
+        let toward = self.contribution(&best, pic, plan);
+        let valued = if toward.is_empty() {
+            "no valuation: the shortest focus the game surely lets start".to_string()
+        } else {
+            let mut t = toward.clone();
+            t.sort_by(|a, b| b.1.total_cmp(&a.1));
+            format!("unlocks toward {}", t.iter().map(|(id, v)| format!("{id} ({v:.3})")).collect::<Vec<_>>().join(", "))
+        };
         let source = match rank {
-            3 => "the plan's path".to_string(),
-            2 => "marked harmless by the plan".to_string(),
-            _ => "no plan row: the shortest focus the game lets start".to_string(),
+            3 => format!("the plan's path; {valued}"),
+            2 => format!("marked harmless by the plan; {valued}"),
+            _ => format!("no plan row; {valued}"),
         };
         let days = best.data["days"].as_f64().map_or(String::new(), |d| format!(" ({d:.0} days)"));
         let mut rej: Vec<(String, f64, String)> = scored[1..]
@@ -499,19 +644,19 @@ impl Pool for Focus<'_> {
                 if !can || is_held(self.held, "focus", id, sig) {
                     return None;
                 }
+                let certain = row["game"]["can_start"] == json!(true) || s(&row["state"]) == "available";
+                // tie-break only: a start the files are sure of, then the shorter focus
+                let tie = if certain { 0.0 } else { 1e4 } + row["days"].as_f64().unwrap_or(70.0);
                 Some(Choice {
                     id: id.to_string(),
                     cause: format!("slot:focus:{id}@{sig:x}"),
-                    data: json!({"days": row["days"], "certain": row["game"]["can_start"] == json!(true) || s(&row["state"]) == "available"}),
+                    data: json!({"days": row["days"], "certain": certain, "tie": tie}),
                 })
             })
             .collect()
     }
-    fn value(&self, c: &Choice, _pic: &Picture, plan: &Value) -> (u8, f64) {
-        // inside a rank: a start the files are sure of before one only the game can tell, then
-        // the shorter focus (the slot turns over sooner and opens the tree further)
-        let days = c.data["days"].as_f64().unwrap_or(70.0);
-        let v = if c.data["certain"] == json!(true) { 1000.0 } else { 0.0 } - days;
+    fn value(&self, c: &Choice, pic: &Picture, plan: &Value) -> (u8, f64) {
+        let v = self.contribution(c, pic, plan).iter().map(|(_, v)| v).sum::<f64>();
         if self.rows.contains(&c.id) {
             return (3, v);
         }

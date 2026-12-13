@@ -35,11 +35,13 @@ pub(super) fn doctrine_price(read: &Value, id: &str) -> Option<f64> {
 }
 
 /// Experience never idles on an empty doctrine slot (the experience owner, `crate::owners`).
-/// Every 14 days: every folder without a grand doctrine takes one and every empty track takes a
+/// Once a game day: every folder without a grand doctrine takes one and every empty track takes a
 /// subdoctrine once the folder's experience covers its price above the reserve. Ranks: the
 /// plan's `doctrine_defaults.<folder>` then the evaluators' ranking (`idle_sinks.<pool>.rank`)
 /// first (the best named one the experience pays for, else the folder waits for it); with
-/// neither, the cheapest option the game offers (an empty slot earns no mastery). A pending plan
+/// neither, valued by the unmet targets the folder's experience serves (plan targets, CONTRACT
+/// "targets and weights"); the doctrines read carries no effects per option, so inside a folder
+/// the price breaks the tie and the record says so ("no valuation: cheapest"). A pending plan
 /// `doctrines` entry for a folder holds that folder's experience; a dated saving
 /// (`idle_sinks.<pool>.saving_for`) holds its pool. Experience kept back:
 /// `manage.xp_reserve.<army|navy|air>` plus every spend the plan's `xp_budget` lists ahead. A
@@ -59,7 +61,8 @@ pub(super) fn doctrine_fill(
     {
         return Ok(None);
     }
-    state.skip(now, "docfill", "x", 14 * DAY);
+    // once a game day: experience that arrives is spent the day it pays for an option
+    state.skip(now, "docfill", "x", DAY);
     let read = tools.call("hoi4_doctrines", &json!({"include_catalog": true}))?;
     // one line per folder or track for the doctrines note (the omission row's reason)
     let mut lines: Vec<String> = Vec::new();
@@ -116,7 +119,7 @@ pub(super) fn doctrine_fill(
     let mut seen = read.clone();
     seen["folders"] = json!(open);
     let pic = crate::owners::picture_with(now, &[(crate::owners::doctrines_read(), seen.clone())]);
-    let held = state.sp_refused.clone();
+    let held = state.owner_held.clone();
     let owner = crate::owners::Doctrines {
         held: &held,
         reserve,
@@ -159,7 +162,7 @@ pub(super) fn doctrine_fill(
         let (ok, why) = state.act(tools, lease, "hoi4_doctrine_adopt", order.args.clone(), "df")?;
         if !ok {
             // held until its dependency changes: never the same refused order again
-            state.sp_refused.insert(
+            state.owner_held.insert(
                 crate::owners::held_key("doctrines", &id),
                 crate::owners::Doctrines::dependency(&c),
             );
@@ -526,8 +529,8 @@ mod owner_lane_tests {
         let mut state = State::default();
         doctrine_fill(&mut state, &g, &plan, "l", NOW).unwrap();
         // the next look: the named b is held (refused, its slot unchanged), the next offer a goes
-        doctrine_fill(&mut state, &g, &plan, "l", NOW + 14 * DAY).unwrap();
-        doctrine_fill(&mut state, &g, &plan, "l", NOW + 28 * DAY).unwrap();
+        doctrine_fill(&mut state, &g, &plan, "l", NOW + DAY).unwrap();
+        doctrine_fill(&mut state, &g, &plan, "l", NOW + 2 * DAY).unwrap();
         let sent = adopted(&g);
         assert_eq!(sent[..2], ["b".to_string(), "a".to_string()], "{sent:?}");
         assert_eq!(sent.iter().filter(|d| *d == "b").count(), 1, "{sent:?}");

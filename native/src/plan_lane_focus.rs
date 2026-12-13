@@ -1008,14 +1008,30 @@ pub(super) fn focus_owner_fill(
         return Ok(None);
     };
     let done: std::collections::BTreeSet<String> = completed.iter().cloned().collect();
-    let held = state.sp_refused.clone();
+    let held = state.owner_held.clone();
     let owner = crate::owners::Focus {
         held: &held,
         completed: &done,
         rows: path_keys.iter().cloned().collect(),
         filler,
     };
-    let pic = crate::owners::picture_with(now, &[(crate::owners::focus_rows_key(), rows)]);
+    // what leads to each focus the plan's targets name: the value of a focus is what it unlocks
+    // toward them
+    let wanted = crate::owners::target_focuses(plan, &done);
+    let target_rows = if wanted.is_empty() {
+        json!({"focuses": []})
+    } else {
+        tools
+            .call("hoi4_focus_available", &json!({"focuses": wanted}))
+            .unwrap_or_else(|_| json!({"focuses": []}))
+    };
+    let pic = crate::owners::picture_with(
+        now,
+        &[
+            (crate::owners::focus_rows_key(), rows),
+            (crate::owners::focus_target_rows_key(), target_rows),
+        ],
+    );
     let Some(sv) = owner.verdict(&pic, plan) else {
         state.skip(now, "ownfocus", "x", DAY);
         return Ok(None);
@@ -1035,7 +1051,7 @@ pub(super) fn focus_owner_fill(
         state.stages.focus = Some((format!("focus: started {key} (owner: {chose})"), false));
     } else {
         // held until a focus completes: the same refused start is never sent again
-        state.sp_refused.insert(
+        state.owner_held.insert(
             crate::owners::held_key("focus", &key),
             crate::owners::Focus::dependency(&done),
         );
