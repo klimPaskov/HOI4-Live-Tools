@@ -44,6 +44,7 @@ mod inproc_moves;
 mod inproc_navy;
 mod inproc_orders;
 mod inproc_picks;
+mod inproc_decisions;
 mod inproc_politics;
 mod inproc_projects;
 mod inproc_research;
@@ -1519,6 +1520,7 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(std::iter::once(invasion_gates::tool()))
     .chain(std::iter::once(pockets::tool()))
     .chain(std::iter::once(officer_state::tool()))
+    .chain(std::iter::once(inproc_decisions::tool()))
     .collect()
 }
 
@@ -1586,6 +1588,7 @@ impl Commands for MacClock {
             || name == invasion_gates::TOOL
             || name == pockets::TOOL
             || name == officer_state::TOOL
+            || name == inproc_decisions::TOOL
             || name == abilities::TOOL
             // ---- seat T
             || name == raids::TOOL
@@ -2752,6 +2755,9 @@ impl MacClock {
         }
         if name == officer_state::TOOL {
             return officer_state::call(process, args);
+        }
+        if name == inproc_decisions::TOOL {
+            return inproc_decisions::call(process, args);
         }
         if name == pockets::TOOL {
             return pockets::call(process, args);
@@ -11867,8 +11873,15 @@ impl MacClock {
             };
             let epoch = guard.observe(process)?.epoch;
             authority.authorize(token, &epoch)?;
-            self.keys.preflight()?;
-            let mut out = json!({"decisions":decisions::list(process, &self.keys)?});
+            // the module's read first (no window, no input); the panel only when the module did not read
+            let mut out = match inproc_decisions::listed(process) {
+                Ok(v) => v,
+                Err(module_err) => {
+                    self.keys.preflight()?;
+                    json!({"decisions":decisions::list(process, &self.keys)?,"source":"panel",
+                        "module":module_err.to_string()})
+                }
+            };
             if !wanted.is_empty() {
                 if let Ok(dir) = mgmt::game_dir(process) {
                     out["facts"] = crate::decision_facts::facts(&dir, &wanted);
@@ -11904,7 +11917,16 @@ impl MacClock {
             let token = string(args, "lease_token")?;
             let epoch = guard.observe(process)?.epoch;
             authority.authorize(token, &epoch)?;
-            if !actions.receipt_exists(id) {
+            // the module's own list gives the decision object without the panel (an untargeted decision): no input
+            let module_list = target
+                .is_none()
+                .then(inproc_decisions::channel)
+                .flatten()
+                .and_then(|mut ch| inproc_decisions::read(&mut ch).ok());
+            let module_ptr = module_list
+                .as_ref()
+                .and_then(|r| inproc_decisions::pointer(r, key));
+            if !actions.receipt_exists(id) && module_ptr.is_none() {
                 self.keys.preflight()?;
             }
             let action = json!({"kind":"decision_take","decision":key,"target":target});
@@ -11914,12 +11936,33 @@ impl MacClock {
             // The dispatch's own same-attempt proof (PP spent, timer or entry gone) decides:
             // political power rises on its own, so a later read cannot disprove it.
             let verified = std::cell::Cell::new(false);
+            let via_module = std::cell::Cell::new(false);
             let mut settle = || {
-                let rows = decisions::state(process)?;
+                // after a module post: the module's own read of the status (in effect, running, cooldown)
+                let module_now = via_module
+                    .get()
+                    .then(inproc_decisions::channel)
+                    .flatten()
+                    .and_then(|mut ch| inproc_decisions::read(&mut ch).ok());
+                let rows = match &module_now {
+                    Some(reply) => reply["decisions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|d| d["key"] == key)
+                        .map(|d| json!({"decision":key,"active_timer":d["running"],"in_effect":d["taken"],
+                            "cooldown":d["cooldown"],"enabled":d["enabled"]}))
+                        .collect(),
+                    None => decisions::state(process)?,
+                };
                 let mine: Vec<_> = rows.iter().filter(|r| r["decision"] == key).collect();
                 let pp = decisions::political_power(process)?;
                 let detail = json!({"decision_rows":mine,"political_power_raw":pp});
-                let timer = mine.iter().any(|r| r["active_timer"] == true);
+                let timer = mine.iter().any(|r| {
+                    r["active_timer"] == true
+                        || r["in_effect"] == true
+                        || r["cooldown"].as_i64().is_some_and(|c| c >= 0)
+                });
                 Ok(if retry {
                     // No pre-dispatch evidence: report what is observable.
                     if timer {
@@ -11944,6 +11987,18 @@ impl MacClock {
             let mut decisions_reply = None;
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
+                if let Some((decision, _)) = module_ptr {
+                    // the game's own check decides (a refusal is the answer); nothing else is tried
+                    decisions_reply = module_in_process(&mut decisions_route, |ch| {
+                        Ok(inproc_picks::decision(ch, decision))
+                    })?;
+                    if decisions_reply.is_some() {
+                        via_module.set(true);
+                        verified.set(true);
+                        return Ok(());
+                    }
+                    self.keys.preflight()?;
+                }
                 let mut post = |decision: u64| -> Result<bool> {
                     decisions_reply = module_in_process(&mut decisions_route, |ch| {
                         Ok(inproc_picks::decision(ch, decision))

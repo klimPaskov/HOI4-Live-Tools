@@ -109,7 +109,7 @@ S2N=(regions_arr=0x2a8 regions_cnt=0x2b4 on:airwing.split=1 on:airwing.merge=1 o
      on:picks.focus=1 type:picks.focus=13245 focus_ok=1 focus_offs=0x13010f811080188 focus_groups=0x4e004ec04f80504
      focus_done=0x5800646810 focus_cap=0x52c0d300310
      on:events.answer=1 type:events.answer=10645 events_ok=1 win_event_off=0x60 win_open_off=0x330 win_flag_off=0xff4
-     ev_opts_off=0x310 opt_index_off=0x1c0 pend_arr_off=0x518 pend_from_off=0x18 win_recipient_off=0x78 on:decisions.take=1 type:decisions.take=14345
+     ev_opts_off=0x310 opt_index_off=0x1c0 pend_arr_off=0x518 pend_from_off=0x18 win_recipient_off=0x78 on:decisions.take=1 type:decisions.take=14345 on:advisors.add=1 type:advisors.add=19564 on:advisors.replace=1 type:advisors.replace=19563
      on:diplomacy.guarantee=1 on:diplomacy.military_access=1 on:diplomacy.offer_military_access=1 on:diplomacy.non_aggression=1
      on:diplomacy.improve_relations=1 on:diplomacy.declare_war=1 type:diplomacy.declare_war=10545 diplo_ok=1 diplo_war_ok=1
      diplo_date_off=0x428 diplo_act_date_off=0x40 wg_holder_off=0xd30 wg_list_off=0x68 wg_count_off=0x74 wg_target_off=0x3c
@@ -208,12 +208,16 @@ IN_120=(intel_army=0x10023a400 intel_level=0x100238820 intel_tag_index=0x10127b7
 # the clock controls (core/clock.c): the idler's pause toggle (the virtual the pause key and the top bar call; in the
 # disassembly 1.20.2 0x1007bf560, 1.20.3 0x1007c4170) with its pause byte, and the byte the hour clock checks before
 # posting an hour (clock_fn per build below)
+# the decisions read (core/decisions.c; 1.20.2 hand-read: the select-decision can-do 0x100217d30 calls the availability
+# 0x1013b9280 ("is_available") and the status getter country+0xd48; FindInArray<CDecision> 0x1013cefc0 reads +0x28/+0x34;
+# the status writer 0x1013c5cd0 tests +0x4c then saves the lists +0x58, +0x70; the cooldown writer 0x1013c07c0 key +0x108)
+DEC=(dec_arr=0x28 dec_status=0xd48 dec_taken=0x40 dec_list0=0x58 dec_list1=0x70 dec_key=0x108 dec_item=0x8 dec_cooldown=0x10)
 CLK=(pause_slot=0x260 pause_byte=0x679 update_byte=0x480)
 fail=0
 echo "== 1.19.4.1 f584 ($NEW)"
 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \
   research_factory=0x10022bb70 research_vtable=0x1034b7fa8 research_type_id=0x2f70 \
-  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $CLK $S1 $S2 $S2N $S2_1194 $IN_1194 | grep -E "^expect|resolved" || fail=1
+  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $CLK $S1 $S2 $S2N $S2_1194 $IN_1194 $DEC dec_db=0x1037068a0 dec_available=0x1013b1380 | grep -E "^expect|resolved" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "== 1.19.3 c01a ($OLD): same scans, different addresses; no field table (reads off by design)"
 ./build/scan_file $OLD command_post=0x1026d57a0 queue_root=0x1035196c0 queue_slot=0x90 \
@@ -227,7 +231,7 @@ if [ -f "$V120" ]; then
   ./build/scan_file $V120 command_post=0x1028505d0 queue_root=0x103730150 queue_slot=0x90 research_factory=0x10022c2b0 \
     research_vtable=0x1034bc180 research_type_id=0x2f70 gamestate_vtable=0x103508988 idler_vtable=0x10350cea0 fields=1 \
     auth_slot=0xa0 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x1037301d0 \
-    forbid_desc=0x10371a988 $CLK clock_fn=0x1006fe6e0 $S2 $S2N $S2_120 $IN_120 | grep -E "^expect|resolved" || fail=1
+    forbid_desc=0x10371a988 $CLK clock_fn=0x1006fe6e0 $S2 $S2N $S2_120 $IN_120 $DEC dec_db=0x10370ba20 dec_available=0x1013b3700 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 if [ -f "$V1201" ]; then
@@ -235,7 +239,7 @@ if [ -f "$V1201" ]; then
   ./build/scan_file $V1201 command_post=0x1028505d0 queue_root=0x103730150 queue_slot=0x90 research_factory=0x10022c2b0 \
     research_vtable=0x1034bc180 research_type_id=0x2f70 gamestate_vtable=0x103508988 idler_vtable=0x10350cea0 fields=1 \
     auth_slot=0xa0 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x1037301d0 \
-    forbid_desc=0x10371a988 $CLK clock_fn=0x1006fe6e0 $S2 $S2N $S2_120 $IN_120 | grep -E "^expect|resolved" || fail=1
+    forbid_desc=0x10371a988 $CLK clock_fn=0x1006fe6e0 $S2 $S2N $S2_120 $IN_120 $DEC dec_db=0x10370ba20 dec_available=0x1013b3700 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 
@@ -252,7 +256,7 @@ if [ -f "$V1202" ]; then
     auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x103739440 \
     forbid_desc=0x103723b88 $CLK clock_fn=0x100701d10 start_byte=0x9b9 gate_holder=0x670 gate_fn=0x102260960 \
     gate_gs_global=0x103739440 start_step=0x100624060 gate_m0=0x218 gate_m1=0x180 gate_m2=0x248 \
-    $S2 $S2N $E1202 | grep -E "^expect|resolved" || fail=1
+    $S2 $S2N $E1202 $DEC dec_db=0x103714bf0 dec_available=0x1013b9280 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 
@@ -269,7 +273,7 @@ if [ -f "$V1203" ] && [ -f "$V1202" ]; then
     auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10388e0f8 \
     forbid_desc=0x103878788 pause_slot=0x260 pause_byte=0x691 pause_table=0x691 update_byte=0x480 clock_fn=0x100706bf0 \
     start_byte=0x9b9 gate_holder=0x688 gate_fn=0x10226ff00 gate_gs_global=0x10388e0f8 start_step=0x100624df0 \
-    $S2 $S2N $E1203 | grep -E "^expect|resolved" || fail=1
+    $S2 $S2N $E1203 $DEC dec_db=0x1038685b0 dec_available=0x1013bb5d0 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 

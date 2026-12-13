@@ -157,12 +157,22 @@ pub(super) fn hello_missing(hello: &Value) -> Vec<&'static str> {
 
 /// Whether the hello's family state allows posting this family in this mode.
 pub(super) fn family_usable(hello: &Value, family: &str, mode: Mode) -> bool {
+    let trial = std::env::var("HOI4_INPROC_TRIAL").unwrap_or_default();
+    family_usable_with(hello, family, mode, &trial)
+}
+
+/// `trial`: the comma-separated families whose live bed has not passed yet that this session may use under `auto`
+/// (`HOI4_INPROC_TRIAL`, set by a test bed that judges them; a campaign leaves it unset). Pure.
+pub(super) fn family_usable_with(hello: &Value, family: &str, mode: Mode, trial: &str) -> bool {
     let f = &hello["families"][family];
     let on = f["on"].as_bool() == Some(true) && hello["post"]["enabled"].as_bool() == Some(true);
     match mode {
         Mode::Gui => false,
         Mode::InProcess => on,
-        Mode::Auto => on && f["live_passed"].as_bool() == Some(true),
+        Mode::Auto => {
+            on && (f["live_passed"].as_bool() == Some(true)
+                || trial.split(',').any(|t| t.trim() == family))
+        }
     }
 }
 
@@ -479,7 +489,7 @@ const POST_GAP: Duration = Duration::from_millis(60);
 const READ_OPS: &[&str] = &[
     "armies", "intel", "read", "raids", "hello", "typed_read", "typed_crews", "status", "navair_read",
     "land_read", "capture", "produce_stats", "orders", "mios", "fronts", "dominance", "diplomacy_actions",
-    "surrender",
+    "surrender", "decisions",
 ];
 
 pub(super) fn is_read_op(op: &str) -> bool {
@@ -1426,6 +1436,9 @@ mod tests {
         let hello = json!({"post":{"enabled":true},"families":{
             "air":{"on":true,"live_passed":true},"airwing":{"on":true,"live_passed":false}}});
         assert!(!family_usable(&hello, "airwing", Mode::Auto));
+        assert!(family_usable_with(&hello, "airwing", Mode::Auto, "training, airwing"));
+        assert!(!family_usable_with(&hello, "airwing", Mode::Auto, "training,air"));
+        assert!(!family_usable_with(&hello, "airwing", Mode::Gui, "airwing"));
         assert!(family_usable(&hello, "airwing", Mode::InProcess));
         assert!(family_usable(&hello, "air", Mode::Auto));
     }

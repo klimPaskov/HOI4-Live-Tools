@@ -145,6 +145,8 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
 };
 _Static_assert(sizeof IPC_LIVE_PASSED / sizeof IPC_LIVE_PASSED[0] == sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0],
                "IPC_LIVE_PASSED needs one entry per IPC_ALLOWED family");
+/* every family has a switch: the advisers rows made the 48th family, the old table's last place */
+_Static_assert(sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0] <= IPC_MAX_FAMILIES, "raise IPC_MAX_FAMILIES");
 
 const char *const IPC_STAGE_NAMES[] = {"none", "constructed", "accepted", "queued", "executed", "verified"};
 
@@ -562,6 +564,7 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 else ok = b->fronts(g->str, frag, sizeof frag);
             }
             else if (!strcmp(op->str, "mios")) ok = b->mios ? b->mios(frag, sizeof frag) : 0; /* engineer 84: a pure read */
+            else if (!strcmp(op->str, "decisions")) ok = b->decisions ? b->decisions(frag, sizeof frag) : 0; /* a pure read */
             else if (!strcmp(op->str, "armies")) { /* bridge c9 slice 4: a pure read of the player's own armies */
                 const ipc_member *ep = get(m, nm, "epoch"), *sn = get(m, nm, "since");
                 if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";

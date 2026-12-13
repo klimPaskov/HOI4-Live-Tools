@@ -2223,7 +2223,7 @@ static void run_job2(void *ctx) {
         }
         /* engineer 144: faction.goal check only (flag 2, live 141 S32): the game's own answer for each goal is the list's
          * "available"; the command is freed by its own destructor, nothing is posted */
-        if (j->flag == 2 && !strcmp(op, "faction.goal")) {
+        if (j->flag == 2 && (!strcmp(op, "faction.goal") || !strcmp(op, "decisions.take"))) {
             ((delete_fn2)vt[c->delete_slot / 8])(cmd);
             for (int e = first; e <= last; e++) { j->res[e] = R_CAN_DO; j->checked++; }
             continue;
@@ -2934,7 +2934,8 @@ static job2_t *post2_prepare(const char *op, const char *objs, const char *vals,
         /* engineer 76: objs = ONE CDecision (exact vtable; the game's own "can do" with the player's country decides) */
         if (nv) why = "this op takes no vals";
         else if (j->n != 1) why = "decisions.take: exactly one decision";
-        else if (flag || (obj2 && *obj2) || (provs && *provs)) why = "decisions.take takes no flag, obj2 or provs";
+        else if ((flag != 0 && flag != 2) || (obj2 && *obj2) || (provs && *provs))
+            why = "decisions.take takes flag 0 (post) or 2 (check only: the game's own \"can do\", nothing posted), no obj2 or provs";
     } else if (!strncmp(op, "move.", 5)) {
         /* engineer 105: a division's move order, as the right click on a province posts it (CMoveCommand, one per division).
          *   division: objs = own divisions (1..32, each a live CUnit); vals = ONE province id (1..100000) for all of them.
@@ -4596,6 +4597,7 @@ static int be_capture(const char *name, char *out, size_t n) {
 
 #include "testload.inc" /* test-bed save load */
 #include "orderready.inc" /* order readiness */
+#include "decisions.inc" /* the decisions read without the view */
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
@@ -4613,7 +4615,9 @@ static void *ipc_thread(void *arg) {
         /* ---- order readiness */
         be_order_ready,
         /* ---- the clock's pause */
-        be_post_pause, be_intel_many};
+        be_post_pause, be_intel_many,
+        /* ---- the decisions read */
+        be_decisions};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

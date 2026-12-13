@@ -1592,6 +1592,28 @@
     "command-class:CStratAirMoveEquipmentToReservesCommand"
    ],
    "type_id_known": 13646
+  },
+  {
+   "class": "CAddAdvisorCommand",
+   "rtti": "18CAddAdvisorCommand",
+   "type_id_known": 19564,
+   "ops": [
+    "advisors.add"
+   ],
+   "tools": [
+    "command:advisors.add"
+   ]
+  },
+  {
+   "class": "CReplaceAdvisorCommand",
+   "rtti": "22CReplaceAdvisorCommand",
+   "type_id_known": 19563,
+   "ops": [
+    "advisors.replace"
+   ],
+   "tools": [
+    "command:advisors.replace"
+   ]
   }
  ]
 }

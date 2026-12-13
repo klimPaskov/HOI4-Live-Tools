@@ -158,6 +158,7 @@ static uint64_t g_symbol(const scan_image *im, const char *name) {
     }
     return 0;
 }
+uint64_t gcmds_symbol(const scan_image *im, const char *name) { return g_symbol(im, name); }
 
 /* The designer's confirm (1.19.4.1 to 1.20.3.0, the same code): the create branch computes the experience cost from the old
  * and new data (combat grid +0x38, support grid +0x58, a third part through a getter), finds the base template in the

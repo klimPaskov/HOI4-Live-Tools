@@ -5,6 +5,7 @@
 #ifndef HOI4_INPROC_CAPS_H
 #define HOI4_INPROC_CAPS_H
 #include "cmd2.h"
+#include "decisions.h"
 
 enum {
     CAP_POST,            /* CCommandQueue::Post (not called in stage 0) */
@@ -41,6 +42,7 @@ typedef struct {
     stage2_table st2;
     scan_cap intel[3];
     scan_cap surrender[2];              /* surrender progress, surrender limit (not in CAP_COUNT) */
+    dec_facts dec;                      /* the decisions read without the view (core/decisions.h; not in CAP_COUNT) */
     scan_cap clock[4];                  /* [2] the toggle's gate (started byte, holder), [3] the game's start step */
     uint64_t gate_fn, gate_gs_global;   /* the gate's predicate and the global it reads (unslid) */
     /* clock[0] the idler's pause toggle (slot, pause byte), clock[1] the update-in-progress byte
