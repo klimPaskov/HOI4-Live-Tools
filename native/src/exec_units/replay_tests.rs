@@ -203,3 +203,164 @@ fn every_axis_gets_its_own_objective_and_the_remnant_gets_weight() {
         .sum();
     assert!(filled >= 15, "the remnant gets weight: {filled}");
 }
+
+/// A war on a fake that hands over states when the odds say so, from the Poland war bed's last
+/// reads (plans cleared): an executing army's offensive objective falls two game days after the
+/// line was drawn; the army moves into it; the states behind it (a small invented interior with
+/// Warsaw at 30 victory points) come into view; Poland capitulates when Warsaw falls. Every army
+/// with a piece of the border keeps a front, an offensive and the next objective drawn in the
+/// hour its last one fell; no line order goes out twice with the same arguments.
+#[test]
+fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    use std::collections::BTreeMap;
+    let f: Value = serde_json::from_str(include_str!("fixtures/poland_lines_1939.json")).unwrap();
+    let mut armies = f["armies"].clone();
+    for a in armies["armies"].as_array_mut().unwrap() {
+        a["plan"] = json!([]);
+        a["plan_executing"] = json!(false);
+    }
+    let mut wars = f["wars"].clone();
+    // the interior behind the first row: state -> (the states behind it); victory points
+    let behind: BTreeMap<u32, Vec<u32>> =
+        [(98, vec![10]), (87, vec![10, 11]), (97, vec![12]), (762, vec![11]), (72, vec![11]), (86, vec![87]), (12, vec![10]), (11, vec![10])]
+            .into_iter()
+            .collect();
+    let vp: BTreeMap<u32, f64> = [(10, 30.0), (11, 5.0), (12, 3.0), (86, 2.0), (85, 1.0)].into_iter().collect();
+    let mut taken: BTreeSet<u32> = BTreeSet::new();
+    let mut drawn_at: BTreeMap<String, (u32, i64)> = BTreeMap::new();
+    let mut lane = UnitsLane::default();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut repeats: Vec<String> = Vec::new();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let mut next_drawn_same_hour = 0;
+    let mut fell = 0;
+    let mut objectives: Vec<(String, u32)> = Vec::new();
+    let t0 = 60_791_800i64;
+    let mut end = None;
+    let mut idle_after_fall: Vec<String> = Vec::new();
+    for h in 0..(60 * 24) {
+        let hour = t0 + h;
+        // hand over the states whose time has come
+        let mut fell_now: Vec<String> = Vec::new();
+        for (army, (st, at)) in drawn_at.clone() {
+            let executing = armies["armies"].as_array().unwrap().iter().any(|a| a["army"] == army.as_str() && a["plan_executing"] == true);
+            if executing && hour - at >= 48 && !taken.contains(&st) {
+                taken.insert(st);
+                fell += 1;
+                fell_now.push(army.clone());
+                // the army advances into it
+                for d in f["divisions"]["divisions"].as_array().unwrap() {
+                    let _ = d;
+                }
+                for a in armies["armies"].as_array_mut().unwrap() {
+                    if a["army"] == army.as_str() {
+                        let n = a["division_count"].clone();
+                        a["states"] = json!({st.to_string(): n});
+                    }
+                }
+                // the enemy's states behind it come into view; the taken one is ours
+                let rows = wars["enemy_held_adjacent_states"].as_array_mut().unwrap();
+                rows.retain(|r| r["state_id"] != st);
+                for b in behind.get(&st).into_iter().flatten() {
+                    if taken.contains(b) {
+                        continue;
+                    }
+                    if let Some(r) = rows.iter_mut().find(|r| r["state_id"] == *b) {
+                        r["adjacent_own_states"].as_array_mut().unwrap().push(json!(st));
+                    } else {
+                        rows.push(json!({"state_id": b, "owner": "POL", "controller": "POL", "name": format!("s{b}"),
+                            "victory_points": vp.get(b).copied().unwrap_or(1.0), "adjacent_own_states": [st]}));
+                    }
+                }
+                for bd in wars["borders"].as_array_mut().unwrap() {
+                    if bd["neighbour_tag"] == "POL" {
+                        bd["own_border_states"].as_array_mut().unwrap().push(json!(st));
+                        bd["neighbour_states"].as_array_mut().unwrap().retain(|x| x != st);
+                        for b in behind.get(&st).into_iter().flatten() {
+                            if !taken.contains(b) && !bd["neighbour_states"].as_array().unwrap().contains(&json!(b)) {
+                                bd["neighbour_states"].as_array_mut().unwrap().push(json!(b));
+                            }
+                        }
+                    }
+                }
+                drawn_at.remove(&army);
+                if st == 10 {
+                    end = Some(h);
+                }
+            }
+        }
+        if end.is_some() {
+            break;
+        }
+        // divisions rows from each army's states
+        let mut rows = Vec::new();
+        for a in armies["armies"].as_array().unwrap() {
+            let st: u64 = a["states"].as_object().and_then(|m| m.keys().next()).and_then(|k| k.parse().ok()).unwrap_or(0);
+            for d in a["divisions"].as_array().into_iter().flatten() {
+                rows.push(json!({"id": d, "army": a["army"], "state": st, "strength": 1.0, "organisation_ratio": 1.0, "supply_percent": 100.0}));
+            }
+        }
+        for s in &taken {
+            let _ = s;
+        }
+        let pic = Picture::from_bodies(
+            hour,
+            &[
+                ("clock", json!({"player": "GER"})),
+                ("armies", armies.clone()),
+                ("wars", wars.clone()),
+                ("divisions", json!({"divisions": rows})),
+            ],
+            &[],
+        );
+        let r = lane.decide(&pic, &json!({}), &outcomes);
+        outcomes.clear();
+        for o in &r.orders {
+            outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+            let army = o.args["army"].as_str().unwrap_or("").to_string();
+            if matches!(o.tool.as_str(), "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan") {
+                // an execute is the same call for each new plan: its signature names the plan
+                let plan_of = armies["armies"].as_array().unwrap().iter().find(|a| a["army"] == army.as_str())
+                    .map(|a| a["plan"].to_string()).unwrap_or_default();
+                let sig = if o.tool == "hoi4_army_plan" { format!("{} {} {plan_of}", o.tool, o.args) } else { format!("{} {}", o.tool, o.args) };
+                if !seen.insert(sig.clone()) {
+                    repeats.push(format!("h{h} {sig}"));
+                }
+            }
+            let Some(a) = armies["armies"].as_array_mut().unwrap().iter_mut().find(|a| a["army"] == army.as_str()) else { continue };
+            match o.tool.as_str() {
+                "hoi4_army_front" => {
+                    a["plan"] = json!([{"id": h * 10 + 1, "kind": "front", "executing": false, "line": {"states": o.args["own_states"]}, "offensives": []}]);
+                    a["plan_executing"] = json!(false);
+                }
+                "hoi4_army_offensive" => {
+                    let st = o.args["state_id"].as_u64().unwrap() as u32;
+                    if fell_now.contains(&army) {
+                        next_drawn_same_hour += 1;
+                    }
+                    objectives.push((army.clone(), st));
+                    drawn_at.insert(army.clone(), (st, hour));
+                    if let Some(front) = a["plan"].as_array_mut().and_then(|p| p.first_mut()) {
+                        front["offensives"] = json!([{"id": h * 10 + 2, "target": {"states": [st]}}]);
+                    }
+                    a["plan_executing"] = json!(false);
+                }
+                "hoi4_army_plan" if o.args["execute"] == true => a["plan_executing"] = json!(true),
+                _ => {}
+            }
+        }
+        for army in &fell_now {
+            if !r.orders.iter().any(|o| o.tool == "hoi4_army_offensive" && o.args["army"] == army.as_str()) {
+                idle_after_fall.push(format!("h{h} {army}"));
+            }
+        }
+    }
+    eprintln!("[campaign] fell {fell}, end {end:?}, next drawn the same hour {next_drawn_same_hour}, objectives {objectives:?}");
+    eprintln!("[campaign] repeats {repeats:?}; idle after a fall {idle_after_fall:?}");
+    assert!(end.is_some(), "Poland capitulates (Warsaw falls)");
+    assert!(repeats.is_empty(), "no line order twice: {repeats:?}");
+    assert!(idle_after_fall.is_empty(), "the next objective in the hour the last fell: {idle_after_fall:?}");
+    let distinct: BTreeSet<u32> = objectives.iter().map(|o| o.1).collect();
+    assert!(distinct.len() >= 5, "a sequence of objectives: {objectives:?}");
+}
