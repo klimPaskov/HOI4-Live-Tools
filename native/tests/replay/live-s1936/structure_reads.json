@@ -1,0 +1,2142 @@
+{
+ "_source": "c9q-S1936 (Stream 2, 11 Dec 2026): hoi4_armies read of game 1940.05.03 (calls.jsonl utc 1797022143.031052), the read before the structure step formed Army Group 2 (feed 1940.05.06.21: 'structure: army group of Army 1, Mitte Brandenburg, Army 5, Army 2, Army 4'); hoi4_wars read of utc 1797022262.030407. Plan: the run's op_poland formations, ag_ost group and vol_spain_land force rows (trimmed to the keys the rule reads); layout: the role Armee Mitte bound to Mitte Brandenburg; done: vol_spain_land released (feed 1939.07.12.16).",
+ "hoi4_armies": {
+  "armies": [
+   {
+    "army": "Army 1",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Günther von Kluge",
+    "defensive_orders": 1,
+    "division_count": 19,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:000025ec",
+     "00001269:000025ed",
+     "00001269:000025ee",
+     "00001269:000025ef",
+     "00001269:000025f0",
+     "00001269:000025f1",
+     "00001269:00002823",
+     "00001269:00002829",
+     "00001269:0000282a",
+     "00001269:0000282b",
+     "00001269:0000282c",
+     "00001269:0000282d",
+     "00001269:0000282e",
+     "00001269:0000282f",
+     "00001269:00002830",
+     "00001269:00002831",
+     "00001269:00002ab2",
+     "00001269:00002ebf",
+     "00001269:0000416a"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 65,
+    "motorization": 2,
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:000025ec",
+       "00001269:000025ed",
+       "00001269:000025ee",
+       "00001269:000025ef",
+       "00001269:000025f0",
+       "00001269:000025f1",
+       "00001269:00002823",
+       "00001269:00002829",
+       "00001269:0000282a",
+       "00001269:0000282b",
+       "00001269:0000282c",
+       "00001269:0000282f",
+       "00001269:0000282d",
+       "00001269:00002831",
+       "00001269:0000282e",
+       "00001269:00002830",
+       "00001269:00002ab2",
+       "00001269:00002ebf",
+       "00001269:0000416a"
+      ],
+      "divisions": 19,
+      "executing": false,
+      "id": 91,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       65
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "65": 19
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 0,
+     "neighbour_provinces": 18,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Mitte Brandenburg",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Erwin von Witzleben",
+    "defensive_orders": 1,
+    "division_count": 24,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:0000140a",
+     "00001269:0000149e",
+     "00001269:00001b6b",
+     "00001269:00001b6c",
+     "00001269:00001b6d",
+     "00001269:00001b6e",
+     "00001269:00001b6f",
+     "00001269:00001b70",
+     "00001269:00001b71",
+     "00001269:00001b72",
+     "00001269:00001b73",
+     "00001269:00001b74",
+     "00001269:000020d8",
+     "00001269:000020d9",
+     "00001269:000020da",
+     "00001269:000020db",
+     "00001269:000020dc",
+     "00001269:000020dd",
+     "00001269:000020de",
+     "00001269:000020ea",
+     "00001269:000020eb",
+     "00001269:000020ec",
+     "00001269:000025b5",
+     "00001269:000025ea"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 64,
+    "motorization": 2,
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:0000149e",
+       "00001269:0000140a",
+       "00001269:00001b6b",
+       "00001269:00001b6c",
+       "00001269:00001b6d",
+       "00001269:00001b6e",
+       "00001269:00001b6f",
+       "00001269:00001b70",
+       "00001269:00001b71",
+       "00001269:00001b72",
+       "00001269:00001b73",
+       "00001269:00001b74",
+       "00001269:000020d8",
+       "00001269:000020d9",
+       "00001269:000020da",
+       "00001269:000020db",
+       "00001269:000020dc",
+       "00001269:000020dd",
+       "00001269:000020de",
+       "00001269:000020ea",
+       "00001269:000020eb",
+       "00001269:000020ec",
+       "00001269:000025b5",
+       "00001269:000025ea"
+      ],
+      "divisions": 24,
+      "executing": false,
+      "id": 35,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       64
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "64": 24
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 0,
+     "neighbour_provinces": 18,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Legion Condor II",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Friedrich Paulus",
+    "defensive_orders": 1,
+    "division_count": 1,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000006"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 1,
+    "fuel_use_base": 640.903,
+    "main_state": 63,
+    "motorization": 2,
+    "plan": [
+     {
+      "division_ids": [
+       "00000033:00000006"
+      ],
+      "divisions": 1,
+      "executing": false,
+      "id": 71,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       63
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "63": 1
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 0,
+     "neighbour_provinces": 6,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Legion Condor",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Ewald von Kleist",
+    "defensive_orders": 1,
+    "division_count": 1,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000005"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 1,
+    "fuel_use_base": 642.385,
+    "main_state": 63,
+    "motorization": 2,
+    "plan": [
+     {
+      "division_ids": [
+       "00000033:00000005"
+      ],
+      "divisions": 1,
+      "executing": false,
+      "id": 73,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       63
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "63": 1
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 0,
+     "neighbour_provinces": 6,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Army 4",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Albert Kesselring",
+    "defensive_orders": 1,
+    "division_count": 17,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00003476",
+     "00001269:0000348a",
+     "00001269:0000348b",
+     "00001269:0000348c",
+     "00001269:0000348d",
+     "00001269:0000348e",
+     "00001269:0000348f",
+     "00001269:00003490",
+     "00001269:00003491",
+     "00001269:00003498",
+     "00001269:00003499",
+     "00001269:0000349a",
+     "00001269:0000349b",
+     "00001269:0000349c",
+     "00001269:0000349d",
+     "00001269:0000349e",
+     "00001269:0000349f"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 64,
+    "motorization": 2,
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00003476",
+       "00001269:0000348a",
+       "00001269:0000348b",
+       "00001269:0000348c",
+       "00001269:0000348d",
+       "00001269:0000348e",
+       "00001269:0000348f",
+       "00001269:00003490",
+       "00001269:00003491",
+       "00001269:00003498",
+       "00001269:00003499",
+       "00001269:0000349a",
+       "00001269:0000349b",
+       "00001269:0000349c",
+       "00001269:0000349d",
+       "00001269:0000349e",
+       "00001269:0000349f"
+      ],
+      "divisions": 17,
+      "executing": false,
+      "id": 86,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       68,
+       64
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "64": 11,
+     "68": 6
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 2,
+     "neighbour_provinces": 28,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Army 2",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Maximilian von Weichs",
+    "defensive_orders": 1,
+    "division_count": 9,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00002b96",
+     "00001269:00002b97",
+     "00001269:00002b98",
+     "00001269:00002b99",
+     "00001269:00002ba1",
+     "00001269:00002ba2",
+     "00001269:00002ba3",
+     "00001269:00002ba4",
+     "00001269:00002ba5"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 64,
+    "motorization": 2,
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00002b96",
+       "00001269:00002b97",
+       "00001269:00002b98",
+       "00001269:00002b99",
+       "00001269:00002ba1",
+       "00001269:00002ba2",
+       "00001269:00002ba3",
+       "00001269:00002ba4",
+       "00001269:00002ba5"
+      ],
+      "divisions": 9,
+      "executing": false,
+      "id": 87,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       64,
+       69
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "64": 8,
+     "69": 1
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 0,
+     "neighbour_provinces": 29,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Army 3",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Georg von Küchler",
+    "defensive_orders": 1,
+    "division_count": 9,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00002c79",
+     "00001269:00002c8b",
+     "00001269:00002c8c",
+     "00001269:00002c8d",
+     "00001269:00002c8e",
+     "00001269:00002c8f",
+     "00001269:00002c90",
+     "00001269:00002c91",
+     "00001269:00002c92"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 64,
+    "motorization": 2,
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00002c79",
+       "00001269:00002c8b",
+       "00001269:00002c8c",
+       "00001269:00002c8d",
+       "00001269:00002c8e",
+       "00001269:00002c8f",
+       "00001269:00002c90",
+       "00001269:00002c91",
+       "00001269:00002c92"
+      ],
+      "divisions": 9,
+      "executing": false,
+      "id": 70,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       64
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "64": 9
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 0,
+     "neighbour_provinces": 22,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Army 5",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Johannes Blaskowitz",
+    "defensive_orders": 1,
+    "division_count": 8,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00003c2f",
+     "00001269:00003c4d",
+     "00001269:00003c4e",
+     "00001269:00003c4f",
+     "00001269:00003c50",
+     "00001269:00003c51",
+     "00001269:00003c52",
+     "00001269:00003c53"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 64,
+    "motorization": 1,
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00003c2f",
+       "00001269:00003c4d",
+       "00001269:00003c4e",
+       "00001269:00003c4f",
+       "00001269:00003c50",
+       "00001269:00003c51",
+       "00001269:00003c52",
+       "00001269:00003c53"
+      ],
+      "divisions": 8,
+      "executing": false,
+      "id": 90,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       64
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "64": 8
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 0,
+     "neighbour_provinces": 23,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Army 6",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Wilhelm List",
+    "defensive_orders": 1,
+    "division_count": 7,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00004391",
+     "00001269:00004392",
+     "00001269:00004393",
+     "00001269:00004394",
+     "00001269:00004395",
+     "00001269:00004396",
+     "00001269:00004397"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 65,
+    "motorization": 1,
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:00004391",
+       "00001269:00004392",
+       "00001269:00004393",
+       "00001269:00004394",
+       "00001269:00004395",
+       "00001269:00004396",
+       "00001269:00004397"
+      ],
+      "divisions": 7,
+      "executing": false,
+      "id": 93,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       65
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "65": 6,
+     "66": 1
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 0,
+     "neighbour_provinces": 17,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Armee Süd",
+    "army_group": "Army Group 1",
+    "battle_plan_orders": 0,
+    "commander": "Gotthard Heinrici",
+    "defensive_orders": 0,
+    "division_count": 46,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000001",
+     "00000033:00000002",
+     "00000033:00000003",
+     "00000033:00000004",
+     "00000033:00000009",
+     "00000033:0000000a",
+     "00000033:0000000b",
+     "00000033:0000000c",
+     "00000033:0000000d",
+     "00000033:0000000e",
+     "00000033:0000000f",
+     "00000033:00000010",
+     "00000033:00000011",
+     "00000033:00000012",
+     "00000033:00000013",
+     "00000033:00000014",
+     "00000033:00000015",
+     "00000033:00000016",
+     "00000033:00000017",
+     "00000033:00000018",
+     "00000033:00000019",
+     "00000033:0000001a",
+     "00000033:0000001b",
+     "00000033:0000001c",
+     "00000033:0000001d",
+     "00000033:0000001e",
+     "00001269:000013a3",
+     "00001269:000013a5",
+     "00001269:000013a6",
+     "00001269:000013a7",
+     "00001269:000013a8",
+     "00001269:000013a9",
+     "00001269:000013aa",
+     "00001269:000013ab",
+     "00001269:000017f9",
+     "00001269:000017fa",
+     "00001269:000017fb",
+     "00001269:000017fc",
+     "00001269:000017fd",
+     "00001269:000017fe",
+     "00001269:000017ff",
+     "00001269:00001800",
+     "00001269:00001801",
+     "00001269:00001870",
+     "00001269:000025e1",
+     "00001269:000025eb"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 66,
+    "motorization": 1,
+    "plan": [],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.557,
+     "mean": 0.557,
+     "min": 0.557
+    },
+    "states": {
+     "63": 8,
+     "66": 15,
+     "67": 10,
+     "68": 13
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 11,
+     "neighbour_provinces": 26,
+     "share": 0.0,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Panzergruppe Ost",
+    "army_group": null,
+    "battle_plan_orders": 1,
+    "commander": "Erich von Manstein",
+    "defensive_orders": 1,
+    "division_count": 5,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:00000007",
+     "00000033:00000008",
+     "00001269:00003a66",
+     "00001269:00003ed6",
+     "00001269:000043ac"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 5,
+    "fuel_use_base": 6085.1,
+    "main_state": 66,
+    "motorization": 1,
+    "plan": [
+     {
+      "division_ids": [
+       "00000033:00000007",
+       "00000033:00000008",
+       "00001269:00003a66",
+       "00001269:00003ed6",
+       "00001269:000043ac"
+      ],
+      "divisions": 5,
+      "executing": false,
+      "id": 57,
+      "kind": "area_defense",
+      "offensives": null,
+      "states": [
+       66
+      ]
+     }
+    ],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "66": 4,
+     "67": 1
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 0,
+     "held_by_others": 3,
+     "neighbour_provinces": 16,
+     "share": 0.0,
+     "wars_read": true
+    }
+   }
+  ],
+  "army_groups": [
+   {
+    "army_group": "Army Group 1",
+    "army_limit": 5,
+    "field_marshal": "Fedor von Bock",
+    "plan": [
+     {
+      "division_ids": [
+       "00000033:00000001",
+       "00000033:00000002",
+       "00000033:00000003",
+       "00000033:00000004",
+       "00000033:00000009",
+       "00000033:0000000a",
+       "00000033:0000000b",
+       "00000033:0000000c",
+       "00000033:0000000d",
+       "00000033:0000000e",
+       "00000033:0000000f",
+       "00000033:00000010",
+       "00000033:00000012",
+       "00000033:00000013",
+       "00000033:00000014",
+       "00000033:00000015",
+       "00000033:00000016",
+       "00000033:00000017",
+       "00000033:00000018",
+       "00000033:00000019",
+       "00000033:0000001a",
+       "00000033:0000001b",
+       "00000033:0000001c",
+       "00000033:0000001d",
+       "00000033:00000011",
+       "00000033:0000001e",
+       "00001269:000013a3",
+       "00001269:000013a5",
+       "00001269:000013a6",
+       "00001269:000013a7",
+       "00001269:000013a8",
+       "00001269:000013a9",
+       "00001269:000013aa",
+       "00001269:000013ab",
+       "00001269:000017f9",
+       "00001269:000017fa",
+       "00001269:000017fb",
+       "00001269:000017fc",
+       "00001269:000017fd",
+       "00001269:000017fe",
+       "00001269:000017ff",
+       "00001269:00001800",
+       "00001269:00001801",
+       "00001269:00001870",
+       "00001269:000025e1",
+       "00001269:000025eb"
+      ],
+      "divisions": 46,
+      "executing": false,
+      "id": 81,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 46,
+       "ends": [
+        479,
+        11260
+       ],
+       "ids": [
+        479,
+        9511,
+        6462,
+        3283,
+        3510,
+        9470,
+        444,
+        11478,
+        6236,
+        9387,
+        9252,
+        11260
+       ],
+       "most_in_one_province": 7,
+       "provinces": 12,
+       "states": [
+        67,
+        66,
+        68,
+        63
+       ]
+      },
+      "offensives": [
+       {
+        "division_ids": [
+         "00000033:00000001",
+         "00000033:00000002",
+         "00000033:00000003",
+         "00000033:00000004",
+         "00000033:00000009",
+         "00000033:0000000a",
+         "00000033:0000000b",
+         "00000033:0000000c",
+         "00000033:0000000d",
+         "00000033:0000000e",
+         "00000033:0000000f",
+         "00000033:00000010",
+         "00000033:00000012",
+         "00000033:00000013",
+         "00000033:00000014",
+         "00000033:00000015",
+         "00000033:00000016",
+         "00000033:00000017",
+         "00000033:00000018",
+         "00000033:00000019",
+         "00000033:0000001a",
+         "00000033:0000001b",
+         "00000033:0000001c",
+         "00000033:0000001d",
+         "00000033:00000011",
+         "00000033:0000001e",
+         "00001269:000013a3",
+         "00001269:000013a5",
+         "00001269:000013a6",
+         "00001269:000013a7",
+         "00001269:000013a8",
+         "00001269:000013a9",
+         "00001269:000013aa",
+         "00001269:000013ab",
+         "00001269:000017f9",
+         "00001269:000017fa",
+         "00001269:000017fb",
+         "00001269:000017fc",
+         "00001269:000017fd",
+         "00001269:000017fe",
+         "00001269:000017ff",
+         "00001269:00001800",
+         "00001269:00001801",
+         "00001269:00001870",
+         "00001269:000025e1",
+         "00001269:000025eb"
+        ],
+        "divisions": 46,
+        "executing": false,
+        "id": 84,
+        "path_ids": [
+         9470,
+         3460,
+         9532,
+         11515,
+         548,
+         6259,
+         6567,
+         11385,
+         11274,
+         11301
+        ],
+        "path_provinces": 10,
+        "path_states": [
+         66,
+         86,
+         87,
+         98,
+         97
+        ],
+        "progress": {
+         "controlled": 0,
+         "total": 1
+        },
+        "target": {
+         "ends": [
+          11301,
+          11301
+         ],
+         "provinces": 1,
+         "states": [
+          97
+         ]
+        }
+       }
+      ],
+      "split_by_army": false
+     }
+    ]
+   }
+  ],
+  "army_source": "in_process",
+  "division_orders": {
+   "00000033:00000001": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000002": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000003": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000004": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000005": {
+    "in_combat": false,
+    "moving_to": 875,
+    "plan_order": 73
+   },
+   "00000033:00000006": {
+    "in_combat": false,
+    "moving_to": 875,
+    "plan_order": 71
+   },
+   "00000033:00000007": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 57
+   },
+   "00000033:00000008": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 57
+   },
+   "00000033:00000009": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000000a": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000000b": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000000c": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000000d": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000000e": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000000f": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000010": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000011": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00000033:00000012": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000013": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000014": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000015": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000016": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000017": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000018": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:00000019": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000001a": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000001b": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000001c": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000001d": {
+    "in_combat": false,
+    "moving_to": 3258,
+    "plan_order": 84
+   },
+   "00000033:0000001e": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000013a3": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000013a5": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000013a6": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000013a7": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000013a8": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000013a9": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000013aa": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000013ab": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:0000140a": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:0000149e": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000017f9": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000017fa": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000017fb": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000017fc": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000017fd": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000017fe": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000017ff": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:00001800": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:00001801": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:00001870": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:00001b6b": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:00001b6c": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:00001b6d": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:00001b6e": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:00001b6f": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:00001b70": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:00001b71": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:00001b72": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:00001b73": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:00001b74": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020d8": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020d9": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020da": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020db": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020dc": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020dd": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020de": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020ea": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020eb": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000020ec": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000025b5": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000025e1": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000025ea": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 35
+   },
+   "00001269:000025eb": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 84
+   },
+   "00001269:000025ec": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:000025ed": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:000025ee": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:000025ef": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:000025f0": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:000025f1": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:00002823": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:00002829": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:0000282a": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:0000282b": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:0000282c": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:0000282d": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:0000282e": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:0000282f": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:00002830": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:00002831": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:00002ab2": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:00002b96": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 87
+   },
+   "00001269:00002b97": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 87
+   },
+   "00001269:00002b98": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 87
+   },
+   "00001269:00002b99": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 87
+   },
+   "00001269:00002ba1": {
+    "in_combat": false,
+    "moving_to": 3585,
+    "plan_order": 87
+   },
+   "00001269:00002ba2": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 87
+   },
+   "00001269:00002ba3": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 87
+   },
+   "00001269:00002ba4": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 87
+   },
+   "00001269:00002ba5": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 87
+   },
+   "00001269:00002c79": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 70
+   },
+   "00001269:00002c8b": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 70
+   },
+   "00001269:00002c8c": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 70
+   },
+   "00001269:00002c8d": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 70
+   },
+   "00001269:00002c8e": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 70
+   },
+   "00001269:00002c8f": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 70
+   },
+   "00001269:00002c90": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 70
+   },
+   "00001269:00002c91": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 70
+   },
+   "00001269:00002c92": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 70
+   },
+   "00001269:00002ebf": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:00003476": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000348a": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000348b": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000348c": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000348d": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000348e": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000348f": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:00003490": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:00003491": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:00003498": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:00003499": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000349a": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000349b": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000349c": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000349d": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000349e": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:0000349f": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 86
+   },
+   "00001269:00003a66": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 57
+   },
+   "00001269:00003c2f": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 90
+   },
+   "00001269:00003c4d": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 90
+   },
+   "00001269:00003c4e": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 90
+   },
+   "00001269:00003c4f": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 90
+   },
+   "00001269:00003c50": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 90
+   },
+   "00001269:00003c51": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 90
+   },
+   "00001269:00003c52": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 90
+   },
+   "00001269:00003c53": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 90
+   },
+   "00001269:00003ed6": {
+    "in_combat": false,
+    "moving_to": 11467,
+    "plan_order": 57
+   },
+   "00001269:0000416a": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 91
+   },
+   "00001269:00004391": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 93
+   },
+   "00001269:00004392": {
+    "in_combat": false,
+    "moving_to": 6441,
+    "plan_order": 93
+   },
+   "00001269:00004393": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 93
+   },
+   "00001269:00004394": {
+    "in_combat": false,
+    "moving_to": null,
+    "plan_order": 93
+   },
+   "00001269:00004395": {
+    "in_combat": false,
+    "moving_to": 9471,
+    "plan_order": 93
+   },
+   "00001269:00004396": {
+    "in_combat": false,
+    "moving_to": 3535,
+    "plan_order": 93
+   },
+   "00001269:00004397": {
+    "in_combat": false,
+    "moving_to": 514,
+    "plan_order": 93
+   },
+   "00001269:000043ac": {
+    "in_combat": false,
+    "moving_to": 3485,
+    "plan_order": 57
+   }
+  },
+  "unassigned": [],
+  "unassigned_by_state": [],
+  "unverified_fields": {
+   "build": "AA9181B3",
+   "empty": [
+    "unassigned",
+    "unassigned_by_state"
+   ],
+   "fields": [
+    "leader.trait.size+0x20 (unverified)"
+   ],
+   "meaning": "these lists came back empty through fields not validated on this game build; the other lists of this answer read real data, so the empty ones are probably, not provably, empty"
+  }
+ },
+ "hoi4_wars": {
+  "alerts": [],
+  "borders": [
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     980
+    ],
+    "neighbour_tag": "BEL",
+    "own_border_states": [
+     42,
+     51
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     42,
+     51
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     912
+    ],
+    "neighbour_tag": "DEN",
+    "own_border_states": [
+     909
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     909
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     28
+    ],
+    "neighbour_tag": "FRA",
+    "own_border_states": [
+     42,
+     978
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     42,
+     978
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     35,
+     36
+    ],
+    "neighbour_tag": "HOL",
+    "own_border_states": [
+     51,
+     56,
+     57
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     51,
+     56,
+     57
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     155,
+     664
+    ],
+    "neighbour_tag": "HUN",
+    "own_border_states": [
+     975
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     975
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     39,
+     160,
+     736
+    ],
+    "neighbour_tag": "ITA",
+    "own_border_states": [
+     153
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     153
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     8
+    ],
+    "neighbour_tag": "LUX",
+    "own_border_states": [
+     42
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     42
+    ]
+   },
+   {
+    "covered": true,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     72,
+     85,
+     86,
+     87,
+     97,
+     98,
+     762,
+     807
+    ],
+    "neighbour_tag": "POL",
+    "own_border_states": [
+     5,
+     63,
+     66,
+     67,
+     68,
+     74,
+     75,
+     763
+    ],
+    "own_divisions_in_border_states": 75,
+    "uncovered_own_border_states": [
+     5,
+     74,
+     75,
+     763
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     70
+    ],
+    "neighbour_tag": "SLO",
+    "own_border_states": [
+     4,
+     75,
+     972,
+     975
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     4,
+     75,
+     972,
+     975
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     189,
+     814
+    ],
+    "neighbour_tag": "SOV",
+    "own_border_states": [
+     188,
+     763
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     188,
+     763
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     3,
+     151,
+     845
+    ],
+    "neighbour_tag": "SWI",
+    "own_border_states": [
+     153,
+     848,
+     978
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     153,
+     848,
+     978
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     102
+    ],
+    "neighbour_tag": "YUG",
+    "own_border_states": [
+     153,
+     975,
+     976
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     153,
+     975,
+     976
+    ]
+   }
+  ],
+  "capital_land": {
+   "basis": "capital",
+   "capital_state": 64,
+   "note": "own-controlled states reached from the capital over own-controlled land (map-file state adjacency); a division elsewhere is overseas",
+   "states": [
+    4,
+    9,
+    42,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    74,
+    75,
+    152,
+    153,
+    848,
+    909,
+    972,
+    975,
+    976,
+    978
+   ]
+  },
+  "enemies_source": "war_relations",
+  "enemy_divisions_by_province": {},
+  "enemy_held_adjacent_states": [],
+  "enemy_held_adjacent_states_truncated": false,
+  "freshness": {
+   "elapsed_ms": 46.250291
+  },
+  "hostile_tags": [],
+  "input_authorized": false,
+  "observation_paused_game": false,
+  "occupied_own_states": [],
+  "occupied_own_states_truncated": false,
+  "own_divisions_in_transit": 0,
+  "player": "GER",
+  "source": "native own wars stage A (borders and occupation)",
+  "threatened_own_states": [],
+  "threatened_own_states_truncated": false,
+  "validation": {
+   "adjacency": "derived from install map files, not yet compared with the live map",
+   "covered": "heuristic: own divisions stand in the border states; not a front-line-order read",
+   "division_states": "live validated (same read as hoi4_armies)",
+   "front_line_orders": "unknown (order contents unmapped)",
+   "owner_controller": "live validated (same read as hoi4_states)",
+   "war_relations": "live validated structurally (pointer identity on a civil war, relation lists match history); the player's own war not yet observed"
+  },
+  "wars": {
+   "allies_at_war": [],
+   "at_war": false,
+   "capitulated": [],
+   "count": 0,
+   "enemies": [],
+   "fighting": [],
+   "no_land_front": [],
+   "validated": true,
+   "validation": "empty list matches the screen at peace (no war overview shield, no war icon)",
+   "wars": [],
+   "wars_won": []
+  },
+  "wars_note": "Stage B: wars come from CWarRelation pointers in CDiplomacyStatus (see diplomacy_state.rs); sides, leaders, war score and justification timers are offset_not_validated",
+  "wars_reason": null
+ },
+ "plan": {
+  "armies": {
+   "max": 24,
+   "min_for_general": 3,
+   "structure": true
+  },
+  "operations": [
+   {
+    "id": "op_poland",
+    "enemies": [
+     "POL"
+    ],
+    "formations": [
+     {
+      "army": "Armee Pommern",
+      "role": "line"
+     },
+     {
+      "army": "Armee Mitte",
+      "role": "line"
+     },
+     {
+      "army": "Armee Süd",
+      "role": "line"
+     },
+     {
+      "army": "Panzergruppe Ost",
+      "role": "mobile"
+     },
+     {
+      "army": "Armee Nord",
+      "role": "wing"
+     }
+    ]
+   }
+  ],
+  "army_group": [
+   {
+    "id": "ag_ost",
+    "armies": [
+     "Armee Pommern",
+     "Armee Mitte",
+     "Armee Süd"
+    ]
+   }
+  ],
+  "volunteers": [
+   {
+    "id": "vol_spain_land",
+    "form": {
+     "armies": [
+      {
+       "army": "Legion Condor"
+      },
+      {
+       "army": "Legion Condor II"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "layout": {
+  "Armee Mitte": "Mitte Brandenburg",
+  "Armee Süd": "Armee Süd",
+  "Panzergruppe Ost": "Panzergruppe Ost"
+ },
+ "op_owned": {
+  "Mitte Brandenburg": "op_poland",
+  "Armee Süd": "op_poland",
+  "Panzergruppe Ost": "op_poland",
+  "Legion Condor": "volunteers:vol_spain_land"
+ },
+ "done": [
+  "volreleased:vol_spain_land"
+ ]
+}

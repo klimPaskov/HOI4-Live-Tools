@@ -37,6 +37,44 @@ const GROUP_LIMIT: usize = 5;
 /// The division limit of an army when the read does not show one.
 const ARMY_LIMIT: i64 = 24;
 
+/// The rule's own inputs beyond the reads: the armies an operation owns (army -> operation id),
+/// and the fewest divisions an army keeps a general for (`armies.min_for_general`).
+#[derive(Debug, Clone)]
+pub(super) struct Rule {
+    pub operations: HashMap<String, String>,
+    pub small: i64,
+}
+
+impl Default for Rule {
+    fn default() -> Self {
+        Rule {
+            operations: HashMap::new(),
+            small: MIN_FOR_GENERAL,
+        }
+    }
+}
+
+/// The fewest divisions an army is given a general for when the plan does not say
+/// (`armies.min_for_general`).
+const MIN_FOR_GENERAL: i64 = 3;
+
+/// The rule's inputs from the plan and the memory: the operations' armies (a volunteers force is
+/// a task, not an operation) and the plan's general floor.
+pub(super) fn rule_of(state: &State, plan: &Value) -> Rule {
+    Rule {
+        operations: state
+            .op_owned
+            .iter()
+            .filter(|(a, o)| !a.is_empty() && !o.starts_with("volunteers:"))
+            .map(|(a, o)| (a.clone(), o.clone()))
+            .collect(),
+        small: plan["armies"]["min_for_general"]
+            .as_i64()
+            .unwrap_or(MIN_FOR_GENERAL)
+            .max(1),
+    }
+}
+
 /// What the structure rule orders and keeps, and the counts it leaves.
 #[derive(Debug, Default)]
 pub(super) struct Structure {
@@ -117,6 +155,7 @@ pub(super) fn plan_structure(
     joined: &[Vec<String>],
     named: &HashSet<String>,
     tasks: &HashMap<String, String>,
+    rule: &Rule,
 ) -> Structure {
     let mut tasks = tasks.clone();
     let theatre_of = theatres(wars, joined);
@@ -182,7 +221,8 @@ pub(super) fn plan_structure(
     // holds no offensive goes into a line army of its theatre with room (one on its own states
     // first, then one in a group, then the fullest), else its divisions are spread over the
     // armies of its theatre with room; neither side holding an offensive
-    let line = |a: &Army| !tasks.contains_key(&a.name);
+    // an operation's armies are its operation's to shape: neither counted nor folded here
+    let line = |a: &Army| !tasks.contains_key(&a.name) && !rule.operations.contains_key(&a.name);
     let line_divisions: i64 = armies.iter().filter(|a| line(a)).map(|a| a.divisions).sum();
     out.needed = ((line_divisions + ARMY_LIMIT - 1) / ARMY_LIMIT) as usize;
     let fits = |a: &Army, b: &Army| {
@@ -201,8 +241,17 @@ pub(super) fn plan_structure(
         let standing = (0..armies.len())
             .filter(|j| !gone.contains(j) && line(&armies[*j]))
             .count();
+        // NO GENERAL ON A HANDFUL OF DIVISIONS (the owner, S1936 11 Dec 2026: "a lot of generals
+        // with just 1 division assigned"): an army under `armies.min_for_general` divisions is
+        // folded in whatever the count (the armies are sorted smallest first); an army the plan
+        // names is its layout's to fill, folded only by the count
         if standing <= out.needed {
-            break;
+            if armies[i].divisions >= rule.small {
+                break;
+            }
+            if named.contains(&armies[i].name) {
+                continue;
+            }
         }
         let a = &armies[i];
         if took.contains(&i) || a.divisions == 0 {
@@ -219,6 +268,12 @@ pub(super) fn plan_structure(
             ));
             continue;
         }
+        // an operation's army is its operation's to shape (its layout, its split at the limit)
+        if let Some(op) = rule.operations.get(&a.name) {
+            out.kept
+                .push((a.name.clone(), format!("an army of the operation {op}")));
+            continue;
+        }
         if !a.located {
             out.kept.push((
                 a.name.clone(),
@@ -226,8 +281,11 @@ pub(super) fn plan_structure(
             ));
             continue;
         }
+        // an army still under the general floor after the merge is the last choice (two
+        // one-division armies make one of two)
         let rank = |b: &Army| {
             (
+                b.divisions + a.divisions >= rule.small,
                 b.states.intersection(&a.states).next().is_some(),
                 b.group.is_some(),
                 b.divisions,
@@ -313,10 +371,11 @@ pub(super) fn plan_structure(
         .map(|(_, a)| a)
         .collect();
     out.armies_after = left.len();
-    // 2. a general for every army that stays
+    // 2. a general for every army that stays and holds the divisions a general is for (a task
+    // army whatever its size)
     out.generals = left
         .iter()
-        .filter(|a| !a.general)
+        .filter(|a| !a.general && (a.divisions >= rule.small || tasks.contains_key(&a.name)))
         .map(|a| a.name.clone())
         .collect();
     // 3. the ungrouped armies that are no task form groups filled to the limit
@@ -328,13 +387,23 @@ pub(super) fn plan_structure(
         .max(2);
     let mut free: Vec<&Army> = Vec::new();
     for a in left.iter().filter(|a| a.group.is_none()) {
-        match tasks.get(&a.name) {
-            Some(t) => {
+        match (tasks.get(&a.name), rule.operations.get(&a.name)) {
+            (Some(t), _) => {
                 out.kept
                     .push((a.name.clone(), format!("no group: task army ({t})")));
                 out.no_group_after.push(a.name.clone());
             }
-            None => free.push(a),
+            // ONE OPERATION, ONE GROUP (S1936, 11 Dec 2026: this step grouped op_poland's Mitte
+            // Brandenburg with four other ungrouped armies into Army Group 2 while Armee Süd stood
+            // in Army Group 1: the operation's armies fought under two marshals and two fronts):
+            // an operation's army is grouped by its operation's prepare, never into a theatre group
+            (None, Some(op)) => {
+                out.kept.push((
+                    a.name.clone(),
+                    format!("no theatre group: the operation {op} forms its own group"),
+                ));
+            }
+            (None, None) => free.push(a),
         }
     }
     // a read that does not list the groups cannot say which army is outside one
@@ -443,12 +512,20 @@ pub(super) fn named_and_tasks(
             .entry(t.name.clone())
             .or_insert_with(|| format!("the containment of the lost state {lost}"));
     }
+    // a volunteers force is a task until it is released home (S1936, 11 Dec 2026: Legion Condor
+    // and Legion Condor II, one division each, kept two generals apart for a year after Spain's
+    // war ended and their merge back was refused as over the cap)
     for v in list(plan, "volunteers") {
+        let released = state
+            .done
+            .contains_key(&format!("volreleased:{}", text(&v["id"])));
         for f in list(&v["form"], "armies") {
             let a = resolve(text(&f["army"]));
-            tasks
-                .entry(a.clone())
-                .or_insert_with(|| "a volunteers force".to_string());
+            if !released {
+                tasks
+                    .entry(a.clone())
+                    .or_insert_with(|| "a volunteers force".to_string());
+            }
             named.insert(a);
         }
     }
@@ -484,7 +561,14 @@ pub(super) fn structure_step(
     };
     let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
     let (named, tasks) = named_and_tasks(state, plan, &roster);
-    let s = plan_structure(&roster, &wars, &joined(plan), &named, &tasks);
+    let s = plan_structure(
+        &roster,
+        &wars,
+        &joined(plan),
+        &named,
+        &tasks,
+        &rule_of(state, plan),
+    );
     let kept: Vec<String> = s.kept.iter().map(|(a, w)| format!("{a}: {w}")).collect();
     super::plan_military::set_note(
         state,
@@ -626,6 +710,7 @@ mod tests {
             &joined(&fx["plan"]),
             &named,
             &tasks,
+            &Rule::default(),
         );
         let before = list(roster, "armies");
         assert_eq!(before.len(), 22);
@@ -688,5 +773,98 @@ mod tests {
         assert_eq!(line_outside, gap, "{s:?}");
         assert!(gap.len() <= 1, "{gap:?}");
         assert!(s.groups.iter().all(|g| g.len() >= 2 && g.len() <= 5));
+    }
+
+    /// S1936 (Stream 2, 11 Dec 2026), the read of 1940.05.03: op_poland's armies (Armee Süd 46 in
+    /// Army Group 1, Mitte Brandenburg and Panzergruppe Ost outside any group) and the two
+    /// Spanish volunteer armies of one division each, released home in 1939 and still led by two
+    /// generals. The step grouped Mitte Brandenburg into a theatre group with four other armies
+    /// (Army Group 2), so op_poland fought under two marshals, and it never folded the
+    /// one-division armies. The rule now leaves an operation's armies to its operation's group,
+    /// folds every army under the general floor, and gives no general to one.
+    #[test]
+    fn s1936_an_operations_armies_stay_out_of_theatre_groups_and_no_general_leads_one_division() {
+        let fx: Value = serde_json::from_str(include_str!(
+            "../tests/replay/live-s1936/structure_reads.json"
+        ))
+        .unwrap();
+        let roster = &fx["hoi4_armies"];
+        let mut state = State::default();
+        for (k, v) in fx["layout"].as_object().unwrap() {
+            state.layout.insert(k.clone(), text(v).to_string());
+        }
+        for (k, v) in fx["op_owned"].as_object().unwrap() {
+            state.op_owned.insert(k.clone(), text(v).to_string());
+        }
+        for k in fx["done"].as_array().unwrap() {
+            state.done.insert(text(k).to_string(), 0);
+        }
+        let plan = &fx["plan"];
+        let (named, tasks) = named_and_tasks(&state, plan, roster);
+        let s = plan_structure(
+            roster,
+            &fx["hoi4_wars"],
+            &joined(plan),
+            &named,
+            &tasks,
+            &rule_of(&state, plan),
+        );
+        // no theatre group takes an operation's army
+        for g in &s.groups {
+            for a in g {
+                assert!(
+                    !["Mitte Brandenburg", "Armee Süd", "Panzergruppe Ost"].contains(&a.as_str()),
+                    "{a} grouped by theatre: {s:?}"
+                );
+            }
+        }
+        assert!(
+            s.kept
+                .iter()
+                .any(|(a, w)| a == "Mitte Brandenburg" && w.contains("op_poland")),
+            "{s:?}"
+        );
+        // the released volunteers are no task: both one-division armies are folded in
+        let folded: HashSet<&str> = s
+            .merges
+            .iter()
+            .map(|(a, _, _)| a.as_str())
+            .chain(s.spreads.iter().map(|(a, _, _, _)| a.as_str()))
+            .collect();
+        for a in ["Legion Condor", "Legion Condor II"] {
+            assert!(folded.contains(a), "{a} not folded: {s:?}");
+        }
+        // no general is given to an army under the floor
+        let small: HashSet<&str> = list(roster, "armies")
+            .iter()
+            .filter(|r| r["division_count"].as_i64().unwrap_or(0) < 3)
+            .map(|r| text(&r["army"]))
+            .collect();
+        assert!(
+            s.generals.iter().all(|g| !small.contains(g.as_str())),
+            "{s:?}"
+        );
+        // before: the volunteers counted as a task for good and the operations' armies as free
+        let mut before = State::default();
+        before.layout = state.layout.clone();
+        let (named0, tasks0) = named_and_tasks(&before, plan, roster);
+        let old = plan_structure(
+            roster,
+            &fx["hoi4_wars"],
+            &joined(plan),
+            &named0,
+            &tasks0,
+            &Rule {
+                operations: HashMap::new(),
+                small: 1,
+            },
+        );
+        assert!(
+            old.groups
+                .iter()
+                .flatten()
+                .any(|a| a == "Mitte Brandenburg"),
+            "the recorded fault: {old:?}"
+        );
     }
 }

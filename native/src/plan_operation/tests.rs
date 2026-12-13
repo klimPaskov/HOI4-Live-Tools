@@ -2607,6 +2607,25 @@ fn with_regroup_at_war_an_army_outside_the_group_joins_it_while_the_country_figh
 }
 
 #[test]
+fn s1936_before_its_war_an_operations_line_army_in_another_group_joins_the_operations_group() {
+    // S1936 (11 Dec 2026, read of 1940.05.07): the structure step had grouped op_poland's Mitte
+    // Brandenburg into Army Group 2 with four other armies; Armee Sued stood in Army Group 1.
+    // Only an army in NO group counted as outside, so no regroup was ever ordered and the
+    // operation went to war on 06.22 under two marshals and two fronts.
+    let plan = plan();
+    let game = Game::new();
+    game.unit("Sued", |r| r["army_group"] = json!("Army Group 2"));
+    let mut state = State::default();
+    burst(&mut state, &game, &plan, START);
+    assert_eq!(
+        group_creates(&game).first(),
+        Some(&json!({"armies": ["Mitte", "Sued"]})),
+        "{:?}",
+        game.orders()
+    );
+}
+
+#[test]
 fn a_regroup_at_war_never_takes_an_army_in_contact_with_an_enemy() {
     let mut plan = plan();
     plan["operations"][0]["regroup_at_war"] = json!(true);
