@@ -17654,6 +17654,18 @@ fn new_core(plan_path: &Path) -> crate::exec_loop::Core {
     core
 }
 
+/// A training row's lines to keep queued now (the core's training lane reads the plan's rows
+/// as the tick lane does).
+pub(crate) fn training_row_queue(tr: &Value, now: GameHour) -> u64 {
+    plan_manage::row_queue(tr, now)
+}
+
+/// Where ready training lines deploy: the own state nearest the danger the wars read shows,
+/// else the capital.
+pub(crate) fn training_deploy_state(wars: &Value) -> Option<i64> {
+    plan_oblige::deploy_state(wars)
+}
+
 /// The tick lanes that run under `plan`: the fast lanes, the picks and the pass, less the pools
 /// a core lane owns (the same `owned_by_core` that turns them off where they run).
 pub(crate) fn tick_lane_names(plan: &Value) -> Vec<&'static str> {
