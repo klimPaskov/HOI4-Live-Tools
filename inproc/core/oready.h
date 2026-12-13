@@ -20,7 +20,16 @@ typedef struct {
     int ok;
     uint64_t ready, invasion, paradrop;   /* unslid */
     uint32_t kind_off;
-    char evidence[200];
+    /* the capacities (1.20: the division count per invasion and the number of invasion plans), the game's own getters:
+     * country_of(tag *) -> CCountry; div_cap(country) = NNavy::BASE_NAVAL_INVASION_DIVISION_CAP + the
+     * naval_invasion_division_cap modifier, as "may this division join this order" uses it; plan_cap(country) =
+     * NNavy::NAVAL_INVASION_PLAN_CAP + naval_invasion_plan_cap; plan_full(country) = the country's kind-3 orders reach
+     * plan_cap (the battle-plan bar's own test before drawing a new invasion). The order's group +group_off, the group's
+     * tag +tag_off; the order's assigned divisions: count at +assigned_off. caps_ok = all found. */
+    int caps_ok;
+    uint64_t country_of, div_cap, plan_cap, plan_full; /* unslid */
+    uint32_t group_off, tag_off, assigned_off;
+    char evidence[200], cap_evidence[200];
 } oready_facts;
 
 int oready_scan(const scan_image *im, oready_facts *f);
