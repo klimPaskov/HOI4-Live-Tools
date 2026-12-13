@@ -530,8 +530,9 @@ pub(super) fn own_states(state: &mut State, tools: &dyn Tools, tag: &str, now: G
             return ids.clone();
         }
     }
-    // Best places first: highest infrastructure, fully held, away from any enemy (w24 built in
-    // low-infrastructure states and on the front).
+    // Best places first: fully held, away from any enemy (w24 built in low-infrastructure states
+    // and on the front: a state on a hostile border is ranked last and marked `conexposed:<id>`),
+    // then the highest infrastructure.
     let front: HashSet<i64> = tools
         .call("hoi4_wars", &json!({}))
         .map(|w| {
@@ -543,7 +544,7 @@ pub(super) fn own_states(state: &mut State, tools: &dyn Tools, tag: &str, now: G
                 .collect()
         })
         .unwrap_or_default();
-    let mut rows: Vec<(i64, i64)> = tools
+    let mut rows: Vec<(i64, i64, bool)> = tools
         .call("hoi4_states", &json!({"query": tag}))
         .map(|found| {
             list(&found, "states")
@@ -556,14 +557,26 @@ pub(super) fn own_states(state: &mut State, tools: &dyn Tools, tag: &str, now: G
                 })
                 .filter_map(|r| {
                     let id = r["state_id"].as_i64()?;
-                    Some((id, r["infrastructure_start"].as_i64().unwrap_or(0)))
+                    // construction speed: the state's infrastructure (the game's bonus per
+                    // level), the level the read shows now before its starting level
+                    let infra = r["infrastructure"]
+                        .as_i64()
+                        .or(r["infrastructure_start"].as_i64())
+                        .unwrap_or(0);
+                    Some((id, infra, front.contains(&id)))
                 })
-                .filter(|(id, _)| !front.contains(id))
                 .collect()
         })
         .unwrap_or_default();
-    rows.sort_by_key(|(id, infra)| (std::cmp::Reverse(*infra), *id));
-    let ids: Vec<i64> = rows.into_iter().map(|(id, _)| id).collect();
+    // exposure first (a state on a hostile border comes after every other one and is used only
+    // when nothing else has room), then the fastest building, then the id
+    rows.sort_by_key(|(id, infra, exposed)| (*exposed, std::cmp::Reverse(*infra), *id));
+    let exposed: Vec<i64> = rows.iter().filter(|r| r.2).map(|r| r.0).collect();
+    state.done.retain(|k, _| !k.starts_with("conexposed:"));
+    for id in &exposed {
+        state.done.insert(format!("conexposed:{id}"), now);
+    }
+    let ids: Vec<i64> = rows.into_iter().map(|(id, _, _)| id).collect();
     if !ids.is_empty() {
         state.con.own = Some((now, ids.clone()));
     }
@@ -795,10 +808,21 @@ pub(super) fn construction_step(
                 }
                 eligible.retain(|id| usable(state, *id));
             }
-            // most free slots first; unknown ones keep their turn order
-            eligible.sort_by_key(|id| {
-                std::cmp::Reverse(state.con.free.get(id).map_or(1, |(f, _)| (*f).min(99)))
-            });
+            if listed {
+                // most free slots first; unknown ones keep their turn order
+                eligible.sort_by_key(|id| {
+                    std::cmp::Reverse(state.con.free.get(id).map_or(1, |(f, _)| (*f).min(99)))
+                });
+            } else {
+                // the fallback's own ranking (unexposed, fastest) stands; a state with no room
+                // goes last (an exposed state is reached only when no other has room)
+                eligible.sort_by_key(|id| {
+                    (
+                        state.done.contains_key(&format!("conexposed:{id}")),
+                        state.con.free.get(id).is_some_and(|(f, _)| *f == 0),
+                    )
+                });
+            }
         }
         // a state that took this building in the last week goes after the others: the same
         // count-1 order to the same state twice in a week read as a duplicate action (t1939k,
@@ -917,4 +941,70 @@ pub(super) fn construction_step(
     };
     state.con.digest = Some(line(state, why, &queued, &skipped));
     Ok(None)
+}
+
+#[cfg(test)]
+mod owner_lane_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct Game {
+        calls: RefCell<Vec<(String, Value)>>,
+    }
+    impl Tools for Game {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls.borrow_mut().push((name.into(), args.clone()));
+            if args.get("request_id").is_some() {
+                return Ok(json!({"receipt": {"status": "Verified"}}));
+            }
+            Ok(match name {
+                // state 3 borders an enemy at war with us
+                "hoi4_wars" => json!({"borders": [{"hostile": true, "own_border_states": [3]}]}),
+                "hoi4_states" => json!({"states": [
+                    {"state_id": 1, "owner": "ZZA", "controller": "ZZA", "infrastructure": 2},
+                    {"state_id": 2, "owner": "ZZA", "controller": "ZZA", "infrastructure": 5},
+                    {"state_id": 3, "owner": "ZZA", "controller": "ZZA", "infrastructure": 9}]}),
+                "hoi4_state_slots" => json!({"states": [
+                    {"state_id": 1, "free_slots": 3}, {"state_id": 2, "free_slots": 0},
+                    {"state_id": 3, "free_slots": 5}]}),
+                _ => json!({}),
+            })
+        }
+    }
+    fn adds(g: &Game) -> Vec<(String, i64)> {
+        g.calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_construction_add" && a.get("request_id").is_some())
+            .map(|(_, a)| (a["building"].as_str().unwrap_or("").to_string(), a["state_id"].as_i64().unwrap_or(0)))
+            .collect()
+    }
+    fn economy() -> Value {
+        json!({"player": "ZZA", "civilian_factories_idle": 30,
+               "civilian_factories_available_for_projects": 30, "construction_projects_queued": 0})
+    }
+    const NOW: GameHour = 60_787_800;
+
+    #[test]
+    fn with_no_rows_the_queue_is_filled_in_the_fastest_unexposed_state_with_room() {
+        let g = Game { calls: RefCell::new(Vec::new()) };
+        let mut state = State::default();
+        construction_step(&mut state, &g, &json!({}), "l", NOW, &economy()).unwrap();
+        // state 2 builds faster but has no room; state 3 is fastest but on a hostile border
+        assert_eq!(adds(&g), vec![("industrial_complex".to_string(), 1)]);
+        let why = plan_manage::note_of(&state, "construction_owner").unwrap_or("");
+        assert!(why.contains("no construction row"), "{why}");
+    }
+
+    #[test]
+    fn rows_present_or_construction_false_keep_the_fallback_silent() {
+        let g = Game { calls: RefCell::new(Vec::new()) };
+        let plan = json!({"construction": [{"building": "arms_factory", "states": [1], "count": 1}]});
+        construction_step(&mut State::default(), &g, &plan, "l", NOW, &economy()).unwrap();
+        assert!(adds(&g).iter().all(|(b, _)| b == "arms_factory"), "{:?}", adds(&g));
+        let g = Game { calls: RefCell::new(Vec::new()) };
+        let out = construction_step(&mut State::default(), &g, &json!({"construction": false}), "l", NOW, &economy()).unwrap();
+        assert_eq!(out, None);
+        assert!(adds(&g).is_empty());
+    }
 }
