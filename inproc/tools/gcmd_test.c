@@ -33,5 +33,22 @@ int main(void) {
         printf("%s design.rename 64 bytes -> %s\n", r ? "ok  " : "FAIL", r ? r : "accepted");
         }
     }
+    { /* the template builders' cell edits (G_VLIST): quads, grid 1..2, each cell once; an edit changes a cell */
+        struct { const char *op; int nv; int64_t v[12]; int want_ok; } t[] = {
+            {"template.create", 0, {0}, 1}, {"template.create", 4, {1, 0, 0, 5}, 1}, {"template.create", 8, {1, 0, 0, 5, 2, 0, 3, 0}, 1},
+            {"template.create", 4, {3, 0, 0, 5}, 0}, {"template.create", 3, {1, 0, 0}, 0}, {"template.create", 8, {1, 0, 0, 5, 1, 0, 0, 6}, 0},
+            {"template.create", 4, {1, 32, 0, 5}, 0}, {"template.create", 4, {1, 0, 0, -1}, 0}, {"template.create", 8, {0, 0, 0, 0, 1, 0, 0, 5}, 0},
+            {"template.edit", 0, {0}, 0}, {"template.edit", 4, {2, 1, 0, 7}, 1}};
+        for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+            const cmd_spec *s = find(t[i].op);
+            if (!s) { printf("skip %s (its family file is absent)\n", t[i].op); continue; }
+            const char *r = gcmd_args(s, 1, t[i].nv, t[i].v, 0, 0, 0, 0);
+            int ok = r == NULL; if (ok != t[i].want_ok) bad++;
+            printf("%s %s nv=%d -> %s\n", ok == t[i].want_ok ? "ok  " : "FAIL", t[i].op, t[i].nv, r ? r : "accepted");
+        }
+        int64_t many[36] = {0}; for (int k = 0; k < 36; k += 4) { many[k] = 1; many[k + 1] = k / 4; }
+        const cmd_spec *s = find("template.create");
+        if (s) { const char *r = gcmd_args(s, 1, 36, many, 0, 0, 0, 0); if (!r) bad++; printf("%s template.create 9 edits -> %s\n", r ? "ok  " : "FAIL", r ? r : "accepted"); }
+    }
     printf(bad ? "GRANGE FAILED\n" : "GRANGE ALL PASS\n"); return bad != 0;
 }

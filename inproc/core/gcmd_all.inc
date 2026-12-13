@@ -21,6 +21,10 @@
 #define G_READ(...)
 #define G_AUTO_READ
 #endif
+#ifndef G_VLIST
+#define G_VLIST(...)
+#define G_AUTO_VLIST
+#endif
 #if __has_include("g_plan.inc")
 #include "g_plan.inc"
 #endif
@@ -35,6 +39,9 @@
 #endif
 #if __has_include("g_template.inc")
 #include "g_template.inc"
+#endif
+#if __has_include("g_template_build.inc")
+#include "g_template_build.inc"
 #endif
 #if __has_include("g_design.inc")
 #include "g_design.inc"
@@ -67,4 +74,8 @@
 #ifdef G_AUTO_READ
 #undef G_READ
 #undef G_AUTO_READ
+#endif
+#ifdef G_AUTO_VLIST
+#undef G_VLIST
+#undef G_AUTO_VLIST
 #endif

@@ -857,7 +857,7 @@ const char *cmd2_fields_args(const cmd_spec *s, int n, int nv, const int64_t *va
     if (flag || has_provs || has_divs) return "this op takes no flag, provs or divs";
     if (s->obj2 == OBJ2_NONE && has_obj2) return "this op takes no obj2";
     if (s->obj2 != OBJ2_NONE && !has_obj2) return "obj2: one hex address (the op's second object)";
-    if (nv != cmd2_fields_nvals(s) && !gcmd_is_str(s->op)) return nv ? "vals: the wrong number of values for this op" : "vals: this op needs its values"; /* seat G: G_STR rows take their name after */
+    if (nv != cmd2_fields_nvals(s) && !gcmd_is_str(s->op) && !gcmd_is_vlist(s->op)) return nv ? "vals: the wrong number of values for this op" : "vals: this op needs its values"; /* seat G: G_STR rows take their name after */
     for (int k = 0; k < s->nf; k++) {
         const cmd_field *f = &s->f[k];
         if (!value_kind(f->kind) || f->vi < 1) continue;
@@ -1256,6 +1256,7 @@ static int move_ctor(const scan_image *im, const cmd_spec *s, const stage2_commo
 
 /* the UI constructor for BUILD_CTOR types: stores the vptr and the arguments at the serializer's offsets */
 static int find_ctor(const scan_image *im, const cmd_spec *s, cmd_type *o) {
+    if (gcmd_is_ctor(s->ctor)) return gcmd_find_ctor(im, s, o); /* ---- seat G: the GCTOR_* kinds (core/gcmds.c) */
     uint64_t st[16]; unsigned ns = lea_sites(im, o->vtable, st, 16);
     uint32_t c[8];
     for (unsigned i = 0; i < ns && i < 16; i++) {
@@ -1651,6 +1652,7 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
             o->controls_fn = o->auth_fn + (uint64_t)q + 21 + (int64_t)(int32_t)c[1];
             if (in_text(im, o->controls_fn)) o->conf |= C_AUTH;
         }
+        if (!(o->conf & C_AUTH) && (o->conf & C_SLOTS) && gcmd_auth(im, s, o)) o->conf |= C_AUTH; /* ---- seat G */
         scan_cap vc;
         if ((o->conf & C_AUTH) && scan_class_vtable(im, s->obj_cast, &vc) && vc.value) { o->vt_obj = vc.value; o->conf |= C_RESOLVER; }
     } else if (s->auth_kind == AUTH_TAG) {

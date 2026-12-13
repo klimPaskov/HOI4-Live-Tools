@@ -35,4 +35,41 @@ int gcmd_str_copy(const cmd_spec *s, int nv, const int64_t *val, char *dst, size
 void gcmd_scan(const scan_image *im, const stage2_table *t);
 /* the proven read-back of op, or NULL */
 const typed_rb *gcmd_find(const char *op);
+
+/* ---- seat G constructors (c10, 13 Dec 2026): commands the UI builds from a whole data object, not from fields.
+ * G_VLIST("op", max) rows take a list of values the row's builder checks (gcmd_range_check), not a fixed count. */
+enum { GCTOR_BASE = 200,
+       GCTOR_TEMPLATE_CREATE = 200, /* (cmd, const CDivisionTemplateData *, int64 cost, const tag *, base template) */
+       GCTOR_TEMPLATE_UPDATE = 201, /* (cmd, const CDivisionTemplateData *, int64 cost, const tag *, template) */
+       GCTOR_FLEET = 202,           /* (cmd, const CPdxArray<CTaskForce *> *, int 0), then the UI's "new fleet" bit */
+       GCTOR_LAST = 202 };
+int gcmd_is_ctor(int ctor);
+int gcmd_is_vlist(const char *op);
+/* the division designer's own functions, read from its confirm (the code both Save buttons run), the constructors the
+ * confirm calls and the data copy constructor they call; every address unslid */
+typedef struct {
+    int ok;
+    uint64_t confirm, create_ctor, update_ctor;     /* the designer's confirm; the two commands' UI constructors */
+    uint64_t copy, dtor, data_vt;                   /* CDivisionTemplateData: copy constructor, destructor, vtable */
+    uint64_t cost_grid, cost_support, part, cost_part; /* the experience cost: combat grid, support grid, the third part */
+    uint64_t country_of;                            /* tag -> CCountry (the confirm's own call) */
+    uint64_t subunit_inst;                          /* TGameItemDatabase<CSubUnitDatabase>::_pInstance (a global) */
+    uint32_t list_off, cnt_off, data_off;           /* the country's templates (array, count); a template's data */
+    uint32_t grid_off[2];                           /* the data's combat and support grids */
+    char evidence[320];
+} gcmd_tmpl_facts;
+/* the new fleet's constructor: the owner the constructor copies from the first task force (tf + owner_off) */
+typedef struct { int ok; uint64_t ctor; uint32_t owner_off, flags_off, fleet_off; uint8_t new_bit; char evidence[160]; } gcmd_fleet_facts;
+/* fleet_off: a task force's fleet handle (the execution reads it: lea r15,[r12+FLEET]), the read-back */
+const gcmd_fleet_facts *gcmd_fleet(void);
+/* find_ctor for the GCTOR_* kinds: o->ctor (and the template facts); 1 when found */
+int gcmd_find_ctor(const scan_image *im, const cmd_spec *s, cmd_type *o);
+const gcmd_tmpl_facts *gcmd_tmpl(void);
+/* the auth slot of a GCTOR_* row (AUTH_TAG_PTR with the tag past +0x7f); 1 = C_AUTH */
+int gcmd_auth(const scan_image *im, const cmd_spec *s, cmd_type *o);
+/* a template edit's value list: quads (grid 1 combat / 2 support, row, column, sub-unit id; 0 = empty) ending at the
+ * first grid 0; returns the number of edits or -1 */
+int gcmd_tmpl_edits(const int64_t *val, int nv);
+/* the request rule of a GCTOR_* row (NULL = accepted) */
+const char *gcmd_args(const cmd_spec *s, int n, int nv, const int64_t *val, int64_t flag, int has_obj2, int has_provs, int has_divs);
 #endif

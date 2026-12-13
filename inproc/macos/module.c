@@ -1531,6 +1531,7 @@ static void focus_parts(job2_t *j, uint64_t focus, int valid) {
 /* the reason text of a refused focus: the key and the part, for the receipt's reason */
 static void focus_reason(job2_t *j) { focus_reason_text(j->fwhy, j->reason, sizeof j->reason); }
 
+#include "g_module.inc" /* ---- seat G: the GCTOR_* builders and their read-back */
 static void run_job2(void *ctx) {
     job2_t *j = (job2_t *)ctx;
     const stage2_common *c = &g_t.st2.common;
@@ -1887,6 +1888,8 @@ static void run_job2(void *ctx) {
                 /* no list: every handle still empty */
                 for (int k = 0; k < ct->spec->nf && ok; k++)
                     if (ct->spec->f[k].kind == FK_REF) ok = sq((uint64_t)(uintptr_t)cmd + ct->spec->f[k].off, &data) && data == nullref;
+            } else if (gcmd_is_ctor(ct->spec->ctor)) { /* ---- seat G: what the factory leaves (g_module.inc g_fresh) */
+                ok = g_fresh(ct, cmd);
             } else
                 ok = sq((uint64_t)(uintptr_t)cmd + ct->spec->f[0].off, &data) && data == 0 &&
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[0].count_off, &size, 4) && size == 0;
@@ -1955,8 +1958,18 @@ static void run_job2(void *ctx) {
                     pdx_array a = {(void **)(uintptr_t)j->obj, j->n, j->n}; /* the game's CPdxArray<T *> {data, capacity, size} */
                     ((ctor_array)(uintptr_t)ctor)(cmd, &a); break;
                 }
-                default: ok = 0;
+                default:
+                    if (!gcmd_is_ctor(ct->spec->ctor)) { ok = 0; break; }
+                    { /* ---- seat G: a refusal of the request is a refusal, not an unexplained one */
+                        int r = g_build(j, ct, cmd, obj, nullref);
+                        if (r < 0) {
+                            void **vt0 = *(void ***)cmd; ((delete_fn2)vt0[c->delete_slot / 8])(cmd);
+                            j->res[i] = R_INVALID; j->refused++; cmd = NULL;
+                        }
+                        ok = r > 0;
+                    }
                 }
+                if (!cmd) continue; /* seat G: refused above, the object freed */
             } else ok = 0;
             if (ok && ct->spec->ctor == CTOR_ADDLINE) { /* tag = player, variant = this object's handle, no organisation, the flag */
                 int32_t tg = 0; uint64_t hv = 0, ho = 0; uint8_t top = 9;
@@ -2052,6 +2065,7 @@ static void run_job2(void *ctx) {
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[4].off, b, 2) && b[0] == 0 && b[1] == 1 &&
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[3].off, &st, 4) && st == j->hold_setting;
                 if (!ok) { j->res[i] = R_UNEXPECTED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the constructor built an unexpected payload"); break; }
+            } else if (ok && gcmd_is_ctor(ct->spec->ctor)) { /* ---- seat G: g_build checked the payload itself */
             } else if (ok && ct->spec->ctor >= CTOR_DIVS_THEATRE) { /* engineer 75: army structure */
                 int filtered = 0;
                 const char *bad = sq((uint64_t)(uintptr_t)cmd, &cvp) && cvp == ct->vtable + (uint64_t)g_slide
@@ -2825,6 +2839,8 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         why = cmd2_fields_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
         if (!why) gcmd_str_copy(ct->spec, nv, j->val, j->wgkey, sizeof j->wgkey); /* ---- seat G: a G_STR row's name */
         if (!why && ct->spec->obj2 != OBJ2_NONE) { uint64_t o2[1]; if (parse_list_u64(obj2, o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0]; }
+    } else if (gcmd_is_ctor(ct->spec->ctor)) { /* ---- seat G: the GCTOR_* rows' own rule (core/gcmds.c gcmd_args) */
+        why = gcmd_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
     } else if (nv) why = "this op takes no vals";
     /* engineer 125 (live 126, S25 V1): the diplomatic division lists (send / recall volunteers, expeditionary force) are
      * checked in the diplomacy branch above (its own allow-list by constructor); this generic rule refused them */
@@ -3380,6 +3396,8 @@ static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n)
     const cmd_type *ct = stage2_find(&g_t.st2, cmd);
     const typed_rb *rb = typed_find(&g_t.st2.typed, cmd);
     if (!rb) rb = gcmd_find(cmd); /* ---- seat G: the G_READ rows (core/gcmds.c) */
+    if (ct && ct->ok && gcmd_is_ctor(ct->spec->ctor)) /* ---- seat G */
+        return ct->spec->ctor == GCTOR_FLEET ? g_fleet_read(cmd, objs, out, n) : g_tmpl_read(cmd, objs, out, n);
     if (!ct || !ct->ok || ct->spec->auth_kind != AUTH_HANDLE) { snprintf(out, n, "\"reason\":\"%s: no typed read-back on this build\"", cmd); return 0; }
     if (!rb || !rb->ok) { snprintf(out, n, "\"reason\":\"%s: its execution's store was not proven on this build\"", cmd); return 0; }
     jobt_t *j = (jobt_t *)calloc(1, sizeof *j);
