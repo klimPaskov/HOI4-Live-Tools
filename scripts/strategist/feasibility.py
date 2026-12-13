@@ -26,6 +26,7 @@ import copy
 import json
 import math
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -34,6 +35,21 @@ from strategist import need as N  # noqa: E402
 
 MONTHLY_LOSS_SHARE = 0.15   # the lint's politics.unneeded_conscription assumption (lint_plan.MONTHLY_LOSS_SHARE)
 QUEUE_STEPS = (1.5, 2.0, 3.0)
+
+
+def band_low():
+    """The lower edge of the combat model's 80% band on the damage a side deals (native/src/sim/odds.rs:
+    exp(-Z80 x sd_rate), about x0.37): a package is sized so that it still breaks in at that edge."""
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                       "native", "src", "sim", "odds.rs")
+    try:
+        import re
+        txt = open(src, encoding="utf-8").read()
+        z = float(re.search(r"const Z80: f64 = ([0-9.]+);", txt).group(1))
+        sd = float(re.search(r"sd_rate: ([0-9.]+),", txt).group(1))
+        return math.exp(-z * sd)
+    except (OSError, AttributeError, ValueError):
+        return 0.37
 
 
 def record_bound(game_dir_hint=None):
@@ -192,7 +208,8 @@ def theatre_need(ctx, th, war, route, world, mp):
     holds_other = sum(h.get("need_divisions") or 0 for h in th["holds"] if h.get("kind") != "coast")
     coast = th.get("coast_hold_total") or 0
     land = bool(F_own)
-    hold_line = package = widen = 0
+    hold_line = widen = 0
+    package = {}
     seg = {}
     if land and line:
         nseg = max(1, math.ceil(F_own / fp["frontage_default"]))
@@ -201,46 +218,60 @@ def theatre_need(ctx, th, war, route, world, mp):
         e_seg = {k: E[k] * F_own / (F_own + (F_ally if k != "high" else F_ally_hi)) / nseg for k in E}
         h = {k: N.segment_hold_need(e_seg[k], fr, hf, r, fp) for k in e_seg}
         hold_line = h["est"] * nseg
-        af = N.fighter(cls[att_t]["attack"], cls[att_t]["width"]) if att_t else None
         g = N.ground(planning=ctx.planning, air_share=_air_share(route, war), frontage=fp["frontage_default"],
                      entrenched=fp["entrenched"])
         foes = [N.fighter(fp["enemy_class"])] * max(0, int(round(e_seg["est"] * fp["frontage_default"] / fr)))
-        room = N.width_room(fp["frontage_default"], r, cls[att_t]["width"]) if att_t else 0
-        conf = max(fp["attack_confidence"], record_bound())
-        n_break = N.attackers_needed(foes, af, g, r, conf, room) if af else None
-        breaks = n_break is not None and n_break <= room
-        package = 2 * n_break if breaks else None
+        low = band_low()
+        conf = fp["attack_confidence"]
+
+        def size(t):
+            """(divisions of template t for one break-in at the band's lower edge, width room); None when the
+            width cannot hold enough of them."""
+            room = N.width_room(fp["frontage_default"], r, cls[t]["width"])
+            one = N.fighter(cls[t]["attack"] * low, cls[t]["width"])
+            n = N.attackers_needed(foes, one, g, r, conf, room)
+            return (n if n <= room else None), room
+
+        n_break, room = size(att_t) if att_t else (None, 0)
+        n_line, room_line = size(line) if line else (None, 0)
+        n_line = n_line or room_line          # the second echelon fills the width when infantry cannot break
         widen = _widened(mp, wt, set(enemy_tags), fp)
+        af = N.fighter(cls[att_t]["attack"], cls[att_t]["width"]) if att_t else None
+        if n_break:
+            # two break-in arms, an exploitation force through the gap (as large as one arm, the same fast
+            # template), and a second echelon of line divisions that takes over both break-in sectors
+            package = {"arms": 2 * n_break, "exploitation": n_break, "second_echelon": 2 * n_line}
         seg = {"segments": nseg, "frontage": round(fr, 2), "enemy_per_segment": {k: round(v, 1) for k, v in e_seg.items()},
                "hold_per_segment": h, "hold_template": line, "attack_template": att_t,
-               "break_in": {"divisions": n_break if breaks else None, "width_room": room, "breaks": breaks,
-                            "confidence": conf,
+               "break_in": {"divisions": n_break, "width_room": room, "confidence": conf, "band_low": round(low, 3),
                             "ground": {k: g[k] for k in ("planning", "air_share", "frontage", "entrenched")},
-                            "odds_at_size": round(N.closed_form([af] * min(room, n_break), foes, g, r)["p"], 3) if af else None}}
+                            "p_at_lower_edge": round(N.closed_form([N.fighter(cls[att_t]["attack"] * low, cls[att_t]["width"])]
+                                                                  * (n_break or room), foes, g, r)["p"], 3) if att_t else None,
+                            "p_central": round(N.closed_form([af] * (n_break or room), foes, g, r)["p"], 3) if af else None}}
     out["line"] = seg
+    landing = ((th.get("waves") or {}).get("first_wave") or {}).get("divisions") or 0
+    pk_att = (package["arms"] + package["exploitation"]) if package else 0
+    pk_line = package["second_echelon"] if package else 0
     out["need"] = {"hold_line": hold_line, "holds_other_borders": holds_other, "coast": coast,
-                   "package": package, "widened_line": widen}
-    # supply side in combat terms: attack template divisions for packages, the rest for holds (cheapest on coasts)
+                   "package": package or None, "widened_line": widen, "landing_first_wave": landing}
     n_att = round(army.get(att_t, 0)) if att_t else 0
-    packages_at_once = (n_att // package) if package else 0
+    packages_at_once = (n_att // pk_att) if pk_att else 0
     holders = {t: n for t, n in army.items() if t != att_t}
     head = round(sum(holders.values()))
     power = round(sum(n * cls[t]["defence"] for t, n in holders.items()), 1)
     line_cls = cls[line]["defence"] if line else 1.0
-    # a sea theatre's landing waves are line divisions too (the route's invasion caps size the first wave)
-    landing = ((th.get("waves") or {}).get("first_wave") or {}).get("divisions") or 0
-    out["need"]["landing_first_wave"] = landing
-    hold_heads = hold_line + holds_other + coast + widen + landing
+    hold_heads = hold_line + holds_other + coast + widen + landing + pk_line
     spare_heads = head - hold_heads
     axes = len(th["groups"])
-    out["fielded"] = {"divisions": round(sum(army.values())), "by_template": {t: round(n) for t, n in army.items()},
+    total = round(sum(army.values()))
+    out["fielded"] = {"divisions": total, "by_template": {t: round(n) for t, n in army.items()},
                       "attack_template_divisions": n_att, "holders": head,
                       "hold_power_line_equivalents": round(power / max(line_cls, 1e-6), 1),
                       "manpower_in_field": round(ctx.fc["rows"][ctx.idx(day)][2]) if ctx.fc["rows"] else None,
                       "limits": ctx.fc["limits"][ctx.idx(day)] if ctx.fc["limits"] else {}}
     out["manpower"] = _manpower(ctx, day, out["fielded"]["manpower_in_field"] or 0)
     short = []
-    if land and package is None:
+    if land and not package:
         short.append("break_in")
     if land and package and packages_at_once < 1:
         short.append("package")
@@ -251,8 +282,37 @@ def theatre_need(ctx, th, war, route, world, mp):
     out["axes"] = {"groups": axes, "packages_at_once": packages_at_once,
                    "sequence": (f"{min(axes, packages_at_once)} axes at once, {axes} in {math.ceil(axes / packages_at_once)} "
                                 "waves" if packages_at_once else "no package")}
-    out["margin"] = {"holders_spare": spare_heads, "attack_spare": n_att - (package or 0) * min(axes, max(1, packages_at_once))}
-    out["verdict"] = "reachable" if not short else "short: " + ", ".join(short)
+    out["margin"] = {"holders_spare": spare_heads, "attack_spare": n_att - pk_att * min(axes, max(1, packages_at_once))}
+    # the band (ruling 1): conservative = this morning's head count (the layout's attack groups at the route's
+    # attack ratio + every hold + the landing); optimistic = the package rule above. The verdict is reachable only
+    # against the conservative bound.
+    cons = sum(gp.get("attack_divisions") or 0 for gp in th["groups"]) + holds_other + coast + landing
+    opt = hold_heads + pk_att
+    out["band"] = {
+        "conservative": {"need": cons, "rule": "head count: the layout's attack groups (enemy divisions x the route's "
+                                               "attack ratio) + border and coast holds + landing; every division equal"},
+        "optimistic": {"need": opt, "rule": "package: hold need on the line by the unit lane's odds + one package "
+                                            "(two break-in arms at the combat model's lower band edge, exploitation, "
+                                            "second echelon) + holds; divisions by combat class",
+                       "short": short},
+        "fielded": total}
+    if total >= cons and not short:
+        out["verdict"] = "reachable"
+    elif not short:
+        out["verdict"] = "reachable only if the package model holds"
+    else:
+        out["verdict"] = "short: " + ", ".join(short)
+    out["shortfall_conservative"] = max(0, cons - total)
+    out["battery"] = {
+        "theatre": th["id"], "war_day": th["execute"], "enemy": {"tags": enemy_tags, "template": ref_name,
+                                                                "per_segment": seg.get("enemy_per_segment", {}).get("est")},
+        "segment": {"frontage_provinces": fp["frontage_default"], "entrenched": fp["entrenched"], "terrain": 0.0},
+        "package": ({"break_in_arms": {att_t: package["arms"]}, "exploitation": {att_t: package["exploitation"]},
+                     "second_echelon": {line: package["second_echelon"]}} if package else None),
+        "air_share": seg.get("break_in", {}).get("ground", {}).get("air_share"),
+        "planning": ctx.planning, "confidence": conf, "band_low": seg.get("break_in", {}).get("band_low"),
+        "assumes": "classes from divstats against the enemy template on the war day; no armour/piercing term; the "
+                   "bed must set up exactly this package against at least this enemy and report win or loss"}
     return out
 
 
@@ -346,14 +406,25 @@ def check(plan, route, game, with_levers=True):
             extra = sum(x["hold"] for x in run)
             r["need"]["running_fronts"] = run
             r["margin"]["holders_spare"] -= extra
-            if r["margin"]["holders_spare"] < 0 and "holds" not in r["verdict"]:
-                r["verdict"] = ("short: holds" if r["verdict"] == "reachable" else r["verdict"] + ", holds")
+            r["band"]["optimistic"]["need"] += extra
+            r["band"]["conservative"]["need"] += sum(x.get("route_estimate") or x["hold"] for x in run)
+            if r["margin"]["holders_spare"] < 0 and "holds" not in r["band"]["optimistic"]["short"]:
+                r["band"]["optimistic"]["short"].append("holds")
+            sh = r["band"]["optimistic"]["short"]
+            cons = r["band"]["conservative"]["need"]
+            r["shortfall_conservative"] = max(0, cons - r["fielded"]["divisions"])
+            r["verdict"] = ("short: " + ", ".join(sh) if sh else
+                            "reachable" if not r["shortfall_conservative"] else "reachable only if the package model holds")
         by_war[w.get("focus")] = r
-        if with_levers and "holds" in r["verdict"]:
-            r["levers"] = levers(plan, game, r, derive.day(th["execute"]), -r["margin"]["holders_spare"],
+        tot = max(1, r["fielded"]["divisions"])
+        r["manpower_conservative"] = _manpower(ctx, derive.day(th["execute"]), (r["fielded"]["manpower_in_field"] or 0)
+                                               * r["band"]["conservative"]["need"] / tot)
+        # ruling 2: the levers run toward the conservative bound from the start, whatever the package model says
+        if with_levers and r["shortfall_conservative"] > 0:
+            r["levers"] = levers(plan, game, r, derive.day(th["execute"]), r["shortfall_conservative"],
                                  r["line"].get("hold_template") or max(r["fielded"]["by_template"], key=r["fielded"]["by_template"].get))
         res.append(r)
-        th["feasibility"] = {k: r[k] for k in ("verdict", "need", "axes", "margin")}
+        th["feasibility"] = {k: r[k] for k in ("verdict", "band", "need", "axes", "margin", "battery")}
     return {"method": "the unit lane's need (strategist/need.py = exec_units odds.rs/front.rs) on the plan's own forecast "
                       "(lint Timeline, weekly by template), template classes from the combat model (divstats) against "
                       "the enemy's main template; supply on the front is the route's supply.front target, not checked here",
@@ -379,7 +450,14 @@ def write_targets(plan, res):
                        "units": cl["units"], "military_factories": cl["military_factories_from_start"]},
                        "expect": r["date"], "weight": w,
                        "source": "feasibility R3: the equipment line that holds the training back"})
-        mp_ = r.get("manpower") or {}
+        if lv and not cl:
+            last = (lv.get("trials") or [{}])[-1]
+            tg.append({"id": base + "_training", "kind": "training.queue", "need": {"template": lv["template"],
+                       "queue_factor": last.get("queue_factor"), "divisions_more": lv["need_more"]},
+                       "expect": r["date"], "weight": w,
+                       "source": f"feasibility R3: still {lv['need_more'] - (last.get('gain') or 0)} short of the "
+                                 f"conservative bound at the largest queue tried (limit {last.get('limit')})"})
+        mp_ = r.get("manpower_conservative") or r.get("manpower") or {}
         if mp_ and not mp_.get("ok") and mp_.get("law_needed"):
             tg.append({"id": base + "_law", "kind": "politics.law", "need": {"idea": mp_["law_needed"]},
                        "expect": r["date"], "weight": w, "source": "feasibility R3: manpower by law"})
@@ -396,32 +474,87 @@ def write_targets(plan, res):
         wt[base] = w
 
 
+INVITE_LEAD_DAYS = 120   # an invitation goes out this long before the war it is for (time to answer and deploy)
+
+
+def write_ally_rows(plan, res, route):
+    """R2 levers as rows: an invite_to_faction before the war and a call_to_arms once the war runs, for every ally
+    on a shared front that no plan row invites or calls yet. Countries the route fights are never invited."""
+    targets = {t for w in route.get("wars") or [] for t in w.get("targets") or []}
+    dip = plan.setdefault("diplomacy", [])
+    have = {(d.get("action"), d.get("target")) for d in dip}
+    added = []
+    for r in res["theatres"]:
+        main = (r["enemy"]["tags"] or [None])[0]
+        for a in r.get("allies") or []:
+            t = a["tag"]
+            if t in targets or t == plan.get("_validator", {}).get("tag"):
+                continue
+            when = derive.fmt(derive.date_of(derive.day(r["date"]) - INVITE_LEAD_DAYS))
+            if ("invite_to_faction", t) not in have:
+                dip.append({"id": f"dip_invite_{t.lower()}", "action": "invite_to_faction", "target": t,
+                            "when": f"date >= {when}", "expect": when, "prior_source": "feasibility R2 (ally on the shared front)",
+                            "why": f"{t} borders {', '.join(r['enemy']['tags'])} ({a['contact_provinces']} contact provinces, "
+                                   f"{a['divisions']['est']} divisions est.): {a['how']}"})
+                have.add(("invite_to_faction", t))
+                added.append(f"invite {t}")
+            if main and ("call_to_arms", t) not in have:
+                dip.append({"id": f"dip_call_{t.lower()}", "action": "call_to_arms", "target": t,
+                            "when": {"all": [f"at_war_with:{main}"]}, "expect": r["date"],
+                            "prior_source": "feasibility R2 (ally on the shared front)",
+                            "why": f"call {t} into the war with {main} once it runs (its front holds part of the line)"})
+                have.add(("call_to_arms", t))
+                added.append(f"call {t}")
+    return added
+
+
+def fair_filter(plan, game, ids):
+    """Drop the rows among `ids` that the FAIR policy (lint_fair, the reviewed rules) refuses; [(id, why)]."""
+    from hoi4facts import lint_plan as L, lint_fair
+    lt = L.Lint(plan, game)
+    lt.findings = []
+    lint_fair.check(lt)
+    dip = plan.get("diplomacy") or []
+    bad = {}
+    for f in lt.findings:
+        m = re.match(r"diplomacy\[(\d+)\]", f.get("where") or "")
+        if f["severity"] == "error" and f["rule"].startswith("fair.") and m and int(m.group(1)) < len(dip):
+            rid = dip[int(m.group(1))].get("id")
+            if rid in ids:
+                bad[rid] = f["message"][:200]
+    plan["diplomacy"] = [d for d in dip if d.get("id") not in bad]
+    return sorted(bad.items())
+
+
 def write_units_templates(plan, res):
     """The classes the need used, as the lane's TemplateBook rows (units.templates), from the decisive war (the
     theatre with the largest package need); every theatre keeps its own classes in _route_feasibility."""
     th = [r for r in res["theatres"] if r["need"].get("package")]
     if not th:
         return
-    top = max(th, key=lambda r: r["need"]["hold_line"] + (r["need"]["package"] or 0))
+    top = max(th, key=lambda r: r["need"]["hold_line"] + sum((r["need"]["package"] or {}).values()))
     u = plan.setdefault("units", {})
     u["templates"] = {t: {k: c[k] for k in ("attack", "defence", "breakthrough", "width", "fast")}
                       for t, c in sorted(top["classes"].items()) if "default" not in c}
-    u["templates_source"] = (f"feasibility.py classes against {top['enemy']['reference']} on {top['date']} "
+    u["why"] = (f"feasibility.py classes against {top['enemy']['reference']} on {top['date']} "
                              "(combat model division stats; attack = sqrt(attack x breakthrough ratio))")
 
 
 def table(res):
     lines = []
     for r in res["theatres"]:
-        n, f, s = r["need"], r["fielded"], r["line"]
-        lines.append(f"{r['theatre']} {r['date']} | holds line {n['hold_line']} + borders {n['holds_other_borders']} + coast "
-                     f"{n['coast']} + widened {n['widened_line']} + landing {n.get('landing_first_wave', 0)} + running {sum(x['hold'] for x in n.get('running_fronts') or [])} | package {n['package']} ({s.get('attack_template')}, "
-                     f"break-in {(s.get('break_in') or {}).get('divisions')}/{(s.get('break_in') or {}).get('width_room')} "
-                     f"p {(s.get('break_in') or {}).get('odds_at_size')}) | fielded {f['divisions']} (holders {f['holders']}, "
-                     f"attack {f['attack_template_divisions']}) | allies {[(a['tag'], a['divisions']['est'], a['counted']) for a in r['allies']]}"
-                     f" | {r['axes']['sequence']} | {r['verdict']} | spare holders {r['margin']['holders_spare']}"
-                     + (f" | manpower {r['manpower']['law']} ok={r['manpower']['ok']}" if r.get("manpower") else "")
-                     + (f" | lever {json.dumps(r['levers'].get('close'))}" if r.get("levers") else ""))
+        n, f, s, b = r["need"], r["fielded"], r["line"], r["band"]
+        bi = s.get("break_in") or {}
+        lines.append(f"{r['theatre']} {r['date']} | conservative {b['conservative']['need']} / optimistic "
+                     f"{b['optimistic']['need']} / fielded {b['fielded']} | holds line {n['hold_line']} + borders "
+                     f"{n['holds_other_borders']} + coast {n['coast']} + landing {n.get('landing_first_wave', 0)} + running "
+                     f"{sum(x['hold'] for x in n.get('running_fronts') or [])} | package {n['package']} "
+                     f"({s.get('attack_template')}; break-in {bi.get('divisions')}/{bi.get('width_room')}, p low {bi.get('p_at_lower_edge')} "
+                     f"central {bi.get('p_central')}) | {r['axes']['sequence']} | allies "
+                     f"{[(a['tag'], a['divisions']['est'], a['counted']) for a in r['allies']]} | {r['verdict']}"
+                     + (f" | lever {json.dumps(r['levers'].get('close') or r['levers'].get('trials')[-1])}" if r.get("levers") else "")
+                     + (f" | manpower(cons) {r['manpower_conservative']['law']} ok={r['manpower_conservative']['ok']}"
+                        if r.get("manpower_conservative") else ""))
     return "\n".join(lines)
 
 
@@ -432,14 +565,21 @@ def main(argv=None):
     ap.add_argument("--game", required=True)
     ap.add_argument("--out")
     ap.add_argument("--no-levers", action="store_true")
+    ap.add_argument("--no-ally-rows", action="store_true", help="leave the R2 ally levers as targets only")
     a = ap.parse_args(argv)
     from hoi4facts.game import Game
     plan = json.load(open(a.plan, encoding="utf-8"))
     route = json.load(open(a.route, encoding="utf-8"))
-    res = check(plan, route, Game(a.game, []), not a.no_levers)
+    game = Game(a.game, [])
+    res = check(plan, route, game, not a.no_levers)
     plan["_route_feasibility"] = res
     write_targets(plan, res)
     write_units_templates(plan, res)
+    if not a.no_ally_rows:
+        before = {d.get("id") for d in plan.get("diplomacy") or []}
+        res["ally_rows_added"] = write_ally_rows(plan, res, route)
+        new_ids = {d.get("id") for d in plan.get("diplomacy") or []} - before
+        res["ally_rows_refused_by_fair"] = fair_filter(plan, game, new_ids) if new_ids else []
     with open(a.out or a.plan, "w", encoding="utf-8") as fh:
         json.dump(plan, fh, ensure_ascii=False, indent=1)
     print(table(res))

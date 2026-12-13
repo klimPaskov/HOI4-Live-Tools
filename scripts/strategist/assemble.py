@@ -157,6 +157,16 @@ def with_reference(route, ref):
     v = plan.setdefault("_validator", {})
     v["tag"], v["start_date"] = route["tag"], route["date"]     # the lint starts where the route started
     plan["_layout"] = route.get("layout", [])     # the allocator's prior: theatres, groups, holds, force targets
+    # the route's later focuses extend the fallback list (bypassed focuses take no slot time, so the reference
+    # list can run out before the horizon): appended after the reference's own, in the route's order
+    listed = set(plan.get("focus_path") or []) | set(plan.get("focus_fallback") or [])
+    more = []
+    for x in route["path"]:
+        if x.get("id") and x["id"] not in listed and not x.get("bypassed") and not set(x.get("exclusive") or []) & listed:
+            more.append(x["id"])
+            listed.add(x["id"])
+    if more and isinstance(plan.get("focus_fallback"), list):
+        plan["focus_fallback"] = plan["focus_fallback"] + more
     plan["_targets"] = route.get("targets", [])      # becomes `targets` / `weights` once the schema takes them
     plan["_weights"] = route.get("weights", {})
     plan["_route_decision_wars"] = route.get("decision_wars", [])

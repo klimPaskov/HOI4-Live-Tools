@@ -60,7 +60,26 @@ def _executor_sources():
             if m and any(x.strip() == "#[cfg(test)]" for x in lines[max(0, k - 2):k]):
                 test_only.add(os.path.basename(m.group(1)))
     keep = [n for n in names if n != "plan_run.rs" and not n.endswith("_tests.rs") and n not in test_only]
-    return [PLAN_RUN] + [os.path.join(src, n) for n in keep]
+    out = [PLAN_RUN] + [os.path.join(src, n) for n in keep]
+    # every other runtime source that reads the plan: the executor core and its lanes (exec_*.rs), the resource
+    # owners (owners.rs) and the unit lane's module tree (exec_units/); test-only files out as above, and the
+    # modules a `#[cfg(test)]` line declares in a module's mod.rs
+    if os.path.isdir(src):
+        more = sorted(n for n in os.listdir(src) if (n.startswith("exec_") or n == "owners.rs") and n.endswith(".rs"))
+        out += [os.path.join(src, n) for n in more if not n.endswith("_tests.rs") and n not in test_only]
+        for sub in sorted(n for n in os.listdir(src) if n.startswith("exec_") and os.path.isdir(os.path.join(src, n))):
+            d = os.path.join(src, sub)
+            mod = os.path.join(d, "mod.rs")
+            tests = set()
+            if os.path.exists(mod):
+                lines = open(mod, encoding="utf-8").read().splitlines()
+                for k, line in enumerate(lines):
+                    m = re.match(r"\s*(?:pub )?mod (\w+);", line)
+                    if m and any(x.strip() == "#[cfg(test)]" for x in lines[max(0, k - 2):k]):
+                        tests.add(m.group(1) + ".rs")
+            out += [os.path.join(d, n) for n in sorted(os.listdir(d))
+                    if n.endswith(".rs") and not n.endswith("_tests.rs") and n not in tests]
+    return out
 
 
 EXECUTOR_SOURCES = _executor_sources()
@@ -194,6 +213,10 @@ def consumed_keys():
             keys.add(a + "." + b)
         for a, b in re.findall(r'\b(?:strings|list)\(&plan\["(\w+)"\], "(\w+)"\)', body):
             keys.add(a + "." + b)
+        for var, top, sub in re.findall(r'let (\w+) = &plan\["(\w+)"\]\["(\w+)"\];', body):
+            keys.add(top + "." + sub)
+            for k in re.findall(r"\b%s\[\"(\w+)\"\]" % var, body):
+                keys.add(top + "." + sub + "." + k)
         for var, top in re.findall(r'let (\w+) = &plan\["(\w+)"\];', body):
             for k in re.findall(r"\b%s\[\"(\w+)\"\]" % var, body):
                 keys.add(top + "." + k)

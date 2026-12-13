@@ -56,6 +56,7 @@ TAG_RE = re.compile(r"^[A-Z][A-Z0-9]{2}$")
 SCOPE_REFS = ("ROOT", "PREV", "FROM", "THIS")
 ITERATORS = ("every_country", "random_country", "every_neighbor_country", "random_neighbor_country",
              "every_other_country", "every_enemy_country", "random_enemy_country", "every_subject_country")
+RESERVE_LEAD = 35   # days before a dated focus's hint its chain takes the slot (a running focus may still hold it)
 START_WARGOAL = "war goal held at the start"
 ANNEX_KEYS = ("annex_country", "transfer_state", "set_autonomy", "puppet", "release_puppet")
 GENERAL_CAP = 24          # CORPS_COMMANDER_DIVISIONS_CAP read when present
@@ -1015,8 +1016,9 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
             c = chain_to(f)
             if not c:
                 continue
-            if day + fdays(c) >= derive.day(hints[f]) - 14:
-                first = next((g for g in c if g != f and open_(g)), None)
+            # a focus already running can hold the slot up to RESERVE_LEAD more days: start the chain early enough
+            if day + fdays(c) >= derive.day(hints[f]) - RESERVE_LEAD:
+                first = next((g for g in c if open_(g)), None)
                 if first:
                     return first
         return None
@@ -1087,7 +1089,8 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
                 w["waited_for"] = "dated directive"
         pending += new
         rows.append({"id": pick, "name": tree[pick].get("name"), "start": fmt_day(day), "end": fmt_day(end),
-                     "end_day": end, "days": d, "hint": hints.get(pick), "effects": sorted({r["kind"] for r in recs})})
+                     "end_day": end, "days": d, "hint": hints.get(pick), "effects": sorted({r["kind"] for r in recs}),
+                     "exclusive": sorted(tree[pick].get("exclusive") or [])})
         taken.add(pick)
         cp.focuses.add(pick)
         day = end
@@ -1928,7 +1931,11 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
             dated_notes.append({"directive": dv.get("id"), "note": f"no war on {dv['target']} in the frame to date"})
             continue
         dated[dv["target"]] = derive.day(dv["expect"])
-        hints = dict(hints, **{w0["focus"]: fmt_day(derive.day(dv["expect"]) - 21)})
+        # the focus finishes ahead of the date by the lint's gate slack (a live focus path runs behind its
+        # dates: hoi4facts.lint_war_shape GATE_SLACK + GATE_SLACK_PER_YEAR per year from the start)
+        from hoi4facts.lint_war_shape import GATE_SLACK, GATE_SLACK_PER_YEAR
+        slack = int(GATE_SLACK + GATE_SLACK_PER_YEAR * max(0, derive.day(dv["expect"]) - start) / 365.0)
+        hints = dict(hints, **{w0["focus"]: fmt_day(derive.day(dv["expect"]) - slack)})
         hints["_weak"] = [x for x in hints.get("_weak", []) if x != w0["focus"]]
         hints["_reserve"] = sorted(set(hints.get("_reserve", [])) | {w0["focus"]})
         dated_notes.append({"directive": dv.get("id"), "focus": w0["focus"], "was": w0["expected"], "set": dv["expect"],
