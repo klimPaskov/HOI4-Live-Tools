@@ -886,6 +886,101 @@ impl ClockBackend<'_> {
         }
     }
 }
+/// What the module's clock route did with one clock action.
+enum ModuleClock {
+    /// the target read back from the game
+    Done,
+    /// no module, the clock family not opted in, or a refusal before the game was reached: the keys run
+    Keys,
+}
+
+/// The module request for one clock action, or None when the state already matches (pure).
+fn module_clock_request(action: &Action, state: &State) -> Option<Value> {
+    match action {
+        Action::SetPaused(target) if *target != state.paused => {
+            Some(json!({"op": "post", "cmd": "set_game_speed", "pause": i64::from(*target)}))
+        }
+        Action::SetSpeed(target) if *target != state.speed => {
+            Some(json!({"op": "post", "cmd": "set_game_speed", "speed": i64::from(*target)}))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a module hello serves this clock request: posting on, the clock on the allow-list, and for a pause the
+/// scanned pause toggle (pure).
+fn module_clock_served(hello: &Value, req: &Value) -> bool {
+    // post.enabled is required of every module; the allow-list and the clock block are optional (an older module
+    // without them is served by the keys)
+    let allowed = hello["post"]["enabled"].as_bool() == Some(true)
+        && hello
+            .pointer("/post/allow")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|x| x == "set_game_speed"));
+    allowed
+        && (req.get("pause").is_none()
+            || hello.pointer("/clock/pause").and_then(Value::as_bool) == Some(true))
+}
+
+impl ClockBackend<'_> {
+    fn module_clock(&mut self, action: &Action, before: &State) -> Result<ModuleClock> {
+        let Some(req) = module_clock_request(action, before) else {
+            return Ok(ModuleClock::Done);
+        };
+        if inproc::mode() == inproc::Mode::Gui || inproc::os_unavailable().is_some() {
+            return Ok(ModuleClock::Keys);
+        }
+        let Some(mut ch) = inproc::Channel::connect() else {
+            return Ok(ModuleClock::Keys);
+        };
+        if !module_clock_served(&ch.hello, &req) {
+            return Ok(ModuleClock::Keys);
+        }
+        self.live(&before.epoch)?;
+        let reply = match ch.post_raw(req) {
+            Ok(r) => r,
+            // the request may have reached the game: never press a key on top of an unknown outcome
+            Err(e) if inproc::maybe_sent(&e) => return Err(e),
+            Err(_) => return Ok(ModuleClock::Keys),
+        };
+        let result = reply["result"].as_str().unwrap_or("");
+        if reply["ok"].as_bool() != Some(true) {
+            if result == "refused_by_game" {
+                return Err(Error::new(
+                    "clock_refused_by_game",
+                    format!(
+                        "the game's own pause control refused: {}",
+                        reply["reason"].as_str().unwrap_or("no reason given")
+                    ),
+                ));
+            }
+            // refused before the game was reached (rate limit, posting off, not resolved): the keys
+            if reply.get("stage").and_then(Value::as_str).is_none_or(|s| s == "none") {
+                return Ok(ModuleClock::Keys);
+            }
+            return Err(Error::new(
+                "input_readback_failed",
+                format!("the module's clock request did not read back: {reply}"),
+            ));
+        }
+        // the module read the game back; the guard's own read confirms (and checks the campaign identity)
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            let now = self.guard.observe(self.process)?;
+            if module_clock_request(action, &now).is_none() {
+                return Ok(ModuleClock::Done);
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::new(
+                    "input_readback_failed",
+                    "the module answered but the clock read differs",
+                ));
+            }
+            crate::phase::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 impl Backend for ClockBackend<'_> {
     fn observe(&mut self) -> Result<State> {
         self.guard.observe(self.process)
@@ -896,7 +991,13 @@ impl Backend for ClockBackend<'_> {
         // The game menu pauses the game and swallows the clock keys.
         ui::close_menu(self.process, self.keys)
     }
-    fn dispatch(&mut self, action: &Action, _before: &State) -> Result<()> {
+    fn dispatch(&mut self, action: &Action, before: &State) -> Result<()> {
+        // seat H, 13 Dec: the game's own controls through the module first (no key, no window focus: the route that
+        // still works after an in-session load); the ordinary keys only when the module cannot serve the clock
+        match self.module_clock(action, before)? {
+            ModuleClock::Done => return Ok(()),
+            ModuleClock::Keys => {}
+        }
         for _ in 0..4 {
             if self.step(action)? {
                 return Ok(());
@@ -15111,5 +15212,27 @@ mod move_settle_tests {
         assert_eq!(move_settled(0, false, true), MoveSettled::Diverged);
         assert_eq!(move_settled(2, false, false), MoveSettled::Reached);
         assert_eq!(move_settled(0, true, false), MoveSettled::Reached);
+    }
+}
+
+#[cfg(test)]
+mod module_clock_tests {
+    use super::module_clock_served;
+    use serde_json::json;
+
+    #[test]
+    fn the_module_serves_the_clock_only_with_posting_on_and_the_pause_scanned() {
+        let speed = json!({"op": "post", "cmd": "set_game_speed", "speed": 4});
+        let pause = json!({"op": "post", "cmd": "set_game_speed", "pause": 0});
+        let on = json!({"post": {"enabled": true, "allow": ["set_game_speed", "production"]}, "clock": {"pause": true}});
+        assert!(module_clock_served(&on, &speed) && module_clock_served(&on, &pause));
+        let no_toggle = json!({"post": {"enabled": true, "allow": ["set_game_speed"]}, "clock": {"pause": false}});
+        assert!(module_clock_served(&no_toggle, &speed) && !module_clock_served(&no_toggle, &pause));
+        let older = json!({"post": {"enabled": true, "allow": ["set_game_speed"]}});
+        assert!(!module_clock_served(&older, &pause));
+        let off = json!({"post": {"enabled": false, "allow": ["set_game_speed"]}, "clock": {"pause": true}});
+        assert!(!module_clock_served(&off, &speed));
+        let not_opted = json!({"post": {"enabled": true, "allow": ["production"]}, "clock": {"pause": true}});
+        assert!(!module_clock_served(&not_opted, &speed));
     }
 }

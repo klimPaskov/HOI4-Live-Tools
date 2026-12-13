@@ -108,6 +108,11 @@ typedef struct {
     /* ---- order readiness */
     /* why the game will not run an own order yet (core/oready.h): the game's own readiness check, its reasons as text */
     int (*order_ready)(const char *group, int64_t order_id, char *out, size_t n);
+    /* ---- the clock's pause (seat H, 13 Dec) */
+    /* {"op":"post","cmd":"set_game_speed","pause":0|1}: the clock family's other control, the pause the pause key and
+     * the top bar's button set (core/clock.h: the idler's own toggle, called with the player's reason, single player
+     * only); 1 when the pause reads back as asked (also when it already was) */
+    int (*post_pause)(int64_t paused, long id, char *out, size_t n, int *unexplained);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */
