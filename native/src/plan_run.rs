@@ -3052,6 +3052,16 @@ impl State {
         self.bad_set.insert(key.clone(), (now, self.wall_now()));
         self.bad.insert(key, now + hours);
     }
+    /// A skip that runs on game time only: while the game clock stands still nothing the game
+    /// refused can change, so the order is not sent again on wall time (FT row 7, S1936: the
+    /// railway item cp_rail_west_brussels refused route_not_controlled 3,320 times in one paused
+    /// game hour, 1945.09.01.03, every six wall seconds of a two-day skip).
+    fn skip_game(&mut self, now: GameHour, kind: &str, key: &str, hours: GameHour) {
+        let key = skip_key(kind, key);
+        self.journal_skip(&key);
+        self.bad_set.insert(key.clone(), (now, u64::MAX));
+        self.bad.insert(key, now + hours);
+    }
     /// Ends a skip timer at once (the state it waited on changed).
     fn unskip(&mut self, kind: &str, key: &str) {
         let key = skip_key(kind, key);
@@ -20585,7 +20595,13 @@ fn construction_plan_step(
             state.plan_built.insert(key.clone(), now);
             state.plan_tries.remove(&key);
         } else {
-            state.skip(now, "cplan", &key, 2 * DAY);
+            // a refusal by the game's own state rests on game time; a transient failure (a
+            // covered click, a torn read) may go again on wall time in a still game
+            if passing_failure(&why) {
+                state.skip(now, "cplan", &key, 2 * DAY);
+            } else {
+                state.skip_game(now, "cplan", &key, 2 * DAY);
+            }
             item_failed(state, item, &key, &label, &why, now);
             // the other items of the order share the leader's verdict whatever it was: its rest,
             // its tries and its give-up, so they stay one order and one try is one order (w126a:
@@ -36356,6 +36372,50 @@ mod tests {
         assert_eq!(*tools.0.borrow(), 6);
         assert!(state.plan_blocked.is_empty() && state.plan_tries.is_empty());
         assert!(state.failed_run.is_empty() && state.gave_up.is_empty());
+    }
+
+    /// FT row 7 (c9q-S1936 feed.jsonl: cp_rail_west_brussels refused route_not_controlled 3,320
+    /// times at 1945.09.01.03, the game paused): a refusal by the game's state is not sent again
+    /// while the game clock stands still, however much wall time passes; the next game days do.
+    #[test]
+    fn s1936_a_railway_refused_by_the_game_is_not_resent_in_a_paused_game() {
+        struct Cut(RefCell<u32>);
+        impl Tools for Cut {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                Ok(match name {
+                    "hoi4_overview" => json!({"player": "GER"}),
+                    "hoi4_railway_build" => {
+                        *self.0.borrow_mut() += 1;
+                        return Err(Error::new(
+                            "route_not_controlled",
+                            "The way from province 6558 toward 402 leaves own-controlled land \
+                             at its first step (province 17)",
+                        ));
+                    }
+                    _ if args.get("request_id").is_some() => {
+                        json!({"receipt": {"status": "Verified"}})
+                    }
+                    _ => json!({}),
+                })
+            }
+        }
+        let plan = json!({"construction_plan": [{"id": "cp_rail_west_brussels",
+            "building": "rail_way", "path": [6558, 402], "when": ""}]});
+        let tools = Cut(RefCell::new(0));
+        let mut state = State::default();
+        let paused = START + 3;
+        for i in 0..50u64 {
+            state.wall = Some(1_000_000 + i * 60);
+            construction_plan_step(&mut state, &tools, &plan, "l", paused).unwrap();
+        }
+        assert_eq!(*tools.0.borrow(), 1, "sent again in a still game");
+        state.wall = Some(2_000_000);
+        construction_plan_step(&mut state, &tools, &plan, "l", paused + 2 * DAY).unwrap();
+        assert_eq!(
+            *tools.0.borrow(),
+            2,
+            "the game days that passed send it again"
+        );
     }
 
     #[test]
