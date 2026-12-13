@@ -13,14 +13,17 @@ SEATS+=(core/raids.c core/typed.c)
 SEATS+=(core/landspec.c)
 # ---- seat T2
 SEATS+=(core/navair.c)
+# ---- seat G
+SEATS+=(core/gcmds.c)
 # ---- end of the seat sources
 xcrun clang $CF -o build/scan_file tools/scan_file.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS
 xcrun clang $CF -dynamiclib -fvisibility=hidden -install_name @rpath/libhoi4live_inproc.dylib \
-  -o build/libhoi4live_inproc.dylib macos/module.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS core/ipc.c core/policy.c core/focus.c
+  -o build/libhoi4live_inproc.dylib macos/module.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS core/ipc.c core/policy.c core/focus.c core/capture.c
 xcrun clang $CF -o build/orders_test tools/orders_test.c core/orders.c core/scan.c core/cmd.c
 xcrun clang $CF -o build/mio_test tools/mio_test.c core/mio.c
 xcrun clang $CF -o build/focus_test tools/focus_test.c core/focus.c # bridge c9 slice 2
 xcrun clang $CF -o build/armies_test tools/armies_test.c core/armies.c core/orders.c core/scan.c core/cmd.c # bridge c9 slice 4
+xcrun clang $CF -o build/capture_test tools/capture_test.c core/capture.c # c10 seat H: the coherent image capture
 xcrun clang $CF -o build/fake_host tools/fake_host.c
 xcrun clang $CF -o build/ipc_selftest tools/ipc_selftest.c core/ipc.c
 xcrun clang $CF -o build/gate_test tools/gate_test.c core/policy.c core/ipc.c core/scan.c core/caps.c core/bindings.c core/bindings_gen.c core/cmd.c core/cmd2.c core/orders.c core/armies.c core/mio.c $SEATS

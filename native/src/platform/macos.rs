@@ -11,6 +11,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::ffi::CStr;
 mod authorization;
+mod mirror;
 /// Read-only facts about memory access for `--doctor`.
 pub fn memory_access_facts() -> crate::doctor::MacFacts {
     authorization::memory_access_facts()
@@ -166,6 +167,8 @@ pub struct MacProcess {
     session: Session,
     task: MachPort,
     base: u64,
+    /// The read-only region mirror the image capture copies from (mirror.rs).
+    mirror: mirror::Mirror,
 }
 impl MacProcess {
     pub fn open(path: &std::path::Path) -> Result<Self> {
@@ -208,6 +211,7 @@ impl MacProcess {
             session,
             task,
             base: 0,
+            mirror: Default::default(),
         };
         process.base = process.find_image()?;
         // Ownership again after attaching, so the port belongs to the same process.
@@ -345,6 +349,7 @@ pub fn attached_session(pid: i32) -> Result<Session> {
 }
 impl Drop for MacProcess {
     fn drop(&mut self) {
+        self.mirror.clear();
         // SAFETY: releases the send right obtained from task_for_pid.
         unsafe {
             mach_port_deallocate(mach_task_self_, self.task);
@@ -364,6 +369,13 @@ impl Process for MacProcess {
 }
 impl ReadMemory for MacProcess {
     fn read(&self, address: u64, size: usize) -> Result<Vec<u8>> {
+        // c10: through the read-only region mirror (a memcpy) when the region is mirrorable and was
+        // checked within mirror::VALID_FOR; the mach read otherwise (mirror.rs)
+        if mirror::enabled() {
+            if let Some(v) = self.mirror.read(self.task, address, size) {
+                return Ok(v);
+            }
+        }
         let mut buffer = vec![0u8; size];
         let mut got = 0u64;
         // SAFETY: buffer is valid for `size` bytes; the kernel copies at most that.
@@ -383,6 +395,15 @@ impl ReadMemory for MacProcess {
     }
     fn string_abi(&self) -> StringAbi {
         StringAbi::LibCxx
+    }
+    fn read_chunks(&self, requests: &[(u64, usize)]) -> Vec<Option<Vec<u8>>> {
+        if !mirror::enabled() {
+            return requests
+                .iter()
+                .map(|&(a, n)| self.read(a, n).ok())
+                .collect();
+        }
+        self.mirror.read_chunks(self.task, requests)
     }
 }
 

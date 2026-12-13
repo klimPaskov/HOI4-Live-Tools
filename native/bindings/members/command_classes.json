@@ -1205,6 +1205,393 @@
    "tools": [
     "command:typed_navair.reserve"
    ]
+  },
+  {
+   "class": "CCancelMovementCommand",
+   "ops": [],
+   "rtti": "22CCancelMovementCommand",
+   "tools": [
+    "command-class:CCancelMovementCommand"
+   ],
+   "type_id_known": 10415
+  },
+  {
+   "class": "CMassCancelMovementCommand",
+   "ops": [],
+   "rtti": "26CMassCancelMovementCommand",
+   "tools": [
+    "command-class:CMassCancelMovementCommand"
+   ],
+   "type_id_known": 13872
+  },
+  {
+   "class": "CSetOrderGroupExecutionTypeCommand",
+   "ops": [],
+   "rtti": "34CSetOrderGroupExecutionTypeCommand",
+   "tools": [
+    "command-class:CSetOrderGroupExecutionTypeCommand"
+   ],
+   "type_id_known": 13992
+  },
+  {
+   "class": "COrderDeleteAllCommand",
+   "ops": [],
+   "rtti": "22COrderDeleteAllCommand",
+   "tools": [
+    "command-class:COrderDeleteAllCommand"
+   ],
+   "type_id_known": 13297
+  },
+  {
+   "class": "COrderRemoveRootCommands",
+   "ops": [],
+   "rtti": "24COrderRemoveRootCommands",
+   "tools": [
+    "command-class:COrderRemoveRootCommands"
+   ],
+   "type_id_known": 13579
+  },
+  {
+   "class": "CDeleteUnitCommand",
+   "ops": [],
+   "rtti": "18CDeleteUnitCommand",
+   "tools": [
+    "command-class:CDeleteUnitCommand"
+   ],
+   "type_id_known": 12448
+  },
+  {
+   "class": "CSetOrderGroupMotorizationCommand",
+   "ops": [],
+   "rtti": "33CSetOrderGroupMotorizationCommand",
+   "tools": [
+    "command-class:CSetOrderGroupMotorizationCommand"
+   ],
+   "type_id_known": 13571
+  },
+  {
+   "class": "CDeployAirWingCommand",
+   "ops": [],
+   "rtti": "21CDeployAirWingCommand",
+   "tools": [
+    "command-class:CDeployAirWingCommand"
+   ],
+   "type_id_known": 13091
+  },
+  {
+   "class": "CCreateFleetCommand",
+   "ops": [],
+   "rtti": "19CCreateFleetCommand",
+   "tools": [
+    "command-class:CCreateFleetCommand"
+   ],
+   "type_id_known": 15158
+  },
+  {
+   "class": "CReorganizeShipsCommand",
+   "ops": [],
+   "rtti": "23CReorganizeShipsCommand",
+   "tools": [
+    "command-class:CReorganizeShipsCommand"
+   ],
+   "type_id_known": 15174
+  },
+  {
+   "class": "CNavyDetachShipsAndMergeCommand",
+   "ops": [],
+   "rtti": "31CNavyDetachShipsAndMergeCommand",
+   "tools": [
+    "command-class:CNavyDetachShipsAndMergeCommand"
+   ],
+   "type_id_known": 15179
+  },
+  {
+   "class": "CRestructureShipsToTaskforceCompositions",
+   "ops": [],
+   "rtti": "40CRestructureShipsToTaskforceCompositions",
+   "tools": [
+    "command-class:CRestructureShipsToTaskforceCompositions"
+   ],
+   "type_id_known": 17596
+  },
+  {
+   "class": "CCreateDivisionTemplateCommand",
+   "ops": [],
+   "rtti": "30CCreateDivisionTemplateCommand",
+   "tools": [
+    "command-class:CCreateDivisionTemplateCommand"
+   ],
+   "type_id_known": 12197
+  },
+  {
+   "class": "CUpdateDivisionTemplateCommand",
+   "ops": [],
+   "rtti": "30CUpdateDivisionTemplateCommand",
+   "tools": [
+    "command-class:CUpdateDivisionTemplateCommand"
+   ],
+   "type_id_known": 12198
+  },
+  {
+   "class": "CRemoveDivisionTemplateCommand",
+   "ops": [],
+   "rtti": "30CRemoveDivisionTemplateCommand",
+   "tools": [
+    "command-class:CRemoveDivisionTemplateCommand"
+   ],
+   "type_id_known": 13574
+  },
+  {
+   "class": "CSetObsoleteDivisionTemplateCommand",
+   "ops": [],
+   "rtti": "35CSetObsoleteDivisionTemplateCommand",
+   "tools": [
+    "command-class:CSetObsoleteDivisionTemplateCommand"
+   ],
+   "type_id_known": 19730
+  },
+  {
+   "class": "CCreateEquipmentVariantCommand",
+   "ops": [],
+   "rtti": "30CCreateEquipmentVariantCommand",
+   "tools": [
+    "command-class:CCreateEquipmentVariantCommand"
+   ],
+   "type_id_known": 12395
+  },
+  {
+   "class": "CUpdateEquipmentVariantCommand",
+   "ops": [],
+   "rtti": "30CUpdateEquipmentVariantCommand",
+   "tools": [
+    "command-class:CUpdateEquipmentVariantCommand"
+   ],
+   "type_id_known": 15524
+  },
+  {
+   "class": "CRenameEquipmentVariantCommand",
+   "ops": [],
+   "rtti": "30CRenameEquipmentVariantCommand",
+   "tools": [
+    "command-class:CRenameEquipmentVariantCommand"
+   ],
+   "type_id_known": 12398
+  },
+  {
+   "class": "CSetObsoleteEquipmentVariantCommand",
+   "ops": [],
+   "rtti": "35CSetObsoleteEquipmentVariantCommand",
+   "tools": [
+    "command-class:CSetObsoleteEquipmentVariantCommand"
+   ],
+   "type_id_known": 13225
+  },
+  {
+   "class": "CSetProductionLineCommand",
+   "ops": [],
+   "rtti": "25CSetProductionLineCommand",
+   "tools": [
+    "command-class:CSetProductionLineCommand"
+   ],
+   "type_id_known": 12142
+  },
+  {
+   "class": "CCreateTradeCommand",
+   "ops": [],
+   "rtti": "19CCreateTradeCommand",
+   "tools": [
+    "command-class:CCreateTradeCommand"
+   ],
+   "type_id_known": 12387
+  },
+  {
+   "class": "CRecruitScientistCommand",
+   "ops": [],
+   "rtti": "24CRecruitScientistCommand",
+   "tools": [
+    "command-class:CRecruitScientistCommand"
+   ],
+   "type_id_known": 17327
+  },
+  {
+   "class": "CIntelligenceAgencyCreationCommand",
+   "ops": [],
+   "rtti": "34CIntelligenceAgencyCreationCommand",
+   "tools": [
+    "command-class:CIntelligenceAgencyCreationCommand"
+   ],
+   "type_id_known": 15670
+  },
+  {
+   "class": "CIntelligenceAgencyUpgradeCommand",
+   "ops": [],
+   "rtti": "33CIntelligenceAgencyUpgradeCommand",
+   "tools": [
+    "command-class:CIntelligenceAgencyUpgradeCommand"
+   ],
+   "type_id_known": 15679
+  },
+  {
+   "class": "CCreateOperationCommand",
+   "ops": [],
+   "rtti": "23CCreateOperationCommand",
+   "tools": [
+    "command-class:CCreateOperationCommand"
+   ],
+   "type_id_known": 12118
+  },
+  {
+   "class": "CLaunchOperationCommand",
+   "ops": [],
+   "rtti": "23CLaunchOperationCommand",
+   "tools": [
+    "command-class:CLaunchOperationCommand"
+   ],
+   "type_id_known": 19010
+  },
+  {
+   "class": "CDeleteOperationCommand",
+   "ops": [],
+   "rtti": "23CDeleteOperationCommand",
+   "tools": [
+    "command-class:CDeleteOperationCommand"
+   ],
+   "type_id_known": 14862
+  },
+  {
+   "class": "CSetOperationTargetCommand",
+   "ops": [],
+   "rtti": "26CSetOperationTargetCommand",
+   "tools": [
+    "command-class:CSetOperationTargetCommand"
+   ],
+   "type_id_known": 14860
+  },
+  {
+   "class": "CReserveOperativeForOperationCommand",
+   "ops": [],
+   "rtti": "36CReserveOperativeForOperationCommand",
+   "tools": [
+    "command-class:CReserveOperativeForOperationCommand"
+   ],
+   "type_id_known": 14861
+  },
+  {
+   "class": "CRecruitOperativeCommand",
+   "ops": [],
+   "rtti": "24CRecruitOperativeCommand",
+   "tools": [
+    "command-class:CRecruitOperativeCommand"
+   ],
+   "type_id_known": 19266
+  },
+  {
+   "class": "CSetOperativeMissionCommand",
+   "ops": [],
+   "rtti": "27CSetOperativeMissionCommand",
+   "tools": [
+    "command-class:CSetOperativeMissionCommand"
+   ],
+   "type_id_known": 15657
+  },
+  {
+   "class": "CDismissOperativeCommand",
+   "ops": [],
+   "rtti": "24CDismissOperativeCommand",
+   "tools": [
+    "command-class:CDismissOperativeCommand"
+   ],
+   "type_id_known": 15637
+  },
+  {
+   "class": "CDonePeaceConferenceCommand",
+   "ops": [],
+   "rtti": "27CDonePeaceConferenceCommand",
+   "tools": [
+    "command-class:CDonePeaceConferenceCommand"
+   ],
+   "type_id_known": 13830
+  },
+  {
+   "class": "CPassPeaceConferenceCommand",
+   "ops": [],
+   "rtti": "27CPassPeaceConferenceCommand",
+   "tools": [
+    "command-class:CPassPeaceConferenceCommand"
+   ],
+   "type_id_known": 12566
+  },
+  {
+   "class": "CEndTurnPeaceConferenceCommand",
+   "ops": [],
+   "rtti": "30CEndTurnPeaceConferenceCommand",
+   "tools": [
+    "command-class:CEndTurnPeaceConferenceCommand"
+   ],
+   "type_id_known": 12521
+  },
+  {
+   "class": "CSetDivisionNameCommand",
+   "ops": [],
+   "rtti": "23CSetDivisionNameCommand",
+   "tools": [
+    "command-class:CSetDivisionNameCommand"
+   ],
+   "type_id_known": 14601
+  },
+  {
+   "class": "CSetArmyTemplateCommand",
+   "ops": [],
+   "rtti": "23CSetArmyTemplateCommand",
+   "tools": [
+    "command-class:CSetArmyTemplateCommand"
+   ],
+   "type_id_known": 13270
+  },
+  {
+   "class": "CSetFleetNameCommand",
+   "ops": [],
+   "rtti": "20CSetFleetNameCommand",
+   "tools": [
+    "command-class:CSetFleetNameCommand"
+   ],
+   "type_id_known": 15163
+  },
+  {
+   "class": "CSetAirWingNameCommand",
+   "ops": [],
+   "rtti": "22CSetAirWingNameCommand",
+   "tools": [
+    "command-class:CSetAirWingNameCommand"
+   ],
+   "type_id_known": 14312
+  },
+  {
+   "class": "CMoveShipsCommand",
+   "ops": [],
+   "rtti": "17CMoveShipsCommand",
+   "tools": [
+    "command-class:CMoveShipsCommand"
+   ],
+   "type_id_known": 13092
+  },
+  {
+   "class": "CSetOrderGroupOrdersInstanceNamesCommand",
+   "ops": [],
+   "rtti": "40CSetOrderGroupOrdersInstanceNamesCommand",
+   "tools": [
+    "command-class:CSetOrderGroupOrdersInstanceNamesCommand"
+   ],
+   "type_id_known": 12057
+  },
+  {
+   "class": "CStratAirMoveEquipmentToReservesCommand",
+   "ops": [],
+   "rtti": "39CStratAirMoveEquipmentToReservesCommand",
+   "tools": [
+    "command-class:CStratAirMoveEquipmentToReservesCommand"
+   ],
+   "type_id_known": 13646
   }
  ]
 }

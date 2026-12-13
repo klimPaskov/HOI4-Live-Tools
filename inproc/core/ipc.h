@@ -71,6 +71,10 @@ typedef struct {
     /* ---- seat T2 */
     /* seat T2, 10 Dec: a typed_navair op's read-back on own objects (core/navair.h): cmd = the op, objs = hex addresses */
     int (*navair_read)(const char *cmd, const char *objs, char *out, size_t n);
+    /* ---- c10 seat H */
+    /* the coherent image capture (core/capture.h) into the runtime's shared segment `name` (/hoi4c-...): one
+     * main-thread job while the engine allows game-state access; reads only, writes only into the segment */
+    int (*capture)(const char *name, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */
@@ -83,7 +87,7 @@ typedef struct {
     /* stage 2: per family (IPC_ALLOWED[1..]), opted in by the launcher AND every command type of it resolved */
     int fam_on[IPC_MAX_FAMILIES];
     char fam_reason[IPC_MAX_FAMILIES][120];
-    int stage2_jobs_per_minute, stage2_cmds_per_minute;
+    int stage2_jobs_per_minute, stage2_cmds_per_minute, stage2_min_gap_ms;
     char post_off_reason[200];
     int64_t speed_max;          /* exclusive upper bound from the scan (5) */
     long min_interval_ms;       /* between two posts */

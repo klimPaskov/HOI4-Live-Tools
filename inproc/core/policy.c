@@ -54,7 +54,7 @@ void policy_init(ipc_policy *p, const caps_table *t, const char *uuid, const cha
     }
     /* stage 1 (speed) and the stage-2 families: each needs its name in the launcher's opt-in and its scans */
     p->fam_on[0] = p->post_enabled && ipc_optin_has(optin, "set_game_speed");
-    p->stage2_jobs_per_minute = 600; p->stage2_cmds_per_minute = 2400;
+    p->stage2_jobs_per_minute = 600; p->stage2_cmds_per_minute = 2400; p->stage2_min_gap_ms = 50;
     for (int i = 1; i < IPC_ALLOWED_COUNT && i < IPC_MAX_FAMILIES; i++) {
         int named = ipc_optin_has(optin, IPC_ALLOWED[i]), resolved = stage2_family_on(&t->st2, IPC_ALLOWED[i]);
         p->fam_on[i] = p->post_enabled && named && resolved && t->cap[CAP_STAGE2_COMMON].ok;
@@ -62,6 +62,13 @@ void policy_init(ipc_policy *p, const caps_table *t, const char *uuid, const cha
                  !p->post_enabled ? "posting off" : !named ? "not named in the launcher's opt-in" :
                  "a command type of the family did not resolve on this build");
     }
+}
+
+/* c10 fast orders (HOI4_INPROC_FAST=1 at launch): hundreds of unit orders per game hour. The game drains its command
+ * queue every frame and its own AI posts hundreds of commands a day; these limits only bound a runaway client. Requests
+ * 2 ms apart, 6000 a minute, 60000 commands a minute (from 50 ms, 600 and 2400). Bed BED-fast-reads E4 measures it. */
+void policy_fast(ipc_policy *p) {
+    p->stage2_min_gap_ms = 2; p->stage2_jobs_per_minute = 6000; p->stage2_cmds_per_minute = 60000;
 }
 
 const char *policy_event_owner(int32_t recipient, int32_t from, int32_t record_from, int32_t player, char *why, size_t n) {

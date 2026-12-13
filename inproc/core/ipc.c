@@ -22,6 +22,14 @@ const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwi
     "typed_land",
     /* ---- seat T2 */
     "typed_navair",
+    /* ---- seat G */
+#define G_FAMILY(name) name,
+#define G_SPEC(...)
+#define G_RANGE(op, vi, lo, hi)
+#include "gcmd_all.inc"
+#undef G_FAMILY
+#undef G_SPEC
+#undef G_RANGE
 };
 /* counted, so no seat edits a shared number */
 const int IPC_ALLOWED_COUNT = (int)(sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0]);
@@ -133,6 +141,14 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                 0 /* typed_navair (seat T2, 10 Dec): fleet and air wing settings without a tool (task force
                                    * engagement, underway replenishment, auto-reinforcement; wing day/night and
                                    * aggressiveness); S-TYPED, the same scenario */,
+    /* ---- seat G: every seat G family starts OFF in auto until its live bed (W/c10/commands/BED-commands.md) passes */
+#define G_FAMILY(name) 0,
+#define G_SPEC(...)
+#define G_RANGE(op, vi, lo, hi)
+#include "gcmd_all.inc"
+#undef G_FAMILY
+#undef G_SPEC
+#undef G_RANGE
 };
 _Static_assert(sizeof IPC_LIVE_PASSED / sizeof IPC_LIVE_PASSED[0] == sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0],
                "IPC_LIVE_PASSED needs one entry per IPC_ALLOWED family");
@@ -322,10 +338,12 @@ static int consttime_eq(const char *a, const char *b, size_t n) {
 }
 
 #define RATE_CHECKS 900
+/* c10: the stage-2 window holds up to this many requests a minute (the policy's own cap is the limit) */
+#define RATE2_SLOTS 8192
 typedef struct {
     long long last_post, window[64];
     int nwin, in_flight;
-    long long last2, win2[128]; int nwin2, cmds2[128];
+    long long last2, win2[RATE2_SLOTS]; int nwin2, cmds2[RATE2_SLOTS];
     long long lastc, winc[RATE_CHECKS]; int nwinc;
 } rate_state;
 
@@ -342,7 +360,8 @@ static int rate_check_ok(rate_state *r, char *why, size_t n) {
     return 1;
 }
 
-/* stage 2: at most p->stage2_jobs_per_minute requests and p->stage2_cmds_per_minute commands a minute, 50 ms apart */
+/* stage 2: at most p->stage2_jobs_per_minute requests and p->stage2_cmds_per_minute commands a minute,
+ * p->stage2_min_gap_ms apart (50 by default; policy_fast: 2) */
 static int rate2_ok(rate_state *r, const ipc_policy *p, int ncmds, char *why, size_t n) {
     long long now = mono_ms();
     int k = 0, cmds = 0;
@@ -350,8 +369,8 @@ static int rate2_ok(rate_state *r, const ipc_policy *p, int ncmds, char *why, si
         if (now - r->win2[i] < 60000) { r->win2[k] = r->win2[i]; r->cmds2[k] = r->cmds2[i]; cmds += r->cmds2[k]; k++; }
     r->nwin2 = k;
     if (r->in_flight) { snprintf(why, n, "a post is in flight"); return 0; }
-    if (r->last2 && now - r->last2 < 50) { snprintf(why, n, "rate limit: %lld ms since the last request (minimum 50)", now - r->last2); return 0; }
-    if (r->nwin2 >= p->stage2_jobs_per_minute || r->nwin2 >= 128) { snprintf(why, n, "rate limit: %d requests in the last minute", r->nwin2); return 0; }
+    if (r->last2 && now - r->last2 < p->stage2_min_gap_ms) { snprintf(why, n, "rate limit: %lld ms since the last request (minimum %d)", now - r->last2, p->stage2_min_gap_ms); return 0; }
+    if (r->nwin2 >= p->stage2_jobs_per_minute || r->nwin2 >= RATE2_SLOTS) { snprintf(why, n, "rate limit: %d requests in the last minute", r->nwin2); return 0; }
     if (cmds + ncmds > p->stage2_cmds_per_minute) { snprintf(why, n, "rate limit: %d commands in the last minute", cmds); return 0; }
     return 1;
 }
@@ -428,9 +447,9 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                     snprintf(frag, sizeof frag,
                              "\"protocol\":%d,%s,\"build\":{\"verified\":%s,\"version\":\"%s\"},\"post\":{\"enabled\":%s,\"reason\":\"%s\",\"allow\":[%s],"
                              "\"min_interval_ms\":%ld,\"max_per_minute\":%d},\"families\":{%s},"
-                             "\"stage2_limits\":{\"max_objects\":32,\"requests_per_minute\":%d,\"commands_per_minute\":%d}",
+                             "\"stage2_limits\":{\"max_objects\":32,\"requests_per_minute\":%d,\"commands_per_minute\":%d,\"min_gap_ms\":%d}",
                              IPC_PROTOCOL, h, p->build_verified ? "true" : "false", p->build, p->post_enabled ? "true" : "false", p->post_off_reason, allow,
-                             p->min_interval_ms, p->max_per_minute, fams, p->stage2_jobs_per_minute, p->stage2_cmds_per_minute);
+                             p->min_interval_ms, p->max_per_minute, fams, p->stage2_jobs_per_minute, p->stage2_cmds_per_minute, p->stage2_min_gap_ms);
                     ok = 1;
                 }
             } else if (authed != 1) err = "hello first";
@@ -456,6 +475,11 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 const ipc_member *tg = get(m, nm, "tags");
                 if (!tg || tg->is_num || !tg->str[0]) err = "surrender: tags, comma-separated decimal tag ids";
                 else ok = b->surrender ? b->surrender(tg->str, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "capture")) { /* c10 seat H: the coherent image capture (a pure read) */
+                const ipc_member *sg = get(m, nm, "segment");
+                if (!sg || sg->is_num || !sg->str[0]) err = "capture: segment, the shared-memory name /hoi4c-...";
+                else ok = b->capture ? b->capture(sg->str, frag, sizeof frag) : 0;
             }
             else if (!strcmp(op->str, "dominance")) { /* naval dominance per strategic region (a pure read) */
                 const ipc_member *ob = get(m, nm, "objs");
@@ -540,7 +564,7 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                         if (check) { rs->lastc = t0; if (rs->nwinc < RATE_CHECKS) rs->winc[rs->nwinc++] = t0; }
                         else {
                             rs->last2 = t0;
-                            if (rs->nwin2 < 128) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = nobj; rs->nwin2++; }
+                            if (rs->nwin2 < RATE2_SLOTS) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = nobj; rs->nwin2++; }
                         }
                         if (unexplained) {
                             p->fam_on[fam] = 0;
@@ -629,7 +653,7 @@ int ipc_serve(const char *sock, const ipc_backend *b, ipc_policy *p) {
     snprintf(lg, sizeof lg, "\"event\":\"ipc_listening\",\"protocol\":%d,\"post_enabled\":%s,\"reason\":\"%s\"",
              IPC_PROTOCOL, p->post_enabled ? "true" : "false", p->post_off_reason);
     b->log(lg);
-    rate_state rs; memset(&rs, 0, sizeof rs);
+    static rate_state rs; memset(&rs, 0, sizeof rs); /* c10: 100 KB with RATE2_SLOTS: off the thread's stack */
     static rid_table rt; memset(&rt, 0, sizeof rt);
     while (!b->killed()) {
         struct pollfd pf = {fd, POLLIN, 0};
