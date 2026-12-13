@@ -24,6 +24,7 @@ mod commanders;
 mod construction;
 mod construction_find;
 mod fair_facts;
+pub mod hour_ring;
 mod inproc;
 mod inproc_armies;
 mod inproc_capture;
@@ -772,6 +773,17 @@ impl MacClock {
             campaign: format!("{}:{}", nonce()?, context.playthrough_id),
             player: config.player.clone(),
         };
+        // c10, TESTS ONLY: after an in-session save load (module load_save) the old controller is set aside, so this
+        // bind starts as a fresh run folder would; never in a campaign or play session
+        if crate::session_mode::of(Some(&directory.join("plan.json"))).kind
+            == crate::session_mode::Kind::Testing
+        {
+            controller_epoch::set_aside_after_load(
+                &directory.join("controller-epoch.json"),
+                &game_identity,
+                &context,
+            )?;
+        }
         let mut persisted = controller_epoch::ControllerEpoch::open(
             &directory.join("controller-epoch.json"),
             proposed,
