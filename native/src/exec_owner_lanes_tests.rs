@@ -342,10 +342,11 @@ fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
         assert_eq!(train, vec![want], "{label}");
         // decisions: the plan's rule first; else by value per power (d_good: two factories for
         // 50; d_bad loses stability; d_dear is worth more but the power does not pay it); one
-        // listing in the first game day
-        assert_eq!(g.calls("hoi4_decisions_list"), 1, "{label}");
-        let want = if label == "full" { "d_rule" } else { "d_good" };
-        assert_eq!(*g.decided.borrow(), vec![want.to_string()], "{label}");
+        // listing in the first game day, and one after each take while the alert stands (a take
+        // changes what is offered: the full plan's rule, then d_good by value the same day)
+        let want: Vec<String> = if label == "full" { vec!["d_rule".into(), "d_good".into()] } else { vec!["d_good".into()] };
+        assert_eq!(*g.decided.borrow(), want, "{label}");
+        assert_eq!(g.calls("hoi4_decisions_list"), want.len(), "{label}");
     }
 }
 
@@ -441,4 +442,102 @@ fn training_takes_the_first_theatre_a_division_started_now_can_reach() {
     let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 70, 0, 0, None, later);
     assert_eq!(n.lines, 24, "{}", n.why);
     assert!(n.why.contains("only the spare equipment trains"), "{}", n.why);
+}
+
+/// A picture of one hour: the alerts section and the extra reads given (tool, body).
+fn pic_of(hour: GameHour, alerts: &[&str], extra: &[(&str, Value)]) -> Picture {
+    let mut p = Picture { hour, ..Default::default() };
+    let body = json!({"alerts": alerts.iter().map(|a| json!({"alert": a})).collect::<Vec<_>>()});
+    p.sections.insert("alerts".into(), crate::exec_core::Section {
+        counter: hour as u64, body: std::sync::Arc::new(body), hour, error: None });
+    for (tool, body) in extra {
+        p.extra.insert(crate::exec_core::extra_key(tool, &json!({})), std::sync::Arc::new(body.clone()));
+    }
+    p
+}
+
+fn outcome(id: &str, result: Result_, hour: GameHour) -> Outcome {
+    Outcome { id: id.into(), lane: "decisions", tool: "hoi4_decision_take".into(), hour, result }
+}
+
+/// Decisions hold by state, never by the clock: a taken decision is offered again as soon as a
+/// listing after the take shows it enabled (the old rest was 30 days); a refused one is never
+/// sent again while its rows and the open events stand unchanged, and at once when an event
+/// opens or closes; a refusal for power waits for the power to reach the cost.
+#[test]
+fn decisions_are_held_by_what_refused_them_and_offered_again_when_it_changes() {
+    let plan = json!({"executor": {"core": true}});
+    let econ = |pp: f64| json!({"player": "ZZA", "political_power": {"raw_signed": pp * 100_000.0}});
+    let row = |k: &str, enabled: bool, cost: f64| json!({"decision": k, "enabled": enabled, "cost": cost,
+        "active_timer": false, "effects": {"once": {"building:industrial_complex": 2.0}}});
+    let no_events = json!({"events": []});
+    let mut lane = DecisionsLane::default();
+    let mut mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let a = ["decisions_available"];
+    let h0 = crate::plan_predicate::date_hour("1937.3.1").unwrap();
+    // hour 0: the listing is asked
+    let d = lane.decide(&pic_of(h0, &a, &[("hoi4_economy", econ(100.0))]), &mem, &plan, &[], &[]);
+    let read = d.orders.iter().find(|o| o.tool == "hoi4_decisions_list").expect("listing asked").id.clone();
+    // hour 1: the answer: both offered; d_a taken first (alphabetical tie on value per power)
+    mem.insert(format!("answer:{read}"), json!({"decisions": [row("d_a", true, 50.0), row("d_b", true, 50.0)]}));
+    let d = lane.decide(&pic_of(h0 + 1, &a, &[("hoi4_economy", econ(100.0))]), &mem, &plan, &[], &[]);
+    mem.clear();
+    let take = d.orders.iter().find(|o| o.tool == "hoi4_decision_take").expect("a take");
+    let first = take.args["decision"].as_str().unwrap().to_string();
+    let take_id = take.id.clone();
+    // hour 2: applied: the listing is due at once, the decision held until it shows enabled again
+    let d = lane.decide(&pic_of(h0 + 2, &a, &[("hoi4_events", no_events.clone())]), &mem,
+        &plan, &[outcome(&take_id, Result_::Applied, h0 + 2)], &[]);
+    let read = d.orders.iter().find(|o| o.tool == "hoi4_decisions_list").expect("listing after the take").id.clone();
+    let other = if first == "d_a" { "d_b" } else { "d_a" };
+    // the listing after the take: the taken one disabled (cooldown); the other is taken now
+    mem.insert(format!("answer:{read}"), json!({"decisions": [row(&first, false, 50.0), row(other, true, 50.0)]}));
+    let d = lane.decide(&pic_of(h0 + 3, &a, &[("hoi4_economy", econ(100.0))]), &mem, &plan, &[], &[]);
+    mem.clear();
+    let take = d.orders.iter().find(|o| o.tool == "hoi4_decision_take").expect("the other take");
+    assert_eq!(take.args["decision"], json!(other));
+    let refused_id = take.id.clone();
+    // the other one is refused (the game disables it): held on its rows and the open events
+    let mut sent_other = 0;
+    let d = lane.decide(&pic_of(h0 + 4, &a, &[("hoi4_events", no_events.clone())]), &mem, &plan,
+        &[outcome(&refused_id, Result_::Refused("invalid_target".into()), h0 + 4)], &[]);
+    assert!(d.orders.iter().all(|o| o.tool != "hoi4_decision_take"));
+    // five game days of unchanged listings: nothing is sent again (the taken one stays disabled)
+    for day in 1..=5 {
+        let hour = h0 + 4 + day * DAY;
+        let d = lane.decide(&pic_of(hour, &a, &[("hoi4_economy", econ(100.0)), ("hoi4_events", no_events.clone())]), &mem, &plan, &[], &[]);
+        if let Some(r) = d.orders.iter().find(|o| o.tool == "hoi4_decisions_list") {
+            mem.insert(format!("answer:{}", r.id), json!({"decisions": [row(&first, false, 50.0), row(other, true, 50.0)]}));
+        }
+        let d2 = lane.decide(&pic_of(hour + 1, &a, &[("hoi4_events", no_events.clone())]), &mem, &plan, &[], &[]);
+        mem.clear();
+        sent_other += d.orders.iter().chain(d2.orders.iter()).filter(|o| o.tool == "hoi4_decision_take").count();
+    }
+    assert_eq!(sent_other, 0, "a refusal is never re-sent while its facts stand");
+    // an event opens: the refused decision is offered again at once
+    let hour = h0 + 4 + 5 * DAY + 2;
+    let d = lane.decide(&pic_of(hour, &a, &[("hoi4_events", json!({"events": [{"event": "x.1"}]}))]), &mem, &plan, &[], &[]);
+    let take = d.orders.iter().find(|o| o.tool == "hoi4_decision_take").expect("released by the event");
+    assert_eq!(take.args["decision"], json!(other));
+    assert!(d.records.iter().any(|r| r["kind"] == "release" && r["why"].as_str().unwrap().contains("open events")), "{:?}", d.records);
+    let id = take.id.clone();
+    // the taken one comes back enabled in the next listing: offered again on that listing (not 30 days)
+    let d = lane.decide(&pic_of(hour + 1, &a, &[("hoi4_events", no_events.clone())]), &mem, &plan,
+        &[outcome(&id, Result_::Refused("insufficient_political_power".into()), hour + 1)], &[]);
+    let read = d.orders.iter().find(|o| o.tool == "hoi4_decisions_list").map(|o| o.id.clone());
+    let read = match read {
+        Some(r) => r,
+        None => {
+            let d = lane.decide(&pic_of(hour + DAY, &a, &[("hoi4_economy", econ(10.0))]), &mem, &plan, &[], &[]);
+            d.orders.iter().find(|o| o.tool == "hoi4_decisions_list").expect("daily listing").id.clone()
+        }
+    };
+    mem.insert(format!("answer:{read}"), json!({"decisions": [row(&first, true, 50.0), row(other, true, 50.0)]}));
+    let d = lane.decide(&pic_of(hour + DAY + 1, &a, &[("hoi4_economy", econ(60.0))]), &mem, &plan, &[], &[]);
+    let takes: Vec<&Value> = d.orders.iter().filter(|o| o.tool == "hoi4_decision_take").map(|o| &o.args["decision"]).collect();
+    assert_eq!(takes, vec![&json!(first)], "the taken one is offered again on the listing that shows it enabled: {:?}", d.records);
+    // a refusal for power is released when the power reaches the cost
+    let hold = DecisionHold::Refused { code: "insufficient_political_power".into(), at: 0, rows: 0, pp: 10.0, cost: Some(50.0), events: None };
+    assert!(hold.released(other, &json!({}), 1, Some(49.0), None).is_none());
+    assert!(hold.released(other, &json!({}), 1, Some(50.0), None).is_some());
 }

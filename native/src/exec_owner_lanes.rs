@@ -1389,17 +1389,28 @@ impl Lane for TrainingLane {
 /// in factory-years for this country, from the game's own scripts) per political power, taken
 /// only with the power above what the plan's own political picks hold. The listing opens the
 /// panel (it takes the input lease), so it goes the slow path as a read order, at most once a
-/// game day and at once when the alert rises; the take follows from that listing.
+/// game day, at once when the alert rises and after a take; the take follows from that listing.
+///
+/// No rest by the clock: a taken decision is held until a listing made after the take shows it
+/// enabled again (no timer of it running); a refused one until what refused it changed: the
+/// power reaches its cost (a refusal for power), else its own rows in the listing or the open
+/// events differ from those at the refusal.
 #[derive(Default)]
 pub struct DecisionsLane {
-    /// the last listing (hour, body)
+    /// the last listing (hour asked, body)
     listing: Option<(GameHour, Value)>,
     /// the read order out and its hour (its answer comes back as `answer:<id>`)
     asked: Option<(GameHour, String)>,
     /// hoi4_economy (hour, body): political power and the country the value is judged for
     economy: Option<(GameHour, Value)>,
-    /// decision -> hour it rests until (taken, or refused)
-    rest: HashMap<String, GameHour>,
+    /// the open events' signature (hoi4_events), read while a take is out or a refusal is held
+    events: Option<u64>,
+    /// decision -> why it is not offered again until a fact changes
+    held: HashMap<String, DecisionHold>,
+    /// decision -> hour its take went out (no second take until its outcome)
+    pending: HashMap<String, GameHour>,
+    /// the hour of the last take the game applied (the next listing is due at once)
+    changed: Option<GameHour>,
     /// rule id -> successful takes
     taken: HashMap<String, u64>,
     /// order id -> (decision, rule id)
@@ -1410,12 +1421,80 @@ pub struct DecisionsLane {
     watch: IdleWatch,
 }
 
+/// Why a decision is not offered again, and the facts that release it.
+#[derive(Clone, Debug, PartialEq)]
+enum DecisionHold {
+    /// taken at this hour: offered again once a listing asked later shows it enabled
+    Taken(GameHour),
+    /// refused with `code` at `at`: its rows' signature, the power and its cost, the open events
+    Refused { code: String, at: GameHour, rows: u64, pp: f64, cost: Option<f64>, events: Option<u64> },
+}
+
 const DECISION_ALERT: &str = "decisions_available";
 const DECISIONS_READ: &str = "hoi4_decisions_list";
-/// A decision taken rests this long before it is looked at again (its effects show first).
-const DECISION_REST: GameHour = 30 * DAY;
-/// A decision the game refused rests this long (the listing of the next day judges it again).
-const DECISION_REFUSED_REST: GameHour = 3 * DAY;
+const EVENTS_READ: &str = "hoi4_events";
+
+/// The rows of `key` in a listing, as the facts a refusal rests on (enabled, timer, title, cost).
+fn decision_rows_sig(listing: &Value, key: &str) -> u64 {
+    let mut rows: Vec<String> = listing["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["decision"] == json!(key))
+        .map(|r| format!("{}|{}|{}|{}", r["enabled"], r["active_timer"], r["title"], r["cost"]))
+        .collect();
+    rows.sort();
+    owners::signature(&rows)
+}
+
+/// The open events (their keys, in order), as a signature.
+fn events_sig(body: &Value) -> u64 {
+    let keys: Vec<String> = body["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| e["event"].to_string())
+        .collect();
+    owners::signature(&keys)
+}
+
+/// A row of `key` is offered: enabled, and no timer of the decision runs.
+fn decision_ready(listing: &Value, key: &str) -> bool {
+    let rows: Vec<&Value> = listing["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["decision"] == json!(key))
+        .collect();
+    !rows.iter().any(|r| r["active_timer"] == json!(true)) && rows.iter().any(|r| r["enabled"] == json!(true))
+}
+
+impl DecisionHold {
+    /// Whether the facts the hold rests on changed (`listed`: the hour the listing was asked).
+    fn released(&self, key: &str, listing: &Value, listed: GameHour, pp: Option<f64>, events: Option<u64>) -> Option<String> {
+        match self {
+            DecisionHold::Taken(at) => (listed > *at && decision_ready(listing, key))
+                .then(|| "a listing after the take shows it enabled again".to_string()),
+            DecisionHold::Refused { code, at, rows, pp: was, cost, events: ev } => {
+                if code == "insufficient_political_power" {
+                    let now = pp?;
+                    return match cost {
+                        Some(c) if now + 1e-6 >= *c => Some(format!("the power {now:.0} reaches its cost {c:.0}")),
+                        None if now > *was => Some(format!("the power rose from {was:.0} to {now:.0}")),
+                        _ => None,
+                    };
+                }
+                if listed > *at && decision_rows_sig(listing, key) != *rows {
+                    return Some(format!("its rows in the listing changed since the refusal ({code})"));
+                }
+                if ev.is_some() && events.is_some() && events != *ev {
+                    return Some(format!("the open events changed since the refusal ({code})"));
+                }
+                None
+            }
+        }
+    }
+}
 
 impl DecisionsLane {
     fn pp(&self) -> Option<f64> {
@@ -1429,12 +1508,22 @@ impl DecisionsLane {
                 "chose": {"id": "decisions"}, "why": why}));
         }
     }
-    /// The listing is due: none in the last game day, or the alert rose after the last.
+    /// The listing is due: none in the last game day, the alert rose after the last, or a take
+    /// changed what is offered since.
     fn listing_due(&self, hour: GameHour) -> bool {
         match &self.asked {
-            Some((at, _)) => hour - *at >= DAY || self.alert_since.is_some_and(|s| s > *at),
+            Some((at, _)) => {
+                hour - *at >= DAY
+                    || self.alert_since.is_some_and(|s| s > *at)
+                    || self.changed.is_some_and(|c| c >= *at)
+            }
             None => true,
         }
+    }
+    /// The open events are read while a take is out or a refusal waits on them.
+    fn wants_events(&self) -> bool {
+        !self.pending.is_empty()
+            || self.held.values().any(|h| matches!(h, DecisionHold::Refused { code, .. } if code != "insufficient_political_power"))
     }
 }
 
@@ -1455,14 +1544,17 @@ impl Lane for DecisionsLane {
                         .is_some_and(|(_, id)| mem.get(&format!("answer:{id}")).is_some_and(|v| !v.is_null()))))
     }
     fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
-        if self.gate.owns()
-            && alert_up(pic, DECISION_ALERT)
-            && self.economy.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY || self.listing.as_ref().is_some_and(|(l, _)| l > at))
-        {
-            vec![(ECONOMY.to_string(), json!({}))]
-        } else {
-            Vec::new()
+        let mut out = Vec::new();
+        if !self.gate.owns() || !alert_up(pic, DECISION_ALERT) {
+            return out;
         }
+        if self.economy.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY || self.listing.as_ref().is_some_and(|(l, _)| l > at)) {
+            out.push((ECONOMY.to_string(), json!({})));
+        }
+        if self.wants_events() {
+            out.push((EVENTS_READ.to_string(), json!({})));
+        }
+        out
     }
     fn decide(
         &mut self,
@@ -1488,37 +1580,77 @@ impl Lane for DecisionsLane {
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((h, e.clone()));
         }
-        // the listing the slow path made
-        if let Some((_, id)) = &self.asked {
+        if let Some(e) = pic.extra(EVENTS_READ, &json!({})) {
+            self.events = Some(events_sig(e));
+        }
+        // the listing the slow path made (kept with the hour it was asked)
+        if let Some((at, id)) = &self.asked {
             let key = format!("answer:{id}");
             if let Some(v) = mem.get(&key).filter(|v| !v.is_null()) {
-                self.listing = Some((h, v.clone()));
+                self.listing = Some((*at, v.clone()));
                 d.writes.push(MemoryWrite { key, value: Value::Null });
             }
         }
+        let pp_now = self.pp();
         for o in outcomes {
             if let Some((key, rule)) = self.sent.get(&o.id).cloned() {
                 match &o.result {
+                    Result_::Pending => continue,
                     Result_::Applied => {
-                        self.rest.insert(key, h + DECISION_REST);
+                        self.held.insert(key.clone(), DecisionHold::Taken(h));
                         if let Some(r) = rule {
                             *self.taken.entry(r).or_insert(0) += 1;
                         }
                         // the take changed what is enabled: the next listing judges again
                         self.listing = None;
+                        self.changed = Some(h);
                     }
                     Result_::Refused(why) | Result_::Diverged(why) => {
-                        self.rest.insert(key.clone(), h + DECISION_REFUSED_REST);
+                        let listing = self.listing.as_ref().map(|(_, l)| l);
+                        let cost = listing.and_then(|l| {
+                            l["decisions"].as_array().into_iter().flatten()
+                                .find(|r| r["decision"] == json!(key))
+                                .and_then(|r| r["cost"].as_f64())
+                        });
+                        let hold = DecisionHold::Refused {
+                            code: why.clone(),
+                            at: h,
+                            rows: listing.map_or(0, |l| decision_rows_sig(l, &key)),
+                            pp: pp_now.unwrap_or(0.0),
+                            cost,
+                            events: self.events,
+                        };
                         d.records.push(json!({"kind": "hold", "by": "pool:decisions", "chose": {"id": key},
-                            "why": format!("the game did not take it ({why}): rests 3 days")}));
+                            "why": format!("the game did not take it ({why}): held until {}", if why == "insufficient_political_power" {
+                                "the power reaches its cost".to_string()
+                            } else {
+                                "its rows in the listing or the open events change".to_string()
+                            })}));
+                        self.held.insert(key.clone(), hold);
                     }
-                    _ => {}
+                    Result_::Deferred(_) => {}
                 }
+                self.pending.remove(&key);
+                self.sent.remove(&o.id);
             }
         }
-        self.rest.retain(|_, until| *until > h);
+        // a take whose order outlived its own age without an outcome no longer blocks the key
+        self.pending.retain(|_, at| h - *at < DAY);
         if !alert {
             return d;
+        }
+        // a hold ends when the facts it rests on changed (never by the clock)
+        if let Some((listed, listing)) = self.listing.clone() {
+            let events = self.events;
+            let mut freed = Vec::new();
+            self.held.retain(|key, hold| match hold.released(key, &listing, listed, pp_now, events) {
+                Some(why) => {
+                    freed.push(json!({"kind": "release", "by": "pool:decisions", "chose": {"id": key}, "why": why}));
+                    false
+                }
+                None => true,
+            });
+            d.records.extend(freed);
         }
         // a listing older than a game day is read again (at most once a day, or on the alert)
         let fresh = self.listing.as_ref().is_some_and(|(at, _)| h - *at < DAY);
@@ -1546,7 +1678,7 @@ impl Lane for DecisionsLane {
                 && !r["active_timer"].as_bool().unwrap_or(false)
                 && r["cost"].as_f64().is_none_or(|c| c <= budget + 1e-6)
         };
-        let resting = |k: &str| self.rest.contains_key(k);
+        let resting = |k: &str| self.held.contains_key(k) || self.pending.contains_key(k);
         let mut why_not: Vec<String> = Vec::new();
         // (decision, target, rule id, why)
         let mut pick: Option<(String, Option<String>, Option<String>, String)> = None;
@@ -1666,8 +1798,8 @@ impl Lane for DecisionsLane {
         o.cause = format!("{h}:{key}");
         o.max_age = DAY;
         self.sent.insert(id, (key.clone(), rule));
-        // no second take of it until the outcome or its rest
-        self.rest.insert(key.clone(), h + DAY);
+        // no second take of it until the outcome
+        self.pending.insert(key.clone(), h);
         d.records.push(json!({"kind": "choose", "by": "pool:decisions",
             "chose": {"id": key, "order": "hoi4_decision_take", "target": target}, "why": why}));
         d.orders.push(o);
