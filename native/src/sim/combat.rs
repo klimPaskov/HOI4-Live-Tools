@@ -153,10 +153,6 @@ pub struct Side {
     pub units: Vec<Unit>,
     pub attack_mult: f64,
     pub defence_mult: f64,
-    /// the first hour each unit may enter the line (index = unit; missing = 0, at once). Observed
-    /// battles: the game's reserves join by NMilitary.REINFORCE_CHANCE per hour, not at once
-    /// (VALIDATION-1: joining them at once over-predicted many-on-one damage).
-    pub join_hour: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -335,15 +331,28 @@ fn side_hour(
 /// One hit row of an hour: (target, then the four damage numbers the hour sums).
 type Hit = (usize, f64, f64, f64, f64);
 
-#[allow(clippy::needless_range_loop)] // s indexes both sides (units, lines, outcome)
+/// One hour-by-hour battle, every unit in line from the start.
 pub fn run(rules: &Rules, setup: &Setup, attacker: &Side, defender: &Side) -> Outcome {
+    run_joined(rules, setup, attacker, defender, [&[], &[]])
+}
+
+/// [`run`] with the first hour each unit may enter the line (per side, index = unit; missing = 0,
+/// at once). Observed battles: the game's reserves join by NMilitary.REINFORCE_CHANCE per hour,
+/// not at once (c10/model VALIDATION-1).
+#[allow(clippy::needless_range_loop)]
+pub fn run_joined(
+    rules: &Rules,
+    setup: &Setup,
+    attacker: &Side,
+    defender: &Side,
+    joins: [&[usize]; 2],
+) -> Outcome {
     let mut units = [attacker.units.clone(), defender.units.clone()];
     let mults = [
         (attacker.attack_mult, attacker.defence_mult),
         (defender.attack_mult, defender.defence_mult),
     ];
     let mut lines: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
-    let joins = [&attacker.join_hour, &defender.join_hour];
     let mut out = Outcome::default();
     for hour in 0..setup.hours {
         for s in 0..2 {

@@ -75,26 +75,29 @@ pub fn predict(rules: &Rules, case: &Value) -> Value {
             .collect(),
         attack_mult: v["attack_mult"].as_f64().unwrap_or(1.0),
         defence_mult: v["defence_mult"].as_f64().unwrap_or(1.0),
-        join_hour: v["join_hour"]
+    };
+    let join = |v: &Value| -> Vec<usize> {
+        v["join_hour"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|h| h.as_u64().unwrap_or(0) as usize)
-            .collect(),
+            .collect()
     };
+    let joins = [join(&case["attacker"]), join(&case["defender"])];
     let setup = Setup {
         width: case["width"].as_f64().unwrap_or(70.0),
         directions: case["directions"].as_u64().unwrap_or(1).max(1) as usize,
         hours: case["hours"].as_u64().unwrap_or(24).clamp(1, 1440) as usize,
     };
     let (a, d) = (side(&case["attacker"]), side(&case["defender"]));
-    let out = combat::run(rules, &setup, &a, &d);
+    let out = combat::run_joined(rules, &setup, &a, &d, [&joins[0], &joins[1]]);
     // the executor's aggregate answer on the same start (odds.rs), engaged units only
-    let engaged = |s: &Side| -> Vec<Unit> {
+    let engaged = |s: &Side, j: &[usize]| -> Vec<Unit> {
         s.units
             .iter()
             .enumerate()
-            .filter(|(i, _)| s.join_hour.get(*i).copied().unwrap_or(0) == 0)
+            .filter(|(i, _)| j.get(*i).copied().unwrap_or(0) == 0)
             .map(|(_, u)| u.clone())
             .collect()
     };
@@ -108,7 +111,12 @@ pub fn predict(rules: &Rules, case: &Value) -> Value {
         ],
         ..Default::default()
     };
-    let agg = super::odds::rates(rules, &engaged(&a), &engaged(&d), &cond);
+    let agg = super::odds::rates(
+        rules,
+        &engaged(&a, &joins[0]),
+        &engaged(&d, &joins[1]),
+        &cond,
+    );
     let od = super::odds::odds(rules, &a.units, &d.units, &cond, setup.hours as f64);
     let (mut o, mut s) = ([0.0f64; 2], [0.0f64; 2]);
     let mut org = Vec::new();

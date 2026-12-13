@@ -235,13 +235,11 @@ pub fn predict(
             units: a,
             attack_mult: f[0],
             defence_mult: 1.0,
-            join_hour: Vec::new(),
         },
         &Side {
             units: d,
             attack_mult: f[1],
             defence_mult: 1.0,
-            join_hour: Vec::new(),
         },
     );
     Ok(json!({

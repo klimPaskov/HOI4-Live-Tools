@@ -59,9 +59,9 @@ const SIDE_ENGAGED: u64 = 0xe0;
 const SIDE_RESERVE: u64 = 0xf8;
 const SIDE_TACTIC: u64 = 0x128;
 // The two side damage counters: 0x170 is STRENGTH taken and 0x178 ORGANISATION taken. Measured
-// by seat M (c10/model/VALIDATION-1.md section 2) on 5,000+ recorded intervals of 1.20.1/1.20.2:
-// the division strength drop / the 0x170 counter = 1.000 (p25 1.000, p75 1.056) and the division
-// organisation drop / the 0x178 counter = 1.01; the earlier labels were swapped.
+// by seat M (c10/model/VALIDATION-1.md) on recorded battles of 1.20.1/1.20.2: the division
+// strength drop / the 0x170 counter = 1.000 (7,670 intervals, p25 1.000, p75 1.067) and the
+// engaged organisation drop / the 0x178 counter = 1.005 (8,545); the earlier labels were swapped.
 const SIDE_ORG_TAKEN: u64 = 0x178;
 const SIDE_STRENGTH_TAKEN: u64 = 0x170;
 const TERRAIN_KEY: u64 = 0x10;

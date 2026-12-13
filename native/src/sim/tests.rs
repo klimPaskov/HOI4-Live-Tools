@@ -721,7 +721,6 @@ fn side(units: Vec<combat::Unit>, a: f64, d: f64) -> combat::Side {
         units,
         attack_mult: a,
         defence_mult: d,
-        join_hour: Vec::new(),
     }
 }
 
