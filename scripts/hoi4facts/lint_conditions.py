@@ -33,8 +33,10 @@ training lines can field by each day.
   diplomacy.borders_unheld   (error) a declaration whose own border states with the target (and, without
                              accept_widening, with the joiners it accepts), on its date under the plan,
                              include states no army, task or guard list covers: the executor's war-risk read
-                             reports them as borders_not_held and the declaration waits forever, or with
-                             accept_widening the war opens on an empty border.
+                             reports them as borders_not_held and an undated declaration waits for them; a
+                             dated one (`expect`) waits only until its date plus war.border_wait_days
+                             (default 2) and is then declared with them empty, as accept_widening declares at
+                             once: the war opens on an empty border either way.
   plan.stop_date             (error) stop_on_date before the run's horizon while stop_on_date_pause is not false:
                              the run pauses itself there. The detail horizon belongs in _validator.stop_date.
 """
@@ -448,6 +450,13 @@ def _covered_states(lint):
     return out
 
 
+def _border_wait(lint):
+    """war.border_wait_days as the executor reads it (plan_affairs.rs: default 2, at least 0)."""
+    war = lint.plan.get("war") if isinstance(lint.plan.get("war"), dict) else {}
+    v = war.get("border_wait_days")
+    return max(0.0, float(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else 2.0
+
+
 def borders(lint, tl):
     items = [(i, e) for i, e in enumerate(lint.list_of("diplomacy"))
              if e.get("action") in ("declare", "declare_war") and isinstance(e.get("target"), str)]
@@ -463,8 +472,12 @@ def borders(lint, tl):
         # accept_widening lets the executor declare with weak borders against the joiners it accepts; the
         # target's own border is still the front the war opens on, so it stays checked
         widen = e.get("accept_widening") is True
+        # force numbers are goals, never gates (owner, 13 Dec): a dated declaration waits for held borders only
+        # until its expect date plus war.border_wait_days (the executor's default 2), then goes with them empty
+        dated = isinstance(e.get("expect"), str) and derive.as_tuple(e["expect"]) is not None
         ds = predicate_days(lint, e.get("when"))
-        day = max(ds) if ds else tl.start
+        # a row whose `when` carries no date of its own (a focus, a capitulation) is judged on its expect date
+        day = max(ds) if ds else (derive.day(e["expect"]) if dated else tl.start)
         mine = tl.owned(day)
         theirs_tags = {e["target"]} | (set() if widen else {t for t in e.get("joiners_ok") or [] if isinstance(t, str)})
 
@@ -485,6 +498,10 @@ def borders(lint, tl):
                      + (f" (gained under the plan by then: {', '.join(map(str, gained))})" if gained else "")
                      + (". accept_widening declares anyway, so the target walks into them on the first day; add "
                         "them to war.guard_states or an army's covers" if widen else
+                        f". The row is dated ({e['expect']}): it waits for them only until then plus "
+                        f"war.border_wait_days ({_border_wait(lint):g}) and is declared with them empty, so the "
+                        "target walks into them on the first day; add them to war.guard_states or an army's covers"
+                        if dated else
                         ". The executor's war-risk read counts them as borders_not_held (at least 2 divisions per "
                         "border state, none empty) and the declaration waits; add them to war.guard_states or an "
                         "army's covers, or set accept_widening with a reason (the target's border stays checked)"))
