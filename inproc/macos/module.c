@@ -25,6 +25,8 @@
 #include "../core/policy.h"
 #include "../core/mio.h"
 #include "../core/focus.h"
+#include "../core/capture.h"
+#include <sys/mman.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -3942,6 +3944,126 @@ static int be_diplomacy_actions(char *out, size_t n) {
 static int be_fronts(const char *group, char *out, size_t n) { return be_tree(group, out, n, 1); }
 static void be_log(const char *members) { logj("%s", members); }
 
+/* ---- c10 seat H: the coherent image capture (core/capture.h). The runtime creates a POSIX shared-memory segment
+ * (owner-only, named /hoi4c-<pid>-<hex>), writes the chunk list (chunk 0 = the game date, the hour stamp) and asks
+ * "capture" with the segment's name. ONE main-thread job, run only while the engine's forbid counter is 0 (the
+ * simulation is not running), copies every chunk into the segment and marks the ones that changed. Reads only; the
+ * only bytes written are in the runtime's own segment. Fast copy: a chunk inside a readable region of the process
+ * (checked once per region per capture with vm_region) is copied with memcpy, but only with HOI4_CAPTURE_MEMCPY=1:
+ * another game thread could unmap a region between the check and the copy, and a fault would end the game; the
+ * default reads every chunk with sread (vm_read_overwrite: a vanished page is an error, never a crash). */
+static struct { char name[40]; uint8_t *base; size_t size; } g_cap;
+static struct { uint64_t lo, hi; } g_cap_region;
+static int g_cap_memcpy = -1;
+
+static int cap_region_readable(uint64_t a, size_t n) {
+    if (a >= g_cap_region.lo && a + n <= g_cap_region.hi) return 1;
+    vm_address_t addr = (vm_address_t)a; vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = 0;
+    if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS)
+        return 0;
+    if (addr > a || !(info.protection & VM_PROT_READ)) return 0;
+    g_cap_region.lo = addr; g_cap_region.hi = addr + size;
+    return a + n <= g_cap_region.hi;
+}
+
+static int cap_read(uint64_t a, void *buf, size_t n) {
+    if (!plausible(a) || !plausible(a + n)) return 0;
+    if (g_cap_memcpy && cap_region_readable(a, n)) { memcpy(buf, (const void *)(uintptr_t)a, n); return 1; }
+    return sread(a, buf, n);
+}
+
+typedef struct {
+    int refs; dispatch_semaphore_t done;
+    long long queued_us, deadline_us;
+    int ok, requeues; int32_t forbid;
+    char reason[200];
+    uint32_t capture_us;
+} jobcap_t;
+static void jobcap_release(jobcap_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+
+static void run_jobc_capture(void *ctx) {
+    jobcap_t *j = (jobcap_t *)ctx;
+    long long now = mono_us();
+    if (killed()) { snprintf(j->reason, sizeof j->reason, "kill switch"); goto out; }
+    if (now > j->deadline_us) { snprintf(j->reason, sizeof j->reason, "expired before the main thread ran it"); goto out; }
+    {
+        uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
+        int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
+        int32_t fc = -1;
+        if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4)) { snprintf(j->reason, sizeof j->reason, "thread-forbid count unreadable"); goto out; }
+        j->forbid = fc;
+        if (fc != 0) {
+            if (now + 3000 < j->deadline_us) {
+                j->requeues++;
+                dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_MSEC), dispatch_get_main_queue(), j, run_jobc_capture);
+                return;
+            }
+            snprintf(j->reason, sizeof j->reason, "game-state access forbidden on the main thread until the deadline");
+            goto out;
+        }
+    }
+    {
+        cap_header *h = (cap_header *)g_cap.base;
+        const char *bad = cap_check(h, g_cap.size);
+        if (bad) { snprintf(j->reason, sizeof j->reason, "segment: %s", bad); goto out; }
+        const cap_chunk *c = (const cap_chunk *)(g_cap.base + cap_chunks_off());
+        int32_t hb = 0, ha = 0;
+        if (h->nchunks == 0 || c[0].len < 4 || !cap_read(c[0].addr, &hb, 4)) { snprintf(j->reason, sizeof j->reason, "chunk 0 (the hour stamp) unreadable"); goto out; }
+        static uint8_t scratch[1 << 20];
+        if (g_cap_memcpy < 0) { const char *e = getenv("HOI4_CAPTURE_MEMCPY"); g_cap_memcpy = e && !strcmp(e, "1"); }
+        g_cap_region.lo = g_cap_region.hi = 0; /* regions checked again every capture */
+        long long t0 = mono_us();
+        if (cap_copy(g_cap.base, g_cap.size, cap_read, scratch, sizeof scratch)) { snprintf(j->reason, sizeof j->reason, "the copy refused the segment"); goto out; }
+        cap_read(c[0].addr, &ha, 4);
+        j->capture_us = (uint32_t)(mono_us() - t0);
+        h->hour_before = hb; h->hour_after = ha; h->capture_us = j->capture_us;
+        j->ok = 1;
+    }
+out:
+    dispatch_semaphore_signal(j->done);
+    jobcap_release(j);
+}
+
+static int be_capture(const char *name, char *out, size_t n) {
+    size_t len = strlen(name);
+    int good = len > 7 && len < sizeof g_cap.name && !strncmp(name, "/hoi4c-", 7);
+    for (size_t i = 1; good && i < len; i++) good = isalnum((unsigned char)name[i]) || name[i] == '-';
+    if (!good) { snprintf(out, n, "\"reason\":\"segment: a name /hoi4c-<letters, digits, dashes>\""); return 0; }
+    if (strcmp(g_cap.name, name)) {
+        if (g_cap.base) { munmap(g_cap.base, g_cap.size); g_cap.base = NULL; g_cap.name[0] = 0; }
+        int fd = shm_open(name, O_RDWR, 0);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) || st.st_uid != getuid() || (st.st_mode & 077) || st.st_size < (off_t)sizeof(cap_header)) {
+            if (fd >= 0) close(fd);
+            snprintf(out, n, "\"reason\":\"segment: not found, not the user's own, not owner-only or too small\""); return 0;
+        }
+        void *m = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (m == MAP_FAILED) { snprintf(out, n, "\"reason\":\"segment: mmap failed\""); return 0; }
+        g_cap.base = (uint8_t *)m; g_cap.size = (size_t)st.st_size; snprintf(g_cap.name, sizeof g_cap.name, "%s", name);
+    }
+    jobcap_t *j = (jobcap_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    j->queued_us = mono_us(); j->deadline_us = j->queued_us + 1000000;
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobc_capture);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the capture within 1.5 s\"");
+        jobcap_release(j); return 0;
+    }
+    cap_header *h = (cap_header *)g_cap.base;
+    int ok = j->ok;
+    if (ok)
+        snprintf(out, n, "\"generation\":%llu,\"nread\":%u,\"ndirty\":%u,\"nfailed\":%u,\"capture_us\":%u,\"hour_before\":%d,\"hour_after\":%d,\"bytes\":%llu,\"wait_us\":%lld,\"requeues\":%d,\"memcpy\":%s",
+                 (unsigned long long)h->generation, h->nread, h->ndirty, h->nfailed, h->capture_us, h->hour_before, h->hour_after,
+                 (unsigned long long)h->data_bytes, mono_us() - j->queued_us - j->capture_us, j->requeues, g_cap_memcpy ? "true" : "false");
+    else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"capture\",\"ok\":%s,\"us\":%u,\"requeues\":%d", ok ? "true" : "false", j->capture_us, j->requeues);
+    jobcap_release(j);
+    return ok;
+}
+
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
     static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_surrender,
@@ -3951,7 +4073,8 @@ static void *ipc_thread(void *arg) {
         be_land_read,
         /* ---- seat T2 */
         be_navair_read,
-    };
+        /* ---- c10 seat H */
+        be_capture};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }
@@ -4005,6 +4128,7 @@ static void *worker(void *arg) {
     const char *sock = g_sock_env[0] ? g_sock_env : NULL, *optin = g_post_env[0] ? g_post_env : NULL;
     /* bridge c9: the build gate, the opt-in and the stage-1 capabilities decide posting, in that order (core/policy.c) */
     policy_init(&g_policy, t, g_im.uuid, optin);
+    { const char *fast = getenv("HOI4_INPROC_FAST"); if (fast && !strcmp(fast, "1")) policy_fast(&g_policy); }
     logj("\"event\":\"post_policy\",\"build_verified\":%s,\"build\":\"%s\",\"enabled\":%s,\"reason\":\"%s\",\"speed\":%s,\"production\":\"%s\",\"air\":\"%s\",\"min_interval_ms\":%ld,\"max_per_minute\":%d",
          g_policy.build_verified ? "true" : "false", g_policy.build, g_policy.post_enabled ? "true" : "false", g_policy.post_off_reason, g_policy.fam_on[0] ? "true" : "false",
          g_policy.fam_reason[1], g_policy.fam_reason[2], g_policy.min_interval_ms, g_policy.max_per_minute);

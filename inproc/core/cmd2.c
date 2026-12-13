@@ -1,5 +1,6 @@
 /* HOI4 Live Tools in-process module: stage 2 scans (the generic command builder). See cmd2.h. Pure computation. */
 #include "cmd2.h"
+#include "gcmds.h" /* seat G */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -801,6 +802,16 @@ const cmd_spec CMD2_SPECS[] = {
      * Selected task forces alone (UI 0x101dd8f81) are not posted: that auth also checks the empty fleet handle's owner. */
     {"typed_navair", "typed_navair.reserve", "CSetAsReserveFleetCommand", 0x70, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "6CFleet", 1,
      {{"fleet", 0x24, FK_REF, 0, 0x3b34, 0}}, OBJ2_NONE, 0},
+    /* ---- seat G */
+    /* seat G (c10, 13 Dec): the order kinds that had only a UI route, one row file per family (core/g_<family>.inc,
+     * listed in core/gcmd_all.inc; a family whose file is absent adds nothing) */
+#define G_FAMILY(name)
+#define G_SPEC(...) __VA_ARGS__,
+#define G_RANGE(op, vi, lo, hi)
+#include "gcmd_all.inc"
+#undef G_FAMILY
+#undef G_SPEC
+#undef G_RANGE
 };
 const int CMD2_NSPECS = (int)(sizeof CMD2_SPECS / sizeof CMD2_SPECS[0]);
 
@@ -812,6 +823,14 @@ static const char *const FIELD_FAMILIES[] = {
     "typed_land",
     /* ---- seat T2 */
     "typed_navair",
+    /* ---- seat G */
+#define G_FAMILY(name) name,
+#define G_SPEC(...)
+#define G_RANGE(op, vi, lo, hi)
+#include "gcmd_all.inc"
+#undef G_FAMILY
+#undef G_SPEC
+#undef G_RANGE
     /* ---- end of the field families */
 };
 
@@ -852,9 +871,11 @@ const char *cmd2_fields_args(const cmd_spec *s, int n, int nv, const int64_t *va
         if (!value_kind(f->kind) || f->vi < 1) continue;
         if (f->vi > nv) return "vals: the wrong number of values for this op";
         int64_t v = val[f->vi - 1];
-        if (f->kind == FK_U8 && v != 0 && v != 1) return "vals: an on/off value is 0 or 1";
+        if (f->kind == FK_U8 && v != 0 && v != 1 && !gcmd_has_range(s->op, f->vi)) return "vals: an on/off value is 0 or 1"; /* seat G: a byte with a stated range */
         if (f->kind == FK_I32 && (v < INT32_MIN || v > INT32_MAX)) return "vals: a value outside int32";
     }
+    /* ---- seat G */
+    { const char *g = gcmd_range_check(s->op, nv, val); if (g) return g; }
     return NULL;
 }
 

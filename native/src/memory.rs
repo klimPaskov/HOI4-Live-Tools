@@ -104,6 +104,15 @@ pub trait ReadMemory {
         }
         Ok(results)
     }
+    /// Copy many independent chunks; a chunk that cannot be read is None (the others still come).
+    /// The image capture (crate::image) calls it once per capture; platforms override it with a
+    /// faster route (macOS: a read-only mirror of the game's regions).
+    fn read_chunks(&self, requests: &[(u64, usize)]) -> Vec<Option<Vec<u8>>> {
+        requests
+            .iter()
+            .map(|&(a, n)| self.read(a, n).ok().filter(|b| b.len() == n))
+            .collect()
+    }
 }
 /// Base of the address range a generated runtime gives a game address its migration map could not
 /// resolve (`scripts/macos_build_variant.py`): a read there is refused as `layout_disabled` with the

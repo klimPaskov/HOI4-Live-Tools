@@ -19,7 +19,7 @@ pub(super) fn retry_torn<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     let mut attempt = 0;
     loop {
         match f() {
-            Err(e) if e.code == "torn_read" && attempt < 8 => {
+            Err(e) if e.code == "torn_read" && attempt < 8 && !crate::image::on_image() => {
                 attempt += 1;
                 crate::phase::sleep(Duration::from_millis(5 * attempt));
             }
@@ -39,6 +39,8 @@ pub(super) fn read<T>(
         match f(&r, process.image_base()) {
             Err(e)
                 if attempt < 8
+                    && !process.is_image()
+                    && !crate::image::on_image()
                     && matches!(
                         e.code,
                         "torn_read" | "short_read" | "invalid_gui" | "invalid_array"
