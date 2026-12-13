@@ -1,9 +1,7 @@
 """The idle facts as first-class issue rows, each with its days idle, kept current every full snapshot.
 
-Stream 2 (c9q-S1936): the idle table (idle_by_sink) read `days_open 0` for every sink in 1945 while the focus slot
-had been empty for 1439 game days, 48 of 49 military factories on no line, five research slots empty and 2000
-political power banked. The executor's idle watchdog (seat C) needs one row per idle fact with how long it has
-been idle; these are those rows.
+A table of idle sinks without spells reads "0 days" for a slot that has been empty for years. An idle watchdog
+needs one row per idle fact with how long it has been idle; these are those rows.
 
 One row per fact (key `idle:<fact>[:<subject>]`), read from the snapshot only (no game file, no price from the
 files), general for any country and mod:

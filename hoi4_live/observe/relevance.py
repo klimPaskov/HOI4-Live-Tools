@@ -1,10 +1,10 @@
 """Does an issue still have a subject? Re-evaluation when the war state, the government or the country changes.
 
-Stream 2 (c9q-S1936): Germany capitulated in 1941.09 and was at peace with 0 divisions for four game years, but
-the monitor's open list at the end still carried 384 rows: battles "being lost" at provinces where nobody fought,
-states "undefended" against France 1565 days after the peace, overstacked provinces with no division in them,
-checkpoints of the old government's plan. Most came back every snapshot as the executor's own omission rows
-(`duty:<class>:<subject>`), which the server kept listing after their subject was gone.
+A country that capitulates, makes peace or changes government leaves issues behind whose subject no longer
+exists: battles "being lost" where nobody fights, states "undefended" against an enemy at peace, overstacked
+provinces with no division in them, checkpoints of the old government's plan. Many come back every snapshot as
+the executor's own omission rows (`duty:<class>:<subject>`), listed after their subject is gone; without this
+re-evaluation the open list grows for the rest of the run.
 
 One rule over all classes, general for any country and mod:
 

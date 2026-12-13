@@ -53,7 +53,7 @@ FAIL_STREAK = 2          # failures of one (tool, code) before it is an issue
 LIGHT_ORIGINS = ("omission",)
 # "acted" is a remedy in flight: an issue still seen this many game days after the lane's last
 # verified order is open again (the order did not fix it), and counts as a remedy that did not
-# hold when it passes its deadline (owner, 27 Nov 2026: issues marked acted sat open for weeks)
+# hold when it passes its deadline (an issue marked acted must not sit open for weeks)
 ACT_EFFECT_DAYS = 3
 
 
@@ -537,8 +537,8 @@ class Detector:
     def _doctrine_done_not_held(self, snap):
         """A doctrine entry the executor counts done (plan_state done doc:id:<id>, or <id>:grand) whose
         grand doctrine or subdoctrine the game's doctrine read does not hold: the plan says adopted, the
-        game says not (build-up 1, 29 Nov 2026: Grand Battleplan counted done from 1936.12 while every
-        snapshot read Mobile Warfare, and the war legs inherited the mark)."""
+        game says not (a grand doctrine counted done while every snapshot reads another one, and later
+        plans inherit the false mark)."""
         out = []
         folders = (snap.get("doctrines") or {}).get("folders") or []
         if not folders:

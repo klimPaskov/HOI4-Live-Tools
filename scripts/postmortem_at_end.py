@@ -75,7 +75,7 @@ def _write(run, out, a):
     try:
         # the run scan first (seconds): the fundamentals' lines exist even if the replay below fails
         from hoi4_live.observe.runscan import scan_run
-        scan_run(run, out)
+        scan_run(run, out, capabilities=True)
     except Exception as ex:  # noqa: BLE001 - the replay still runs
         print(json.dumps({"scan_failed": f"{type(ex).__name__}: {ex}"}), file=sys.stderr)
     try:

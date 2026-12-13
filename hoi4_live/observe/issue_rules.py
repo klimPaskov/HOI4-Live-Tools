@@ -1,7 +1,7 @@
 """What each kind of issue means: its class, the executor lane that owns it, how long it may stay
 open (a value judgement with its reason) and, for judgement calls, the named alternatives.
 
-Classes (the owner's five): technical, tool_use, duplicate, idling, gameplay.
+Classes (five): technical, tool_use, duplicate, idling, gameplay.
 
 Deadlines are game days counted from the first sighting. Each one is a statement of what the
 open issue costs per day, never a bare threshold: an idle research slot loses a day of research

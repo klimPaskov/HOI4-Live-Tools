@@ -10,7 +10,7 @@ read: everything here is in the smaller files.
 Writes into OUT (default RUN.postmortem):
 
   scan.json         every number below, for machines (the battery's score table reads it)
-  fundamentals.json the one line per fundamental (W/c10/FUNDAMENTALS.md F2-F6), also printed to stdout
+  fundamentals.json one line per measurement (capture, reaction, orders, reliability, waits), also printed
   SCAN.md           the same for a person, one page
   FAULT-DRAFT.md    a draft fault table by class: count, first and last game date, the record range
                     (unix seconds) of each, so a regression scenario can be cut from it
@@ -89,6 +89,22 @@ def pct(values, q):
     if not values:
         return None
     return values[min(len(values) - 1, max(0, int(q * len(values))))]
+
+
+_MDAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+
+def _date_of_hour(hour):
+    """The game's raw hour (issue_outcomes `hour`) as Y.MM.DD.HH (no leap years; 1936.01.01.12 = 60759371)."""
+    if not isinstance(hour, int) or hour <= 0:
+        return None
+    y, r = divmod(hour, 8760)
+    doy, h = divmod(r, 24)
+    m = 0
+    while doy >= _MDAYS[m]:
+        doy -= _MDAYS[m]
+        m += 1
+    return f"{y - 5000}.{m + 1:02d}.{doy + 1:02d}.{h + 1:02d}"
 
 
 def _median(v):
@@ -694,13 +710,17 @@ class Scan:
     def scan_responders(self):
         """issue_outcomes.jsonl `measured` rows: per responder and per issue class, how many issue x responder
         pairs were measured and how many ever improved, so a responder that never helps is seen."""
-        last, ever, cls = {}, {}, {}
+        last, ever, cls, first_bad = {}, {}, {}, {}
         for r in _jsonl(self.p("issue_outcomes.jsonl")):
             if r.get("outcome") != "measured" or "effect" not in r:
                 continue
             k = (r.get("id"), r.get("responder") or "?")
             e = r.get("effect")
             e = e if e in ("improved", "not_improved", "unknown") else "other"
+            if e == "not_improved" and k[1] not in first_bad:
+                # the first issue this responder answered without effect: where its scenario is cut
+                first_bad[k[1]] = {"issue": k[0], "class": r.get("class"),
+                                   "date": _date_of_hour(r.get("ran_at") or r.get("hour"))}
             last[k] = e
             ever[k] = ever.get(k, False) or e == "improved"
             cls[k] = r.get("class") or "?"
@@ -718,7 +738,7 @@ class Scan:
         by_resp = table(lambda k: k[1])
         by_cls = table(lambda k: f"{cls[k]} / {k[1]}")
         never = [r for r, v in by_resp.items() if v["pairs"] >= 5 and v["ever_improved"] == 0]
-        self.out["responders"] = {"pairs": len(last), "ever_improved": sum(ever.values()),
+        self.out["responders"] = {"first_not_improved": first_bad, "pairs": len(last), "ever_improved": sum(ever.values()),
                                   "improved_last": sum(1 for e in last.values() if e == "improved"),
                                   "by_responder": by_resp, "by_class": by_cls, "never_helped": never}
 
@@ -739,6 +759,7 @@ class Scan:
         self.out = {"run": os.path.basename(os.path.abspath(self.run)), "notes": self.notes}
         os.makedirs(out_dir, exist_ok=True)
         self.load_clock()
+        self.out["first_date"] = (self.clock.first() or {}).get("date")
         self.scan_decisions()
         self.scan_actions()
         self.scan_stderr(out_dir)
@@ -755,7 +776,7 @@ class Scan:
 # --------------------------------------------------------------------------- the one-line marks
 
 def fundamentals(o):
-    """One line per measurement of W/c10/FUNDAMENTALS.md (version 2) that the run's records carry; no pass
+    """One line per measurement of the run's performance that its records carry; no pass
     marks. CAPTURE (change -> held), SCALE and COST TO THE GAME are not in a run's records: the battery's
     live beds measure them; their lines say so."""
     st = o.get("steps") or {}
@@ -839,12 +860,14 @@ def fault_draft(o):
                      "first_date": min(stt["lost_by_year"]), "last_date": max(stt["lost_by_year"]), "unix": None})
     for r, v in ((o.get("responders") or {}).get("by_responder") or {}).items():
         if r in (o.get("responders") or {}).get("never_helped", []):
-            rows.append({"class": "responder never helps", "what": r, "count": v["pairs"], "first_date": None,
-                         "last_date": None, "unix": None})
+            fb = (o.get("responders") or {}).get("first_not_improved", {}).get(r) or {}
+            rows.append({"class": "responder never helps", "what": r, "count": v["pairs"],
+                         "first_date": fb.get("date"), "last_date": fb.get("date"), "unix": None,
+                         "first_issue": fb.get("issue")})
     for s in (o.get("steps") or {}).get("segments", []):
         if (s.get("p95_ms") or 0) > 1000:
             rows.append({"class": "slow steps", "what": f"{s['segment']}: median {s['median_ms']} ms, p95 {s['p95_ms']} ms",
-                         "count": s["n"], "first_date": s["from_date"], "last_date": None,
+                         "count": s["n"], "first_date": s["from_date"] or o.get("first_date"), "last_date": None,
                          "unix": [s["from_unix"], None]})
     return rows
 
@@ -939,10 +962,72 @@ def read_builds(path):
     return out
 
 
-def scan_run(run, out=None, builds=None):
+def _baseline_paths(run, out, baseline):
+    """(the previous post-mortem's drafts/INDEX.json, the previous run folder) from --baseline (a run folder or
+    a post-mortem folder), else the newest other post-mortem found beside this run (D.find_baseline)."""
+    from . import drafts as D
+    idx = prev_run = None
+    if baseline:
+        b = os.path.abspath(baseline)
+        for cand in (os.path.join(b, "drafts", "INDEX.json"), os.path.join(b + ".postmortem", "drafts", "INDEX.json")):
+            if os.path.exists(cand):
+                idx = cand
+                break
+        prev_run = b[:-len(".postmortem")] if b.endswith(".postmortem") else b
+    else:
+        idx = D.find_baseline(run, out)
+        if idx:
+            try:
+                with open(idx, encoding="utf-8") as f:
+                    name = json.load(f).get("run")
+                cand = os.path.join(os.path.dirname(os.path.abspath(run)), name or "")
+                prev_run = cand if name and os.path.isdir(cand) and os.path.realpath(cand) != os.path.realpath(run) else None
+            except (OSError, ValueError):
+                pass
+    return idx, prev_run
+
+
+def scan_run(run, out=None, builds=None, drafts=True, do_cut=False, capabilities=False, baseline=None,
+             register=None):
     out = out or os.path.abspath(run).rstrip(os.sep) + ".postmortem"
     s = Scan(run, builds)
     o = s.run_scan(out)
+    if capabilities or drafts:
+        from . import drafts as D
+        base_idx, prev_run = _baseline_paths(run, out, baseline)
+        caps, md = {}, None
+        if capabilities:
+            md, caps = D.capability_rows(run, prev_run, out)
+            groups = re.findall(r"^## (.+?) \((\d+)\)", md or "", re.M)
+            o["fundamentals"].append({"f": "UNUSED", "name": "built, not used in this run", "value": None,
+                                      "line": "UNUSED built, not used in this run: " + (
+                                          "; ".join(f"{g} {n}" for g, n in groups) + " (NOT-USED.md)" if md else "the register did not answer")})
+        if drafts:
+            ref = list(_jsonl(os.path.join(out, "refusals.jsonl")))
+            ds = D.draft(run, o, out, ref, do_cut=do_cut, caps=caps, baseline=base_idx or "", register=register)
+            o["drafts"] = ds
+            c = ds["comparison"]
+            if c["returned"]:
+                # the loudest line: a class closed before is back
+                o["fundamentals"].insert(0, {
+                    "f": "RETURNED", "name": "fault classes closed before and back now", "value": c["returned"],
+                    "line": f"RETURNED {c['returned']} fault class(es) closed before are back: "
+                            + "; ".join(k.replace("|", ": ")[:80] for k in c["returned_keys"][:6])})
+            o["fundamentals"].append({
+                "f": "CLASSES", "name": "fault classes against the previous run and the register", "value": c["new"],
+                "line": f"CLASSES new {c['new']}, returned {c['returned']} (closed before, back now), still open "
+                        f"{c['still_open']}, gone {c['gone']} (baseline {c['baseline'] or 'none found'}; "
+                        f"register rows {c['register_rows']})"})
+            o["fundamentals"].append({
+                "f": "DRAFTS", "name": "fault classes with a drafted change", "value": ds["classes"],
+                "line": f"DRAFTS {ds['classes']} fault classes: scenario {ds['scenario']} (cut {ds['cut']}), "
+                        f"typed edits {ds['edits']}, method faults {ds['method_faults']}, route faults "
+                        f"{ds['route_faults']}, knowledge {ds['knowledge']}; judged without a person "
+                        f"{ds['judged']} of {ds['classes']}"})
+            o["fundamentals"].append({
+                "f": "DECISIONS", "name": "fault classes explained by decision records", "value": ds["explained"],
+                "line": f"DECISIONS {ds['decision_records']} decision records (schema v 1); "
+                        f"{ds['explained']} of {ds['classes']} fault classes explained by them"})
     with open(os.path.join(out, "scan.json"), "w", encoding="utf-8") as f:
         json.dump(o, f, indent=1, default=str)
     with open(os.path.join(out, "fundamentals.json"), "w", encoding="utf-8") as f:
@@ -964,12 +1049,21 @@ def main(argv=None):
                                      "(default: the server's ready events in supervisor.log)")
     ap.add_argument("--full", action="store_true",
                     help="also replay the monitor over the run (hoi4_live.observe.postmortem; slower)")
+    ap.add_argument("--cut", action="store_true", help="also cut a replay scenario per fault class (the battery's cut.py)")
+    ap.add_argument("--no-capabilities", action="store_true",
+                    help="skip the capability register (built, not used in this run)")
+    ap.add_argument("--baseline", help="the previous run (or its post-mortem folder): classes new / returned / "
+                                       "still open / gone, and capabilities used there and 0 here (default: the "
+                                       "newest other post-mortem beside this run)")
+    ap.add_argument("--register", action="append", help="a fault register markdown file (repeatable; default "
+                                                        "the HOI4_FAULT_REGISTER paths)")
     a = ap.parse_args(argv)
     builds = read_builds(a.builds) if a.builds else None
-    o, out = scan_run(a.run, a.out, builds)
+    o, out = scan_run(a.run, a.out, builds, drafts=True, do_cut=a.cut, capabilities=not a.no_capabilities,
+                      baseline=a.baseline, register=a.register)
     for f in o["fundamentals"]:
         print(f["line"])
-    print(f"written: {out}/scan.json SCAN.md FAULT-DRAFT.md refusals.jsonl fundamentals.json", file=sys.stderr)
+    print(f"written: {out}/scan.json SCAN.md FAULT-DRAFT.md refusals.jsonl fundamentals.json drafts/", file=sys.stderr)
     if a.full:
         from .postmortem import run_postmortem
         run_postmortem(a.run, out)
