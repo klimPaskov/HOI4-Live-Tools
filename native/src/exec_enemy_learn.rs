@@ -220,7 +220,7 @@ impl Calib {
         }
         let (mut a, mut b) = (1.0f64, 0.0f64);
         let ridge = 1e-3;
-        for _ in 0..25 {
+        for _ in 0..100 {
             let (mut ga, mut gb, mut haa, mut hab, mut hbb) = (ridge * (a - 1.0), ridge * b, ridge, 0.0, ridge);
             for (p, y) in &self.samples {
                 let x = logit(*p as f64);
@@ -237,15 +237,21 @@ impl Calib {
             if det.abs() < 1e-12 {
                 break;
             }
-            let da = (hbb * ga - hab * gb) / det;
-            let db = (haa * gb - hab * ga) / det;
+            // damped Newton: a step never moves a parameter by more than one unit
+            let da = ((hbb * ga - hab * gb) / det).clamp(-1.0, 1.0);
+            let db = ((haa * gb - hab * ga) / det).clamp(-1.0, 1.0);
             a -= da;
             b -= db;
             if da.abs() + db.abs() < 1e-9 {
                 break;
             }
         }
-        self.platt = Some((a, b));
+        if !a.is_finite() || !b.is_finite() {
+            self.platt = None;
+            return;
+        }
+        // a slope below zero would invert the reader's ranking: no information left, keep the base rate
+        self.platt = Some((a.clamp(0.0, 5.0), b.clamp(-10.0, 10.0)));
     }
 
     pub fn reliability(&self) -> Vec<Value> {
@@ -268,6 +274,9 @@ impl Calib {
 // ------------------------------------------------------------------------------------------------
 
 /// The `ai_strategy` types that say something about an opponent's moves toward others.
+/// the Platt slope below which a calibration carries no ranking information and is not applied
+pub const MIN_INFORMATIVE_SLOPE: f64 = 0.2;
+
 pub const SCRIPT_TYPES: [&str; 16] = [
     "invade", "conquer", "declare_war", "prepare_for_war", "antagonize", "protect", "alliance", "befriend",
     "support", "ignore", "front_control", "area_priority", "naval_invasion_focus", "invasion_unit_request",
@@ -455,9 +464,12 @@ impl Learner {
     }
 
     pub fn calibrate(&self, kind: IntentKind, p_raw: f64) -> f64 {
+        // a fit whose slope is near zero says the score does not rank outcomes (stream 2, attack: slope 0):
+        // applying it would flatten every warning to the base rate, so the raw score stands and the
+        // calibration table reports the defect instead
         match self.store.calibration.get(kind.name()).and_then(|c| c.platt) {
-            Some((a, b)) => sigmoid(a * logit(p_raw) + b),
-            None => p_raw,
+            Some((a, b)) if a >= MIN_INFORMATIVE_SLOPE => sigmoid(a * logit(p_raw) + b),
+            _ => p_raw,
         }
     }
 

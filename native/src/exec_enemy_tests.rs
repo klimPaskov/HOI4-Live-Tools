@@ -508,7 +508,10 @@ fn fixture_pictures(fx: &Value) -> Vec<Picture> {
 /// Score: for every own state the enemy took, was a threat on it at p >= 0.5 before it fell, and how early.
 /// Baseline: today's reaction (after the loss: lead 0) and the "seen now outnumbers" rule without history.
 pub(super) fn replay_score(pics: &[Picture], evs: &[Value]) -> Value {
-    let mut r = reader();
+    replay_with(reader(), pics, evs).0
+}
+
+fn replay_with(mut r: EnemyReader, pics: &[Picture], evs: &[Value]) -> (Value, EnemyReader) {
     let mut first_warn: BTreeMap<StateId, Hour> = BTreeMap::new();
     let mut first_naive: BTreeMap<StateId, Hour> = BTreeMap::new();
     let mut warned_hours: BTreeMap<StateId, Vec<(Hour, f64)>> = BTreeMap::new();
@@ -566,9 +569,9 @@ pub(super) fn replay_score(pics: &[Picture], evs: &[Value]) -> Value {
     leads.sort();
     let med = leads.get(leads.len() / 2).copied();
     let cal = r.learn.calibration_json();
-    json!({"pictures": pics.len(), "losses": losses, "warned_before_loss": warned, "naive_rule_before_loss": naive,
+    (json!({"pictures": pics.len(), "losses": losses, "warned_before_loss": warned, "naive_rule_before_loss": naive,
            "median_lead_h": med, "alarm_rows": alarms, "losses_detail": rows, "calibration": cal,
-           "us_mean": sum_us / pics.len().max(1) as u64, "us_max": max_us})
+           "us_mean": sum_us / pics.len().max(1) as u64, "us_max": max_us}), r)
 }
 
 #[test]
@@ -600,6 +603,24 @@ fn stream2_full_replay_score() {
         .collect();
     let score = replay_score(&pics, &evs);
     std::fs::write(dir.join("score.json"), serde_json::to_vec_pretty(&score).unwrap()).unwrap();
+    // learning, out of sample: fit the calibration on the first half of the run, score the second half
+    // with a fresh reader that carries only the stored knowledge (as the next run would)
+    let mid = pics.len() / 2;
+    let (_, mut first) = replay_with(reader(), &pics[..mid], &evs);
+    first.learn.end_run(pics[mid].hour);
+    let store = first.learn.store.clone();
+    let (raw, _) = replay_with(reader(), &pics[mid..], &evs);
+    let (cal, _) = replay_with(EnemyReader::new(Params::default(), Learner::new(store, ScriptPriors::default())), &pics[mid..], &evs);
+    // the calibration table bins p_raw; the Brier of the calibrated p is computed from the resolved log
+    let brier = |v: &Value| v["calibration"]["attack"]["brier"].as_f64();
+    let holdout = json!({"fit_on_pictures": mid, "second_half": {"warned_raw": raw["warned_before_loss"], "warned_calibrated": cal["warned_before_loss"],
+        "losses": raw["losses"], "alarm_rows_raw": raw["alarm_rows"], "alarm_rows_calibrated": cal["alarm_rows"],
+        "median_lead_h_raw": raw["median_lead_h"], "median_lead_h_calibrated": cal["median_lead_h"],
+        "attack_brier_p_raw": brier(&raw)}, "platt_attack": first.learn.store.calibration.get("attack").and_then(|c| c.platt),
+        "tendencies": first.learn.store.opponents.iter().filter(|(_, t)| t.attacks.n > 0).map(|(k, t)| json!({"tag": k,
+            "attacks": t.attacks.n, "mean_ratio": t.attacks.ratio_sum / t.attacks.n as f64, "into_empty": t.attacks.into_empty,
+            "landings": t.landings.n, "max_seen": t.max_seen})).collect::<Vec<_>>()});
+    std::fs::write(dir.join("holdout.json"), serde_json::to_vec_pretty(&holdout).unwrap()).unwrap();
     eprintln!("{}", serde_json::to_string(&json!({"losses": score["losses"], "warned": score["warned_before_loss"],
         "naive": score["naive_rule_before_loss"], "median_lead_h": score["median_lead_h"], "us_mean": score["us_mean"]})).unwrap());
 }
