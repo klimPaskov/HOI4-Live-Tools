@@ -25,8 +25,8 @@ pub struct Section {
 pub struct Picture {
     pub hour: GameHour,
     pub generation: u64,
-    pub sections: BTreeMap<&'static str, Section>,
-    pub changed: BTreeSet<&'static str>,
+    pub sections: BTreeMap<String, Section>,
+    pub changed: BTreeSet<String>,
     /// declared extra reads, keyed by [`extra_key`]
     pub extra: BTreeMap<String, Arc<Value>>,
     pub age_ms: u64,
@@ -56,6 +56,8 @@ pub struct Order {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutcomeResult {
+    /// not sent this hour (another order on the object won, or the batch was cut): may go again
+    Deferred(String),
     Applied,
     Refused(String),
     Diverged(String),
@@ -105,14 +107,14 @@ impl Picture {
         };
         for (n, b) in sections {
             p.sections.insert(
-                n,
+                n.to_string(),
                 Section {
                     counter: 1,
                     body: Arc::new(b.clone()),
                     error: None,
                 },
             );
-            p.changed.insert(n);
+            p.changed.insert(n.to_string());
         }
         for (tool, args, body) in extra {
             p.extra.insert(extra_key(tool, args), Arc::new(body.clone()));

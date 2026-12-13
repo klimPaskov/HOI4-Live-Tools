@@ -185,14 +185,25 @@ impl Ledger {
 
     /// Fold this lane's outcomes in.
     pub fn absorb(&mut self, outcomes: &[Outcome]) {
-        for o in outcomes {
+        // an order that was not sent leaves no row: it may go again next hour
+        let deferred: Vec<&str> = outcomes
+            .iter()
+            .filter(|o| matches!(o.result, OutcomeResult::Deferred(_)))
+            .map(|o| o.id.as_str())
+            .collect();
+        self.sent.retain(|_, s| !deferred.contains(&s.order_id.as_str()));
+        for o in outcomes.iter().filter(|o| !matches!(o.result, OutcomeResult::Deferred(_))) {
             for s in self.sent.values_mut() {
                 if s.order_id == o.id {
                     s.state = match &o.result {
                         OutcomeResult::Applied => SentState::Applied,
                         OutcomeResult::Pending => SentState::Pending,
                         OutcomeResult::Refused(c) => SentState::Refused(c.clone()),
+                        // the core saw no sign of it in two pictures: treated as taken; the settle
+                        // time decides whether it may go again while the division still differs
+                        OutcomeResult::Diverged(c) if c == "never_seen" => SentState::Applied,
                         OutcomeResult::Diverged(c) => SentState::Refused(format!("diverged:{c}")),
+                        OutcomeResult::Deferred(_) => SentState::Pending,
                     };
                 }
             }
@@ -543,8 +554,8 @@ pub fn control_with(
                     ledger.recovering.insert(d.clone(), hour);
                 }
             }
-            let mut objects: Vec<String> = chunk.iter().map(|d| format!("division:{d}")).collect();
-            objects.push(format!("army:{army}"));
+            // the divisions are the objects: several orders on one army's divisions go in one hour
+            let objects: Vec<String> = chunk.iter().map(|d| format!("division:{d}")).collect();
             out.orders.push(Order {
                 id,
                 lane: LANE,

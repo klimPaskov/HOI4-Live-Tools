@@ -276,8 +276,23 @@ pub fn port_guards(w: &World, m: &FrontModel, reserve: &[String], plan: &Value) 
         .filter_map(|s| s.as_u64().map(|x| x as u32))
         .collect();
     if coasts.is_empty() {
-        // the enemy reader's coasts where a landing is possible (p_attack at least 0.3, its own line)
-        coasts.extend(w.coast_threat.iter().filter(|(_, (p, _))| *p >= 0.3).map(|(s, _)| *s));
+        // the enemy reader's coasts where the force that could land outnumbers what stands there:
+        // its expectation, or its worst case where the reserve could not get there inside the
+        // estimate's horizon (the same rule as the land segments)
+        for (s, &(exp, worst, horizon)) in &w.coast_threat {
+            let here = w.divs.iter().filter(|d| d.state == Some(*s)).count() as f64;
+            let reserve_h = w
+                .reserve_state
+                .and_then(|r| super::front::state_hops(w, r, *s))
+                .map(|h| h as f64 * w.hop_hours);
+            let force = match reserve_h {
+                Some(t) if t < horizon as f64 => exp,
+                _ => worst,
+            };
+            if force > here {
+                coasts.insert(*s);
+            }
+        }
     }
     if coasts.is_empty() {
         // own states facing an at-war segment whose map has a coastal province

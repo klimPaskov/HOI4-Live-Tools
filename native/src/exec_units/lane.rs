@@ -84,12 +84,17 @@ pub struct HourReport {
     pub records: Vec<Value>,
     pub ms: BTreeMap<&'static str, f64>,
     pub json: Value,
+    /// rows for the core's memory: `units:coverage:<TAG>` (the declaration rule's input)
+    pub writes: Vec<(String, Value)>,
 }
 
 pub struct UnitsLane {
     pub mem: UnitsMemory,
     pub book: TemplateBook,
     pub rules: GroundRules,
+    /// countries a refused declaration asked us to guard against (`intent:guard:<TAG>` rows):
+    /// their segments are held at their war need even in peace
+    pub guards: BTreeSet<String>,
 }
 
 impl Default for UnitsLane {
@@ -98,6 +103,7 @@ impl Default for UnitsLane {
             mem: UnitsMemory::default(),
             book: TemplateBook::default(),
             rules: GroundRules::vanilla(),
+            guards: BTreeSet::new(),
         }
     }
 }
@@ -269,14 +275,55 @@ impl UnitsLane {
         let hour = pic.hour;
         self.reads_made(pic);
         self.mem.ledger.absorb(outcomes);
-        let w = World::from_picture(pic, &self.book, plan);
+        let mut w = World::from_picture(pic, &self.book, plan);
+        // the reserve's place (the last allocation's) decides whether the enemy's worst case counts
+        w.reserve_state = self
+            .mem
+            .alloc
+            .as_ref()
+            .and_then(|a| a.reserve_at.as_deref())
+            .and_then(|k| k.split(':').next())
+            .and_then(|s| s.parse().ok());
         let t_world = t0.elapsed().as_secs_f64() * 1e3;
         if w.unread.contains_key("armies") || w.unread.contains_key("wars") {
             rep.json = json!({"hour": hour, "skipped": w.unread});
             return rep;
         }
         let fp = FrontParams::from_plan(plan);
-        let m = FrontModel::build(&w, &self.book, &fp, &self.rules);
+        let mut m = FrontModel::build(&w, &self.book, &fp, &self.rules);
+        // guard intents: the segments facing those countries are held at their war need now
+        if !self.guards.is_empty() {
+            for s in m.segments.iter_mut().filter(|s| self.guards.contains(&s.tag)) {
+                if s.relation == super::front::Relation::Peace {
+                    s.relation = super::front::Relation::Hostile;
+                }
+                s.need = s.need.max(s.need_if_war);
+                s.coverage = if s.own.len() >= s.need {
+                    super::front::Coverage::Held
+                } else if s.own.is_empty() {
+                    super::front::Coverage::Empty
+                } else {
+                    super::front::Coverage::Thin
+                };
+            }
+            let mut h = m.signature ^ 0x9e37_79b9_7f4a_7c15;
+            for g in &self.guards {
+                h = h.rotate_left(7) ^ control::fxhash(g);
+            }
+            m.signature = h;
+        }
+        // the declaration rule's input: per neighbour, the divisions missing at its war need
+        let mut tags: BTreeSet<&str> = BTreeSet::new();
+        for s in &m.segments {
+            tags.insert(s.tag.as_str());
+        }
+        for t in tags {
+            let rows = m.coverage(&[t]);
+            let missing: usize = rows.iter().map(|r| r.3.saturating_sub(r.2)).sum();
+            rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing,
+                "held": missing == 0,
+                "segments": rows.iter().map(|r| json!([r.0, r.1.name(), r.2, r.3])).collect::<Vec<_>>()})));
+        }
         let t_front = t0.elapsed().as_secs_f64() * 1e3;
         // operations: plan rows, then a computed one for an uncovered war front
         ops::from_plan(plan, &mut self.mem.ops, hour);

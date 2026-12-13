@@ -249,11 +249,19 @@ pub struct World {
     /// from the extra `enemy_estimate {}` (rows {state_id, expected_divisions}) or the plan's
     /// `units.threat`; absent = only what is seen now.
     pub threat: HashMap<StateId, f64>,
-    /// per segment key ("<own_state>:<tag>") the enemy reader's force to hold against: `worst`
-    /// where its attack probability is at least one half, else `expected` (c10/enemy/API.md)
-    pub seg_threat: HashMap<String, f64>,
+    /// per segment key ("<own_state>:<tag>") the enemy reader's (expected, worst, horizon hours)
+    /// (c10/enemy/API.md); its attack probability is not read (coordinator 10, 13 Dec: it does not
+    /// rank outcomes on the replay)
+    pub seg_threat: HashMap<String, (f64, f64, i64)>,
+    /// where the reserve stands (the last allocation's reserve segment's own state)
+    pub reserve_state: Option<StateId>,
+    /// hours a division needs to cross one state: a stated modelling choice (about three provinces
+    /// of some 50 km at infantry march speed), plan `units.hop_hours`
+    pub hop_hours: f64,
     /// own coastal states the enemy reader expects landings on (p_attack, expected)
-    pub coast_threat: BTreeMap<StateId, (f64, f64)>,
+    /// per own coastal state the enemy reader's (expected, worst, horizon hours) of a landing;
+    /// its attack probability is not read (coordinator 10, 13 Dec)
+    pub coast_threat: BTreeMap<StateId, (f64, f64, i64)>,
 }
 
 fn u32_of(v: &Value) -> Option<u32> {
@@ -370,13 +378,16 @@ impl World {
         for e in pic.extra_of("enemy_estimate") {
             for r in e["segments"].as_array().into_iter().flatten() {
                 let (Some(k), Some(x)) = (r["key"].as_str(), r["expected"].as_f64()) else { continue };
-                let worst = r["worst"].as_f64().unwrap_or(x);
-                let v = if r["p_attack"].as_f64().unwrap_or(0.0) >= 0.5 { worst } else { x };
-                w.seg_threat.insert(k.to_string(), v.max(0.0));
+                let worst = r["worst"].as_f64().unwrap_or(x).max(x);
+                let horizon = r["horizon_h"].as_i64().unwrap_or(7 * 24);
+                w.seg_threat.insert(k.to_string(), (x.max(0.0), worst.max(0.0), horizon));
             }
             for r in e["coasts"].as_array().into_iter().flatten() {
                 if let Some(s) = u32_of(&r["own_state"]) {
-                    w.coast_threat.insert(s, (r["p_attack"].as_f64().unwrap_or(0.0), r["expected"].as_f64().unwrap_or(0.0)));
+                    let x = r["expected"].as_f64().unwrap_or(0.0).max(0.0);
+                    let worst = r["worst"].as_f64().unwrap_or(x).max(x);
+                    let horizon = r["horizon_h"].as_i64().unwrap_or(30 * 24);
+                    w.coast_threat.insert(s, (x, worst, horizon));
                 }
             }
             for r in e["states"].as_array().into_iter().flatten() {
@@ -385,6 +396,7 @@ impl World {
                 }
             }
         }
+        w.hop_hours = plan["units"]["hop_hours"].as_f64().filter(|x| *x > 0.0).unwrap_or(36.0);
         if let Some(m) = plan["units"]["threat"].as_object() {
             for (k, v) in m {
                 if let (Ok(s), Some(x)) = (k.parse::<u32>(), v.as_f64()) {

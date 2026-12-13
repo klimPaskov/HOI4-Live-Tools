@@ -12,7 +12,7 @@
 //! defence ([`super::odds`]), the divisions needed to hold it at the stated confidence, and the
 //! value of attacking it (victory points and ground across, per expected day).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -232,6 +232,16 @@ impl FrontModel {
             }
             h
         };
+        // how many own segments each enemy state touches: its force is shared among them (it can
+        // attack any one of them, not all at once; its concentration on one is the enemy reader's
+        // worst case). Counting it whole in each overstated the 1940.08.02 hold need about twofold.
+        let mut touch: HashMap<StateId, usize> = HashMap::new();
+        for theirs in pairs.values() {
+            for t in theirs {
+                *touch.entry(*t).or_default() += 1;
+            }
+        }
+        let share = |t: &StateId| 1.0 / touch.get(t).copied().unwrap_or(1).max(1) as f64;
         for ((o, tag), theirs) in pairs {
             let relation = if w.enemies.contains(&tag) {
                 Relation::War
@@ -282,20 +292,30 @@ impl FrontModel {
             let enemy_forts = their_p.iter().filter_map(|x| w.provs.get(x)).map(|x| x.forts).fold(0.0, f64::max);
             let own_forts = own_p.iter().filter_map(|x| w.provs.get(x)).map(|x| x.forts).fold(0.0, f64::max);
             let own: Vec<usize> = by_state.get(&o).cloned().unwrap_or_default();
-            let seen: Vec<f64> = theirs.iter().filter_map(|t| w.states.get(t)?.enemy_divs).collect();
+            let seen: Vec<f64> = theirs.iter().filter_map(|t| Some(w.states.get(t)?.enemy_divs? * share(t))).collect();
             let enemy = if !seen.is_empty() {
                 Some(seen.iter().sum())
             } else {
-                border_divs.get(tag.as_str()).map(|(d, n)| d * theirs.len() as f64 / *n as f64)
+                border_divs
+                    .get(tag.as_str())
+                    .map(|(d, n)| theirs.iter().map(|t| d / *n as f64 * share(t)).sum())
             };
             // the enemy reader's expectation raises what the segment must hold against, never
             // lowers it below what is seen
             let key_here = format!("{o}:{tag}");
-            let expected: f64 = w
-                .seg_threat
-                .get(&key_here)
-                .copied()
-                .unwrap_or_else(|| theirs.iter().filter_map(|t| w.threat.get(t)).sum());
+            // the enemy reader's worst case counts when it could stand here before our reserve
+            // could: the reserve's march (states x hop hours) against the estimate's horizon;
+            // with no reserve, the worst case
+            let expected: f64 = match w.seg_threat.get(&key_here) {
+                Some(&(exp, worst, horizon)) => {
+                    let reserve_h = w.reserve_state.and_then(|r| state_hops(w, r, o)).map(|h| h as f64 * w.hop_hours);
+                    match reserve_h {
+                        Some(t) if t < horizon as f64 => exp,
+                        _ => worst,
+                    }
+                }
+                None => theirs.iter().filter_map(|t| w.threat.get(t)).sum(),
+            };
             let enemy = match (enemy, expected > 0.0) {
                 (Some(e), true) => Some(e.max(expected)),
                 (None, true) => Some(expected),
@@ -498,6 +518,33 @@ impl FrontModel {
     }
 }
 
+/// States between two states over the adjacency (BFS, bounded).
+pub fn state_hops(w: &World, from: StateId, to: StateId) -> Option<u32> {
+    if from == to {
+        return Some(0);
+    }
+    let mut seen: HashSet<StateId> = HashSet::from([from]);
+    let mut frontier = vec![from];
+    for d in 1..=32u32 {
+        let mut next = Vec::new();
+        for s in frontier {
+            for n in w.adj.get(&s).into_iter().flatten() {
+                if *n == to {
+                    return Some(d);
+                }
+                if w.is_own(*n) && seen.insert(*n) {
+                    next.push(*n);
+                }
+            }
+        }
+        if next.is_empty() {
+            return None;
+        }
+        frontier = next;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,11 +605,19 @@ mod tests {
         w3.states.get_mut(&11).unwrap().enemy_divs = Some(30.0);
         // the enemy reader's worst case on a likely attack raises the need, never lowers it
         let mut w4 = w.clone();
-        w4.seg_threat.insert("1:E".into(), 40.0);
+        w4.seg_threat.insert("1:E".into(), (10.0, 40.0, 168));
         let m4 = model(&w4);
         let (s0, s4) = (&a.segments[a.by_key["1:E"]], &m4.segments[m4.by_key["1:E"]]);
         assert!(s4.need >= s0.need);
-        assert!(s4.enemy >= Some(40.0));
+        assert!(s4.enemy >= Some(40.0), "no reserve: the worst case");
+        // a reserve one state away arrives inside the horizon: the expectation is enough
+        w4.reserve_state = Some(2);
+        w4.adj.entry(2).or_default().insert(1);
+        w4.adj.entry(1).or_default().insert(2);
+        w4.hop_hours = 36.0;
+        let m5 = model(&w4);
+        let s5 = &m5.segments[m5.by_key["1:E"]];
+        assert!(s5.enemy < Some(40.0) && s5.enemy >= Some(10.0), "{:?}", s5.enemy);
         let c = model(&w3);
         assert!(c.material_change(Some(&a)));
     }

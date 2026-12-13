@@ -26,6 +26,7 @@
 pub mod alloc;
 pub mod assess;
 pub mod control;
+pub mod core_lane;
 pub mod core_draft;
 pub mod front;
 pub mod lane;
@@ -39,5 +40,7 @@ pub mod world;
 mod bench_tests;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod core_tests;
 
 pub use core_draft::{GameHour, Order, Outcome, OutcomeResult, Picture, Section, DAY};

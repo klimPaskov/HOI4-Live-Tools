@@ -430,7 +430,21 @@ impl Core {
                 orders: o,
                 writes,
                 requests,
+                records: lane_records,
             } = l.decide(&pic, &mem_view, plan, &outcomes, &broken);
+            let unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            for mut r in lane_records {
+                if let Some(m) = r.as_object_mut() {
+                    m.insert("v".into(), json!(1));
+                    m.insert("hour".into(), json!(pic.hour));
+                    m.insert("picture".into(), json!(pic.generation));
+                    m.insert("unix_ms".into(), json!(unix_ms));
+                    m.entry("by").or_insert_with(|| json!(format!("lane:{}", l.name())));
+                }
+                records.push(r);
+            }
             rep.lanes_run.push(l.name());
             orders.extend(o);
             for w in writes {
