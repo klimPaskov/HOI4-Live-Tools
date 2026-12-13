@@ -939,10 +939,34 @@ def read_builds(path):
     return out
 
 
-def scan_run(run, out=None, builds=None):
+def scan_run(run, out=None, builds=None, drafts=True, do_cut=False, capabilities=False, baseline=None):
     out = out or os.path.abspath(run).rstrip(os.sep) + ".postmortem"
     s = Scan(run, builds)
     o = s.run_scan(out)
+    if capabilities or drafts:
+        from . import drafts as D
+        caps, md = {}, None
+        if capabilities:
+            md, caps = D.capability_rows(run, baseline, out)
+            groups = re.findall(r"^## (.+?) \((\d+)\)", md or "", re.M)
+            unused = len(re.findall(r"^\|", md or "", re.M))
+            o["fundamentals"].append({"f": "UNUSED", "name": "built, not used in this run", "value": None,
+                                      "line": "UNUSED built, not used in this run: " + (
+                                          "; ".join(f"{g} {n}" for g, n in groups) + " (NOT-USED.md)" if md else "the register did not answer")})
+        if drafts:
+            ref = list(_jsonl(os.path.join(out, "refusals.jsonl")))
+            ds = D.draft(run, o, out, ref, do_cut=do_cut, caps=caps)
+            o["drafts"] = ds
+            o["fundamentals"].append({
+                "f": "DRAFTS", "name": "fault classes with a drafted change", "value": ds["classes"],
+                "line": f"DRAFTS {ds['classes']} fault classes: scenario {ds['scenario']} (cut {ds['cut']}), "
+                        f"typed edits {ds['edits']}, method faults {ds['method_faults']}, route faults "
+                        f"{ds['route_faults']}, knowledge {ds['knowledge']}; judged without a person "
+                        f"{ds['judged']} of {ds['classes']}"})
+            o["fundamentals"].append({
+                "f": "DECISIONS", "name": "fault classes explained by decision records", "value": ds["explained"],
+                "line": f"DECISIONS {ds['decision_records']} decision records (CONTRACT.md v 1); "
+                        f"{ds['explained']} of {ds['classes']} fault classes explained by them"})
     with open(os.path.join(out, "scan.json"), "w", encoding="utf-8") as f:
         json.dump(o, f, indent=1, default=str)
     with open(os.path.join(out, "fundamentals.json"), "w", encoding="utf-8") as f:
@@ -964,12 +988,17 @@ def main(argv=None):
                                      "(default: the server's ready events in supervisor.log)")
     ap.add_argument("--full", action="store_true",
                     help="also replay the monitor over the run (hoi4_live.observe.postmortem; slower)")
+    ap.add_argument("--cut", action="store_true", help="also cut a replay scenario per fault class (seat B's cut.py)")
+    ap.add_argument("--no-capabilities", action="store_true",
+                    help="skip seat N's capability register (built, not used in this run)")
+    ap.add_argument("--baseline", help="the previous build's run, for 'used there, 0 here'")
     a = ap.parse_args(argv)
     builds = read_builds(a.builds) if a.builds else None
-    o, out = scan_run(a.run, a.out, builds)
+    o, out = scan_run(a.run, a.out, builds, drafts=True, do_cut=a.cut, capabilities=not a.no_capabilities,
+                      baseline=a.baseline)
     for f in o["fundamentals"]:
         print(f["line"])
-    print(f"written: {out}/scan.json SCAN.md FAULT-DRAFT.md refusals.jsonl fundamentals.json", file=sys.stderr)
+    print(f"written: {out}/scan.json SCAN.md FAULT-DRAFT.md refusals.jsonl fundamentals.json drafts/", file=sys.stderr)
     if a.full:
         from .postmortem import run_postmortem
         run_postmortem(a.run, out)

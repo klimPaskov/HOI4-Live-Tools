@@ -181,11 +181,13 @@ class RunScan(unittest.TestCase):
     def test_the_command_prints_one_line_per_fundamental_and_writes_its_files(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = observe_main(["postmortem", self.run, "--out", self.out])
+            rc = observe_main(["postmortem", self.run, "--out", self.out, "--no-capabilities"])
         self.assertEqual(rc, 0)
         lines = buf.getvalue().splitlines()
         self.assertEqual([l.split(" ")[0] for l in lines], ["CAPTURE", "REACTION", "ORDERS", "RELIABILITY",
-                                                            "RELIABILITY", "RELIABILITY", "WAITS", "TOOL"])
+                                                            "RELIABILITY", "RELIABILITY", "WAITS", "TOOL",
+                                                            "DRAFTS", "DECISIONS"])
+        self.assertTrue(os.path.exists(os.path.join(self.out, "drafts", "INDEX.json")))
         for name in ("scan.json", "fundamentals.json", "SCAN.md", "FAULT-DRAFT.md", "refusals.jsonl"):
             self.assertTrue(os.path.exists(os.path.join(self.out, name)), name)
         with open(os.path.join(self.out, "FAULT-DRAFT.md"), encoding="utf-8") as f:
