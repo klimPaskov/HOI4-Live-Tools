@@ -6649,6 +6649,10 @@ def main(argv=None):
                     help="a start snapshot (scripts/hoi4facts/start_snapshot.py; written by "
                          "scripts/collect_start_snapshot.py from a loaded save): the lint's world starts from it "
                          "instead of the scenario start (default: _validator.start_snapshot, relative to the plan)")
+    ap.add_argument("--skeleton", action="store_true",
+                    help="plan as prior: an error on an absent prior section is info 'owner decides' where the "
+                         "runtime acts without rows, an error where it cannot (lint_skeleton.py; also "
+                         "_validator.priors = owner_decides)")
     ap.add_argument("--lessons", default=os.environ.get("HOI4_LIVE_LEARNED"),
                     help="a learned store (learned/): lessons of scope plan/country/any that a plan row contradicts "
                          "are warnings (rule lesson:<id>)")
@@ -6697,11 +6701,16 @@ def main(argv=None):
     out["findings"] += extra
     out["errors"] += sum(1 for f in extra if f["severity"] == "error")
     out["warnings"] += sum(1 for f in extra if f["severity"] == "warning")
+    from hoi4facts import lint_skeleton
+    if lint_skeleton.enabled(plan, args.skeleton):
+        out = lint_skeleton.reclassify(out, plan)
     if args.json:
         print(json.dumps(out, indent=2, default=sorted))
     else:
         for f in out["findings"]:
             print(f"{f['severity']}: [{f['rule']}] {f['where']}: {f['message']}")
+        if out.get("skeleton"):
+            print("skeleton: " + json.dumps(out["skeleton"], ensure_ascii=False))
         print(f"lint: {out['errors']} error(s), {out['warnings']} warning(s), {out['infos']} info")
     return 1 if out["errors"] else 0
 

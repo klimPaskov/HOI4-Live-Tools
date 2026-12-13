@@ -2215,6 +2215,12 @@
       "additionalProperties": false,
       "x-owner": "executor"
     },
+    "units": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "The unit lane's parameters (native/src/exec_units): front (FrontParams::from_plan), templates ({name: {fast, attack, defence, breakthrough, width, paratroopers, marines, speed}} relative to a line infantry division: the lane's TemplateBook; strategist/feasibility.py writes them from the combat model) and the lane's other keys (air_share, allocation, control, enemy_reader, go, guard_coasts, guard_ports, march, propose_operations, threat, capabilities_proven).",
+      "additionalProperties": true
+    },
     "army_layout": {
       "type": "array",
       "items": {

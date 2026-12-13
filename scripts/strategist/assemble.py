@@ -193,15 +193,43 @@ def _strip(rows, over):
     return out
 
 
+def _dated(rows, route):
+    """Declarations of a war a directive dated: the directive's date joins the row's gate (the route kept the war
+    on that date; the FAIR timing rules read the date atom)."""
+    dated = {d.get("focus"): d.get("set") for d in route.get("dated") or [] if d.get("set")}
+    out = []
+    for row in rows:
+        row = dict(row)
+        foc = next((a.split(":", 1)[1] for a in _atoms(row.get("when")) if a.startswith("focus_completed:")), None)
+        if row.get("action") == "declare" and foc in dated:
+            row["when"] = {"all": [f"date >= {dated[foc]}", row["when"]]}
+        out.append(row)
+    return out
+
+
+def _atoms(w):
+    if isinstance(w, str):
+        return [w]
+    if isinstance(w, dict):
+        return [a for v in w.values() for a in _atoms(v)]
+    if isinstance(w, list):
+        return [a for v in w for a in _atoms(v)]
+    return []
+
+
 def skeleton(route):
     over = {}
     r = {k: _strip(v, over) if isinstance(v, list) else v for k, v in route["rows"].items()}
-    plan = {"tag": route["tag"], "start": route["date"],
+    plan = {"_validator": {"tag": route["tag"], "start_date": route["date"], "priors": "owner_decides",
+                           "completed_focuses": route.get("done_at_start", [])},
+            # bypassed focuses stay listed: taking one completes it at once (the game's bypass), and the lint's
+            # focus model needs them done for what follows
             "focus_path": [x["id"] for x in route["path"] if x.get("id")],
-            "diplomacy": r.get("diplomacy", []), "operations": r.get("operations", []),
-            "force_design": {"wars": r.get("force_design_wars", [])},
+            "manage": {},
+            "diplomacy": _dated(r.get("diplomacy", []), route),
+
             "_layout": route.get("layout", []),
-            "invasions": r.get("invasions", []), "goals": r.get("goals", []),
+            "goals": r.get("goals", []),
             "checkpoints": [{"id": f"cp_{w['focus'] or w['targets'][0].lower()}", "by": w["expected"],
                              "must": [w["condition"]] if w["focus"] else [f"at_war_with:{w['targets'][0]}"],
                              "else": "revise", "why": f"route: {w['kind']}"} for w in route["wars"]],
@@ -209,9 +237,15 @@ def skeleton(route):
             "_targets": route.get("targets", []), "_weights": route.get("weights", {}),
             "_route_open_goals": route.get("after", []), "_route_decision_wars": route.get("decision_wars", []),
             "_route_meta": {"frame": route.get("frame_source"), "sources": route.get("sources"),
+                            "directives": route.get("directives", []), "dated": route.get("dated", []),
                             "sections": {k: "route" for k in ROUTE_SECTIONS},
-                            "missing": "economy, research, production, templates, army layout, commanders, air, navy: "
-                                       "the route does not derive them yet"}}
+                            "operations": r.get("operations", []), "invasions": r.get("invasions", []),
+                            "force_design_wars": r.get("force_design_wars", []),
+                            "missing": "left out on purpose (plan as prior): the owners decide production, research, "
+                                       "politics, construction, doctrines, decisions; operations are the unit lane's "
+                                       "(their route rows lack formations, kept here with the invasions and force_design wars, which lack "
+                                       "armies, ports and the land table); templates, training, designs, "
+                                       "army layout, navy and trade have no owner yet (lint --skeleton lists them)"}}
     return plan
 
 
@@ -220,10 +254,16 @@ def main(argv=None):
     ap.add_argument("route")
     ap.add_argument("--reference")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--validator-from", help="copy the _validator facts (dlcs, mode, history file) of this plan")
     a = ap.parse_args(argv)
     route = json.load(open(a.route))
     route["_file"] = a.route
     plan = with_reference(route, json.load(open(a.reference))) if a.reference else skeleton(route)
+    if a.validator_from:
+        # the start's own facts (dlcs, mode, history file, game version) from another plan of the same start
+        v = json.load(open(a.validator_from)).get("_validator") or {}
+        for k, x in v.items():
+            plan["_validator"].setdefault(k, x)
     json.dump(plan, open(a.out, "w"), indent=1, ensure_ascii=False)
     m = plan["_route_meta"]
     print(json.dumps({"out": a.out, "match": m.get("match"), "unplaced": [

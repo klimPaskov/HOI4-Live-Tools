@@ -262,7 +262,7 @@ def tech_days(game, tech):
 
 
 def focus_meta(game):
-    """{focus id: {"available": block or None, "cost": float, "tree": id}}."""
+    """{focus id: {"available": block or None, "bypass": block or None, "cost": float, "tree": id}}."""
 
     def load():
         out = {}
@@ -287,7 +287,9 @@ def focus_meta(game):
                         cost = float(consts.get(raw, raw) if isinstance(raw, str) else raw)
                     except (TypeError, ValueError):
                         cost = 1.0
+                    bp = get1(fv, "bypass")
                     out[fid] = {"available": av if isinstance(av, list) and av else None,
+                                "bypass": bp if isinstance(bp, list) and bp else None,
                                 "cost": cost, "tree": tid}
         return out
 
