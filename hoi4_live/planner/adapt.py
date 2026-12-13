@@ -307,7 +307,18 @@ def defeated(snap):
     return bool(snap.get("government_changed")) and not snap.get("wars") and divs == 0
 
 
-def next_goals(plan, snap, why, is_defeated=False):
+def _forbidden(plan):
+    """Tags a constraint (a person's directive) forbids a war on."""
+    out = set()
+    for v in (plan.get("constraints") or {}).values():
+        val = v.get("value") if isinstance(v, dict) else None
+        for a in (val or {}).get("forbid") or [] if isinstance(val, dict) else []:
+            if ":" in str(a):
+                out.add(str(a).split(":", 1)[1])
+    return out
+
+
+def next_goals(plan, snap, why, is_defeated=False, facts=None):
     """The next goals from the position. A defeated country's goal becomes recovery (industry, a field army, the
     stability and war support to fight again); otherwise expansion towards the owner's standing goal (world
     conquest): a build-up goal now and a request for the next target in the reason (the model or the stage
@@ -334,12 +345,78 @@ def next_goals(plan, snap, why, is_defeated=False):
         if fac:
             rows.append({"id": "g_buildup_%s" % stamp, "aim": "build up for the next war",
                          "done": "factories:%s >= %d" % (tag, math.ceil(round(fac * 1.15, 6))), "by": by})
-        aim = "the next conquest towards world conquest: the weakest reachable enemy next"
+        aim = "the next conquest towards world conquest"
+    extra = []
+    if not is_defeated:
+        taken = {str(g.get("done") or "").split(":", 1)[1] for g in plan.get("goals") or []
+                 if isinstance(g, dict) and str(g.get("done") or "").startswith("capitulated:")
+                 and g.get("id") in ids and not _met(g, snap)}
+        obj = next_objective(snap, facts, exclude=_forbidden(plan) | taken | set(snap.get("wars") or []))
+        if obj:
+            t = obj["tag"]
+            aim = "the next conquest towards world conquest: %s" % obj["why"]
+            rows.append({"id": "g_next_%s_%s" % (t.lower(), stamp), "aim": "%s capitulates" % t,
+                         "done": "capitulated:%s" % t, "assumes": ["exists:%s" % t],
+                         "expect": date_text(today + RECOVERY_DAYS), "prior_source": "computed from the live state"})
+            enemies = list((plan.get("war") or {}).get("enemies") or [])
+            if t not in enemies:
+                extra.append({"op": "set", "key": "war.enemies", "value": enemies + [t]})
+            if not any(isinstance(r, dict) and r.get("target") == t and r.get("action") in ("declare_war", "declare")
+                       for r in plan.get("diplomacy") or []):
+                # declared once the wars in hand are over; the executor's declaration gates (border cover, the
+                # war goal) still apply
+                extra.append({"op": "add", "key": "diplomacy", "item": {
+                    "id": "dip_next_%s_%s" % (t.lower(), stamp), "action": "declare_war", "target": t,
+                    "when": {"all": ["not_at_war:%s" % w for w in sorted(snap.get("wars") or [])]}
+                    if snap.get("wars") else "date >= %s" % snap.get("date"), "expect": date_text(today + 60), "prior_source": "computed from the live state",
+                    "why": "%s [NONE: computed next objective, the model leads when present]" % obj["why"]}})
     rows = [dict(r, source="computed", why="%s (%s)" % (aim, why)) for r in rows if r["id"] not in ids]
     if not rows:
         return None
     return {"summary": "next goals: %s" % aim, "reason": why, "escalated": True,
-            "ops": [{"op": "add", "key": "goals", "item": r} for r in rows]}
+            "ops": [{"op": "add", "key": "goals", "item": r} for r in rows] + extra}
+
+
+def _met(goal, snap):
+    from .assumptions import holds
+    return holds(goal.get("done"), snap) is True
+
+
+def next_objective(snap, facts, exclude=()):
+    """The most valuable reachable objective from the live state: the foreign country that holds the most victory
+    points in states bordering the ones we control (the map graph), with the states it holds there. None without
+    the map or the controllers read. The model, when present, leads the choice; this is the default."""
+    if facts is None or not hasattr(facts, "state_neighbours"):
+        return None
+    me = snap.get("player")
+    if not me:
+        return None
+    # the controllers read (own and enemy states), the rest estimated from the game's start owners
+    ctl = dict(getattr(facts, "start_controllers", lambda: {})() or {})
+    ctl.update({int(k): v for k, v in (snap.get("controllers") or {}).items() if str(k).isdigit() and v})
+    if not ctl:
+        return None
+    nb, val = facts.state_neighbours(), facts.state_values()
+    ours = [s for s, t in ctl.items() if t == me]
+    border = {}
+    for s in ours:
+        for n in nb.get(s, ()):
+            t = ctl.get(n)
+            if t and t != me and t not in exclude:
+                border.setdefault(t, set()).add(n)
+    if not border:
+        return None
+    total = {}
+    for s, t in ctl.items():
+        total[t] = total.get(t, 0.0) + val.get(s, 0.0)
+
+    def score(t):
+        return (sum(val.get(s, 0.0) for s in border[t]), total.get(t, 0.0), len(border[t]))
+    tag = max(sorted(border), key=score)
+    return {"tag": tag, "border_states": sorted(border[tag]), "vp_bordering": score(tag)[0],
+            "vp_total": total.get(tag, 0.0),
+            "why": "%s holds %.0f victory points in %d states on our border (%.0f in all): the most of any neighbour"
+                   % (tag, score(tag)[0], len(border[tag]), total.get(tag, 0.0))}
 
 
 def mark_broken(plan, broken, snap):
@@ -372,7 +449,7 @@ def mark_broken(plan, broken, snap):
 
 
 # ---------------------------------------------------------------------------------------------- all of it
-def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree=None, broken=None):
+def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree=None, broken=None, facts=None):
     """(patch or None, notes): what the plan needs now that the state differs from it. `kinds`: the trigger kinds
     of this update (regime_changed, key_refused, slot_idle, expectation_missed, goal_impossible, goals_met)."""
     notes, patches = [], []
@@ -402,7 +479,7 @@ def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree
             notes.append(p["summary"])
     if is_def or kinds & {"goals_met", "goal_impossible"}:
         p = next_goals(plan, snap, "defeated: capitulation and a new government at peace" if is_def else
-                       "the plan's goals are met or impossible", is_def)
+                       "the plan's goals are met or impossible", is_def, facts)
         if p:
             patches.append(p)
             notes.append(p["summary"])

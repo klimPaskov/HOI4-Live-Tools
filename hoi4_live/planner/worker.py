@@ -43,7 +43,9 @@ def _reads(plan, snap):
     out = [("hoi4_overview", {}), ("hoi4_economy", {}), ("hoi4_armies", {"threat": False}), ("hoi4_war_stats", {}),
            ("hoi4_production_lines", {}), ("hoi4_technology_list", {"available": True, "limit": 100}),
            ("hoi4_research", {"limit": 100})]
-    out += [("hoi4_states", {"query": tag}) for tag in enemies[:4]]
+    # the own country's states too: the next objective is picked from what borders them (adapt.next_objective)
+    own = [snap["player"]] if snap.get("player") else []
+    out += [("hoi4_states", {"query": tag}) for tag in own + enemies[:4]]
     keys = hz.planned_focuses(plan)[:32]
     if keys:
         out.append(("hoi4_focus_available", {"focuses": keys}))
@@ -100,6 +102,13 @@ class PlannerWorker:
 
     # ------------------------------------------------------------------ tick
     canary_thread = None
+    pushed = []
+
+    def push_event(self, ev):
+        """An event from the supervisor (goals met, a goal deadline passed): taken with the next step."""
+        ev = dict(ev)
+        ev.setdefault("day", None)
+        self.pushed = self.pushed + [ev]
     _desk = None
 
     def directive_desk(self):
@@ -155,10 +164,16 @@ class PlannerWorker:
         trigger gets its computed default at once in a second, default-only lane and goes to the model with the
         next update (F4, 13 Dec: nothing in the run waits for the planner)."""
         snap = self.state.snapshot()
-        events = self.state.take_events()
+        events = self.state.take_events() + self.pushed
+        self.pushed = []
         if snap.get("day") is None:
+            keep = [e for e in events if e.get("day") is None and e.get("kind") in ("goals_met", "goal_impossible")]
+            self.pushed = keep + self.pushed   # pushed events wait for a dated picture
             self.events_log = (self.events_log + events)[-400:]
             return None
+        for e in events:
+            if e.get("day") is None:
+                e["day"] = snap["day"]
         pstate = self.plan_state()
         if pstate and isinstance(pstate.get("game_hour"), int):
             self.ledger.from_executor(pstate, ld.hour_to_day_from(pstate["game_hour"], snap["day"]))

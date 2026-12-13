@@ -160,5 +160,61 @@ class KnowledgeDir(unittest.TestCase):
         self.assertIn("no store", k["past_runs"]["unavailable"])
 
 
+class FakeMap:
+    """An invented map: AAA holds 1-2; BBB holds 3 (5 VP) next to 2; CCC holds 4 (20 VP) next to 1; DDD holds 5
+    (50 VP), not on our border."""
+
+    def state_neighbours(self):
+        return {1: {4}, 2: {3}, 3: {2, 5}, 4: {1, 5}, 5: {3, 4}}
+
+    def state_values(self):
+        return {1: 10.0, 2: 5.0, 3: 5.0, 4: 20.0, 5: 50.0}
+
+    def start_controllers(self):
+        return {1: "AAA", 2: "AAA", 3: "BBB", 4: "CCC", 5: "DDD"}
+
+    def costs(self):
+        return None
+
+    def focus_tree(self, keys):
+        return {}
+
+
+class GoalsMetOnDayOne(unittest.TestCase):
+    """Goals met is an event: the next goals come from the live state, the run never stops or pauses for it."""
+
+    def test_every_goal_met_on_day_one_gives_the_next_reachable_objective_at_once(self):
+        plan = {"_meta": {"version": 1}, "goals": [{"id": "g_easy", "aim": "x", "done": "factories:AAA >= 10",
+                                                    "why": "x"}],
+                "war": {"enemies": []}, "focus_path": ["AAA_a"]}
+        work = tempfile.mkdtemp()
+        with open(os.path.join(work, "plan.json"), "w") as f:
+            json.dump(plan, f)
+        s = dict(snap("1936.1.1", wars=[]), controllers={})
+        events = asm.watch(plan, s, asm.fresh_memory())
+        self.assertIn("goals_met", [e["kind"] for e in events])
+        fired = tg.Triggers().evaluate(plan, s, {}, events)
+        self.assertIn("goals_met", [t["kind"] for t in fired])
+        u = update.Updater(work, store.PlanStore(work), ledger.Ledger(os.path.join(work, "planner", "l.jsonl")),
+                           budget.Budget(), facts=FakeMap())
+        entry = u.run(fired, s, {}, {}, model=False)
+        self.assertEqual(entry["request"]["type"], "new_goals")
+        new, _ = store.PlanStore(work).read()
+        nxt = [g for g in new["goals"] if g["id"].startswith("g_next_")]
+        self.assertEqual([g["done"] for g in nxt], ["capitulated:CCC"])      # most VP on our border, not DDD
+        self.assertIn("CCC", new["war"]["enemies"])
+        dip = [r for r in new["diplomacy"] if r["target"] == "CCC"][0]
+        self.assertEqual(dip["when"], "date >= 1936.1.1")
+        self.assertTrue(any(g["id"].startswith("g_buildup_") for g in new["goals"]))   # the country kept sound
+
+    def test_a_forbidden_or_current_enemy_is_not_the_next_objective(self):
+        from hoi4_live.planner import adapt
+        s = dict(snap("1936.1.1", wars=["CCC"]), controllers={})
+        self.assertEqual(adapt.next_objective(s, FakeMap(), exclude={"CCC"})["tag"], "BBB")
+        plan = {"constraints": {"directive.d1": {"value": {"forbid": ["declare_war:CCC"]}, "source": "roleplay",
+                                                 "why": "x"}}}
+        self.assertEqual(adapt._forbidden(plan), {"CCC"})
+
+
 if __name__ == "__main__":
     unittest.main()

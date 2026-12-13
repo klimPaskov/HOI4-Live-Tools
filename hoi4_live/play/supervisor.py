@@ -19,8 +19,11 @@ closes or the run is stopped:
                 report. The next player call lifts that pause (executor on, the game running again); any player
                 call resets the timer. A pause the player or the user asks for is theirs and never lifted here.
     health      the game or the runtime gone: stop
-    end         the plan's goal reached (the executor's goal_reached change) or its goal.deadline passed in the
-                game: stop with that reason (HOI4_LIVE_END=off keeps the run going)
+    goals       the plan's goal reached (the executor's goal_reached change) or its goal.deadline passed is an
+                EVENT, never an end (owner, 13 Dec: after the goals the agent sets further goals itself, to world
+                conquest; the agent never pauses the game): recorded (events, feed.jsonl, decision_record.jsonl),
+                told, and handed to the planner as goals_met / goal_impossible, whose computed default (recovery or
+                the most valuable reachable objective) goes in at once while every lane keeps running
     limits      the machine's swap and load noted at the start; the run ends with a plain message when the game's
                 memory passes HOI4_LIVE_GAME_MEMORY_GB (default 10; 0 off: a segment boundary, saved, continued with
                 `hoi4-live play --continue`) or its date stands still while it runs for HOI4_LIVE_STALL_MINUTES
@@ -79,8 +82,10 @@ STALL_MINUTES = 5.0
 PLAYER_SILENT_MINUTES = runs.PLAYER_SILENT_MINUTES
 DIALOG_MINUTES = 5.0
 FEED_PAGE, FEED_PAGES = 200, 10
-# The supervisor's own ends: nobody plays after them, so the game is paused before the save.
-PAUSE_AT_END = {"goal_reached", "deadline", "end_date", "player_silent", "game_memory"}
+# The supervisor's own ends: nobody plays after them, so the game is paused before the save. Only a test's stop
+# date, a machine-memory segment boundary and a test run's silent player end a run; goals met or late never do
+# (they are events), and a stream run never ends for a silent player (the executor plays on).
+PAUSE_AT_END = {"end_date", "player_silent", "game_memory"}
 # Ends where input no longer works or the game is gone: no save is tried.
 NO_SAVE = {"game_closed", "game_stalled", "system_dialog", "supervisor_exit"}
 # What the gate reads (reads only), kept at the end of each segment and on demand for `hoi4-live report`.
@@ -711,7 +716,7 @@ class Supervisor:
         for change in self.read_feed():
             if change.get("kind") == "goal_reached":
                 self.goal_reached = change.get("detail") or {}
-                self.event("goal_reached", detail=change.get("detail"))
+                self.goals_event("goals_met", change.get("detail") or {})
             if change.get("kind") == "autopilot_stopped" and not self.idle_paused:
                 self.counts["executor_stops"] += 1
                 self.event("executor_stopped", detail=change.get("detail"))
@@ -752,6 +757,13 @@ class Supervisor:
         if limit is None or now - self.last_player < limit:
             return False
         minutes = int((now - self.last_player) // 60)
+        if self.stream():
+            if getattr(self, "silent_told", None) != self.last_player:
+                self.silent_told = self.last_player
+                self.event("player_silent", minutes=minutes, limit=round(limit / 60.0), ends=False)
+                self.note("no call from the player for %d minutes: a stream never ends for it, the executor plays "
+                          "on" % minutes)
+            return True
         self.event("player_silent", minutes=minutes, limit=round(limit / 60.0))
         self.note("no call from the player for %d minutes (a usage limit or a closed client): the run ends with "
                   "the game paused and saved; continue it with hoi4-live play --continue" % minutes)
@@ -796,12 +808,13 @@ class Supervisor:
         if not self.health(now):
             self.stop("game_closed")
             return
-        if self.goal_reached is not None and self.ends():
-            self.stop("goal_reached")
-            return
         if self.silent(now):
-            self.stop("player_silent")
-            return
+            if self.stream():
+                # a stream never ends for a silent player: the executor plays on (told once per silence)
+                pass
+            else:
+                self.stop("player_silent")
+                return
         if self.watch_dialogs(now):
             self.stop("system_dialog")
             return
@@ -813,9 +826,10 @@ class Supervisor:
             if date and self.past_until(date):
                 self.stop("end_date")
                 return
-            if date and self.ends() and self.past_deadline(date):
-                self.stop("deadline")
-                return
+            if date and self.past_deadline(date) and not self.deadline_told:
+                self.deadline_told = date
+                self.goals_event("goal_impossible", {"why": "the plan's goal deadline passed unmet (%s)" % date,
+                                                     "id": "plan"})
             limit = self.over_limit(now, date)
             if limit:
                 self.event("limit", reason=limit[0], message=limit[1])
@@ -833,6 +847,39 @@ class Supervisor:
                 self.event("limit", reason="model_usage_out", message=why)
                 self.note("the planner's model usage ran out in a test run: the run stops (%s)" % why)
                 self.stop("model_usage_out")
+
+    # ------------------------------------------------------------------------------------------ goals
+    deadline_told = None
+
+    def stream(self):
+        from ..planner import fallback as fb
+        return fb.is_stream(self.run)
+
+    def goals_event(self, kind, detail):
+        """Goals met (or their deadline passed) is an event: recorded in events, feed.jsonl and the decision
+        record, told, and handed to the planner, which asks the campaign layer for the next goals (its computed
+        default goes in at once). Nothing stops or pauses."""
+        self.event(kind, detail=detail)
+        text = ("the campaign's goals are met: the next goals are set from the live state (the model leads when it "
+                "answers; the computed default is in force now) and play goes on" if kind == "goals_met" else
+                "the campaign's goal deadline passed unmet: new goals are asked for; play goes on")
+        self.note(text)
+        row = {"seq": self.feed_seq, "kind": kind, "source": "supervisor", "detail": detail,
+               "t": round(self.clock(), 3)}
+        rec = {"v": 1, "date": self.last_date, "unix_ms": int(self.clock() * 1000), "picture": 0,
+               "by": "campaign:goals", "kind": "ask",
+               "chose": {"id": "next_goals", "order": None, "objects": [], "value": None},
+               "why": text, "rejected": [], "assumptions": [], "facts": {},
+               "rule": None, "refs": {"cause": kind}}
+        with self.lock:
+            for name, line in (("feed.jsonl", row), ("decision_record.jsonl", rec)):
+                try:
+                    with open(os.path.join(self.run, name), "a", encoding="utf-8") as f:
+                        f.write(json.dumps(line, ensure_ascii=False) + "\n")
+                except OSError:
+                    pass
+        if self.planner is not None and hasattr(self.planner, "push_event"):
+            self.planner.push_event({"kind": kind, "detail": dict(detail or {}, why=text)})
 
     # ------------------------------------------------------------------------------------------ end and watch
     @staticmethod

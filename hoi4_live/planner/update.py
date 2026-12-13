@@ -359,7 +359,7 @@ class Updater:
             tree = self.facts.focus_tree(planned_focuses(plan) + sorted(snap.get("focuses_done") or []))
         broken = [t.get("evidence") or {} for t in triggers if t.get("kind") == "assumption_broken"]
         patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers}, tree,
-                                broken)
+                                broken, self.facts)
         entry["adapt"] = {"notes": notes, "refused_keys": [r["domain"] + ":" + r["key"] for r in refused][:20],
                           "offers": bool(offers), "defeated": ad.defeated(snap)}
         if not patch:
