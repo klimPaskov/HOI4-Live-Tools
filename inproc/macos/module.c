@@ -27,6 +27,7 @@
 #include "../core/focus.h"
 #include "../core/gcmds.h" /* ---- command rows */
 #include "../core/testload.h" /* test-bed save load */
+#include "../core/oready.h" /* order readiness */
 #include "../core/capture.h"
 #include <sys/mman.h>
 #include <semaphore.h>
@@ -4329,6 +4330,7 @@ static int be_capture(const char *name, char *out, size_t n) {
 }
 
 #include "testload.inc" /* test-bed save load */
+#include "orderready.inc" /* order readiness */
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
@@ -4342,7 +4344,9 @@ static void *ipc_thread(void *arg) {
         /* ---- c10 seat H */
         be_capture, be_post_many, be_produce, be_produce_stats,
         /* ---- test-bed save load */
-        be_load_save};
+        be_load_save,
+        /* ---- order readiness */
+        be_order_ready};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }
@@ -4365,6 +4369,9 @@ static void *worker(void *arg) {
     int resolved = caps_resolve(&g_im, t);
     /* ---- test-bed save load */
     testload_scan(&g_im, &g_load);
+    /* ---- order readiness */
+    oready_scan(&g_im, &g_oready);
+    logj("\"event\":\"order_ready_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.ok ? "true" : "false", g_oready.evidence);
     logj("\"event\":\"load_save_scan\",\"ok\":%s,\"lock\":%s,\"evidence\":\"%s\"", g_load.ok ? "true" : "false", g_testbed_lock ? "true" : "false", g_load.evidence);
     long long t1 = now_ms();
     static char js[65536];
