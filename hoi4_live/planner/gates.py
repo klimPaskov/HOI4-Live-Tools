@@ -147,15 +147,17 @@ class ToolGates:
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 (_, vout), (_, lout) = pool.map(lambda a: self.runner(a + self._args()), argvs)
         found = re.findall(r"(\d+) error\(s\)", vout)
-        rules = {}
+        rules, lines = {}, []
         try:
             lint = json.loads(lout[lout.index("{"):])
             for f in lint.get("findings") or []:
                 if f.get("severity") == "error":
                     rules[f["rule"]] = rules.get(f["rule"], 0) + 1
+                    lines.append("lint %s: %s" % (f["rule"], str(f.get("message") or "")[:240]))
         except ValueError:
             rules = {"_unreadable": 1}
-        out = {"validate": int(found[-1]) if found else 0, "lint": rules}
+        lines = [ln[len("error: "):][:240] for ln in vout.splitlines() if ln.startswith("error: ")] + lines
+        out = {"validate": int(found[-1]) if found else 0, "lint": rules, "lines": lines}
         if len(self._cache) > 32:
             self._cache.clear()
         self._cache[key] = out
@@ -213,3 +215,166 @@ def run(incumbent, candidate, patch, snap, triggers, menus, costs, ledger=None, 
     if ok:
         ok = step("anchored", lambda: anchored(candidate, snap, triggers, menus, costs))
     return {"ok": ok, "partial": partial, "steps": steps}
+
+
+# ---------------------------------------------------------------------------------------------- per operation
+# Stream 2 (11-12 Dec): 23 DeepSeek patches and 6 Claude patches were thrown away whole at validate or lint for a
+# few new errors. Now each op is judged on its own: shape and invariants per op (cheap), the planning tools on the
+# whole candidate, and when they find new errors the ops behind them are found (by the errors' keys, then by
+# groups of ops) and left out with the errors as their reason; the rest goes in.
+
+LINT_ROOTS = {"production": ("production", "production_priority", "production_floors", "stockpile_targets"),
+              "focus": ("focus_path", "focus_fallback", "focus_when", "focus_deadlines"),
+              "fair": ("diplomacy", "decision_rules", "decisions"),
+              "research": ("research_path", "research_priority", "research_fallback"),
+              "construction": ("construction_plan", "construction"), "politics": ("politics", "politics_auto"),
+              "decisions": ("decision_rules", "decisions"), "war": ("war", "operations", "army_group", "armies"),
+              "training": ("training", "training_rules", "templates"), "designs": ("designs",),
+              "army": ("army_layout", "armies", "army_group"), "navy": ("navy",), "air": ("air_plan", "air")}
+MAX_TOOL_RUNS = 4
+
+
+def _norm(line):
+    return re.sub(r"\d+", "#", line)
+
+
+def new_errors(before, after):
+    """The error lines of `after` that `before` does not have (numbers ignored, so a shifted index matches)."""
+    have = {}
+    for ln in before.get("lines") or []:
+        have[_norm(ln)] = have.get(_norm(ln), 0) + 1
+    out = []
+    for ln in after.get("lines") or []:
+        k = _norm(ln)
+        if have.get(k):
+            have[k] -= 1
+        else:
+            out.append(ln)
+    return out
+
+
+def _error_roots(line, keys):
+    """The plan keys an error line names: the lint rule's family, the validate line's first key, any op key in it."""
+    roots = set()
+    m = re.match(r"lint ([a-z_]+)\.", line)
+    if m:
+        roots.update(LINT_ROOTS.get(m.group(1), (m.group(1),)))
+    m = re.match(r"(?:schema: )?([a-z_]+)(?:\[|\.|:| )", line)
+    if m and not line.startswith("lint "):
+        roots.add(m.group(1))
+    roots.update(k for k in keys if re.search(r"\b%s\b" % re.escape(k), line))
+    return roots
+
+
+def _worse(before, after, exempt=()):
+    out = []
+    if after["validate"] > before["validate"]:
+        out.append("validate_plan --strict: %d errors, the plan in force has %d" % (after["validate"],
+                                                                                 before["validate"]))
+    out += ["lint %s: %d errors, the plan in force has %d" % (r, n, before["lint"].get(r, 0))
+            for r, n in sorted(after["lint"].items()) if n > before["lint"].get(r, 0) and r not in exempt]
+    return out
+
+
+def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=None, incumbent_key=None, done=(),
+             allowed=None):
+    """(candidate, results, report): the patch applied op by op. results as patch.apply_each (each refused op with
+    its reason); report {"ok": any op went in, "partial", "steps", "advice"}: advice lists what the anchored gate
+    still finds (a low queue, a short family) for the repair round; it refuses no op."""
+    steps = []
+    t0 = time.time()
+
+    def check(before, after, sub):
+        return invariants(before, after, sub, snap, ledger)
+
+    candidate, results = pt.apply_each(incumbent, patch, done, allowed=allowed, check=check)
+    steps.append({"gate": "shape+invariants", "ok": all(r["ok"] for r in results),
+                  "detail": [r["why"] for r in results if not r["ok"]][:8], "seconds": round(time.time() - t0, 2)})
+    norm = pt.normalize(patch)
+    if tools is not None and any(r["ok"] for r in results):
+        try:
+            tools.counts(incumbent, incumbent_key)
+        except Exception as exc:  # noqa: BLE001 - stream 2: 5 updates died whole on a lint timeout
+            steps.append({"gate": "validate+lint", "ok": True, "seconds": 0, "detail": [
+                "the planning tools failed (%s): the ops went in on shape and invariants only" % type(exc).__name__]})
+            tools = None
+    if tools is not None and any(r["ok"] for r in results):
+        before = tools.counts(incumbent, incumbent_key)
+        runs = [0]
+
+        def judge(plan, sub):
+            runs[0] += 1
+            exempt = START_POOL_RULES if _adds_lines_from_now(sub, snap) else ()
+            after = tools.counts(plan)
+            return _worse(before, after, exempt), after
+
+        def rebuild(keep):
+            sub = dict(norm, ops=[op for i, op in enumerate(norm["ops"]) if i in keep])
+            plan, rows = pt.apply_each(incumbent, sub, done, allowed=allowed, check=check)
+            index = sorted(keep)
+            for r in rows:   # rows of the sub-patch, back to the patch's own op numbers
+                r["i"] = index[r["i"]] if r["i"] is not None else None
+            return plan, rows, sub
+
+        t1 = time.time()
+        keep = {r["i"] for r in results if r["ok"]}
+        worse, after = judge(candidate, pt.accepted(norm, results))
+        refused = {}
+        if worse:
+            new = new_errors(before, after) or worse
+            keys = {pt._root(norm["ops"][i]["key"]) for i in keep}
+            blamed = {}
+            for line in new:
+                for root in _error_roots(line, keys) & keys:
+                    blamed.setdefault(root, []).append(line)
+            suspects = {i for i in keep if pt._root(norm["ops"][i]["key"]) in blamed}
+            if suspects and suspects != keep:
+                trial_keep = keep - suspects
+                plan, rows, sub = rebuild(trial_keep)
+                w2, _ = judge(plan, sub)
+                if not w2:
+                    for i in suspects:
+                        refused[i] = blamed[pt._root(norm["ops"][i]["key"])]
+                    keep = trial_keep
+                    worse = []
+            if worse:
+                # by groups of ops on one top-level key, in order, each kept when the plan with it stays no worse
+                groups = []
+                for i in sorted(keep):
+                    root = pt._root(norm["ops"][i]["key"])
+                    if groups and groups[-1][0] == root:
+                        groups[-1][1].append(i)
+                    else:
+                        groups.append((root, [i]))
+                kept = set()
+                for root, idx in groups:
+                    if runs[0] >= MAX_TOOL_RUNS + 1:
+                        for i in idx:
+                            refused[i] = ["not checked: the planning tools' budget for this update is spent "
+                                          "(%d runs); send it again" % MAX_TOOL_RUNS]
+                        continue
+                    plan, rows, sub = rebuild(kept | set(idx))
+                    w3, a3 = judge(plan, sub)
+                    if w3:
+                        lines = new_errors(before, a3) or w3
+                        for i in idx:
+                            refused[i] = lines[:4]
+                    else:
+                        kept |= set(idx)
+                keep = kept
+        if refused:
+            candidate, rows, _ = rebuild(keep)
+            by_i = {r["i"]: r for r in results}
+            for i, lines in refused.items():
+                by_i[i].update(ok=False, why="ops[%d]: the planning tools find new errors with it: %s"
+                               % (i, " | ".join(lines[:4])))
+            for r in rows:   # an op that leant on a refused one
+                if not r["ok"] and r["i"] not in refused:
+                    by_i[r["i"]].update(ok=False, why=r["why"])
+        steps.append({"gate": "validate+lint", "ok": not refused, "runs": runs[0],
+                      "detail": sorted({ln for v in refused.values() for ln in v})[:8],
+                      "seconds": round(time.time() - t1, 2)})
+    advice = anchored(candidate, snap, triggers, menus, costs) if any(r["ok"] for r in results) else []
+    steps.append({"gate": "anchored", "ok": not advice, "detail": advice[:8], "seconds": 0, "advisory": True})
+    return candidate, results, {"ok": any(r["ok"] for r in results), "partial": tools is None, "steps": steps,
+                                "advice": advice}

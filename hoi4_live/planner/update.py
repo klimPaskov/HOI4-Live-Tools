@@ -159,6 +159,9 @@ class Updater:
         os.makedirs(self.dir, exist_ok=True)
         self.journal = os.path.join(self.dir, "journal.jsonl")
         self.count = sum(1 for n in os.listdir(self.dir) if n.startswith("update-"))
+        self.deferred = []      # triggers of updates the budget skipped: they go with the next model update
+        import threading
+        self._count_lock = threading.Lock()
 
     def _journal(self, entry):
         with open(self.journal, "a", encoding="utf-8") as f:
@@ -198,38 +201,168 @@ class Updater:
         trial["summary"] = "default: " + "; ".join(p["summary"] for p in kept)
         return trial, candidate, result, dropped
 
-    def _retry_refused(self, folder, plan, patch, escalated, dear, done):
-        """None when the model's patch applies; else (why the retry did not run or "", the retry's answer or None,
-        the refusal): ONE immediate retry in the same update, its prompt carrying the refusal, counted in the
-        budget (the live stream of 11 Dec: answers refused for their format reached nothing)."""
-        if not patch.get("ops") or self.proposer.name != "model":
-            return None
-        try:
-            pt.apply(plan, patch, done=done)
-            return None
-        except pt.PatchError as exc:
-            why = str(exc)
-        allowed, skip = self.budget.allow(escalated, dear)
-        if not allowed:
-            return skip, None, why
-        path = os.path.join(folder, "prompt.md")
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-        if os.path.exists(os.path.join(folder, "patch.json")):
-            os.replace(os.path.join(folder, "patch.json"), os.path.join(folder, "patch.refused.json"))
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text + "\nYour previous patch (patch.refused.json) was refused: %s\nWrite a corrected patch: "
-                    "the same decision in the exact op shapes above.\n" % why)
-        again = self.proposer.propose(folder, escalated)
-        self.budget.record(again.get("seconds"), again.get("tokens"), escalated, again.get("role"),
-                           ok=again.get("patch") is not None, critical=dear)
-        return "", again, why
-
-    def run(self, triggers, snap, h, plan_state=None):
+    # ------------------------------------------------------------------ the computed default
+    def _apply_default(self, entry, default, menus, snap, triggers, done):
+        """The menus' computed picks go in first, before any model call (F4, 13 Dec: nothing waits for the planner's
+        model; its answer goes in on top when it arrives). Returns the journal record."""
         t0 = self.clock()
-        self.count += 1
-        folder = os.path.join(self.dir, "update-%d" % self.count)
+        plan, sha = self.store.read()
+        record = {"proposer": "default", "summary": default.get("summary"), "ops": len(default.get("ops") or [])}
+        entry["proposals"].append(record)
+        try:
+            candidate = pt.apply(plan, default, done=done)
+        except pt.PatchError as exc:
+            candidate, result = None, {"ok": False, "steps": [{"gate": "apply", "ok": False, "detail": [str(exc)]}]}
+        else:
+            result = gt.run(plan, candidate, default, snap, triggers, menus, self.costs or _flat(), self.ledger,
+                            self.tools, incumbent_key=sha)
+        proposal = default
+        if not result["ok"]:
+            # one domain's pick must not hold back the others: keep each domain's pick that passes with the
+            # ones kept before it, and withhold the failing ones for a while
+            proposal, candidate, result, dropped = self._split_default(plan, menus, snap, triggers, sha, done)
+            record.update(dropped=dropped, summary=proposal.get("summary"), ops=len(proposal.get("ops") or []))
+        record["gates"] = result
+        if not result["ok"] or candidate is None:
+            failed = [s for s in result["steps"] if not s["ok"]][-1]
+            record["result"] = "gates: %s" % failed["gate"]
+            self.ledger.add(snap.get("day"), "update", "%s:default" % entry["folder"], "rejected",
+                            "%s: %s" % (failed["gate"], "; ".join(failed["detail"])))
+        else:
+            self._store(entry, record, "default", proposal, candidate, sha, result.get("partial"), snap)
+        entry["latency"]["default_s"] = round(self.clock() - t0, 2)
+        return record
+
+    def _store(self, entry, record, name, proposal, candidate, sha, partial, snap):
+        """Apply a candidate to the store; True when it went in. A conflict is recorded (the caller may re-apply)."""
+        write_json(os.path.join(self.dir, entry["folder"], "applied.json" if name == "default"
+                                else "applied-%s.json" % name), proposal)
+        try:
+            version = self.store.apply(candidate, sha, proposal.get("summary") or name, proposer=name,
+                                       trigger=",".join(entry["triggers"])[:300], gates="partial" if partial else "full")
+        except Conflict as exc:
+            record["result"] = "conflict: %s" % exc
+            return False
+        record["result"] = "applied v%d" % version + (record.pop("_suffix", "") or "")
+        entry["version"] = version
+        entry["applied"] = name
+        entry.setdefault("applied_by", []).append(name)
+        entry["summary"] = proposal.get("summary")
+        for op in proposal.get("ops") or []:
+            self.ledger.add(snap.get("day"), "patch", "%s:%s" % (op.get("op"), op.get("key")), "applied",
+                            proposal.get("summary"))
+        return True
+
+    # ------------------------------------------------------------------ the model's answer, per operation
+    def _judge(self, plan, sha, patch, snap, triggers, menus, done):
+        return gt.run_each(plan, patch, snap, triggers, menus, self.costs or _flat(), self.ledger, self.tools,
+                           incumbent_key=sha, done=done)
+
+    def _repair_prompt(self, results, report, patch):
+        norm = pt.normalize(patch)
+        lines = ["", "## Your patch, per operation", ""]
+        for r in results:
+            op = norm["ops"][r["i"]] if r.get("i") is not None and r["i"] < len(norm.get("ops") or []) else {}
+            lines.append("- ops[%s] %s %s: %s" % (r.get("i"), r.get("op"), r.get("key"),
+                                                   "APPLIED" if r["ok"] else "REFUSED: %s" % r["why"]))
+            if not r["ok"] and op:
+                lines.append("    the op was: %s" % json.dumps(op, ensure_ascii=False)[:600])
+        if report.get("advice"):
+            lines += ["", "Still open after the applied ops: %s" % "; ".join(report["advice"][:6])]
+        lines += ["", "The applied ops are in the plan now. Answer with a patch that holds ONLY corrected versions of "
+                  "the refused ops (or other ops that reach the same aim with keys the packet's menus and offers "
+                  "name), in the exact op shapes above, or {\"ops\": []} to drop them. This is the only repair "
+                  "round.", ""]
+        return "\n".join(lines)
+
+    def _model(self, entry, folder, got, escalated, snap, triggers, menus, done, dear):
+        """Apply the model's answer op by op on the plan in force now, one repair round for the refused ops, a
+        re-apply without a model call when the plan changed under it."""
+        t0 = self.clock()
+        info = {k: got.get(k) for k in ("role", "provider", "model", "seconds", "tokens", "usage", "cost_usd", "exit",
+                                       "note", "attempts") if got.get(k) is not None}
+        patch = got["patch"]
+        record = dict(info, proposer=self.proposer.name, summary=patch.get("summary"),
+                      ops=len(patch.get("ops") or []))
+        entry["proposals"].append(record)
+        if not patch.get("ops"):
+            record["result"] = "no change"
+            return
+        plan, sha = self.store.read()
+        candidate, results, report = self._judge(plan, sha, patch, snap, triggers, menus, done)
+        record["gates"] = {k: report[k] for k in ("ok", "partial", "steps")}
+        record["op_results"] = results
+        accepted = pt.accepted(patch, results)
+        refused = [r for r in results if not r["ok"]]
+        if refused:
+            self.ledger.add(snap.get("day"), "update", "%s:%s" % (entry["folder"], self.proposer.name), "rejected",
+                            "; ".join(str(r["why"]) for r in refused)[:300])
+        if refused and self.proposer.name == "model":
+            allowed, why, _info = self.budget.decide(triggers, escalated)
+            if not allowed and not dear:
+                record["repair"] = "skipped: " + why
+            else:
+                path = os.path.join(folder, "prompt.md")
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+                if os.path.exists(os.path.join(folder, "patch.json")):
+                    os.replace(os.path.join(folder, "patch.json"), os.path.join(folder, "patch.first.json"))
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text + self._repair_prompt(results, report, patch))
+                again = self.proposer.propose(folder, escalated)
+                self.budget.record(again.get("seconds"), again.get("tokens"), escalated, again.get("role"),
+                                   ok=again.get("patch") is not None, critical=dear)
+                rep = {k: again.get(k) for k in ("seconds", "tokens", "provider", "model", "note")
+                       if again.get(k) is not None}
+                fix = again.get("patch")
+                if isinstance(fix, dict) and fix.get("ops"):
+                    fix = dict(fix, escalated=bool(fix.get("escalated") or patch.get("escalated")),
+                               reason=fix.get("reason") or patch.get("reason"))
+                    candidate2, results2, report2 = self._judge(candidate, None, fix, snap, triggers, menus, done)
+                    rep.update(ops=len(fix["ops"]), op_results=results2)
+                    if any(r["ok"] for r in results2):
+                        candidate = candidate2
+                        accepted = pt.merge([accepted, pt.accepted(fix, results2)], summary=patch.get("summary"))
+                        accepted["escalated"] = bool(patch.get("escalated") or fix.get("escalated"))
+                        results = results + [dict(r, repair=1) for r in results2]
+                else:
+                    rep["result"] = "no change" if isinstance(fix, dict) else "no patch"
+                record["repair"] = rep
+        n_ok = sum(1 for r in results if r["ok"])
+        record["ops_applied"] = n_ok
+        record["ops_refused"] = sum(1 for r in results if not r["ok"])
+        if not n_ok:
+            record["result"] = "refused: every op (%s)" % "; ".join(str(r["why"]) for r in results)[:600]
+        else:
+            record["_suffix"] = " (%d of %d ops%s)" % (n_ok, len(results),
+                                                       ", %d after repair" % sum(1 for r in results if r.get("repair")
+                                                                                 and r["ok"])
+                                                       if any(r.get("repair") for r in results) else "")
+            accepted["summary"] = accepted.get("summary") or patch.get("summary")
+            if not self._store(entry, record, self.proposer.name, accepted, candidate, sha, report["partial"], snap):
+                # the plan changed under the answer (the executor, the stage, another update): the accepted ops
+                # again on the plan in force, no model call
+                plan, sha = self.store.read()
+                candidate, results3, report3 = self._judge(plan, sha, accepted, snap, triggers, menus, done)
+                if any(r["ok"] for r in results3):
+                    record["_suffix"] = " (re-applied after a conflict, %d ops)" % sum(r["ok"] for r in results3)
+                    self._store(entry, record, self.proposer.name, pt.accepted(accepted, results3), candidate, sha,
+                                report3["partial"], snap)
+        record.pop("_suffix", None)
+        entry["latency"]["model_apply_s"] = round(self.clock() - t0, 2)
+
+    def run(self, triggers, snap, h, plan_state=None, model=True):
+        t0 = self.clock()
+        with self._count_lock:     # a default-only update may run beside a model update (worker fast lane)
+            self.count += 1
+            number = self.count
+        folder = os.path.join(self.dir, "update-%d" % number)
         os.makedirs(folder, exist_ok=True)
+        carried = [t for t in self.deferred if t["id"] not in {x["id"] for x in triggers}]
+        if model and carried:
+            from .triggers import ranked
+            triggers = ranked(list(triggers) + carried)
+            self.deferred = []
         plan, sha = self.store.read()
         escalated = any(t["class"] == "strategy" for t in triggers)
         menus = mn.build(plan, snap, h, triggers, self.facts, self.ledger)
@@ -249,95 +382,48 @@ class Updater:
         write_json(os.path.join(folder, "packet.json"), packet)
         with open(os.path.join(folder, "prompt.md"), "w", encoding="utf-8") as f:
             f.write(pk.prompt(os.path.join(folder, "packet.json"), os.path.join(folder, "patch.json"), escalated))
-        entry = {"update": self.count, "date": snap.get("date"), "day": snap.get("day"),
+        entry = {"update": number, "folder": os.path.basename(folder), "date": snap.get("date"), "day": snap.get("day"),
+                 "model": bool(model and self.proposer is not None),
                  "triggers": [t["id"] for t in triggers], "escalated": escalated, "proposals": [],
-                 "principles": [p["id"] for p in packet["principles"]]}
-        proposals = []
-        if self.proposer is not None:
+                 "principles": [p["id"] for p in packet["principles"]], "latency": {},
+                 "carried": [t["id"] for t in carried] if model else []}
+        seen = [t.get("seen_at") for t in triggers if isinstance(t.get("seen_at"), (int, float))]
+        if seen:
+            entry["latency"]["waited_s"] = round(t0 - min(seen), 2)
+        done = done_set(snap, plan_state)
+        # 1. the computed default goes in now; nothing waits for a model
+        if default["ops"]:
+            self._apply_default(entry, default, menus, snap, triggers, done)
+        # 2. the model's answer, when the hour's use allows it by value and urgency (budget.decide)
+        if self.proposer is not None and model:
             from .triggers import critical as is_critical
             dear = is_critical(triggers)
-            allowed, why = (True, "") if self.proposer.name == "agent" else self.budget.allow(escalated, dear)
+            if self.proposer.name == "agent":
+                allowed, why, binfo = True, "the user's agent", {}
+            else:
+                allowed, why, binfo = self.budget.decide(triggers, escalated)
+            entry["budget"] = dict(binfo, decision=why)
             if allowed:
+                tm = self.clock()
                 got = self.proposer.propose(folder, escalated)
+                entry["latency"]["model_s"] = round(self.clock() - tm, 2)
                 if self.proposer.name == "model":
                     self.budget.record(got["seconds"], got.get("tokens"), escalated, got.get("role"),
                                        ok=got.get("patch") is not None, critical=dear)
-                info = {k: got.get(k) for k in ("role", "provider", "model", "seconds", "tokens", "usage", "cost_usd", "exit", "note")
-                        if got.get(k) is not None}
                 if isinstance(got.get("patch"), dict):
-                    retry = self._retry_refused(folder, plan, got["patch"], escalated, dear, done_set(snap, plan_state))
-                    if retry is not None:
-                        # the refused answer stays in the journal; the retry is the model's proposal
-                        refused, again, why = retry
-                        entry["proposals"].append(dict(info, proposer=self.proposer.name,
-                                                       summary=got["patch"].get("summary"),
-                                                       ops=len(got["patch"].get("ops") or []),
-                                                       result="refused: %s" % why))
-                        self.ledger.add(snap.get("day"), "update", "update-%d:%s" % (self.count, self.proposer.name),
-                                        "rejected", why)
-                        if again is not None and isinstance(again.get("patch"), dict):
-                            info = dict({k: again.get(k) for k in ("role", "provider", "model", "seconds", "tokens",
-                                                                    "usage", "cost_usd", "exit", "note") if again.get(k) is not None},
-                                        retry=1)
-                            proposals.append((self.proposer.name, again["patch"], info))
-                        elif again is not None:
-                            entry["proposals"].append({"proposer": self.proposer.name, "retry": 1,
-                                                       "result": "no patch"})
-                        else:
-                            entry["proposals"].append({"proposer": self.proposer.name, "retry": 1,
-                                                       "result": "skipped: " + refused})
-                    else:
-                        proposals.append((self.proposer.name, got["patch"], info))
+                    self._model(entry, folder, got, escalated, snap, triggers, menus, done, dear)
                 else:
+                    info = {k: got.get(k) for k in ("role", "provider", "model", "seconds", "tokens", "usage",
+                                                   "cost_usd", "exit", "note", "attempts") if got.get(k) is not None}
                     entry["proposals"].append(dict(info, proposer=self.proposer.name, result="no patch"))
             else:
-                entry["proposals"].append({"proposer": self.proposer.name, "result": "skipped: " + why})
-        if default["ops"]:
-            proposals.append(("default", default, {}))
-        done = done_set(snap, plan_state)
-        for name, proposal, info in proposals:
-            record = dict(info, proposer=name, summary=proposal.get("summary"), ops=len(proposal.get("ops") or []))
-            entry["proposals"].append(record)
-            if not proposal.get("ops"):
-                record["result"] = "no change"
-                continue
-            try:
-                candidate = pt.apply(plan, proposal, done=done)
-            except pt.PatchError as exc:
-                record["result"] = "refused: %s" % exc
-                self.ledger.add(snap.get("day"), "update", "update-%d:%s" % (self.count, name), "rejected", exc)
-                continue
-            result = gt.run(plan, candidate, proposal, snap, triggers, menus, self.costs or _flat(), self.ledger,
-                            self.tools, incumbent_key=sha)
-            record["gates"] = result
-            if not result["ok"] and name == "default":
-                # one domain's pick must not hold back the others: keep each domain's pick that passes with the
-                # ones kept before it, and withhold the failing ones for a while
-                proposal, candidate, result, dropped = self._split_default(plan, menus, snap, triggers, sha, done)
-                record.update(gates=result, dropped=dropped, summary=proposal.get("summary"),
-                              ops=len(proposal.get("ops") or []))
-            if not result["ok"]:
-                failed = [s for s in result["steps"] if not s["ok"]][-1]
-                record["result"] = "gates: %s" % failed["gate"]
-                self.ledger.add(snap.get("day"), "update", "update-%d:%s" % (self.count, name), "rejected",
-                                "%s: %s" % (failed["gate"], "; ".join(failed["detail"])))
-                continue
-            write_json(os.path.join(folder, "applied.json"), proposal)
-            try:
-                version = self.store.apply(candidate, sha, proposal.get("summary") or name, proposer=name,
-                                           trigger=",".join(entry["triggers"])[:300], gates="partial" if result["partial"] else "full")
-            except Conflict as exc:
-                record["result"] = "conflict: %s" % exc
-                break
-            record["result"] = "applied v%d" % version
-            entry["version"] = version
-            entry["applied"] = name
-            entry["summary"] = proposal.get("summary")
-            for op in proposal.get("ops") or []:
-                self.ledger.add(snap.get("day"), "patch", "%s:%s" % (op.get("op"), op.get("key")), "applied",
-                                proposal.get("summary"))
-            break
+                entry["proposals"].append({"proposer": self.proposer.name, "result": "skipped: " + why,
+                                           "skip": binfo})
+                known = {t["id"] for t in self.deferred}
+                self.deferred += [t for t in triggers if t["id"] not in known]
+                self.deferred = self.deferred[-40:]
         entry["seconds"] = round(self.clock() - t0, 2)
+        entry["latency"]["total_s"] = entry["seconds"]
         self._journal(entry)
         return entry
 
