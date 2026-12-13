@@ -110,6 +110,8 @@ static int load_save_dir(char *out, size_t n) {
     return testload_save_dir(*_NSGetArgc(), *_NSGetArgv(), getenv("HOME"), out, n);
 }
 
+static void settle_ping(void *s) { dispatch_semaphore_signal((dispatch_semaphore_t)s); }
+
 static int be_load_save(const char *name, int64_t tag, char *out, size_t n) {
     if (!g_testbed_lock) { snprintf(out, n, "\"result\":\"refused\",\"reason\":\"the in-session load is off: this game was not launched for a test bed (HOI4_INPROC_ACCEL)\""); return 0; }
     if (!g_policy.build_verified) { snprintf(out, n, "\"result\":\"refused\",\"reason\":\"unsupported_build\""); return 0; }
@@ -144,13 +146,29 @@ static int be_load_save(const char *name, int64_t tag, char *out, size_t n) {
         return 0; /* the job keeps its reference */
     }
     int ok = j->ran && j->loaded && j->after.ok && j->after.has_date;
+    /* after a load the main thread stays busy for about a second (live: a speed post right after expired at 1059 ms or
+     * waited 991 ms): the answer waits until the main thread runs an empty job within one frame again, so the caller's
+     * next post finds it free (at most 5 s; settle_ms says how long) */
+    double settle_ms = -1;
+    if (ok) {
+        long long s0 = mono_us();
+        while (mono_us() - s0 < 5000000) {
+            dispatch_semaphore_t s = dispatch_semaphore_create(0);
+            long long q = mono_us();
+            dispatch_async_f(dispatch_get_main_queue(), s, settle_ping);
+            if (dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) break; /* s leaks: the job still holds it */
+            dispatch_release(s);
+            if (mono_us() - q < 50000) break;
+        }
+        settle_ms = (mono_us() - s0) / 1000.0;
+    }
     snprintf(out, n, "\"result\":\"%s\",\"name\":\"%s\",\"tag\":%d,\"before\":{\"date\":\"%s\",\"tag\":%d,\"tag_s\":\"%s\"},"
              "\"after\":{\"date\":\"%s\",\"tag\":%d,\"tag_s\":\"%s\",\"paused\":%s},\"main_ms\":%.1f,\"wait_ms\":%.1f,\"requeues\":%d,"
-             "\"producer_stopped\":%s,\"start_step\":\"%s\",\"started_before\":%d,\"started_after\":%d,\"reason\":\"%s\"",
+             "\"producer_stopped\":%s,\"start_step\":\"%s\",\"started_before\":%d,\"started_after\":%d,\"settle_ms\":%.1f,\"reason\":\"%s\"",
              ok ? "loaded" : (j->ran ? "load_failed" : "refused"), j->name, j->tag_used, j->before.date_s, j->before.tag, j->before.tag_s,
              j->after.date_s, j->after.tag, j->after.tag_s, j->after.paused ? "true" : "false", j->main_us / 1000.0,
              (mono_us() - j->queued_us) / 1000.0, j->requeues, was_producing ? "true" : "false",
-             j->start_step < 0 ? "unresolved" : j->start_step ? "ran" : "not_needed", j->started_before, j->started_after, j->reason);
+             j->start_step < 0 ? "unresolved" : j->start_step ? "ran" : "not_needed", j->started_before, j->started_after, settle_ms, j->reason);
     jobload_release(j);
     return ok;
 }

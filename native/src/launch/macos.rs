@@ -2985,7 +2985,7 @@ impl MacClock {
             }
             // bridge c9 slice 4: membership and provinces from the module's one read when the in-process backend is
             // explicit (never under auto before BED-armies passes); the memory reads otherwise
-            let pre = inproc_armies::prefetch();
+            let pre = inproc_armies::prefetch(crate::game::date_raw(process).ok());
             let mut view = armies::armies_with(process, pre.as_ref())?;
             // live c9 READ 1: per division its march target, plan order and combat (null when unread)
             armies_extras(
@@ -13538,7 +13538,7 @@ fn reach_read(process: &dyn Process, ids: &[i32]) -> Result<Value> {
     let dir = mapdata::game_dir(exe)?;
     let nb = reach::neighbours(&dir)?;
     let index = mapdata::state_province_index(&dir)?;
-    let view = armies::armies_with(process, inproc_armies::prefetch().as_ref())?;
+    let view = armies::armies_with(process, inproc_armies::prefetch(crate::game::date_raw(process).ok()).as_ref())?;
     let at = ui::read(process, armies::division_provinces)?;
     let place = |id: &str| at.get(id).copied().flatten();
     let mut armies_list: Vec<reach::Army> = view["armies"]

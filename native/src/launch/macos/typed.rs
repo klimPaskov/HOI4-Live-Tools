@@ -246,7 +246,7 @@ fn read_now(ch: &mut Channel, a: &Ask) -> Result<Option<i64>> {
 
 fn context(process: &dyn crate::platform::Process) -> Ctx {
     let mut c = Ctx::default();
-    if let Some(snap) = super::inproc_armies::prefetch() {
+    if let Some(snap) = super::inproc_armies::prefetch(None) {
         c.groups = snap
             .groups
             .values()

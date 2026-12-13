@@ -221,6 +221,9 @@ impl Channel {
     }
 
     fn call(&mut self, req: Value) -> Result<Value> {
+        if !is_read_op(req["op"].as_str().unwrap_or("")) {
+            note_write();
+        }
         let v = self.lease.call(req)?;
         let hello = self.lease.hello();
         if !hello.is_null() && *hello != self.hello {
@@ -456,6 +459,30 @@ impl Drop for ManySegment {
 
 /// The module's minimum gap between stage-2 requests is 50 ms; 60 leaves room for clock skew.
 const POST_GAP: Duration = Duration::from_millis(60);
+/// The module's requests that only read (the main-thread reads included): every other request (a post, a batch,
+/// a load, input, a window closed) may change what a read answers, so a read kept for reuse is dropped by it.
+const READ_OPS: &[&str] = &[
+    "armies", "intel", "read", "raids", "hello", "typed_read", "typed_crews", "status", "navair_read",
+    "land_read", "capture", "produce_stats", "orders", "mios", "fronts", "dominance", "diplomacy_actions",
+    "surrender",
+];
+
+pub(super) fn is_read_op(op: &str) -> bool {
+    READ_OPS.contains(&op)
+}
+
+static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts every request through the channel that may change the game (`is_read_op` false). A read reused within
+/// one game hour is reused only while this count is unchanged.
+pub(super) fn writes() -> u64 {
+    WRITES.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(super) fn note_write() {
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
 static LAST_POST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// Wait until `POST_GAP` has passed since the last request this process sent, and mark this one.
