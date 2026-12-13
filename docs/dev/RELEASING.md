@@ -42,8 +42,9 @@ raw file copies them too). On that day remove the "not published yet" lines and 
 
    The install must end with `server answers: N tools` and exit code 0. On a machine with a game, run one short
    scenario (`hoi4_status`, `hoi4_screen`) through the installed launcher.
-4. **Licence.** `LICENSE` is Apache-2.0 and `NOTICE` lists the dependencies the installer fetches; re-check
-   `NOTICE` when `requirements.txt` changes (no dependency may be added whose licence forbids this use).
+4. **Licence.** `LICENSE` is the PolyForm Noncommercial License 1.0.0. `NOTICE` lists the Rust crates compiled into
+   the native runtime and the packages the installer fetches; re-check it when `native/Cargo.lock` or
+   `requirements.txt` changes (no dependency may be added whose licence conflicts with these terms).
 5. **Commit** everything that goes into the archive. `build_release.py` refuses uncommitted changes to payload files.
 6. **Build.** `python scripts/build_release.py`. It writes `dist/hoi4-live-tools-<version>.zip` and
    `dist/SHA256SUMS.txt` and prints the SHA-256. The archive is deterministic: the same commit gives the same

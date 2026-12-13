@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Licence.** HOI4 Live Tools is now licensed under the PolyForm Noncommercial License 1.0.0 (`LICENSE`): free to
+  use, change and share for any noncommercial purpose; selling it or a version of it, or running a paid or monetised
+  service on it, is not permitted. Releases published before this change (up to and including 1.5.0-beta.2) keep the
+  licence they were published with. `NOTICE` now also lists the Rust crates compiled into the native runtime and
+  credits IC Graphs, whose CSV export format the campaign analytics follow.
 - The campaign-analytics reads `hoi4_metrics`, `hoi4_series` and `hoi4_events_query` are served by the play server
   (`hoi4-live-play`, also batchable and answered without a run), by the Python stdio server (read-only analytics
   family) and by the native server when it is given the interpreter (`HOI4_ANALYTICS_PYTHON`, with

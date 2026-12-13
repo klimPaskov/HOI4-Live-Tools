@@ -41,5 +41,5 @@ That is what the release workflow does for the macOS archive (1.20.1.0). Linux r
 
 ## Licence
 
-Apache-2.0, like the rest of the repository. Third-party code keeps its own licence notices; see the repository's
-[NOTICE](../NOTICE).
+The PolyForm Noncommercial License 1.0.0, like the rest of the repository ([LICENSE](../LICENSE)). Third-party code
+keeps its own licence notices; see the repository's [NOTICE](../NOTICE).
