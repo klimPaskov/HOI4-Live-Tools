@@ -11,6 +11,7 @@ import re
 from hoi4facts.script import _pairs, get, get1
 
 TAG_RE = re.compile(r"^[A-Z][A-Z0-9]{2}$")
+ALIASES = {}   # common/country_tag_aliases: alias -> the original tag it stands for (filled by the campaign)
 
 
 def _and(rs):
@@ -110,7 +111,7 @@ class FrameState:
             return prev
         if v == "THIS":
             return scope
-        return v if TAG_RE.match(v) else None
+        return ALIASES.get(v, v) if TAG_RE.match(v) else None
 
     def one(self, key, v, op, scope, root, frm, prev):
         k = key or ""

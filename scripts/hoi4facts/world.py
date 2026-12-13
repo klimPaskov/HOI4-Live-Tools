@@ -625,6 +625,11 @@ class World:
                                           random_days=num(get1(v, "random_days")) if isinstance(v, list) else None))
             elif kl in ("complete_national_focus",):
                 out["completed_focuses"].append(F(v, line))
+            elif kl == "unlock_national_focus" and isinstance(v, str):
+                # a history file marks the focus done without its reward (the 1939 start does this)
+                out["completed_focuses"].append(dict(F(v, line), kind="unlock"))
+            elif kl == "create_wargoal" and isinstance(v, list):
+                out.setdefault("wargoals", []).append(dict(F(get1(v, "target"), line), type=get1(v, "type")))
             elif kl == "add_dynamic_modifier" and isinstance(v, list):
                 out["dynamic_modifiers"].append(F(get1(v, "modifier"), line))
             elif kl == "set_power_balance" and isinstance(v, list):

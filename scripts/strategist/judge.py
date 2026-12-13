@@ -103,7 +103,7 @@ def prompt(kind, payload):
     s = SCHEMAS[kind]
     return (f"{s['ask']}\n\nAnswer with ONE JSON object and nothing else, with these keys:\n"
             f"{json.dumps(s['out'], indent=1)}\n\nUse only ids that appear in the input. Input:\n"
-            f"{json.dumps(payload, indent=1, default=str)[:60000]}\n")
+            f"{json.dumps(payload, indent=1, default=_plain)[:60000]}\n")
 
 
 def _extract(text):
@@ -175,6 +175,11 @@ def call_model(kind, payload, role="strategist", run_dir=None, timeout=900):
 
 
 _STOP = []
+
+
+def _plain(o):
+    """Sets as sorted lists: the prompt (and so the candidate order a judgement indexes) is the same every run."""
+    return sorted(o, key=str) if isinstance(o, (set, frozenset)) else str(o)
 
 
 def judge(kind, payload, default, mode="offline", run_dir=None, timeout=900, role="strategist"):

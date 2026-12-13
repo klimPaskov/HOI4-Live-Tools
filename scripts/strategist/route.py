@@ -698,6 +698,12 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
     taken, rows, day, skipped, pending, wars = set(), [], start, set(), [], []
     # wars from other countries' frames: declared on us (defence), or a faction leader's war we are called to
     pending += [dict(x) for x in external or []]
+    # war goals the start already holds (history create_wargoal): a war we may declare from the first day
+    for g_ in world.country(tag).get("wargoals") or []:
+        if g_.get("v"):
+            pending.append({"focus": None, "focus_name": "war goal held at the start", "target": g_["v"], "day": start,
+                            "type": g_.get("type"), "expire": 0, "declared_by": tag, "via": [], "unknown_triggers": 0,
+                            "why": f"history: {g_.get('src')}"})
     capital_of = {}
     extra = []          # focuses opened by a war (war_focuses), run as soon as available
 
@@ -1007,9 +1013,18 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
                              "note": "the frame has nothing open before its next historical month: the chooser fills it"})
                 day = due
                 continue
+        blk = _focus_block(world, tag, pick)
+        byp = get1(blk, "bypass") if blk else None
+        if isinstance(byp, list) and byp and cp.fs(day).eval(byp, tag, tag, None, None) is True:
+            # the game completes a focus whose bypass holds at once, without its reward (e.g. a 1939 start
+            # where the land the focus would take is already ours)
+            rows.append({"id": pick, "name": tree[pick].get("name"), "start": fmt_day(day), "end": fmt_day(day),
+                         "end_day": day, "days": 0, "hint": hints.get(pick), "effects": [], "bypassed": True})
+            taken.add(pick)
+            cp.focuses.add(pick)
+            continue
         d = int(tree[pick].get("days") or 70)
         end = day + d
-        blk = _focus_block(world, tag, pick)
         recs, unk = cp.effects(blk, end) if blk else ([], 0)
         # W1: wars waiting for the treaty now in the slot
         partner = cp.is_treaty_with_neighbour_of(recs, [w["target"] for w in pending])

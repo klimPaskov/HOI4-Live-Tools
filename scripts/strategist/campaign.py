@@ -27,6 +27,7 @@ import re
 from hoi4facts import derive, focus as FO
 from hoi4facts.script import parse_file, _pairs, get, get1
 
+from strategist import framestate as FSM
 from strategist.framestate import FrameState
 
 TAG_RE = re.compile(r"^[A-Z][A-Z0-9]{2}$")
@@ -104,7 +105,7 @@ class Effects:
             return scope
         if k == "OWNER" and isinstance(scope, str) and scope.startswith("S:"):
             return self.fs.owner.get(int(scope[2:]))
-        return k if isinstance(k, str) and TAG_RE.match(k) else None
+        return FSM.ALIASES.get(k, k) if isinstance(k, str) and TAG_RE.match(k) else None
 
     def _walk(self, block, scope, root, frm, prev, delay, seen, depth, out, cond):
         if not isinstance(block, list) or depth > 6:
@@ -299,6 +300,11 @@ class Campaign:
         self.owner = {s: r["owner"] for s, r in mp.states.items()}
         self.factions, self.guarantees, self.subjects = {}, {}, {}
         self.government = {}        # tag -> ruling party (history), None once an effect makes it uncertain
+        for p_ in world.game.files("common/country_tag_aliases"):
+            for k_, v_ in parse_file(p_):
+                ot = get1(v_, "original_tag") if isinstance(v_, list) else None
+                if k_ and isinstance(ot, str):
+                    FSM.ALIASES.setdefault(k_, ot)
         for t in world.game.country_tags():
             try:
                 c = world.country(t)
@@ -484,7 +490,7 @@ class Campaign:
                     out.add(x); why.setdefault(x, "AI prepares war on us and its bloc joins (W2)")
         mine = self.allies() | {self.me}
         out = {x for x in out if self.exists(x) and x not in mine and frozenset((x, self.me)) not in self.pacts}
-        return sorted(out), {k: why[k] for k in out}
+        return sorted(out), {k: why[k] for k in sorted(out)}
 
     def start_war(self, w):
         t = w["target"]
