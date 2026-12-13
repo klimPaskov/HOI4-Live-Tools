@@ -1261,6 +1261,9 @@ pub struct State {
     /// -> the visible project pool (its keys, hashed) at the refusal. Not picked again while the
     /// pool reads the same (a completed project stays in the pool and never comes back).
     pub(super) sp_refused: HashMap<String, u64>,
+    /// Resource owners (crate::owners): a refused option ("owner:<pool>:<id>") -> the signature
+    /// of the facts its refusal depends on; not offered again while they read the same.
+    pub(super) owner_held: HashMap<String, u64>,
     /// Orders not taken twice in a row, by signature and by class (the order without its
     /// magnitudes: an amount, a count): (failures in a row, inputs epoch at the last one). Such
     /// an order is not sent again until the inputs epoch moved or an order of the same tool was
@@ -2333,6 +2336,7 @@ impl Default for State {
             refusal_hold: HashMap::new(),
             inputs_epoch: 0,
             sp_refused: HashMap::new(),
+            owner_held: HashMap::new(),
             unchanged_fail: HashMap::new(),
             same_reason: HashMap::new(),
             refusals: plan_refusal::Refusals::default(),
@@ -31115,18 +31119,28 @@ mod tests {
             step.starts_with("doctrine fill land/infantry: inf_b"),
             "{step}"
         );
-        // neither a default nor the evaluators' ranking: held with the reason, nothing adopted
-        // (owner, 29 Nov 2026: no invented ranking, so not the first the game offers)
+        // neither a default nor the evaluators' ranking: the plan is a prior, never a
+        // precondition. With no target the experience serves there is no valuation, and the
+        // price only breaks the tie (said so); the naval folder, short of experience, is held
         let plan = json!({});
         let mut state = State::default();
-        let sent = adopted(&tools).len();
-        assert_eq!(
-            doctrine_fill(&mut state, &tools, &plan, "l", START).unwrap(),
-            None
-        );
+        let step = doctrine_fill(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(step.starts_with("doctrine fill land/infantry: inf_b"), "{step}");
+        assert!(step.contains("no valuation: cheapest"), "{step}");
         let held = plan_manage::note_of(&state, "doctrines").unwrap_or("");
-        assert!(held.contains(plan_manage::LEFT_BY_PLAN), "{held}");
-        assert_eq!(adopted(&tools).len(), sent);
+        assert!(held.contains("waits for experience"), "{held}");
+        // an unmet land target: the land folder's experience is valued by it and the record
+        // names it (the read has no effects per option, so the price still breaks the tie)
+        let plan = json!({"_targets": [{"id": "t_land", "kind": "force.land", "weight": 0.4,
+            "expect": "1936.3.1", "need": {"attack_divisions": {"est": 40}}}]});
+        let mut state = State::default();
+        let step = doctrine_fill(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(step.contains("serves t_land (weight 0.400"), "{step}");
+        assert!(step.contains("no valuation per option: cheapest"), "{step}");
         // the evaluators' ranking, best value first (inf_a 0.05 over inf_b 0.01), logged with
         // its value; inf_a's 100 > 120 - the plan's reserve of 30, so the best affordable one
         // (inf_b, 60) is taken instead of stopping at inf_a (owner, 6 Dec 2026)
@@ -31158,9 +31172,9 @@ mod tests {
         );
         let logged = plan_manage::note_of(&state, "doctrines_by_value").unwrap_or("");
         assert!(logged.contains("no plan row due"), "{logged}");
-        // checked every 14 days, not every tick
+        // checked once a game day, not every tick
         assert_eq!(
-            doctrine_fill(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
+            doctrine_fill(&mut state, &tools, &plan, "l", START + DAY / 2).unwrap(),
             None
         );
         // the plan's dated saving holds the pool, with its reason
