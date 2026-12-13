@@ -278,3 +278,95 @@ fn a_method_is_offered_only_with_its_capabilities_proven() {
     assert!(why.contains("army_offensive"), "{why}");
     assert_eq!(s.table().as_array().unwrap().len(), METHODS.len());
 }
+
+/// The core owns the loop (CONTRACT "the core owns the loop"): the old tick blocks for 10 s of wall
+/// time while 60 game hours pass; the core, on its own thread beside it, still takes every hour's
+/// picture, judges the last hour's order from the snapshot's verdicts and sends one batch each hour.
+#[test]
+fn the_core_runs_every_hour_while_the_old_tick_blocks_ten_seconds() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    struct Clocked {
+        start: Instant,
+        ms_per_hour: u64,
+        batches: AtomicUsize,
+        verdicts: Mutex<Vec<Value>>,
+    }
+    impl Clocked {
+        fn hour(&self) -> GameHour {
+            1_000 + (self.start.elapsed().as_millis() as u64 / self.ms_per_hour) as GameHour
+        }
+    }
+    impl Tools for Clocked {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            let h = self.hour();
+            match name {
+                "hoi4_snapshot" => {
+                    let v = std::mem::take(&mut *self.verdicts.lock().unwrap());
+                    Ok(json!({"date_raw": h, "image": {"generation": h}, "sections": {
+                        "clock": {"counter": h, "changed": true, "body": {"speed": 5, "paused": false}},
+                        "research": {"counter": h, "changed": true, "body": {"slots": []}},
+                        "orders": {"counter": h, "changed": true, "body": {"verdicts": v}}}}))
+                }
+                "hoi4_orders" => {
+                    self.batches.fetch_add(1, Ordering::Relaxed);
+                    let mut rows = Vec::new();
+                    for o in args["orders"].as_array().unwrap() {
+                        self.verdicts.lock().unwrap().push(json!({"id": o["id"], "result": "applied"}));
+                        rows.push(json!({"id": o["id"], "result": "pending"}));
+                    }
+                    Ok(json!({"results": rows}))
+                }
+                _ => Err(Error::new("unknown_tool", name)),
+            }
+        }
+    }
+    /// One order an hour, each on its own object, judged by the next hour.
+    struct Hourly {
+        judged: std::sync::Arc<AtomicUsize>,
+    }
+    impl Lane for Hourly {
+        fn name(&self) -> &'static str {
+            "hourly"
+        }
+        fn sections(&self) -> &[&'static str] {
+            &["research"]
+        }
+        fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
+            true
+        }
+        fn decide(&mut self, p: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+            self.judged.fetch_add(out.iter().filter(|o| o.result == Result_::Applied).count(), Ordering::Relaxed);
+            let mut o = Order::new("hourly", format!("h{}", p.hour), "hoi4_research_start", json!({"slot": 1}));
+            o.objects = vec![format!("slot:{}", p.hour)];
+            o.cause = format!("hour {}", p.hour);
+            Decision { orders: vec![o], ..Default::default() }
+        }
+    }
+    let game = Clocked { start: Instant::now(), ms_per_hour: 10_000 / 60, batches: AtomicUsize::new(0), verdicts: Mutex::new(Vec::new()) };
+    let judged = std::sync::Arc::new(AtomicUsize::new(0));
+    let key = std::path::PathBuf::from("/beside/plan.json");
+    let cores = Mutex::new(std::collections::HashMap::new());
+    let mut core = Core::new("t", None);
+    core.speed.max = 5;
+    core.add_lane(Box::new(Hourly { judged: judged.clone() }));
+    cores.lock().unwrap().insert(key.clone(), core);
+    let stop = AtomicBool::new(false);
+    let plan = || Some(json!({}));
+    let poll = PollSignal { every: std::time::Duration::from_millis(20) };
+    let hours = std::thread::scope(|sc| {
+        let t = sc.spawn(|| run_beside(&cores, &key, &game, &plan, "L", &poll, &stop));
+        // the old tick: one call that blocks for 10 s
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap()
+    });
+    let passed = (game.hour() - 1_000) as usize;
+    eprintln!("[beside] {passed} game hours passed, {hours} core hours, {} batches, {} judged applied",
+        game.batches.load(Ordering::Relaxed), judged.load(Ordering::Relaxed));
+    assert!(passed >= 59, "{passed}");
+    assert!(hours + 1 >= passed, "the core ran every hour: {hours} of {passed}");
+    assert_eq!(game.batches.load(Ordering::Relaxed), hours, "one batch an hour");
+    assert!(judged.load(Ordering::Relaxed) + 2 >= hours, "every order judged by the next hour");
+    assert!(cores.lock().unwrap()[&key].pending() <= 1, "at most the last hour's order waits");
+}

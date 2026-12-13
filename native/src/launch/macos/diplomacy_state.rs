@@ -850,7 +850,7 @@ pub(super) fn player_wars(process: &dyn Process) -> Result<PlayerWars> {
 // hoi4_diplomacy_state.
 
 pub(super) fn tool() -> Value {
-    json!({"name":"hoi4_diplomacy_state","description":"Own diplomatic situation from memory, no input, no lease, no pause: wars with enemies and allies at war, own faction (name and members; leader is the first member and unvalidated; goals and rules null), guarantees given and received, non-aggression pacts, military access, overlord and subjects with autonomy level, world tension. Foreign opinion, faction goals and rules, justification timers, war score, volunteers and the list of available diplomatic actions are null with reason offset_not_validated (use hoi4_diplomacy for the action rows of the open panel).","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
+    json!({"name":"hoi4_diplomacy_state","description":"Own diplomatic situation from memory, no input, no lease, no pause: wars with enemies and allies at war, own faction (name and members; leader is the first member and unvalidated; goals and rules null), guarantees given and received, non-aggression pacts, military access, overlord and subjects with autonomy level, world tension; world: every faction with its members, every guarantee and every overlord-subject pair of all countries (public). Foreign opinion, faction goals and rules, justification timers, war score, volunteers and the list of available diplomatic actions are null with reason offset_not_validated (use hoi4_diplomacy for the action rows of the open panel).","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
 }
 
 fn rel_json(names: &mut Names<'_>, rel: &Rel, me: i32) -> Value {
@@ -957,6 +957,7 @@ pub(super) fn state(process: &dyn Process) -> Result<Value> {
             "military_access_granted_by_player":access_to_us,
             "overlord":overlord,
             "subjects":subjects,
+            "world":world_relations(r, image, &w, &mut names, &list),
             "other_relations":others,
             "unrecognised_relation_entries":unknown,
             "own_war_goals":goals,
@@ -1113,6 +1114,50 @@ pub(super) fn snapshot(
         .iter()
         .any(|f| f.members.contains(&me) && f.members.contains(&target));
     Ok(snap)
+}
+
+/// c10 (CONTRACT request): the public relations of EVERY country, as the world map's diplomacy mode shows them:
+/// every faction with its members, every guarantee (a guarantees b) and every overlord-subject pair. Each relation is
+/// listed by both parties, so it is taken once by its pointer. A country whose list cannot be read is named in
+/// `unreadable` instead of failing the whole read.
+fn world_relations(
+    r: &Reader<'_>,
+    image: u64,
+    w: &World,
+    names: &mut Names<'_>,
+    factions: &[Faction],
+) -> Value {
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
+    let mut guarantees: Vec<(i32, i32)> = Vec::new();
+    let mut subjects: Vec<(i32, i32)> = Vec::new();
+    let mut unreadable: Vec<i32> = Vec::new();
+    for (tag, country) in &w.country_of {
+        match relations_of(r, image, *country) {
+            Ok((rels, _)) => {
+                for x in rels {
+                    if !seen.insert(x.ptr) {
+                        continue;
+                    }
+                    match x.kind {
+                        Kind::Guarantee => guarantees.push((x.a, x.b)),
+                        Kind::Subject => subjects.push((x.a, x.b)),
+                        _ => {}
+                    }
+                }
+            }
+            Err(_) => unreadable.push(*tag),
+        }
+    }
+    guarantees.sort_unstable();
+    subjects.sort_unstable();
+    json!({
+        "factions": factions.iter().map(|f| json!({"name": f.name,
+            "members": f.members.iter().map(|t| names.code(*t)).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        "guarantees": guarantees.iter().map(|(a, b)| json!({"guarantor": names.code(*a), "guaranteed": names.code(*b)})).collect::<Vec<_>>(),
+        "subjects": subjects.iter().map(|(a, b)| json!({"overlord": names.code(*a), "subject": names.code(*b)})).collect::<Vec<_>>(),
+        "unreadable": unreadable.iter().map(|t| names.code(*t)).collect::<Vec<_>>(),
+        "note": "public relations of every country (the map's diplomacy mode): factions (the first member is the founder; the leader is not located), guarantees, overlords",
+    })
 }
 
 /// Own war goals as plain data: (attacker tag, target tag, type key).

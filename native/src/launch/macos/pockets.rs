@@ -77,6 +77,7 @@ pub(super) fn answer(
     comps: &[(Vec<i32>, Option<Source>)],
     state_of: &dyn Fn(i32) -> Option<i32>,
     ports: &BTreeSet<i32>,
+    seen: Option<&BTreeMap<i32, usize>>,
 ) -> Value {
     let mut pockets = Vec::new();
     let mut supplied = 0usize;
@@ -93,7 +94,8 @@ pub(super) fn answer(
                 pockets.push(json!({"provinces": comp.len(),
                     "province_ids": (comp.len() <= PROVINCES_LISTED).then_some(comp),
                     "states": states,
-                    "touches_port": comp.iter().any(|p| ports.contains(p))}));
+                    "touches_port": comp.iter().any(|p| ports.contains(p)),
+                    "seen_divisions": seen.map(|m| comp.iter().filter_map(|p| m.get(p)).sum::<usize>())}));
             }
         }
     }
@@ -101,7 +103,8 @@ pub(super) fn answer(
         "port_assumed_open": port_assumed,
         "rule": "enemy-controlled land joined over land contact and walkable straits; supplied when it holds an enemy capital-state province, a supply hub or a naval base (ports assumed open: the sea may be contested); every other area is a pocket",
         "unknown_to_the_rule": "access rights, allied supply through a third country, sea control behind a port",
-        "visibility": "public: province controllers and buildings as the map shows them; no enemy supply or division data"})
+        "seen_divisions": "enemy-side divisions the player's map shows inside each pocket (in or bordering a province we control; deeper ones are hidden, so the count is a floor); null when the divisions were not readable",
+        "visibility": "public: province controllers and buildings as the map shows them, and the enemy divisions the map shows; no enemy supply value"})
 }
 
 pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<Value> {
@@ -145,13 +148,20 @@ pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<V
         .iter()
         .filter_map(|t| capitals.get(t).copied())
         .collect();
-    let (held, buildings) = super::ui::read(process, |r, image| {
+    let (held, buildings, ours, places) = super::ui::read(process, |r, image| {
         let mut names: HashMap<i32, String> = HashMap::new();
         let mut held = BTreeSet::new();
+        let mut ours = BTreeSet::new();
+        let g = crate::game::layout(r);
+        let gs = r.u64(image + g.gs_global)?;
+        let player = r.i32(gs + g.player_tag)?;
         for p in &land {
             let Some(idx) = states::province_controller_id(r, image, *p)? else {
                 continue;
             };
+            if idx == player {
+                ours.insert(*p);
+            }
             if let std::collections::hash_map::Entry::Vacant(v) = names.entry(idx) {
                 v.insert(states::tag_name(r, image, idx)?);
             }
@@ -159,8 +169,26 @@ pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<V
                 held.insert(*p);
             }
         }
+        // where the enemy side's divisions stand (only those the map shows are counted below)
+        let places = (|| -> Result<Vec<i32>> {
+            let w = super::diplomacy_state::world(r, image)?;
+            let mut out = Vec::new();
+            for tag in &enemy {
+                let Ok(index) = super::diplomacy_state::tag_index_of(r, image, tag) else {
+                    continue;
+                };
+                if let Some(&country) = w.country_of.get(&index) {
+                    out.extend(
+                        super::armies::division_places_of(r, image, country)?
+                            .into_iter()
+                            .map(|(_, _, p)| p),
+                    );
+                }
+            }
+            Ok(out)
+        })()
+        .ok();
         // the buildings standing on the enemy's land (public: the map draws them)
-        let gs = r.u64(image + crate::game::layout(r).gs_global)?;
         let sys = supplymem::systems(r, image, gs)?;
         let mut buildings: BTreeMap<i32, (bool, u32)> = BTreeMap::new();
         for p in &held {
@@ -170,8 +198,17 @@ pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<V
                 }
             }
         }
-        Ok((held, buildings))
+        Ok((held, buildings, ours, places))
     })?;
+    let seen: Option<BTreeMap<i32, usize>> = places.map(|ps| {
+        let mut m = BTreeMap::new();
+        for p in ps {
+            if crate::visibility::enemy_division_seen(p, &|q| ours.contains(&q), &neighbours) {
+                *m.entry(p).or_insert(0) += 1;
+            }
+        }
+        m
+    });
     let source = |p: i32| -> Option<Source> {
         if state_of.get(&p).is_some_and(|s| capital_states.contains(s)) {
             return Some(Source::Capital);
@@ -193,11 +230,12 @@ pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<V
         &comps,
         &|p| state_of.get(&p).copied(),
         &ports,
+        seen.as_ref(),
     ))
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name": TOOL, "description": "Read-only, no input: enemy land cut off from its supply, from what the player sees (province controllers and the supply hubs / naval bases standing on the map; no enemy supply or division data, which the game hides). `enemy`: the tags of the enemy side (the country and those fighting with it). The side's provinces are joined over land contact and walkable straits; an area is supplied when it holds a province of an enemy capital state, a supply hub or a naval base (ports are assumed open: `port_assumed_open` counts those areas); every other area is a pocket: provinces, province_ids (up to 64), states, touches_port. Access rights and allied supply through third countries are not known to the rule.",
+    json!({"name": TOOL, "description": "Read-only, no input: enemy land cut off from its supply, from what the player sees (province controllers and the supply hubs / naval bases standing on the map; no enemy supply or division data, which the game hides). `enemy`: the tags of the enemy side (the country and those fighting with it). The side's provinces are joined over land contact and walkable straits; an area is supplied when it holds a province of an enemy capital state, a supply hub or a naval base (ports are assumed open: `port_assumed_open` counts those areas); every other area is a pocket: provinces, province_ids (up to 64), states, touches_port, seen_divisions (the enemy divisions the map shows inside it, a floor: deeper ones are hidden). The game has no encircled flag, and enemy supply is hidden. Access rights and allied supply through third countries are not known to the rule.",
         "inputSchema": {"type": "object", "properties": {"enemy": {"type": "array", "items": {"type": "string", "minLength": 3, "maxLength": 3}, "minItems": 1, "maxItems": 32}}, "required": ["enemy"], "additionalProperties": false}})
 }
 
@@ -221,7 +259,9 @@ mod tests {
             vec![(vec![1, 2], Some(Source::Capital)), (vec![4, 5], None)]
         );
         let ports: BTreeSet<i32> = [5].into_iter().collect();
-        let v = answer(&["SOV".into()], &c, &|p| Some(p * 10), &ports);
+        let seen: BTreeMap<i32, usize> = [(4, 2), (2, 7)].into_iter().collect();
+        let v = answer(&["SOV".into()], &c, &|p| Some(p * 10), &ports, Some(&seen));
+        assert_eq!(v["pockets"][0]["seen_divisions"], 2);
         assert_eq!(v["pockets"][0]["provinces"], 2);
         assert_eq!(v["pockets"][0]["states"], json!([40, 50]));
         assert_eq!(v["pockets"][0]["touches_port"], true);
@@ -233,7 +273,7 @@ mod tests {
             _ => None,
         };
         let c2 = components(&n, &held, &src2);
-        let v2 = answer(&["SOV".into()], &c2, &|_| None, &ports);
+        let v2 = answer(&["SOV".into()], &c2, &|_| None, &ports, None);
         assert_eq!(v2["pockets"], json!([]));
         assert_eq!(v2["port_assumed_open"], 1);
     }

@@ -135,9 +135,7 @@
         "off": {
           "type": "boolean"
         },
-        "deadline_days": {
-          "type": "object"
-        },
+        "deadline_days": {"type": "object", "description": "game days per severity (high, medium) before an open issue runs its next responder", "properties": {"high": {"type": "integer"}, "medium": {"type": "integer"}}, "additionalProperties": true},
         "classes": {
           "type": "object"
         },
@@ -2214,6 +2212,49 @@
       },
       "additionalProperties": false,
       "x-owner": "executor"
+    },
+    "units": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "The unit lane's parameters (native/src/exec_units): front (FrontParams::from_plan), templates ({name: {fast, attack, defence, breakthrough, width, paratroopers, marines, speed}} relative to a line infantry division: the lane's TemplateBook; strategist/feasibility.py writes them from the combat model) and the lane's switches and tunings.",
+      "properties": {
+        "front": {"type": "object", "description": "FrontParams: hold_confidence, per_province, frontage_default, enemy_class, attack_confidence, terrain_attack"},
+        "templates": {"type": "object", "additionalProperties": {"type": "object"}},
+        "air_share": {},
+        "capabilities_proven": {},
+        "enemy_reader": {},
+        "go": {},
+        "guard_coasts": {},
+        "guard_ports": {},
+        "propose_operations": {},
+        "threat": {},
+        "why": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "targets": {
+      "type": "array",
+      "x-owner": "executor",
+      "description": "Dated targets the resource owners pull toward (owners::targets: urgency by expect and weight; by_condition dates a target by a game condition). The strategist writes them as _targets until a plan promotes them.",
+      "items": {"type": "object", "properties": {"id": {"type": "string"}, "kind": {"type": "string"}, "expect": {"type": "string"}, "weight": {"type": "number"}, "by_condition": {}, "why": {"type": "string"}}, "additionalProperties": true}
+    },
+    "_targets": {
+      "type": "array",
+      "x-owner": "executor",
+      "description": "The strategist's dated targets (route.py, feasibility.py): read by the owners when `targets` is absent (owners::targets).",
+      "items": {"type": "object", "properties": {"id": {"type": "string"}, "kind": {"type": "string"}, "expect": {"type": "string"}, "weight": {"type": "number"}, "by_condition": {}, "why": {"type": "string"}}, "additionalProperties": true}
+    },
+    "value": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "Owner valuation weights: doctrine_weights and tech_weights ({modifier: weight}) for owners::doctrine_strength and owners::tech_value.",
+      "properties": {"doctrine_weights": {"type": "object"}, "tech_weights": {"type": "object"}}
+    },
+    "construction_costs": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "Build costs the construction owner uses when the plan names them (owners::construction_default); the game's base values otherwise.",
+      "properties": {"industrial_complex": {"type": "number"}, "arms_factory": {"type": "number"}, "dockyard": {"type": "number"}, "per_factory": {"type": "number"}, "max_factories": {"type": "number"}, "ship_days": {"type": "number"}}
     },
     "army_layout": {
       "type": "array",

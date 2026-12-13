@@ -459,7 +459,7 @@
    "source": "--list-tools"
   },
   "hoi4_armies": {
-   "description": "Own armies (name, division ids, division_limit: the divisions its commander leads without penalty, the game's base plus his traits; per army group army_limit: the armies its field marshal leads; threat: the share of the land around each army that others hold, encirclement_risk from 70%; fuel_use_base: held pieces x each variant's fuel_consumption summed over the army's divisions, the equipment's own figure before the defines' multipliers, 0 = its divisions burn no fuel, null = unreadable; fuel_burning_divisions: how many burn any) and unassigned division ids (unassigned_by_state: per state the ids and shared_with, the armies standing in the same provinces and how many of them each shares). Per army `planning` {mean, min, max} is its divisions' planning bonus (0..1, 0.3 = 30%); it grows while the army holds a front or plan and stops at a cap the game computes from generals, technology and the HQ distance (not stored: a value that has stopped rising has reached it). threat:false skips the threat reads. Per army and per army group `plan` reads every battle-plan order from the game itself (what the battle-plan bar and the map arrows show): kind (front, offensive, fallback, area_defense), id, executing, divisions assigned; for a line its provinces count, its two end provinces, the states along it, the owner's divisions standing on it and the most in one province; per front its offensives with the arrow's states and the target line (provinces, ends, states, i.e. how deep and wide the advance goes); an area defence lists its states. An army inside an army group whose own plan is [] follows the group's orders. Pure read; no lease needed. Every army tool takes an army by its name or by its plan role (army_layout name_hint such as \"North_strike\", the army the executor bound to it; the reply names it in army_resolved).",
+   "description": "Own armies (name, division ids, division_limit: the divisions its commander leads without penalty, the game's base plus his traits; per army group army_limit: the armies its field marshal leads; threat: the share of the land around each army that others hold, encirclement_risk from 70%; fuel_use_base: held pieces x each variant's fuel_consumption summed over the army's divisions, the equipment's own figure before the defines' multipliers, 0 = its divisions burn no fuel, null = unreadable; fuel_burning_divisions: how many burn any) and unassigned division ids (unassigned_by_state: per state the ids and shared_with, the armies standing in the same provinces and how many of them each shares). Per army `planning` {mean, min, max} is its divisions' planning bonus (0..1, 0.3 = 30%); it grows while the army holds a front or plan and stops at a cap the game computes from generals, technology and the HQ distance (not stored: a value that has stopped rising has reached it). threat:false skips the threat reads. Per army and per army group `plan` reads every battle-plan order from the game itself (what the battle-plan bar and the map arrows show): kind (front, offensive, fallback, area_defense), id, executing, divisions assigned; for a line its provinces count, its two end provinces, the states along it, the owner's divisions standing on it and the most in one province; per front its offensives with the arrow's states and the target line (provinces, ends, states, i.e. how deep and wide the advance goes); an area defence lists its states. An army inside an army group whose own plan is [] follows the group's orders. Per army `experience` {levels: divisions per level (green, trained, regular, seasoned, veteran: the defines' UNIT_EXP_LEVELS), lowest, mean (0..1), exercising, training_max_level (the defines' TRAINING_MAX_LEVEL), at_training_max: every division at or above it, so an exercise gains nothing more; unread} and top-level `division_experience` {id: {experience, level}}; {unavailable: why} on a build where experience is not value-proven. Pure read; no lease needed. Every army tool takes an army by its name or by its plan role (army_layout name_hint such as \"North_strike\", the army the executor bound to it; the reply names it in army_resolved).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -994,7 +994,7 @@
    "source": "--list-tools"
   },
   "hoi4_army_group_create": {
-   "description": "Group two or more own armies into a new army group (army cards with Shift, then the new-army-group card). Give it a field marshal with hoi4_army_commander using the army group's name. Verified when all the armies belong to one new army group.",
+   "description": "Group two or more own armies into a new army group (army cards with Shift, then the new-army-group card). Give it a field marshal with hoi4_army_commander using the army group's name. Verified when all the armies belong to one new army group. With group (the name of an existing own army group) the listed armies (one or more) join that group instead, by the game's own assign command (in-process family units; refused without it); verified when every listed army has that group as parent.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1003,8 +1003,12 @@
        "type": "string"
       },
       "maxItems": 12,
-      "minItems": 2,
+      "minItems": 1,
       "type": "array"
+     },
+     "group": {
+      "description": "an existing own army group the armies join (in process only)",
+      "type": "string"
      },
      "lease_token": {
       "type": "string"
@@ -2732,7 +2736,7 @@
    "source": "--list-tools"
   },
   "hoi4_diplomacy_state": {
-   "description": "Own diplomatic situation from memory, no input, no lease, no pause: wars with enemies and allies at war, own faction (name and members; leader is the first member and unvalidated; goals and rules null), guarantees given and received, non-aggression pacts, military access, overlord and subjects with autonomy level, world tension. Foreign opinion, faction goals and rules, justification timers, war score, volunteers and the list of available diplomatic actions are null with reason offset_not_validated (use hoi4_diplomacy for the action rows of the open panel).",
+   "description": "Own diplomatic situation from memory, no input, no lease, no pause: wars with enemies and allies at war, own faction (name and members; leader is the first member and unvalidated; goals and rules null), guarantees given and received, non-aggression pacts, military access, overlord and subjects with autonomy level, world tension; world: every faction with its members, every guarantee and every overlord-subject pair of all countries (public). Foreign opinion, faction goals and rules, justification timers, war score, volunteers and the list of available diplomatic actions are null with reason offset_not_validated (use hoi4_diplomacy for the action rows of the open panel).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -4677,6 +4681,15 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_officer_corps_state": {
+   "description": "Read-only, no window, no input, no lease: the officer corps spirits as values. experience (army, navy, air); slots: per spirit slot of the running install (idea_tags type army_spirit / navy_spirit / air_spirit) the branch, the taken spirit keys (the country's active ideas in that slot; null when unreadable) and every offered spirit with its key (the one hoi4_officer_corps picks by), its script cost and its modifiers flattened from its script (modifier keys bare, other blocks as block.key); conditional marks a spirit with an available/visible trigger, which is not evaluated. Cost modifiers of the country are not applied.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_operation_start": {
    "description": "Prepare an intelligence operation against a target with ordinary input, as a player does: agency view (Shift+W), Operations tab, the operation's row (scrolled into view; one row per target with a network, the opened window's memory must name the asked operation and target), Prepare, one free operative per slot picked by name in the game's list, optionally Commence when ready, then the window's Prepare. The game then gathers the equipment and civilian factories and, with auto_commence (default true), commences on its own; the operation's phases then run for its days. Refusals before input: unknown_operation, operation_picks_location (the operation also picks a state or region in its window, e.g. coup, sabotage, coordinated strike: not built), agency_not_created, operative_unknown, operative_busy, not_enough_operatives (from memory and the content's files); from the windows before the first state-changing click: operation_unavailable (the game disables Prepare), operation_not_listed, operative_slots_unavailable, operative_not_offered, operative_pick_failed. Live-verified on 1.19.4 (collaboration government, ITA on ETH, at war). Use hoi4_operations first: it lists every missing piece with a code. Verified from memory: the operation appears among the agency's operations (hoi4_intelligence operations). operatives = recruited positions (hoi4_intelligence operatives.list order); default the first free ones.",
    "inputSchema": {
@@ -5144,7 +5157,7 @@
    "source": "--list-tools"
   },
   "hoi4_pockets": {
-   "description": "Read-only, no input: enemy land cut off from its supply, from what the player sees (province controllers and the supply hubs / naval bases standing on the map; no enemy supply or division data, which the game hides). `enemy`: the tags of the enemy side (the country and those fighting with it). The side's provinces are joined over land contact and walkable straits; an area is supplied when it holds a province of an enemy capital state, a supply hub or a naval base (ports are assumed open: `port_assumed_open` counts those areas); every other area is a pocket: provinces, province_ids (up to 64), states, touches_port. Access rights and allied supply through third countries are not known to the rule.",
+   "description": "Read-only, no input: enemy land cut off from its supply, from what the player sees (province controllers and the supply hubs / naval bases standing on the map; no enemy supply or division data, which the game hides). `enemy`: the tags of the enemy side (the country and those fighting with it). The side's provinces are joined over land contact and walkable straits; an area is supplied when it holds a province of an enemy capital state, a supply hub or a naval base (ports are assumed open: `port_assumed_open` counts those areas); every other area is a pocket: provinces, province_ids (up to 64), states, touches_port, seen_divisions (the enemy divisions the map shows inside it, a floor: deeper ones are hidden). The game has no encircled flag, and enemy supply is hidden. Access rights and allied supply through third countries are not known to the rule.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6787,7 +6800,7 @@
    "source": "--list-tools"
   },
   "hoi4_technology_list": {
-   "description": "Canonical loaded public technology IDs with bounded filtering/pagination. Catalog membership does not imply player research eligibility; available:true lists only techs not yet researched whose prerequisites are all researched. Pure reads; never pauses.",
+   "description": "Canonical loaded public technology IDs with bounded filtering/pagination. Catalog membership does not imply player research eligibility; available:true lists only techs not yet researched whose prerequisites are all researched, with start_years and details per tech from the game files (effects: every modifier it grants, nested unit/equipment stats as block.key; enables: equipment, subunits and buildings it unlocks; research_cost; categories); toward:[tech ids] adds, per id, the technologies not yet researched that lead to it (itself included, nearest first). Pure reads; never pauses.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6807,6 +6820,14 @@
       "maximum": 8192,
       "minimum": 0,
       "type": "integer"
+     },
+     "toward": {
+      "items": {
+       "maxLength": 128,
+       "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
      }
     },
     "type": "object"

@@ -56,6 +56,8 @@ TAG_RE = re.compile(r"^[A-Z][A-Z0-9]{2}$")
 SCOPE_REFS = ("ROOT", "PREV", "FROM", "THIS")
 ITERATORS = ("every_country", "random_country", "every_neighbor_country", "random_neighbor_country",
              "every_other_country", "every_enemy_country", "random_enemy_country", "every_subject_country")
+RESERVE_LEAD = 35   # days before a dated focus's hint its chain takes the slot (a running focus may still hold it)
+START_WARGOAL = "war goal held at the start"
 ANNEX_KEYS = ("annex_country", "transfer_state", "set_autonomy", "puppet", "release_puppet")
 GENERAL_CAP = 24          # CORPS_COMMANDER_DIVISIONS_CAP read when present
 MARSHAL_CAP = 5           # FIELD_MARSHAL_ARMIES_CAP read when present
@@ -701,7 +703,7 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
     # war goals the start already holds (history create_wargoal): a war we may declare from the first day
     for g_ in world.country(tag).get("wargoals") or []:
         if g_.get("v"):
-            pending.append({"focus": None, "focus_name": "war goal held at the start", "target": g_["v"], "day": start,
+            pending.append({"focus": None, "focus_name": START_WARGOAL, "target": g_["v"], "day": start,
                             "type": g_.get("type"), "expire": 0, "declared_by": tag, "via": [], "unknown_triggers": 0,
                             "why": f"history: {g_.get('src')}"})
     capital_of = {}
@@ -976,6 +978,50 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
     hints = dict(hints)
     never = set(hints.pop("_never", []))
     weak = set(hints.pop("_weak", []))
+    # dated directives reserve their focus's slot backwards from the date: the focus and the prerequisites it
+    # still lacks are taken early enough to finish by then, even when other focuses moved the schedule
+    reserve = [f for f in hints.pop("_reserve", []) if f in hints]
+
+    def fdays(fs):
+        return sum(int(tree[g].get("days") or 70) for g in fs)
+
+    def chain_to(fid, depth=0):
+        """The focuses still to take for fid (prerequisites first, fid last), shortest per OR group; None
+        when an exclusive or `never` focus closes it."""
+        r = tree.get(fid)
+        if r is None or depth > 12:
+            return None
+        if fid in have():
+            return []
+        if set(r.get("exclusive") or []) & have():
+            return None
+        out = []
+        for g in r.get("prereq") or []:
+            if set(g) & (have() | set(out)):
+                continue
+            best = None
+            for x in sorted(g):
+                if x in never:
+                    continue
+                c = chain_to(x, depth + 1)
+                if c is not None and (best is None or fdays(c) < fdays(best)):
+                    best = c
+            if best is None:
+                return None
+            out += [y for y in best if y not in out]
+        return out + [fid]
+
+    def reserved():
+        for f in reserve:
+            c = chain_to(f)
+            if not c:
+                continue
+            # a focus already running can hold the slot up to RESERVE_LEAD more days: start the chain early enough
+            if day + fdays(c) >= derive.day(hints[f]) - RESERVE_LEAD:
+                first = next((g for g in c if open_(g)), None)
+                if first:
+                    return first
+        return None
     order = [f for f in order if f in tree and f not in never]
     guard = 0
     while guard < 500 and day <= horizon_day:
@@ -994,7 +1040,8 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
             if day + need >= hf - 14:
                 due_now = [next(g for g in hinted[:i + 1] if derive.day(hints[g]) <= hf)]
                 break
-        pick = ex[0] if ex else (due_now[0] if due_now else next((f for f in order if open_(f) and ready(f)), None))
+        rv = None if ex else reserved()
+        pick = ex[0] if ex else (rv or (due_now[0] if due_now else next((f for f in order if open_(f) and ready(f)), None)))
         if pick is None:
             pick = next((m for m in (missing(f) for f in order if f not in have()) if m and ready(m)), None)
         if pick is None:
@@ -1042,7 +1089,8 @@ def simulate(world, tag, order, hints, start, horizon_day, dated=None, external=
                 w["waited_for"] = "dated directive"
         pending += new
         rows.append({"id": pick, "name": tree[pick].get("name"), "start": fmt_day(day), "end": fmt_day(end),
-                     "end_day": end, "days": d, "hint": hints.get(pick), "effects": sorted({r["kind"] for r in recs})})
+                     "end_day": end, "days": d, "hint": hints.get(pick), "effects": sorted({r["kind"] for r in recs}),
+                     "exclusive": sorted(tree[pick].get("exclusive") or [])})
         taken.add(pick)
         cp.focuses.add(pick)
         day = end
@@ -1497,7 +1545,7 @@ def closing(world, tag, sim, horizon_day, ally_runs=None, directives=None):
         th["sea_targets"] = [e]
         th["sea_landing_states"] = landing_states(mp, cp.owner, [e])
         gates = [f"at_war_with:{e}"] + [f"focus_completed:{f}" for f in focuses] + \
-                ([f"has_tech:{tech['tech']}"] if tech else []) + \
+                ([f"tech_researched:{tech['tech']}"] if tech else []) + \
                 ([f"at_war_with:{lever['target']}"] if lever else []) + \
                 ["naval_dominance on the crossing >= enemy x1.5 (assumption)", "air_superiority >= 0.7 over the landing region (assumption)"]
         steps.append({"focus": focuses[0] if focuses else None, "focus_name": "sea operation step", "kind": "sea operation step (S2)",
@@ -1759,8 +1807,9 @@ def plan_rows(tag, wars):
         src = f"route {w['kind']} via {w.get('focus') or 'closing step'} (computed from the game files)"
         joined = [f"at_war_with:{j}" for j in w.get("joiners", []) if j not in w["targets"]]
         gates = [g for g in (w.get("gates") or []) if ":" in g and "(" not in g]
-        for t in (w["targets"] if w["focus"] and w["kind"].startswith("war") and "declared on us" not in w["kind"] else []):
-            when = {"all": [w["condition"], f"wargoal_against:{t}", {"not": f"at_war_with:{t}"}]}
+        start_goal = not w["focus"] and w.get("focus_name") == START_WARGOAL
+        for t in (w["targets"] if (w["focus"] or start_goal) and w["kind"].startswith("war") and "declared on us" not in w["kind"] else []):
+            when = {"all": ([w["condition"]] if w["focus"] else []) + [f"wargoal_against:{t}", {"not": f"at_war_with:{t}"}]}
             dip.append({"id": f"dip_declare_{t.lower()}", "action": "declare", "target": t, "when": when,
                         "expect": w["expected"], "latest": _plus(w["expected"], LATE_DAYS), "prior_source": src,
                         "why": f"route D5: war goal from {w['focus']} ({'demand first, war if refused' if w['demand_first'] else 'war'}); "
@@ -1882,8 +1931,13 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
             dated_notes.append({"directive": dv.get("id"), "note": f"no war on {dv['target']} in the frame to date"})
             continue
         dated[dv["target"]] = derive.day(dv["expect"])
-        hints = dict(hints, **{w0["focus"]: fmt_day(derive.day(dv["expect"]) - 21)})
+        # the focus finishes ahead of the date by the lint's gate slack (a live focus path runs behind its
+        # dates: hoi4facts.lint_war_shape GATE_SLACK + GATE_SLACK_PER_YEAR per year from the start)
+        from hoi4facts.lint_war_shape import GATE_SLACK, GATE_SLACK_PER_YEAR
+        slack = int(GATE_SLACK + GATE_SLACK_PER_YEAR * max(0, derive.day(dv["expect"]) - start) / 365.0)
+        hints = dict(hints, **{w0["focus"]: fmt_day(derive.day(dv["expect"]) - slack)})
         hints["_weak"] = [x for x in hints.get("_weak", []) if x != w0["focus"]]
+        hints["_reserve"] = sorted(set(hints.get("_reserve", [])) | {w0["focus"]})
         dated_notes.append({"directive": dv.get("id"), "focus": w0["focus"], "was": w0["expected"], "set": dv["expect"],
                             "latest": dv.get("latest")})
     if dated:
@@ -1981,6 +2035,7 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
            "wars": wars, "factions": sim["factions"], "assumptions": assumptions, "great_powers": gp, "levers": levers,
            "targets": tw["targets"], "weights": tw["weights"], "layout": layout,
            "directives": directives or [], "dated": sim.get("dated", []),
+           "done_at_start": sorted(f["v"] for f in world.country(tag)["completed_focuses"]),
            "allies_frames": {a: r.get("wars", []) for a, r in ally_runs.items()},
            "major_frames": {a: {"wars": [(w["expected"], w["targets"], w.get("focus")) for w in r.get("wars", [])],
                                 "error": r.get("error")} for a, r in major_runs.items()},

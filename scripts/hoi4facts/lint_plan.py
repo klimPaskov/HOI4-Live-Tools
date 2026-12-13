@@ -1243,6 +1243,32 @@ class Lint:
         end = max(ends) if ends else (derive.day(self.goal["deadline"]) if self.goal.get("deadline") else None)
         return start, end, enemies
 
+    def declared_wars(self):
+        """[(day, {tags})] of the plan's own declarations, for a plan that starts at peace: each declare row's day
+        is the latest date its `when` names, else its `expect` (the planner's computed date, a prior); the tags
+        are the target and the countries that guarantee it at the start (the guarantee calls them in). Sorted by
+        day; [] when the plan declares nothing datable."""
+        if not self.tag or self.world is None:
+            return []
+        guard = defaultdict(set)
+        for t in self.game.country_tags():
+            try:
+                for g in self.world.country(t).get("guarantees") or []:
+                    if g.get("v"):
+                        guard[g["v"]].add(t)
+            except Exception:  # noqa: BLE001 - a tag without history has no guarantees
+                continue
+        out = []
+        for e in self.list_of("diplomacy"):
+            if e.get("action") not in ("declare", "declare_war") or not isinstance(e.get("target"), str):
+                continue
+            ds = [derive.day(d) for d in predicate_dates(e.get("when"), self.table)] if e.get("when") is not None else []
+            ds = [d for d in ds if d is not None]
+            day = max(ds) if ds else (derive.day(e["expect"]) if isinstance(e.get("expect"), str) else None)
+            if day is not None:
+                out.append((day, {e["target"]} | guard.get(e["target"], set())))
+        return sorted(out, key=lambda x: x[0])
+
     def focus_holds(self, listed):
         """{focus: held(day, done) -> bool} from the plan's focus_when, read the way the executor's focus lane
         reads it (plan_run.rs focus_windows): a listed focus waits on a day its predicate is not true. all/any/not
@@ -1335,7 +1361,15 @@ class Lint:
         dlcs = self.ctx.dlcs if self.ctx else ()
         own = set(derive.tag_states(self.game, self.ctx, self.tag, self.start))
 
+        declared = self.declared_wars() if war_start is None else []
+
         def facts_at(day, done):
+            if war_start is None and declared and day >= declared[0][0]:
+                # a plan that starts at peace is at war from its first dated declaration, with the targets
+                # declared by then and their guarantors (no war end: peace is not in the plan)
+                foes = set().union(*(t for d, t in declared if d <= day))
+                return plan_gates.Facts(self.tag, dlcs, derive.fmt(derive.date_of(day)), True, tuple(sorted(foes)),
+                                        done, set(), own)
             if war_start is not None:
                 war = war_end is None or day < war_end
                 # what the history sets at the start is taken to last while the starting war lasts
@@ -1347,7 +1381,7 @@ class Lint:
                                     enemies if war else (), done, held, own)
 
         self._gate_facts = facts_at  # politics.available reads advisor and law gates the same way
-        changes = [d for d in (war_start, war_end) if d is not None]
+        changes = sorted({d for d in (war_start, war_end) if d is not None} | {d for d, _ in declared})
         sched = plan_gates.focus_schedule(path, fallback, tree, fmeta, days_per, start, horizon, facts_at,
                                           self.meta.get("completed_focuses", []), changes)
         # focus_when: the army forecast that dates a hold reads the focus timeline (factories from focuses), so
@@ -6649,6 +6683,10 @@ def main(argv=None):
                     help="a start snapshot (scripts/hoi4facts/start_snapshot.py; written by "
                          "scripts/collect_start_snapshot.py from a loaded save): the lint's world starts from it "
                          "instead of the scenario start (default: _validator.start_snapshot, relative to the plan)")
+    ap.add_argument("--skeleton", action="store_true",
+                    help="plan as prior: an error on an absent prior section is info 'owner decides' where the "
+                         "runtime acts without rows, an error where it cannot (lint_skeleton.py; also "
+                         "_validator.priors = owner_decides)")
     ap.add_argument("--lessons", default=os.environ.get("HOI4_LIVE_LEARNED"),
                     help="a learned store (learned/): lessons of scope plan/country/any that a plan row contradicts "
                          "are warnings (rule lesson:<id>)")
@@ -6697,11 +6735,16 @@ def main(argv=None):
     out["findings"] += extra
     out["errors"] += sum(1 for f in extra if f["severity"] == "error")
     out["warnings"] += sum(1 for f in extra if f["severity"] == "warning")
+    from hoi4facts import lint_skeleton
+    if lint_skeleton.enabled(plan, args.skeleton):
+        out = lint_skeleton.reclassify(out, plan)
     if args.json:
         print(json.dumps(out, indent=2, default=sorted))
     else:
         for f in out["findings"]:
             print(f"{f['severity']}: [{f['rule']}] {f['where']}: {f['message']}")
+        if out.get("skeleton"):
+            print("skeleton: " + json.dumps(out["skeleton"], ensure_ascii=False))
         print(f"lint: {out['errors']} error(s), {out['warnings']} warning(s), {out['infos']} info")
     return 1 if out["errors"] else 0
 

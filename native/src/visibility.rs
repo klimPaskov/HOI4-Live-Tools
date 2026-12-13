@@ -222,7 +222,7 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     (
         "hoi4_pockets",
         Class::Public,
-        "province control and the buildings on the map",
+        "province control, the buildings and the enemy divisions the map shows",
     ),
     (
         "hoi4_mios",
@@ -304,6 +304,7 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_research_category", Class::Own, "own interface"),
     ("hoi4_doctrines", Class::Own, "own country"),
     ("hoi4_officer_corps", Class::Own, "own country"),
+    ("hoi4_officer_corps_state", Class::Own, "own country and the install's idea files"),
     ("hoi4_focus_list", Class::Own, "own focus tree"),
     ("hoi4_focus_available", Class::Own, "own focus tree"),
     ("hoi4_focus_completed", Class::Own, "own focus tree"),

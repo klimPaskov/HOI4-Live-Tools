@@ -535,6 +535,66 @@ impl ControllerEpoch {
         self.record = next;
         Ok(self.record.epoch.clone())
     }
+    /// c10, TESTS ONLY (the caller checks the session): an in-session save load seen by a RUNNING server. When the
+    /// live game is the record's own process but another playthrough, other roots or setup, or an earlier date (a load
+    /// in either direction: a forward load changes the playthrough or the roots), a copy of the old record goes to
+    /// `<run>/loads/<unix ms>/` and the record moves to the loaded game under a new campaign nonce; the journals stay
+    /// where they are (they are open and append-only). Returns the new epoch, None when the live game is no load.
+    pub(super) fn rebase_after_load(
+        &mut self,
+        game: &Identity,
+        context: &ClockContext,
+        nonce: &str,
+    ) -> Result<Option<Epoch>> {
+        self.check()?;
+        if !loaded_over(&self.record, game, context) {
+            return Ok(None);
+        }
+        let next = Record {
+            version: 1,
+            epoch: Epoch {
+                game: game.clone(),
+                campaign: format!("{nonce}:{}", context.playthrough_id),
+                player: context.player.clone(),
+            },
+            playthrough: context.playthrough_id.clone(),
+            anchors: context.anchors,
+            difficulty: context.difficulty,
+            historical_raw: context.historical_raw,
+            high_water_date: context.date_raw,
+        };
+        validate(&next.epoch, context)?;
+        if let Some(directory) = self.path.parent() {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let to = directory.join("loads").join(stamp.to_string());
+            std::fs::create_dir_all(&to)?;
+            std::fs::write(
+                to.join("controller-epoch.json"),
+                serde_json::to_vec(&self.record).map_err(|e| invalid(&e.to_string()))?,
+            )?;
+            eprintln!(
+                "[controller] test mode: a save loaded into game pid {} while this server ran: playthrough {} (date {}) \
+                 -> {} (date {}); the old record is kept in {}",
+                game.pid,
+                self.record.playthrough,
+                self.record.high_water_date,
+                context.playthrough_id,
+                context.date_raw,
+                to.display()
+            );
+        }
+        self.store
+            .replace(&serde_json::to_vec(&next).map_err(|e| invalid(&e.to_string()))?)?;
+        let pinned = PinnedFile::open(&self.path)?;
+        self.store.check()?;
+        pinned.check(&self.path)?;
+        self.pinned = pinned;
+        self.record = next;
+        Ok(Some(self.record.epoch.clone()))
+    }
     pub(super) fn blocked(&self) -> bool {
         self.poisoned
     }
@@ -657,6 +717,34 @@ mod tests {
         let mut fresh = epoch('b');
         fresh.campaign = format!("{}:{}", "b".repeat(32), loaded.playthrough_id);
         ControllerEpoch::open(&t.path(), fresh, &loaded, true).expect("a fresh controller binds");
+    }
+
+    #[test]
+    fn a_running_controller_follows_a_load_in_either_direction() {
+        let t = Temp::new();
+        let mut guard = t.open();
+        let game = epoch('a').game;
+        assert_eq!(guard.rebase_after_load(&game, &context(), &"c".repeat(32)).unwrap(), None);
+        // forward: another playthrough at a later date
+        let mut later = context();
+        later.playthrough_id = "11bbccdd-1122-4344-8566-778899aabbcc".into();
+        later.date_raw = DATE + 24 * 600;
+        let moved = guard
+            .rebase_after_load(&game, &later, &"c".repeat(32))
+            .unwrap()
+            .expect("rebased");
+        assert!(moved.campaign.ends_with(&later.playthrough_id));
+        guard.observe(&moved, &later).expect("the loaded game is now the controller's");
+        // backward: the first playthrough again, earlier
+        let mut other = game.clone();
+        other.pid += 1;
+        assert_eq!(guard.rebase_after_load(&other, &context(), &"d".repeat(32)).unwrap(), None);
+        let back = guard
+            .rebase_after_load(&game, &context(), &"d".repeat(32))
+            .unwrap()
+            .expect("rebased back");
+        guard.observe(&back, &context()).expect("observed after the backward load");
+        assert!(fs::read_dir(t.0.join("loads")).unwrap().count() >= 1);
     }
 
     #[test]
