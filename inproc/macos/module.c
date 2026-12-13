@@ -26,6 +26,7 @@
 #include "../core/mio.h"
 #include "../core/focus.h"
 #include "../core/gcmds.h" /* ---- command rows */
+#include "../core/testload.h" /* test-bed save load */
 #include "../core/capture.h"
 #include <sys/mman.h>
 #include <semaphore.h>
@@ -4327,6 +4328,8 @@ static int be_capture(const char *name, char *out, size_t n) {
     return ok;
 }
 
+#include "testload.inc" /* test-bed save load */
+
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
     static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_surrender,
@@ -4337,7 +4340,9 @@ static void *ipc_thread(void *arg) {
         /* ---- seat T2 */
         be_navair_read,
         /* ---- c10 seat H */
-        be_capture, be_post_many, be_produce, be_produce_stats};
+        be_capture, be_post_many, be_produce, be_produce_stats,
+        /* ---- test-bed save load */
+        be_load_save};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }
@@ -4358,6 +4363,9 @@ static void *worker(void *arg) {
         return NULL;
     }
     int resolved = caps_resolve(&g_im, t);
+    /* ---- test-bed save load */
+    testload_scan(&g_im, &g_load);
+    logj("\"event\":\"load_save_scan\",\"ok\":%s,\"lock\":%s,\"evidence\":\"%s\"", g_load.ok ? "true" : "false", g_testbed_lock ? "true" : "false", g_load.evidence);
     long long t1 = now_ms();
     static char js[65536];
     logj("\"event\":\"capabilities\",\"resolved\":%d,\"of\":%d,\"scan_ms\":%lld,\"slide\":\"0x%llx\",\"table\":%s",
@@ -4472,6 +4480,8 @@ __attribute__((constructor)) static void inproc_load(void) {
     if (sp && strlen(sp) < sizeof g_sock_env) snprintf(g_sock_env, sizeof g_sock_env, "%s", sp);
     if (pp && strlen(pp) < sizeof g_post_env) snprintf(g_post_env, sizeof g_post_env, "%s", pp);
     unsetenv("HOI4_INPROC_SOCK"); unsetenv("HOI4_INPROC_POST");
+    /* ---- test-bed save load: the launcher's test-bed lock (the accelerated clock's variable; one read for both) */
+    { const char *tl = getenv("HOI4_INPROC_ACCEL"); g_testbed_lock = tl && !strcmp(tl, "1"); unsetenv("HOI4_INPROC_ACCEL"); }
     logj("\"event\":\"loaded\",\"module\":\"%s\",\"pid\":%d,\"exe\":\"%s\",\"post_opt_in\":%s,\"channel\":%s", MODULE_VERSION,
          (int)getpid(), exe, g_post_env[0] ? "true" : "false", g_sock_env[0] ? "true" : "false");
     if (killed()) { logj("\"event\":\"inert\",\"reason\":\"kill switch\""); return; }

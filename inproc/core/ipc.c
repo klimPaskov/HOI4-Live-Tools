@@ -583,6 +583,13 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                                                   ev ? ev->num : 5, frag, sizeof frag) : 0;
             }
             else if (!strcmp(op->str, "produce_stats")) ok = b->produce_stats ? b->produce_stats(frag, sizeof frag) : 0;
+            /* ---- test-bed save load */
+            else if (!strcmp(op->str, "load_save")) { /* TESTS ONLY (core/testload.h): the module refuses unless launched for a test bed */
+                const ipc_member *nmb = get(m, nm, "name"), *tg = get(m, nm, "tag");
+                if (!nmb || nmb->is_num || !nmb->str[0]) err = "load_save: name, a .hoi4 file of the game's own save folder (6..22 bytes)";
+                else if (tg && (!tg->is_num || tg->num < 0 || tg->num > 4095)) err = "load_save: tag, a country tag id 1..4095 (0 or absent: the current player's)";
+                else ok = b->load_save ? b->load_save(nmb->str, tg ? tg->num : 0, frag, sizeof frag) : 0;
+            }
             else if (!strcmp(op->str, "capture")) { /* c10 seat H: the coherent image capture (a pure read) */
                 const ipc_member *sg = get(m, nm, "segment");
                 if (!sg || sg->is_num || !sg->str[0]) err = "capture: segment, the shared-memory name /hoi4c-...";

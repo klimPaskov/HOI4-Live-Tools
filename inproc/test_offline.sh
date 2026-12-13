@@ -319,6 +319,16 @@ for X in "$V1201" "$V120" "$NEW"; do [ -f "$X" ] && { ./build/gate_test "$X" | g
 echo "== the command-row argument rules (core/gcmds.c)"
 ./build/gcmd_test | grep -E "FAIL|GRANGE" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
+# ---- test-bed save load
+echo "== the test-bed save load (core/testload.c): the game's own in-session load found on every build checked here"
+TL=()
+[ -f "$NEW" ] && TL+=("$NEW=0x1006ce2f0")
+[ -n "$V120" ] && [ -f "$V120" ] && TL+=("$V120=0x1006cee90")
+[ -n "$V1201" ] && [ -f "$V1201" ] && TL+=("$V1201=0x1006cee90")
+[ -n "$V1202" ] && [ -f "$V1202" ] && TL+=("$V1202=0x1006d24c0")
+[ -n "$V1203" ] && [ -f "$V1203" ] && TL+=("$V1203=0x1006d73a0")
+./build/testload_test $TL | grep -E "FAIL|TESTLOAD" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
 echo "== the channel and the posting policy against a mock game (stage 1)"
 python3 -I tools/ipc_test.py build | grep -E "FAIL|ALL PASS|FAILED" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
