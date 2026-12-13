@@ -31,6 +31,9 @@ use super::world::{ProvId, World};
 
 pub const LANE: &str = "units";
 
+/// The ledger's mark of an order that never ran (its post did not reach the game, or no receipt).
+pub const NEVER_RAN: &str = "never_ran";
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Intent {
     /// on its army's plan: nothing to send
@@ -171,13 +174,16 @@ pub struct Ledger {
 
 impl Ledger {
     /// May an order for `key` with `cause` go now?
-    fn may_send(&self, key: &str, cause: &str, hour: GameHour, settle: GameHour) -> bool {
+    pub fn may_send(&self, key: &str, cause: &str, hour: GameHour, settle: GameHour) -> bool {
         match self.sent.get(key) {
             None => true,
             Some(s) => match &s.state {
                 // pending until the core reports a terminal outcome (every order gets one)
                 SentState::Pending => false,
                 SentState::Applied => s.cause != cause || hour - s.hour >= settle,
+                // the order never ran (the post did not reach the game): no answer of the game,
+                // so it may go again after a game day
+                SentState::Refused(c) if c == NEVER_RAN => hour - s.hour >= 24,
                 SentState::Refused(_) => s.cause != cause,
             },
         }
@@ -201,7 +207,8 @@ impl Ledger {
                         OutcomeResult::Refused(c) => SentState::Refused(c.clone()),
                         // the core saw no sign of it in two pictures: treated as taken; the settle
                         // time decides whether it may go again while the division still differs
-                        OutcomeResult::Diverged(c) if c == "never_seen" => SentState::Applied,
+                        OutcomeResult::Diverged(c) if c.starts_with("never_seen") => SentState::Applied,
+                        OutcomeResult::Diverged(c) if c.starts_with("never_ran") || c == "no_receipt" => SentState::Refused(NEVER_RAN.into()),
                         OutcomeResult::Diverged(c) => SentState::Refused(format!("diverged:{c}")),
                         OutcomeResult::Deferred(_) => SentState::Pending,
                     };

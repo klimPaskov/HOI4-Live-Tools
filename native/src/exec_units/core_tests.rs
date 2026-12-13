@@ -2,7 +2,7 @@
 //! snapshot answers from a queue, the extra reads from a map, `hoi4_orders` applies everything.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
@@ -219,4 +219,283 @@ fn first_hour_on_a_start_the_lane_has_never_seen_builds_the_command_structure() 
             }
         }
     }
+}
+
+/// A fake game holding the clean 1939 start's own order of battle, answering as the server does:
+/// `hoi4_orders` runs only the kinds with an in-process route and refuses the rest `ui_route_only`;
+/// a batch order answers `pending` and its verdict comes in the next snapshot's `orders` section
+/// (delivered once); an order sent alone answers with its receipt. `hoi4_army_create` makes an
+/// army of the unassigned divisions in the state; `hoi4_army_merge` folds one army into another.
+struct StartGame {
+    hour: RefCell<GameHour>,
+    player: String,
+    wars: Value,
+    /// army name -> division ids
+    armies: RefCell<BTreeMap<String, Vec<String>>>,
+    /// division id -> state
+    state_of: BTreeMap<String, u64>,
+    /// division id -> army (None: unassigned)
+    army_of: RefCell<BTreeMap<String, Option<String>>>,
+    /// verdicts waiting for the next snapshot
+    verdicts: RefCell<Vec<Value>>,
+    calls: RefCell<Vec<(String, Value)>>,
+    batch_kinds: Vec<&'static str>,
+}
+
+impl StartGame {
+    fn from_fixture() -> StartGame {
+        let f: Value = serde_json::from_str(include_str!("fixtures/clean_start_1939.json")).unwrap();
+        let mut state_of = BTreeMap::new();
+        let mut army_of = BTreeMap::new();
+        for r in f["divisions"]["divisions"].as_array().unwrap() {
+            let id = r["id"].as_str().unwrap().to_string();
+            state_of.insert(id.clone(), r["state"].as_u64().unwrap());
+            army_of.insert(id, None);
+        }
+        StartGame {
+            hour: RefCell::new(60_791_051),
+            player: f["player"].as_str().unwrap().to_string(),
+            wars: f["wars"].clone(),
+            armies: RefCell::new(BTreeMap::new()),
+            state_of,
+            army_of: RefCell::new(army_of),
+            verdicts: RefCell::new(Vec::new()),
+            calls: RefCell::new(Vec::new()),
+            // the in-process kinds of the batch (image_route BATCH_ORDERS, the ones this lane uses)
+            batch_kinds: vec!["hoi4_army_move", "hoi4_army_front", "hoi4_army_detach", "hoi4_army_plan", "hoi4_army_merge",
+                "hoi4_army_group_create", "hoi4_army_commander", "hoi4_naval_invasion"],
+        }
+    }
+
+    fn sections(&self) -> Value {
+        let armies = self.armies.borrow();
+        let army_of = self.army_of.borrow();
+        let rows: Vec<Value> = self
+            .state_of
+            .iter()
+            .map(|(d, s)| json!({"id": d, "army": army_of[d], "state": s, "province": null, "strength": 1.0,
+                "organisation_ratio": 1.0, "supply_percent": 100.0, "combat": null}))
+            .collect();
+        let list: Vec<Value> = armies
+            .iter()
+            .map(|(name, divs)| {
+                let mut states = serde_json::Map::new();
+                for d in divs {
+                    let k = self.state_of[d].to_string();
+                    let n = states.get(&k).and_then(Value::as_u64).unwrap_or(0);
+                    states.insert(k, json!(n + 1));
+                }
+                json!({"army": name, "army_group": null, "commander": null, "division_limit": 24, "divisions": divs,
+                    "states": states, "plan": []})
+            })
+            .collect();
+        let unassigned: Vec<&String> = army_of.iter().filter(|(_, a)| a.is_none()).map(|(d, _)| d).collect();
+        json!({"clock": {"player": self.player, "speed": 5, "paused": false},
+            "armies": {"armies": list, "army_groups": [], "unassigned": unassigned},
+            "wars": self.wars, "battles": {"list": []}, "divisions": {"divisions": rows},
+            "orders": {"verdicts": std::mem::take(&mut *self.verdicts.borrow_mut())}})
+    }
+
+    /// Runs one order on the model; the receipt status.
+    fn apply(&self, tool: &str, args: &Value) -> &'static str {
+        match tool {
+            "hoi4_army_create" => {
+                let s = args["state_id"].as_u64().unwrap();
+                let mut army_of = self.army_of.borrow_mut();
+                let here: Vec<String> = army_of
+                    .iter()
+                    .filter(|(d, a)| a.is_none() && self.state_of[*d] == s)
+                    .map(|(d, _)| d.clone())
+                    .collect();
+                if here.is_empty() {
+                    return "NotApplied";
+                }
+                let mut armies = self.armies.borrow_mut();
+                let name = format!("Army {}", armies.len() + 1);
+                for d in &here {
+                    army_of.insert(d.clone(), Some(name.clone()));
+                }
+                armies.insert(name, here);
+                "Verified"
+            }
+            "hoi4_army_merge" => {
+                let (Some(from), Some(into)) = (args["source"].as_str(), args["target"].as_str()) else { return "NotApplied" };
+                let mut armies = self.armies.borrow_mut();
+                let Some(divs) = armies.remove(from) else { return "NotApplied" };
+                let mut army_of = self.army_of.borrow_mut();
+                for d in &divs {
+                    army_of.insert(d.clone(), Some(into.to_string()));
+                }
+                armies.entry(into.to_string()).or_default().extend(divs);
+                "Verified"
+            }
+            _ => "Verified",
+        }
+    }
+
+    fn sent(&self, tool: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (n, a) in self.calls.borrow().iter() {
+            if n == tool {
+                out.push(a.clone());
+            }
+            // in a batch only the kinds with an in-process route reach the game
+            if n == "hoi4_orders" && self.batch_kinds.contains(&tool) {
+                out.extend(a["orders"].as_array().unwrap().iter().filter(|o| o["tool"] == tool).map(|o| o["args"].clone()));
+            }
+        }
+        out
+    }
+}
+
+impl Tools for StartGame {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls.borrow_mut().push((name.into(), args.clone()));
+        let h = *self.hour.borrow();
+        match name {
+            "hoi4_snapshot" => {
+                let secs = self.sections();
+                let mut sections = json!({});
+                for (k, v) in secs.as_object().unwrap() {
+                    sections[k] = json!({"counter": h, "changed": true, "body": v});
+                }
+                Ok(json!({"date_raw": h, "image": {"generation": h}, "sections": sections}))
+            }
+            "hoi4_orders" => {
+                let mut results = Vec::new();
+                for o in args["orders"].as_array().unwrap() {
+                    let tool = o["tool"].as_str().unwrap();
+                    if !self.batch_kinds.contains(&tool) {
+                        results.push(json!({"id": o["id"], "tool": tool, "result": "refused", "code": "ui_route_only"}));
+                        continue;
+                    }
+                    let status = self.apply(tool, &o["args"]);
+                    let result = if status == "Verified" { "applied" } else { "refused" };
+                    // posted now, judged on the next snapshot
+                    self.verdicts.borrow_mut().push(json!({"id": o["id"], "tool": tool, "result": result,
+                        "code": if result == "refused" { json!("action_not_applied") } else { Value::Null }}));
+                    results.push(json!({"id": o["id"], "tool": tool, "result": "pending"}));
+                }
+                Ok(json!({"posted": results.len(), "results": results}))
+            }
+            "hoi4_army_create" | "hoi4_army_assign" | "hoi4_army_fallback" => {
+                assert!(args["lease_token"].is_string() && args["request_id"].is_string(), "sent alone with lease and request id");
+                Ok(json!({"status": self.apply(name, args)}))
+            }
+            _ => Err(Error::new("unknown_tool", name)),
+        }
+    }
+}
+
+/// The live 1939 bed's first hours as a regression scenario (from its saved records: the clean
+/// start's own armies and wars reads). On the game's own start (no army, 122 divisions in 22 states,
+/// all unassigned) the lane creates one army per state, each order once; the orders without an
+/// in-process batch route go alone in the same hour with a receipt each; the core judges every
+/// order (verdicts from the snapshot's orders section), no fault is raised, and the command
+/// structure follows from the armies the game made.
+#[test]
+fn the_clean_1939_start_creates_armies_once_and_every_order_is_judged() {
+    let game = StartGame::from_fixture();
+    let mut core = Core::new("t", None);
+    core.add_lane(Box::new(UnitsCoreLane::default()));
+    let plan = json!({});
+    let mut reports = Vec::new();
+    for k in 0..8 {
+        *game.hour.borrow_mut() = 60_791_051 + k;
+        let rep = core.hour(&game, &plan, "L").unwrap().expect("a new hour");
+        eprintln!("[units-core 1939 start] {}", rep.json());
+        assert!(rep.faults.is_empty(), "hour {k}: {:?}", rep.faults);
+        assert_eq!(rep.unreceipted, 0);
+        reports.push(rep);
+    }
+    // hour one: an army created in every state holding unassigned divisions, each sent alone
+    let creates = game.sent("hoi4_army_create");
+    assert_eq!(creates.len(), 22, "one create per state");
+    let states: BTreeSet<u64> = creates.iter().map(|a| a["state_id"].as_u64().unwrap()).collect();
+    assert_eq!(states.len(), 22, "each state once");
+    assert_eq!(reports[0].alone, 22);
+    assert_eq!(reports[0].sent, 22, "sent counts receipts");
+    assert!(game.sent("hoi4_army_assign").is_empty(), "no assign with no army to assign into");
+    // every division is in an army; no order is pending at the end; orders were judged
+    assert!(game.army_of.borrow().values().all(Option::is_some));
+    assert_eq!(core.pending(), 0, "every order judged");
+    assert!(reports.iter().map(|r| r.judged).sum::<usize>() > 0, "batch verdicts read");
+    // the structure follows: 22 small armies for 122 divisions at a limit of 24 are merged
+    assert!(!game.sent("hoi4_army_merge").is_empty(), "merges follow the created armies");
+    assert!(game.armies.borrow().len() < 22);
+    // no order went twice
+    for tool in ["hoi4_army_create", "hoi4_army_merge"] {
+        let all: Vec<String> = game.sent(tool).iter().map(Value::to_string).collect();
+        let uniq: BTreeSet<&String> = all.iter().collect();
+        assert_eq!(uniq.len(), all.len(), "{tool} repeated: {all:?}");
+    }
+}
+
+/// The core's invariant: an order counted as sent has a receipt; an order with none, or one that
+/// two newer pictures neither judged nor showed, raises a fault row.
+#[test]
+fn an_order_without_a_receipt_or_a_verdict_raises_a_fault() {
+    struct Mute {
+        hour: RefCell<GameHour>,
+        answer_rows: bool,
+    }
+    impl Tools for Mute {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            let h = *self.hour.borrow();
+            match name {
+                "hoi4_snapshot" => Ok(json!({"date_raw": h, "image": {"generation": h}, "sections": {
+                    "clock": {"counter": h, "changed": true, "body": {"player": "P", "speed": 5}},
+                    "orders": {"counter": h, "changed": true, "body": {"verdicts": []}}}})),
+                "hoi4_orders" => {
+                    let rows: Vec<Value> = if self.answer_rows {
+                        args["orders"].as_array().unwrap().iter().map(|o| json!({"id": o["id"], "result": "pending"})).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(json!({"posted": 0, "results": rows}))
+                }
+                _ => Err(Error::new("unknown_tool", name)),
+            }
+        }
+    }
+    struct One;
+    impl crate::exec_core::Lane for One {
+        fn name(&self) -> &'static str {
+            "one"
+        }
+        fn sections(&self) -> &[&'static str] {
+            &["clock"]
+        }
+        fn due(&self, _: &crate::exec_core::Picture, _: &dyn crate::exec_core::Memory) -> bool {
+            true
+        }
+        fn decide(&mut self, p: &crate::exec_core::Picture, _: &dyn crate::exec_core::Memory, _: &Value,
+            _: &[crate::exec_core::Outcome], _: &[crate::exec_core::Assumption]) -> crate::exec_core::Decision {
+            let mut o = crate::exec_core::Order::new("one", format!("o{}", p.hour), "hoi4_army_move", json!({"army": "A"}));
+            o.objects = vec![format!("x:{}", p.hour)];
+            crate::exec_core::Decision { orders: if p.hour == 1 { vec![o] } else { vec![] }, ..Default::default() }
+        }
+    }
+    // no result row: not counted as sent, a fault at once
+    let g = Mute { hour: RefCell::new(1), answer_rows: false };
+    let mut core = Core::new("t", None);
+    core.add_lane(Box::new(One));
+    let rep = core.hour(&g, &json!({}), "L").unwrap().unwrap();
+    assert_eq!(rep.sent, 0);
+    assert_eq!(rep.unreceipted, 1);
+    assert!(rep.faults.iter().any(|f| f.starts_with("no_receipt:hoi4_army_move")), "{:?}", rep.faults);
+    // a receipt but never a verdict: a fault two pictures later
+    let g = Mute { hour: RefCell::new(1), answer_rows: true };
+    let mut core = Core::new("t", None);
+    core.add_lane(Box::new(One));
+    let rep = core.hour(&g, &json!({}), "L").unwrap().unwrap();
+    assert_eq!(rep.sent, 1);
+    assert!(rep.faults.is_empty());
+    let mut faults = Vec::new();
+    for h in 2..=3 {
+        *g.hour.borrow_mut() = h;
+        faults.extend(core.hour(&g, &json!({}), "L").unwrap().unwrap().faults);
+    }
+    assert!(faults.iter().any(|f| f.starts_with("order_unanswered:hoi4_army_move")), "{faults:?}");
+    assert!(core.mem.contains_key("fault:order_unanswered:hoi4_army_move"));
 }
