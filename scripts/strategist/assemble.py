@@ -76,7 +76,9 @@ def _accept_joiners(row, route):
     by its date (a later war's bloc is not this war's). The executor's widening rule refuses a declaration that
     brings in a country outside joiners_ok."""
     t = row.get("target")
-    by = derive.day(row.get("expect")) if isinstance(row.get("expect"), str) else None
+    dates = [row["expect"]] if isinstance(row.get("expect"), str) else \
+        re.findall(r"date\s*>=?\s*(\d{3,4}\.\d{1,2}\.\d{1,2})", json.dumps(row.get("when")))
+    by = max((derive.day(d) or 0 for d in dates), default=None)
     ws = [w for w in route.get("wars", []) if t in w.get("targets", [])][:1] or \
          [w for w in route.get("wars", []) if t in w.get("joiners", [])
           and (by is None or (derive.day(w.get("expected")) or 0) <= by)]

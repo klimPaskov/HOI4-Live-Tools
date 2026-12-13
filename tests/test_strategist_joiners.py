@@ -93,6 +93,9 @@ class DeclarationJoiners(unittest.TestCase):
         row = {"id": "g", "action": "declare", "target": "GUA", "expect": "1940.05.10"}
         assemble._accept_joiners(row, route_)
         self.assertEqual(row["joiners_ok"], ["FAC", "TGT"])
+        row = {"id": "h", "action": "declare", "target": "GUA", "when": {"all": ["date >= 1940.5.10"]}}
+        assemble._accept_joiners(row, route_)
+        self.assertEqual(row["joiners_ok"], ["FAC", "TGT"])                  # undated row: its when's date
 
 
 if __name__ == "__main__":
