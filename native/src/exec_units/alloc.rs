@@ -432,6 +432,8 @@ pub enum StructOrder {
     Detach { from: String, into: String, divisions: Vec<String> },
     /// a new army group of these armies
     Group { armies: Vec<String> },
+    /// these armies join an existing army group (the game's own assign command)
+    Join { armies: Vec<String>, group: String },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -553,20 +555,58 @@ pub fn structure(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<Stri
         .collect();
     let all_line = alive.len();
     plan.needed_groups = all_line.div_ceil(glimit);
-    let mut chunk: Vec<String> = Vec::new();
-    for (k, a) in ungrouped.iter().enumerate() {
-        chunk.push(a.clone());
-        let last = k + 1 == ungrouped.len();
-        if chunk.len() == glimit || (last && chunk.len() >= 2) {
-            plan.orders.push((
-                StructOrder::Group { armies: chunk.clone() },
-                format!("{} armies without a field marshal", chunk.len()),
-            ));
-            chunk.clear();
+    // first into the existing groups with room under their marshal's limit (the armies there
+    // share their front), then new groups in even shares (6 armies at a limit of 5: 3 and 3,
+    // never 5 and one left alone)
+    let mut rest: Vec<String> = Vec::new();
+    let mut room: Vec<(String, usize)> = w
+        .groups
+        .iter()
+        .map(|g| {
+            let n = w.armies.iter().filter(|a| a.group.as_deref() == Some(g.name.as_str()) && !a.divs.is_empty()).count();
+            (g.name.clone(), (g.limit.max(1) as usize).saturating_sub(n))
+        })
+        .collect();
+    let mut joins: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for a in &ungrouped {
+        // the group whose armies stand nearest (a shared state), else the one with most room
+        let ai = w.army_index[a];
+        let best = room
+            .iter_mut()
+            .filter(|(_, r)| *r > 0)
+            .max_by_key(|(g, r)| {
+                let near = w.armies.iter().any(|b| {
+                    b.group.as_deref() == Some(g.as_str()) && b.states.keys().any(|s| w.armies[ai].states.contains_key(s))
+                });
+                (near, *r)
+            });
+        match best {
+            Some((g, r)) => {
+                *r -= 1;
+                joins.entry(g.clone()).or_default().push(a.clone());
+            }
+            _ => rest.push(a.clone()),
         }
     }
-    for a in chunk {
-        plan.kept.push((a, "alone without a group: needs an existing-army-into-group order (no typed tool yet)".into()));
+    for (group, armies) in joins {
+        plan.orders.push((
+            StructOrder::Join { armies: armies.clone(), group: group.clone() },
+            format!("{} without a field marshal joins {group} (room under its limit)", armies.join(", ")),
+        ));
+    }
+    if rest.len() >= 2 {
+        let n = rest.len().div_ceil(glimit);
+        let size = rest.len().div_ceil(n);
+        for chunk in rest.chunks(size) {
+            plan.orders.push((
+                StructOrder::Group { armies: chunk.to_vec() },
+                format!("{} armies without a field marshal", chunk.len()),
+            ));
+        }
+    } else {
+        for a in rest {
+            plan.kept.push((a, "alone without a group and no group has room under its marshal's limit".into()));
+        }
     }
     plan
 }
@@ -690,6 +730,12 @@ mod tests {
                     let ids: Vec<usize> = divisions.iter().map(|d| w.divs.iter().position(|x| &x.id == d).unwrap()).collect();
                     w.armies[f].divs.retain(|d| !ids.contains(d));
                     w.armies[t].divs.extend(ids);
+                }
+                StructOrder::Join { armies, group } => {
+                    for a in armies {
+                        let i = w.army_index[a];
+                        w.armies[i].group = Some(group.clone());
+                    }
                 }
                 StructOrder::Group { armies } => {
                     let g = format!("G{}", w.groups.len());

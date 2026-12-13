@@ -192,18 +192,22 @@ impl Ledger {
     /// Fold this lane's outcomes in.
     pub fn absorb(&mut self, outcomes: &[Outcome]) {
         // an order that was not sent leaves no row: it may go again next hour
+        // nor does one the core's stale-fact rule held back (the picture was old, not the order
+        // wrong): it goes again on the next fresh picture
         let deferred: Vec<&str> = outcomes
             .iter()
-            .filter(|o| matches!(o.result, OutcomeResult::Deferred(_)))
+            .filter(|o| matches!(&o.result, OutcomeResult::Deferred(_)) || matches!(&o.result, OutcomeResult::Refused(c) if c == "stale_fact"))
             .map(|o| o.id.as_str())
             .collect();
         self.sent.retain(|_, s| !deferred.contains(&s.order_id.as_str()));
-        for o in outcomes.iter().filter(|o| !matches!(o.result, OutcomeResult::Deferred(_))) {
+        for o in outcomes.iter().filter(|o| !deferred.contains(&o.id.as_str())) {
             for s in self.sent.values_mut() {
                 if s.order_id == o.id {
                     s.state = match &o.result {
                         OutcomeResult::Applied => SentState::Applied,
                         OutcomeResult::Pending => SentState::Pending,
+                        // the picture already shows it: as taken
+                        OutcomeResult::Refused(c) if c == "already_so" => SentState::Applied,
                         OutcomeResult::Refused(c) => SentState::Refused(c.clone()),
                         // the core saw no sign of it in two pictures: treated as taken; the settle
                         // time decides whether it may go again while the division still differs
@@ -342,6 +346,8 @@ pub fn control_with(
         .iter()
         .filter_map(|s| Some((s.key.as_str(), s.rear?)))
         .collect();
+    // the room under each general's limit: a transfer never fills an army past it
+    let mut room: HashMap<String, i64> = w.armies.iter().map(|a| (a.name.clone(), a.limit as i64 - a.divs.len() as i64)).collect();
     for (i, d) in w.divs.iter().enumerate() {
         let Some(army) = d.army.as_deref() else {
             out.intents.insert(d.id.clone(), Intent::Follow);
@@ -420,8 +426,23 @@ pub fn control_with(
                     a.states.get(&seg.own_state).copied().unwrap_or(0) >= 2
                         || a.orders.iter().any(|o| o.states.contains(&seg.own_state))
                 });
+                let fits = |h: &str| room.get(h).copied().unwrap_or(0) > 0;
                 match holder(w, m, k) {
+                    Some(h) if h != army && !d.in_combat && !present && !fits(&h) => {
+                        // the holder is full: the division serves the segment under its own army
+                        // (moved there when it stands elsewhere)
+                        if d.state != Some(seg.own_state) {
+                            match seg.own_provinces.first().copied().or(seg.rear) {
+                                Some(at) => Intent::Man { at },
+                                None => Intent::Follow,
+                            }
+                        } else {
+                            Intent::Follow
+                        }
+                    }
                     Some(h) if h != army && !d.in_combat && !present => {
+                        *room.entry(h.clone()).or_default() -= 1;
+                        *room.entry(army.to_string()).or_default() += 1;
                         if far > p.rail_hops {
                             match seg.rear {
                                 Some(r) => Intent::Rail { to: r },

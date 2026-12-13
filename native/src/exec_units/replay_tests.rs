@@ -106,3 +106,43 @@ fn a_recorded_war_hour_runs_from_real_bodies() {
     eprintln!("[replay 1940.08.02.05] {}", r.json);
     assert!(r.json["skipped"].is_null());
 }
+
+fn poland_war(hour: i64) -> Picture {
+    let f: Value = serde_json::from_str(include_str!("fixtures/poland_war_1939.json")).unwrap();
+    Picture::from_bodies(
+        hour,
+        &[
+            ("clock", json!({"player": f["player"]})),
+            ("armies", f["armies"].clone()),
+            ("wars", f["wars"].clone()),
+            ("divisions", f["divisions"].clone()),
+        ],
+        &[],
+    )
+}
+
+/// The live 1939 Poland bed (K1): 14 days at war and no attack order. The lane, given the war hour
+/// as the game read it (six armies on the Polish border, the war with Poland in the wars read),
+/// must name an operation against Poland at once and send the orders that fight it.
+#[test]
+fn a_war_that_exists_is_fought_from_the_first_hour() {
+    let mut lane = UnitsLane::default();
+    let mut tools: std::collections::BTreeMap<String, usize> = Default::default();
+    for h in 0..48 {
+        let r = lane.decide(&poland_war(60_791_157 + h), &json!({}), &[]);
+        if h == 0 || h == 47 {
+            eprintln!("[replay poland war +{h}] ops {} control {} orders {}", r.json["ops"], r.json["control"], r.json["orders"]);
+            for rec in &r.records {
+                eprintln!("  record {}", rec.to_string().chars().take(300).collect::<String>());
+            }
+        }
+        for o in &r.orders {
+            *tools.entry(o.tool.clone()).or_default() += 1;
+        }
+    }
+    eprintln!("[replay poland war] tools {tools:?}");
+    let ops = lane.mem.ops.iter().filter(|o| o.enemies.iter().any(|e| e == "POL")).count();
+    assert!(ops > 0, "an operation against Poland");
+    let attack = ["hoi4_army_front", "hoi4_army_plan", "hoi4_army_offensive", "hoi4_army_move"];
+    assert!(attack.iter().any(|t| tools.contains_key(*t)), "an order that fights the war: {tools:?}");
+}

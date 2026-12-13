@@ -58,6 +58,9 @@ pub struct HourReport {
     /// orders with no in-process route queued for the slow path (the input's owner)
     pub queued: usize,
     pub picture_ms: f64,
+    /// where the picture's milliseconds went: the snapshot call, the server's own parts (capture,
+    /// per section) and each extra read
+    pub picture_parts: Value,
     pub decide_ms: f64,
     pub send_ms: f64,
     pub total_ms: f64,
@@ -72,6 +75,9 @@ pub struct HourReport {
     pub refused: usize,
     pub deferred: usize,
     pub judged: usize,
+    /// orders whose receipt was already final at the post (the tool read the game back at once):
+    /// they get no verdict in a later picture, so `judged` does not count them
+    pub settled_at_send: usize,
     pub speed_order: Option<u8>,
     pub faults: Vec<String>,
 }
@@ -79,10 +85,10 @@ pub struct HourReport {
 impl HourReport {
     pub fn json(&self) -> Value {
         json!({"hour": self.hour, "advanced": self.advanced, "hours_missed": self.hours_missed, "queued": self.queued,
-            "ms": {"picture": self.picture_ms, "decide": self.decide_ms, "send": self.send_ms, "total": self.total_ms},
+            "ms": {"picture": self.picture_ms, "picture_parts": self.picture_parts, "decide": self.decide_ms, "send": self.send_ms, "total": self.total_ms},
             "lanes": self.lanes_run, "sent": self.sent, "alone": self.alone, "unreceipted": self.unreceipted,
             "refused": self.refused, "deferred": self.deferred,
-            "judged": self.judged, "speed_order": self.speed_order, "faults": self.faults})
+            "judged": self.judged, "settled_at_send": self.settled_at_send, "speed_order": self.speed_order, "faults": self.faults})
     }
 }
 
@@ -368,6 +374,10 @@ fn verdict(v: &Value) -> Option<Result_> {
 #[derive(Default)]
 struct SendReport {
     receipts: usize,
+    /// receipts that were already final (applied or refused at the post): no verdict follows
+    settled: usize,
+    /// receipts refused (or diverged) at the post
+    refused: usize,
     alone: usize,
     queued: usize,
     missing: Vec<(String, String)>,
@@ -397,6 +407,11 @@ pub struct Core {
     ui_queue: Vec<(Order, GameHour)>,
     /// orders judged from same-hour pictures since the last hour's report
     judged_between: usize,
+    /// orders whose receipt was final at the send: the server hands their result over once more
+    /// in the orders section (`at_send: true`), where they are judged and recorded
+    settled: BTreeMap<String, (Order, Result_, GameHour)>,
+    /// verdict records of the judging (written with the hour's records)
+    judge_records: Vec<Value>,
 }
 
 impl Core {
@@ -419,6 +434,8 @@ impl Core {
             beside: false,
             ui_queue: Vec::new(),
             judged_between: 0,
+            settled: BTreeMap::new(),
+            judge_records: Vec::new(),
         }
     }
 
@@ -491,13 +508,20 @@ impl Core {
                 }
             }
         }
+        let snapshot_ms = began.elapsed().as_secs_f64() * 1000.0;
+        let mut extra_ms = serde_json::Map::new();
         for (tool, args) in &extra {
             let key = crate::exec_core::extra_key(tool, args);
+            let t = Instant::now();
             if let Ok(body) = tools.call(tool, args) {
                 pic.extra.insert(key, std::sync::Arc::new(body));
             }
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            let e = extra_ms.entry(tool.clone()).or_insert(json!(0.0));
+            *e = json!(e.as_f64().unwrap_or(0.0) + ms);
         }
         rep.picture_ms = began.elapsed().as_secs_f64() * 1000.0;
+        rep.picture_parts = json!({"snapshot": snapshot_ms, "server": pic.server_ms, "extra": extra_ms});
         let (judged, unanswered) = self.judge(&pic, true);
         rep.judged = judged + std::mem::take(&mut self.judged_between);
         for (tool, id, since) in unanswered {
@@ -511,7 +535,7 @@ impl Core {
         // decide
         let t = Instant::now();
         let mut orders: Vec<Order> = Vec::new();
-        let mut records: Vec<Value> = Vec::new();
+        let mut records: Vec<Value> = std::mem::take(&mut self.judge_records);
         let mem_view = self.mem.clone();
         for l in self.lanes.iter_mut() {
             if !l.due(&pic, &mem_view) {
@@ -613,6 +637,9 @@ impl Core {
         if !orders.is_empty() {
             let s = self.send(tools, lease, pic.hour, orders)?;
             rep.sent = s.receipts;
+            rep.settled_at_send = s.settled;
+            // the row's refusals: the core's rules' and the game's at the post
+            rep.refused += s.refused;
             rep.alone = s.alone;
             rep.queued = s.queued;
             rep.unreceipted = s.missing.len();
@@ -658,6 +685,22 @@ impl Core {
         let mut keep = Vec::new();
         let mut n = 0;
         let mut unanswered = Vec::new();
+        // results final at the send, handed over once in the orders section: judged now (the
+        // outcome was taken at the send; the verdict is counted and recorded)
+        for (id, v) in &verdicts {
+            if v["at_send"] != json!(true) {
+                continue;
+            }
+            if let Some((o, r, _)) = self.settled.remove(id) {
+                n += 1;
+                let verdict = v["result"].as_str().unwrap_or("").to_string();
+                let mut rec = record(pic, &format!("lane:{}", o.lane), "verdict", Some(&o),
+                    &format!("{verdict} at the send{}", v["code"].as_str().map(|c| format!(" ({c})")).unwrap_or_default()), None);
+                rec["verdict"] = json!({"result": verdict, "code": v["code"], "tool": o.tool, "at_send": true,
+                    "outcome": format!("{r:?}")});
+                self.judge_records.push(rec);
+            }
+        }
         for mut s in std::mem::take(&mut self.pending) {
             if !new_hour {
                 // between hours only the verdicts count (no picture of a new hour was seen)
@@ -680,6 +723,10 @@ impl Core {
                     _ => None,
                 };
                 if let Some(r) = r {
+                    let mut rec = record(pic, &format!("lane:{}", s.order.lane), "verdict", Some(&s.order),
+                        &format!("{} on a newer picture", v["result"].as_str().unwrap_or("")), None);
+                    rec["verdict"] = json!({"result": v["result"], "code": v["code"], "tool": s.order.tool, "at_send": false});
+                    self.judge_records.push(rec);
                     self.outcome(&s.order, pic.hour, r);
                     n += 1;
                     continue;
@@ -835,7 +882,12 @@ impl Core {
                             Some(r) => {
                                 rep.receipts += 1;
                                 let r = r.clone();
-                                self.take_result(o, hour, &r, true);
+                                if matches!(r["result"].as_str(), Some("refused") | Some("diverged")) {
+                                    rep.refused += 1;
+                                }
+                                if !self.take_result(o, hour, &r, true) {
+                                    rep.settled += 1;
+                                }
                             }
                             None => {
                                 rep.missing.push((o.tool.clone(), o.id.clone()));
@@ -881,23 +933,41 @@ impl Core {
             };
             rep.receipts += 1;
             rep.alone += 1;
-            self.take_result(o, hour, &r, false);
+            if matches!(r["result"].as_str(), Some("refused") | Some("diverged")) {
+                rep.refused += 1;
+            }
+            if !self.take_result(o, hour, &r, false) {
+                rep.settled += 1;
+            }
         }
         Ok(rep)
     }
 
-    fn take_result(&mut self, o: Order, hour: GameHour, r: &Value, batched: bool) {
+    /// The receipt's result; true when the order now waits for a verdict or a sign.
+    fn take_result(&mut self, o: Order, hour: GameHour, r: &Value, batched: bool) -> bool {
         let code = r["code"].as_str().unwrap_or("").to_string();
+        let final_now = match r["result"].as_str() {
+            Some("refused") => Some(Result_::Refused(code)),
+            Some("diverged") => Some(Result_::Diverged(code)),
+            Some("applied") if o.expect.is_none() => Some(Result_::Applied),
+            _ => None,
+        };
+        if let Some(res) = final_now {
+            self.outcome(&o, hour, res.clone());
+            // the server hands it over once more (at_send); an old one never handed over is dropped
+            self.settled.retain(|_, (_, _, h)| hour - *h < 48);
+            self.settled.insert(o.id.clone(), (o, res, hour));
+            return false;
+        }
         match r["result"].as_str() {
-            Some("refused") => self.outcome(&o, hour, Result_::Refused(code)),
-            Some("diverged") => self.outcome(&o, hour, Result_::Diverged(code)),
-            Some("applied") if o.expect.is_none() => self.outcome(&o, hour, Result_::Applied),
             Some("applied") | Some("pending") => {
                 self.outcome(&o, hour, Result_::Pending);
                 self.pending.push(Sent { order: o, hour, pictures: 0, batched });
+                return true;
             }
             _ => self.outcome(&o, hour, Result_::Diverged("no_result".into())),
         }
+        false
     }
 
     fn write_records(&self, records: &[Value]) {
@@ -943,7 +1013,7 @@ impl Core {
             }
             Err(e) => json!({"result": "refused", "code": e.code}),
         };
-        self.take_result(o, hour, &r, false);
+        let _ = self.take_result(o, hour, &r, false);
     }
 
     /// The tool arguments a queued order is run with (lease and request id added).
