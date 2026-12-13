@@ -22,6 +22,10 @@ const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwi
     "typed_land",
     /* ---- seat T2 */
     "typed_navair",
+    /* ---- seat G */
+#define G_FAMILY(name) name,
+#include "gcmd_all.inc"
+#undef G_FAMILY
 };
 /* counted, so no seat edits a shared number */
 const int IPC_ALLOWED_COUNT = (int)(sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0]);
@@ -133,6 +137,10 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                 0 /* typed_navair (seat T2, 10 Dec): fleet and air wing settings without a tool (task force
                                    * engagement, underway replenishment, auto-reinforcement; wing day/night and
                                    * aggressiveness); S-TYPED, the same scenario */,
+    /* ---- seat G: every seat G family starts OFF in auto until its live bed (W/c10/commands/BED-commands.md) passes */
+#define G_FAMILY(name) 0,
+#include "gcmd_all.inc"
+#undef G_FAMILY
 };
 _Static_assert(sizeof IPC_LIVE_PASSED / sizeof IPC_LIVE_PASSED[0] == sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0],
                "IPC_LIVE_PASSED needs one entry per IPC_ALLOWED family");

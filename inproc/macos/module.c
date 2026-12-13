@@ -25,6 +25,7 @@
 #include "../core/policy.h"
 #include "../core/mio.h"
 #include "../core/focus.h"
+#include "../core/gcmds.h" /* ---- seat G */
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -2822,6 +2823,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
          * the rule below and every act with a value was refused ("this op takes no vals"); their rule is the row's own
          * value fields (core/cmd2.c cmd2_fields_args, the same function the offline gate test runs) */
         why = cmd2_fields_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
+        if (!why) gcmd_str_copy(ct->spec, nv, j->val, j->wgkey, sizeof j->wgkey); /* ---- seat G: a G_STR row's name */
         if (!why && ct->spec->obj2 != OBJ2_NONE) { uint64_t o2[1]; if (parse_list_u64(obj2, o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0]; }
     } else if (nv) why = "this op takes no vals";
     /* engineer 125 (live 126, S25 V1): the diplomatic division lists (send / recall volunteers, expeditionary force) are
@@ -3377,6 +3379,7 @@ static void run_jobt(void *ctx) {
 static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n) {
     const cmd_type *ct = stage2_find(&g_t.st2, cmd);
     const typed_rb *rb = typed_find(&g_t.st2.typed, cmd);
+    if (!rb) rb = gcmd_find(cmd); /* ---- seat G: the G_READ rows (core/gcmds.c) */
     if (!ct || !ct->ok || ct->spec->auth_kind != AUTH_HANDLE) { snprintf(out, n, "\"reason\":\"%s: no typed read-back on this build\"", cmd); return 0; }
     if (!rb || !rb->ok) { snprintf(out, n, "\"reason\":\"%s: its execution's store was not proven on this build\"", cmd); return 0; }
     jobt_t *j = (jobt_t *)calloc(1, sizeof *j);

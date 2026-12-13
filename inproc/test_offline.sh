@@ -191,6 +191,8 @@ S2_120+=(land_ok=0x1111 land_db=0x10371cea8)
 S2_ON=$((S2_ON + 8))
 S2N+=(on:typed_navair.engagement=1 type:typed_navair.engagement=13357 navair_rb:typed_navair.engagement=0x4038c on:typed_navair.underway=1 type:typed_navair.underway=16467 navair_rb:typed_navair.underway=0x10460 on:typed_navair.auto_reinforce=1 type:typed_navair.auto_reinforce=15170 navair_rb:typed_navair.auto_reinforce=0x104ef on:typed_navair.day_night=1 type:typed_navair.day_night=12246 navair_rb:typed_navair.day_night=0x100a0 on:typed_navair.aggressiveness=1 type:typed_navair.aggressiveness=13637 navair_rb:typed_navair.aggressiveness=0x400a4 on:typed_navair.auto_home=1 type:typed_navair.auto_home=10417 navair_rb:typed_navair.auto_home=0x100f4 on:typed_navair.wing_priority=1 type:typed_navair.wing_priority=12615 navair_rb:typed_navair.wing_priority=0x40024 on:typed_navair.reserve=1 type:typed_navair.reserve=15172)
 # ---- end of the seat blocks
+# ---- seat G: every G_SPEC row of the present family files (core/g_*.inc) is on, on every build checked here
+for g in core/g_*.inc(N); do S2_ON=$((S2_ON + $(grep -c '^G_SPEC' $g))); done
 S2_1194+=(stage2_on=$S2_ON)
 S2_120+=(stage2_on=$S2_ON)
 # bridge c9 F73 (10 Dec): the intelligence ledger's army-count getter, its intel level and tag-index helper (hand-found in
@@ -311,6 +313,10 @@ rm -rf $T
 echo "== the module's own build gate (bridge c9): a wrong identity refuses every post even when the scans resolve"
 for X in "$V1201" "$V120" "$NEW"; do [ -f "$X" ] && { ./build/gate_test "$X" | grep -E "FAIL|GATE ALL PASS|GATE FAILED" || fail=1; [ ${pipestatus[1]} = 0 ] || fail=1; break; }; done
 ./build/gate_test | grep -E "FAIL|GATE ALL PASS|GATE FAILED" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
+# ---- seat G
+echo "== the seat G rows' argument rules (core/gcmds.c)"
+./build/gcmd_test | grep -E "FAIL|GRANGE" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "== the channel and the posting policy against a mock game (stage 1)"
 python3 -I tools/ipc_test.py build | grep -E "FAIL|ALL PASS|FAILED" || fail=1
