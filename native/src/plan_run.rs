@@ -17611,29 +17611,81 @@ fn spectator_step(tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) {
     }
 }
 
+/// The executor cores of this process, one per run folder (plan path). The core lives across
+/// `run` calls: a core made per call forgot its ledger, its pending orders and its lanes' memory
+/// every call (the live 1939 bed: 22 orders re-chosen 23 times each, none ever judged).
+fn cores() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, crate::exec_loop::Core>> {
+    static C: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, crate::exec_loop::Core>>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+fn new_core(plan_path: &Path) -> crate::exec_loop::Core {
+    let dir = plan_path.parent().map(Path::to_path_buf);
+    let run = dir
+        .as_ref()
+        .and_then(|d| d.file_name())
+        .map_or_else(|| "run".to_string(), |n| n.to_string_lossy().into_owned());
+    let mut core = crate::exec_loop::Core::new(run, dir.map(|d| d.join("decision_record.jsonl")));
+    // the unit layer: every division every hour, operations, the border guard intents (the
+    // core's stop-gap stands down once it is registered)
+    core.add_lane(Box::new(crate::exec_units::core_lane::UnitsCoreLane::default()));
+    core
+}
+
+/// The tick's tools with the executor core's turns between its calls: the core runs on its own
+/// cadence (as often as its last turn's cost allows: at most a quarter of the wall time), not once
+/// per tick (the live 1939 bed: 25 core turns in 37 game days, one per tick of about 40 game hours).
+struct CoreTap<'a> {
+    inner: &'a dyn Tools,
+    /// the tools the core reads and orders through (not the tick's shared reads: its picture
+    /// must be fresh)
+    core_tools: &'a dyn Tools,
+    plan: &'a Value,
+    lease: &'a str,
+    key: std::path::PathBuf,
+    last: std::cell::Cell<Wall>,
+    every_ms: std::cell::Cell<f64>,
+    turns: std::cell::Cell<u32>,
+}
+
+impl CoreTap<'_> {
+    fn turn(&self) {
+        if self.last.get().elapsed().as_secs_f64() * 1000.0 < self.every_ms.get() {
+            return;
+        }
+        let Ok(mut map) = cores().try_lock() else { return };
+        let Some(core) = map.get_mut(&self.key) else { return };
+        let t = Wall::now();
+        match core.hour(self.core_tools, self.plan, self.lease) {
+            Ok(Some(rep)) => {
+                self.turns.set(self.turns.get() + 1);
+                eprintln!("[core] {}", rep.json());
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("[core] {}", json!({"error": e.code, "message": e.message})),
+        }
+        let took = t.elapsed().as_secs_f64() * 1000.0;
+        self.every_ms.set((4.0 * took).max(50.0));
+        self.last.set(Wall::now());
+    }
+}
+
+impl Tools for CoreTap<'_> {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        let out = self.inner.call(name, args);
+        self.turn();
+        out
+    }
+}
+
 /// One turn of the executor core: guard intents written by the tick (`intent:guard:<TAG>` in
 /// `State::done`) are handed to it, and a guard it found answered (the border held) is dropped
 /// from the tick's memory too. Its hour report goes to stderr as a `[core]` row.
-fn core_hour(
-    core: &mut Option<crate::exec_loop::Core>,
-    state: &mut State,
-    tools: &dyn Tools,
-    plan: &Value,
-    plan_path: &Path,
-    lease: &str,
-) {
-    let c = core.get_or_insert_with(|| {
-        let dir = plan_path.parent().map(Path::to_path_buf);
-        let run = dir
-            .as_ref()
-            .and_then(|d| d.file_name())
-            .map_or_else(|| "run".to_string(), |n| n.to_string_lossy().into_owned());
-        let mut core = crate::exec_loop::Core::new(run, dir.map(|d| d.join("decision_record.jsonl")));
-        // the unit layer: every division every hour, operations, the border guard
-        // intents (the core's stop-gap stands down once it is registered)
-        core.add_lane(Box::new(crate::exec_units::core_lane::UnitsCoreLane::default()));
-        core
-    });
+fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Path, lease: &str) {
+    let mut map = cores().lock().unwrap_or_else(|e| e.into_inner());
+    let c = map
+        .entry(plan_path.to_path_buf())
+        .or_insert_with(|| new_core(plan_path));
     let guards: Vec<(String, GameHour)> = state
         .done
         .iter()
@@ -17701,7 +17753,6 @@ pub fn run(
     let mut carry: HashMap<String, (Option<GameHour>, Value)> = HashMap::new();
     // the executor core (exec_loop) beside the tick while plan.executor.core is true: one picture
     // an hour, its lanes and the border guard, one batch, the decision record
-    let mut core: Option<crate::exec_loop::Core> = None;
     let reason = loop {
         // a next stage written outside the runtime is merged before the plan is read
         let last_hour = state.last_hour;
@@ -17743,13 +17794,25 @@ pub fn run(
             stop_at: Some(stop_at),
             clock_at: Default::default(),
         };
-        if plan["executor"]["core"] == json!(true) {
-            core_hour(&mut core, state, tools, &plan, plan_path, lease);
+        let core_on = plan["executor"]["core"] == json!(true);
+        if core_on {
+            core_hour(state, tools, &plan, plan_path, lease);
         }
+        let tap = CoreTap {
+            inner: &shared,
+            core_tools: tools,
+            plan: &plan,
+            lease,
+            key: plan_path.to_path_buf(),
+            last: std::cell::Cell::new(Wall::now()),
+            every_ms: std::cell::Cell::new(250.0),
+            turns: std::cell::Cell::new(0),
+        };
+        let tick_tools: &dyn Tools = if core_on { &tap } else { &shared };
         TICK_CUT.with(|c| c.set(false));
         TICK_HOUR.with(|c| c.set(Some(now)));
         let tick_began = Wall::now();
-        let step = match tick(state, &shared, &plan, lease, now) {
+        let step = match tick(state, tick_tools, &plan, lease, now) {
             // what the tick did not reach goes in the next one (its lane is offered first)
             Err(e) if e.code == "tick_budget" || TICK_CUT.with(|c| c.get()) => {
                 state.sched.carried = Some(state.sched.cur_lane);

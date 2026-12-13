@@ -43,6 +43,8 @@ struct Sent {
     /// the hour it was sent (in the never_seen outcome's text)
     hour: GameHour,
     pictures: u32,
+    /// sent in a batch: its verdict comes in the snapshot's `orders` section
+    batched: bool,
 }
 
 /// What one hour of the loop did, with its measured parts (FUNDAMENTALS v2: latency by layer).
@@ -56,7 +58,13 @@ pub struct HourReport {
     pub send_ms: f64,
     pub total_ms: f64,
     pub lanes_run: Vec<&'static str>,
+    /// orders the order tool gave a receipt for (a result row in the batch answer, or the tool's
+    /// own answer when sent alone): an order without one is not counted as sent
     pub sent: usize,
+    /// of those, sent alone because the batch has no in-process route for their kind
+    pub alone: usize,
+    /// orders that went out and came back with no receipt (each also a fault row)
+    pub unreceipted: usize,
     pub refused: usize,
     pub deferred: usize,
     pub judged: usize,
@@ -68,7 +76,8 @@ impl HourReport {
     pub fn json(&self) -> Value {
         json!({"hour": self.hour, "advanced": self.advanced,
             "ms": {"picture": self.picture_ms, "decide": self.decide_ms, "send": self.send_ms, "total": self.total_ms},
-            "lanes": self.lanes_run, "sent": self.sent, "refused": self.refused, "deferred": self.deferred,
+            "lanes": self.lanes_run, "sent": self.sent, "alone": self.alone, "unreceipted": self.unreceipted,
+            "refused": self.refused, "deferred": self.deferred,
             "judged": self.judged, "speed_order": self.speed_order, "faults": self.faults})
     }
 }
@@ -305,6 +314,14 @@ pub fn run_hours(
     Ok(out)
 }
 
+/// What one send gave back: receipts, how many went alone, and the orders without a receipt.
+#[derive(Default)]
+struct SendReport {
+    receipts: usize,
+    alone: usize,
+    missing: Vec<(String, String)>,
+}
+
 /// The core.
 pub struct Core {
     /// the run's id, prefix of every request_id
@@ -360,6 +377,9 @@ impl Core {
             .flat_map(|l| l.sections().iter().map(|x| x.to_string()))
             .collect();
         s.insert("clock".into());
+        // the verdicts of batch orders come in this section, each delivered once: a picture
+        // without it loses them (the live 1939 bed judged nothing)
+        s.insert("orders".into());
         if self.guards().next().is_some() {
             s.insert("armies".into());
         }
@@ -413,7 +433,15 @@ impl Core {
             }
         }
         rep.picture_ms = began.elapsed().as_secs_f64() * 1000.0;
-        rep.judged = self.judge(&pic);
+        let (judged, unanswered) = self.judge(&pic);
+        rep.judged = judged;
+        for (tool, id, since) in unanswered {
+            // an order that went out and in two newer pictures had neither a verdict nor a sign in
+            // the picture: nothing reached the game, or nothing reports it
+            let key = format!("fault:order_unanswered:{tool}");
+            self.mem.insert(key, json!({"order": id, "since": since, "hour": pic.hour}));
+            rep.faults.push(format!("order_unanswered:{tool}:{id}"));
+        }
 
         // decide
         let t = Instant::now();
@@ -517,9 +545,15 @@ impl Core {
 
         // one batch out
         let t = Instant::now();
-        rep.sent = orders.len();
         if !orders.is_empty() {
-            self.send(tools, lease, pic.hour, orders)?;
+            let s = self.send(tools, lease, pic.hour, orders)?;
+            rep.sent = s.receipts;
+            rep.alone = s.alone;
+            rep.unreceipted = s.missing.len();
+            for (tool, id) in s.missing {
+                self.mem.insert(format!("fault:no_receipt:{tool}"), json!({"order": id, "hour": pic.hour}));
+                rep.faults.push(format!("no_receipt:{tool}:{id}"));
+            }
         }
         rep.send_ms = t.elapsed().as_secs_f64() * 1000.0;
         self.last_hour = Some(pic.hour);
@@ -543,12 +577,38 @@ impl Core {
         self.outcomes.entry(o.lane).or_default().push(out);
     }
 
-    /// Judges the pending orders from the picture; returns how many got a terminal outcome.
-    fn judge(&mut self, pic: &Picture) -> usize {
+    /// Judges the pending orders from the picture: first the order tool's own verdicts (the
+    /// snapshot's `orders` section: applied, refused, diverged, never_ran), then the order's
+    /// expected effect, then `never_seen` after [`UNSEEN_PICTURES`] newer pictures. Returns how
+    /// many got a terminal outcome, and the orders that ended with neither a verdict nor a sign.
+    fn judge(&mut self, pic: &Picture) -> (usize, Vec<(String, String, GameHour)>) {
+        let verdicts: BTreeMap<String, Value> = pic
+            .get("orders")
+            .map(|b| b["verdicts"].as_array().cloned().unwrap_or_default())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| Some((v["id"].as_str()?.to_string(), v)))
+            .collect();
         let mut keep = Vec::new();
         let mut n = 0;
+        let mut unanswered = Vec::new();
         for mut s in std::mem::take(&mut self.pending) {
             s.pictures += 1;
+            if let Some(v) = verdicts.get(&s.order.id) {
+                let code = v["code"].as_str().unwrap_or("").to_string();
+                let r = match v["result"].as_str() {
+                    Some("applied") => Some(Result_::Applied),
+                    Some("refused") => Some(Result_::Refused(code)),
+                    Some("diverged") => Some(Result_::Diverged(code)),
+                    Some("never_ran") => Some(Result_::Diverged("never_ran".into())),
+                    _ => None,
+                };
+                if let Some(r) = r {
+                    self.outcome(&s.order, pic.hour, r);
+                    n += 1;
+                    continue;
+                }
+            }
             let seen = s.order.expect.as_ref().and_then(|e| e.holds(pic));
             match seen {
                 Some(true) => {
@@ -556,6 +616,9 @@ impl Core {
                     n += 1;
                 }
                 _ if s.pictures >= UNSEEN_PICTURES => {
+                    if s.batched || s.order.expect.is_some() {
+                        unanswered.push((s.order.tool.clone(), s.order.id.clone(), s.hour));
+                    }
                     self.outcome(&s.order, pic.hour, Result_::Diverged(format!("never_seen since {}", s.hour)));
                     n += 1;
                 }
@@ -563,7 +626,7 @@ impl Core {
             }
         }
         self.pending = keep;
-        n
+        (n, unanswered)
     }
 
     /// The default orders of requests whose deadline passed unanswered (an answer is the memory
@@ -666,8 +729,13 @@ impl Core {
         (orders, faults)
     }
 
-    fn send(&mut self, tools: &dyn Tools, lease: &str, hour: GameHour, orders: Vec<Order>) -> Result<()> {
+    /// One batch out; orders the batch has no in-process route for (`ui_route_only`) go alone
+    /// through their own tool in the same hour. Every order needs a receipt: a result row or its
+    /// tool's answer; one without is not counted as sent and is reported.
+    fn send(&mut self, tools: &dyn Tools, lease: &str, hour: GameHour, orders: Vec<Order>) -> Result<SendReport> {
         let rid = format!("{}:{hour}", self.run);
+        let mut rep = SendReport::default();
+        let mut alone: Vec<Order> = Vec::new();
         if self.batch != Some(false) {
             let list: Vec<Value> = orders
                 .iter()
@@ -686,18 +754,30 @@ impl Core {
                         .filter_map(|r| Some((r["id"].as_str()?.to_string(), r.clone())))
                         .collect();
                     for o in orders {
-                        let r = by_id.get(&o.id).cloned().unwrap_or(Value::Null);
-                        self.take_result(o, hour, &r);
+                        match by_id.get(&o.id) {
+                            Some(r) if r["code"] == "ui_route_only" => alone.push(o),
+                            Some(r) => {
+                                rep.receipts += 1;
+                                let r = r.clone();
+                                self.take_result(o, hour, &r, true);
+                            }
+                            None => {
+                                rep.missing.push((o.tool.clone(), o.id.clone()));
+                                self.outcome(&o, hour, Result_::Diverged("no_receipt".into()));
+                            }
+                        }
                     }
-                    return Ok(());
                 }
                 Err(e) if e.code == "unknown_tool" || e.code == "not_available" => {
                     self.batch = Some(false);
+                    alone = orders;
                 }
                 Err(e) => return Err(e),
             }
+        } else {
+            alone = orders;
         }
-        for o in orders {
+        for o in alone {
             let mut args = o.args.clone();
             if let Some(m) = args.as_object_mut() {
                 m.insert("lease_token".into(), json!(lease));
@@ -705,7 +785,10 @@ impl Core {
             }
             let r = match tools.call(&o.tool, &args) {
                 Ok(v) => {
-                    let status = v["status"].as_str().unwrap_or("");
+                    let status = v["status"]
+                        .as_str()
+                        .or_else(|| v["receipt"]["status"].as_str())
+                        .unwrap_or("");
                     json!({"result": match status {
                         "Diverged" => "diverged",
                         "NotApplied" => "refused",
@@ -715,12 +798,14 @@ impl Core {
                 }
                 Err(e) => json!({"result": "refused", "code": e.code}),
             };
-            self.take_result(o, hour, &r);
+            rep.receipts += 1;
+            rep.alone += 1;
+            self.take_result(o, hour, &r, false);
         }
-        Ok(())
+        Ok(rep)
     }
 
-    fn take_result(&mut self, o: Order, hour: GameHour, r: &Value) {
+    fn take_result(&mut self, o: Order, hour: GameHour, r: &Value, batched: bool) {
         let code = r["code"].as_str().unwrap_or("").to_string();
         match r["result"].as_str() {
             Some("refused") => self.outcome(&o, hour, Result_::Refused(code)),
@@ -728,7 +813,7 @@ impl Core {
             Some("applied") if o.expect.is_none() => self.outcome(&o, hour, Result_::Applied),
             Some("applied") | Some("pending") => {
                 self.outcome(&o, hour, Result_::Pending);
-                self.pending.push(Sent { order: o, hour, pictures: 0 });
+                self.pending.push(Sent { order: o, hour, pictures: 0, batched });
             }
             _ => self.outcome(&o, hour, Result_::Diverged("no_result".into())),
         }

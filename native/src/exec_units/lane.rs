@@ -72,6 +72,9 @@ pub struct UnitsMemory {
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
+    /// the armies the last structure pass saw: a changed set (armies created, merged, lost) is
+    /// structured again at once, not a day later
+    pub structure_armies: BTreeSet<String>,
     pub last_divs: usize,
     /// hoi4_front_plan's routes and second lines, and the enemy set it was read for
     pub front_plan: theatre::FrontPlanRead,
@@ -489,8 +492,12 @@ impl UnitsLane {
         let t_control = t0.elapsed().as_secs_f64() * 1e3;
         rep.orders = c.orders.clone();
         // command structure once a game day
-        if self.mem.structure_day.is_none_or(|d| hour - d >= DAY) && offered("structure", &caps).is_ok() {
+        let army_set: BTreeSet<String> = w.armies.iter().filter(|a| !a.divs.is_empty()).map(|a| a.name.clone()).collect();
+        if (self.mem.structure_day.is_none_or(|d| hour - d >= DAY) || army_set != self.mem.structure_armies)
+            && offered("structure", &caps).is_ok()
+        {
             self.mem.structure_day = Some(hour);
+            self.mem.structure_armies = army_set;
             let sp = alloc::structure(&w, &out.task_armies, &out.busy);
             for (o, why) in sp.orders {
                 let (tool, args, key) = match &o {
@@ -555,23 +562,32 @@ impl UnitsLane {
             rep.orders.extend(o);
         }
         // fallback lines behind weak war segments, and divisions outside every army: once per cause
-        let once = |rep: &mut HourReport, ledger: &mut Ledger, key: String, cause: String, tool: &str, args: Value| {
-            if ledger.sent.get(&key).is_some_and(|s| s.cause == cause) {
+        // the ledger decides (pending never again; applied after a game week; never ran after a day)
+        let settle = 7 * DAY;
+        let once = |rep: &mut HourReport, ledger: &mut Ledger, key: String, cause: String, tool: &str, args: Value, objects: Vec<String>| {
+            if !ledger.may_send(&key, &cause, hour, settle) {
                 return;
             }
             let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
             ledger.sent.insert(key, control::Sent { hour, cause: cause.clone(), state: control::SentState::Pending, order_id: id.clone() });
             rep.records.push(json!({"kind": tool, "hour": hour, "chosen": args, "reason": cause}));
-            rep.orders.push(Order { id, lane: control::LANE, tool: tool.into(), args, objects: vec![], cause, value: 2.5, expect: None, undoes: vec![] });
+            rep.orders.push(Order { id, lane: control::LANE, tool: tool.into(), args, objects, cause, value: 2.5, expect: None, undoes: vec![] });
         };
         if offered("fallback", &caps).is_ok() {
             for (army, states, cause) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
-                once(&mut rep, &mut self.mem.ledger, format!("army:{army}|fallback"), cause, "hoi4_army_fallback", json!({"army": army, "states": states}));
+                once(&mut rep, &mut self.mem.ledger, format!("army:{army}|fallback"), cause, "hoi4_army_fallback", json!({"army": army, "states": states}), vec![format!("army:{army}")]);
             }
         }
         if offered("assign", &caps).is_ok() {
+            // divisions outside every army: where an army stands in the state they are folded
+            // into it; where none does, an army is created from them (the game's own alert names
+            // hoi4_army_create; the 1939 start has no army at all)
             for (state, n) in theatre::unassigned_states(&w) {
-                once(&mut rep, &mut self.mem.ledger, format!("state:{state}|assign"), format!("unassigned:{state}:{n}"), "hoi4_army_assign", json!({"state_id": state}));
+                let army_here = w.armies.iter().any(|a| a.states.contains_key(&state) && !a.divs.is_empty());
+                let tool = if army_here { "hoi4_army_assign" } else { "hoi4_army_create" };
+                once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}"), tool,
+                    json!({"state_id": state}), vec![format!("state:{state}")]);
+                let _ = n;
             }
         }
         let t_end = t0.elapsed().as_secs_f64() * 1e3;

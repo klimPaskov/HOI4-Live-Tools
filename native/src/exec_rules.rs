@@ -48,7 +48,7 @@ impl Ledger {
 }
 
 /// One invariant.
-pub trait Rule {
+pub trait Rule: Send {
     fn name(&self) -> &'static str;
     /// Err(why) refuses the order.
     fn check(&self, order: &Order, pic: &Picture, ledger: &Ledger) -> Result<(), String>;
