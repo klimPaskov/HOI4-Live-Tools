@@ -18,7 +18,7 @@ Rules (general; nothing names a country):
      demand, offensive, hold, landing, goal). A claim's own `phase` / `decision` fields scope it when present;
      otherwise they are read from its words. A claim scoped to another phase or decision is skipped; a match
      scores +2 (decision) and +1 (phase).
-The register (claims.jsonl) is the only input by default: seat N ingests run lessons into it, so a separate
+The register (claims.jsonl) is the only input by default: run lessons are ingested into it, so a separate
 post-mortem file is never read.
 """
 import json

@@ -29,7 +29,7 @@ judgement takes its computed default and the plan says so.
   J1 goals       (model) keep, reorder or add wars against the frame (e.g. a war the frame lacks), with reasons
   J2 axes        (model) choose among the derived axis candidates per war
   J3 contingency (model) name the contingencies per war beyond the derived ones
-Sources besides the files, each optional and degrading cleanly: seat N's claims register (--knowledge), the
+Sources besides the files, each optional and degrading cleanly: the claims register (--knowledge), the
 analytics store of past runs (--store), live web research (--web; only inside judgement calls).
 
 Stdlib only, Python 3.9+. Nothing here is country specific.
@@ -109,7 +109,7 @@ MONTHS = {m: i + 1 for i, m in enumerate(("JAN", "FEB", "MAR", "APR", "MAY", "JU
 def frame_hints(path, order):
     """{focus: 'YYYY.M.1'} from the frame file's own comments ("#70 MAR 38", "in 42"): the month the game's
     designers give for the historical completion. A prior only; absent hints leave the focus unconstrained."""
-    out = {}
+    out, weak = {}, set()
     ids = set(order)
     try:
         lines = open(path, encoding="utf-8-sig", errors="replace").read().splitlines()
@@ -126,6 +126,7 @@ def frame_hints(path, order):
             continue
         if section and m.group(1) not in out:
             out[m.group(1)] = section
+            weak.add(m.group(1))   # a section year only: a "not before", never a reason to jump the queue
         if not m.group(2):
             continue
         c = m.group(2).upper()
@@ -140,10 +141,13 @@ def frame_hints(path, order):
             if rng:
                 mon = rng[0][1]
             out[m.group(1)] = f"19{yy}.{MONTHS[mon]}.1"
+            weak.discard(m.group(1))
             continue
         y = re.findall(r"\bIN (\d{2})\b", c)
         if y:
             out[m.group(1)] = f"19{y[0]}.1.1"
+            weak.discard(m.group(1))
+    out["_weak"] = sorted(weak)
     return out
 
 
@@ -380,8 +384,8 @@ def faction_of(world, tag):
 
 
 def joiners(world, targets, me):
-    """Who fights beside the targets: their factions, their guarantors, the AI's protectors of them (R-J1), and the
-    countries whose AI prepares war on us when a protector joins (R-J2: the bloc against us). A prior."""
+    """Who fights beside the targets: their factions, their guarantors, the AI's protectors of them, and the
+    countries whose AI prepares war on us when a protector joins (the bloc against us). A prior."""
     out, why = set(), {}
     for t in targets:
         for x in faction_of(world, t):
@@ -405,7 +409,7 @@ def joiners(world, targets, me):
     if out - set(targets):
         for x in intent(world, ("prepare_for_war", "declare_war", "conquer"), target=me):
             if x not in targets:
-                out.add(x); why.setdefault(x, "AI prepares war on us and its bloc joins (R-J2)")
+                out.add(x); why.setdefault(x, "AI prepares war on us and its bloc joins")
     allies = intent(world, ("alliance",), owner=me) & intent(world, ("befriend",), target=me) if False else set()
     res = sorted(out - set(targets) - {me} - allies)
     return res, {k: why[k] for k in res}
@@ -677,7 +681,10 @@ def war_focuses(world, tag, enemy, cp=None):
     return out
 
 
-def simulate(world, tag, order, hints, start, horizon_day):
+def simulate(world, tag, order, hints, start, horizon_day, dated=None):
+    """`dated`: {target tag: day} from dated directives: a war on that target is declared no earlier than the day
+    (its focus is scheduled to finish before it, by the hint the caller sets)."""
+    dated = dated or {}
     from strategist.campaign import Campaign
     mp = Map(world)
     cp = Campaign(world, tag, start, mp, lambda kind, target=None, owner=None: intent(world, kind, target, owner),
@@ -812,7 +819,9 @@ def simulate(world, tag, order, hints, start, horizon_day):
                 "targets": targets, "attacked_with": joined_here, "joiners": join, "joiners_why": why, "theatre": th,
                 "waited_for": w0.get("waited_for"), "unknown_triggers": w0.get("unknown_triggers", 0)}
 
-    never = set(hints.pop("_never", []) if isinstance(hints, dict) else [])
+    hints = dict(hints)
+    never = set(hints.pop("_never", []))
+    weak = set(hints.pop("_weak", []))
     order = [f for f in order if f in tree and f not in never]
     guard = 0
     while guard < 500 and day <= horizon_day:
@@ -823,7 +832,7 @@ def simulate(world, tag, order, hints, start, horizon_day):
         ex = [f for f in extra if open_(f)]
         # an item is due when the hinted items listed before it (same month or earlier) and itself fill the slot
         # up to its month: they then run in list order (the designers' sequence: a treaty listed before a war)
-        hinted = [f for f in order if f in hints and open_(f)]
+        hinted = [f for f in order if f in hints and f not in weak and open_(f)]
         due_now = []
         for i, f in enumerate(hinted):
             hf = derive.day(hints[f])
@@ -864,6 +873,10 @@ def simulate(world, tag, order, hints, start, horizon_day):
                     w["day"] = max(w["day"], end + 1)
                     w["waited_for"] = pick
         new = cp.apply(pick, tree[pick].get("name"), recs, end, unk) if blk else []
+        for w in new:
+            if w.get("target") in dated and w["day"] < dated[w["target"]]:
+                w["day"] = dated[w["target"]]
+                w["waited_for"] = "dated directive"
         pending += new
         rows.append({"id": pick, "name": tree[pick].get("name"), "start": fmt_day(day), "end": fmt_day(end),
                      "end_day": end, "days": d, "hint": hints.get(pick), "effects": sorted({r["kind"] for r in recs})})
@@ -896,6 +909,15 @@ def landing_states(mp, owner, targets):
 PREPARE_DAYS = 50   # the plan's invasion preparation (full planning bonus; the lint's least is the define)
 
 
+def quiet_window_spring(d, land_starts):
+    """The first day from d with no land war starting within 90 days (the season does not matter)."""
+    for _ in range(80):
+        if not any(0 <= x - d <= 90 for x in land_starts):
+            return d
+        d += 15
+    return d
+
+
 def quiet_window(d, land_starts):
     for _ in range(80):
         near = any(0 <= x - d <= 90 for x in land_starts)
@@ -905,6 +927,103 @@ def quiet_window(d, land_starts):
             return d
         d += 15
     return d
+
+
+PHENOMENA = ("no_phenomenon", "rain_light", "rain_heavy", "snow", "blizzard", "sandstorm")
+WEATHER_KEYS = ("naval_hit_chance", "naval_strike", "naval_detection", "naval_speed_factor", "air_mission_efficiency",
+                "air_accidents", "air_detection", "air_bombing_targetting", "supply_factor", "org_loss_when_moving",
+                "army_attack_speed_factor")
+
+
+def _weather_mods(world):
+    """{phenomenon: {modifier: value}} from common/modifiers (static modifiers named weather_<phenomenon>)."""
+    out = {}
+    for p in world.game.files("common/modifiers"):
+        for k, v in parse_file(p):
+            if isinstance(k, str) and k.startswith("weather_") and isinstance(v, list):
+                out[k[len("weather_"):]] = {a: float(b) for a, b in v if not isinstance(b, list) and re.match(r"^-?[0-9.]+$", str(b))}
+    return out
+
+
+def weather_profile(world, region_ids, month):
+    """Expected weather modifiers over regions in a month: each region's period chances (map/strategicregions,
+    normalised over the phenomena) times the static weather modifiers, averaged over the regions; plus the mud
+    weight and the temperature range. Numbers from the files only."""
+    regs, mods = world.strategic_regions(), _weather_mods(world)
+    acc, n, mud, temps, probs = {k: 0.0 for k in WEATHER_KEYS}, 0, 0.0, [], {}
+    for rid in region_ids:
+        r = regs.get(rid)
+        if not r:
+            continue
+        per = next((x for x in r["periods"] if x.get("start") and x["start"][1] <= month <= (x.get("end") or x["start"])[1]), None)
+        if not per:
+            continue
+        tot = sum(per.get(ph, 0.0) for ph in PHENOMENA) or 1.0
+        for ph in PHENOMENA:
+            pr = per.get(ph, 0.0) / tot
+            probs[ph] = probs.get(ph, 0.0) + pr
+            for k in WEATHER_KEYS:
+                acc[k] += pr * mods.get(ph, {}).get(k, 0.0)
+        mud += per.get("mud", 0.0)
+        temps += per.get("temperature") or []
+        n += 1
+    if not n:
+        return None
+    return {"month": month, "regions": list(region_ids), "expected": {k: round(v / n, 3) for k, v in acc.items() if v},
+            "chances": {k: round(v / n, 2) for k, v in probs.items()}, "mud_weight": round(mud / n, 2),
+            "temperature": [min(temps), max(temps)] if temps else None,
+            "source": "map/strategicregions periods x common/modifiers weather_*"}
+
+
+def crossing_regions(world, mp, landing_states, me_states):
+    """(sea regions touching both our coast and the landing states' coast, land regions of the landing states)."""
+    g = mp.graph
+    if not g:
+        return [], []
+    sea_of = lambda sid: {q for p in mp.states[sid]["provinces"] for q in g["adj"].get(p, {})  # noqa: E731
+                          if g["provinces"].get(q, {}).get("type") == "sea"}
+    theirs = set().union(*[sea_of(s_) for s_ in landing_states if s_ in mp.states]) if landing_states else set()
+    ours = set().union(*[sea_of(s_) for s_ in me_states if s_ in mp.states]) if me_states else set()
+    rt = lambda ps: {g["provinces"][p]["region"] for p in ps if g["provinces"].get(p, {}).get("region")}  # noqa: E731
+    sea = rt(theirs) & rt(ours) or rt(theirs)
+    land = rt(p for s_ in landing_states if s_ in mp.states for p in mp.states[s_]["provinces"])
+    return sorted(sea), sorted(land)
+
+
+def score_sea_window(world, mp, d, enemy, sea_r, land_r, land_wars, ratio=ATTACK_RATIO):
+    """Divisions the date demands at once: the sea step's landing force (the enemy grown to d, times the attack
+    ratio, divided by the expected weather factor on our air and naval strike over the crossing and the landing
+    region) plus what each running land war demands that day: its attack force while its season runs (Mar-Oct),
+    its hold in winter (HOLD_PER_PROVINCE on each province of the target line that borders the enemy's land beyond it). Lower is better; every number is printed."""
+    m = derive.date_of(d)[1]
+    ws, wl = weather_profile(world, sea_r, m), weather_profile(world, land_r, m)
+    en = divisions_at(world, enemy, d)
+    air = (wl or {}).get("expected", {}).get("air_mission_efficiency", 0.0)
+    strike = (ws or {}).get("expected", {}).get("naval_strike", 0.0)
+    wf = max(0.2, (1 + air) * (1 + strike / 2))     # our edge is air: CAS on the beaches, naval bombers on the fleet
+    sea_need = en["est"] * ratio / wf
+    east = 0.0
+    parts = []
+    started = [w for w in land_wars if derive.day(w["expected"]) <= d]
+    # the frame gives no war durations: the latest land war is the running front, earlier ones are taken as closed
+    for w in started[-1:]:
+        th = w["theatre"]
+        offensive = 3 <= m <= 10
+        if offensive:
+            dem = (th.get("force") or {}).get("attack_divisions", 0)
+        else:   # the front stands on the target line: its border provinces with the enemy's land beyond it
+            line = set(th.get("target_line") or [])
+            beyond = {s_ for s_, r in mp.states.items() if r.get("owner") in set(w["targets"]) and s_ not in line}
+            a, _b = mp.border_provinces(line, beyond)
+            dem = HOLD_PER_PROVINCE * len(a)
+        east += dem
+        parts.append({"war": w.get("focus") or w["kind"], "season": "offensive" if offensive else "winter hold",
+                      "divisions": round(dem)})
+    return {"date": fmt_day(d), "month": m, "enemy_divisions": en, "weather_factor_on_our_strike": round(wf, 3),
+            "sea_need": round(sea_need), "concurrent": parts, "total_demand": round(sea_need + east),
+            "weather_sea": ws, "weather_land": wl,
+            "d": "total = enemy grown x attack ratio / weather factor + the running land war (the latest started; earlier ones taken as closed) (attack force Mar-Oct, "
+                 "hold of the target line in winter: HOLD_PER_PROVINCE on its border provinces with the enemy beyond)"}
 
 
 def closing(world, tag, sim, horizon_day, ally_runs=None, directives=None):
@@ -966,7 +1085,7 @@ def closing(world, tag, sim, horizon_day, ally_runs=None, directives=None):
         fdays = sum(int((FO.tree(world, tag)["focuses"].get(f) or {}).get("days") or 35) for f in focuses)
         gate_day = max(gate_day, since + fdays)
         d = quiet_window(gate_day, land_starts)
-        lever = None
+        lever, window_choice = None, None
         for dv in directives or []:
             if dv.get("kind") == "sea_step_after_entry" and dv.get("target") in (e, "*"):
                 ent = dv.get("entry")
@@ -983,6 +1102,21 @@ def closing(world, tag, sim, horizon_day, ally_runs=None, directives=None):
                     d = max(d, lv + PREPARE_DAYS)
                     lever_rows.append(lever)
                 d_dir = dv.get("id")
+                # the directive fixes the order (after the entry); the value picks the window
+                land_wars = [w for w in wars if w["theatre"].get("land") and not w["kind"].startswith("demand")]
+                ls_ = landing_states(mp, cp.owner, [e])
+                sea_r, land_r = crossing_regions(world, mp, ls_, me_states)
+                cands = [d]
+                x = d
+                while derive.date_of(x)[1] in (11, 12, 1, 2):
+                    x += 15
+                if x != d:
+                    cands.append(quiet_window_spring(x, land_starts))
+                scored = [score_sea_window(world, mp, c, e, sea_r, land_r, land_wars) for c in cands]
+                best = min(scored, key=lambda r: r["total_demand"])
+                d = derive.day(best["date"])
+                window_choice = {"candidates": scored, "chosen": best["date"], "sea_regions": sea_r, "land_regions": land_r,
+                                 "rule": "the directive fixes the order; the lowest total division demand picks the window"}
         th = theatre(mp, me_states, {e}, cp.owner, {e: capital}, derive.date_of(d)[0], world, [], d)
         th["sea_targets"] = [e]
         th["sea_landing_states"] = landing_states(mp, cp.owner, [e])
@@ -994,7 +1128,7 @@ def closing(world, tag, sim, horizon_day, ally_runs=None, directives=None):
                       "expected": fmt_day(d), "condition": {"all": [g for g in gates if ":" in g and "(" not in g]}, "gates": gates,
                       "types": ["annex_everything"], "expire_days": 0, "demand_first": False, "targets": [e], "attacked_with": [],
                       "joiners": [], "joiners_why": {}, "theatre": th, "landing_techs": lt[:3], "war_focuses": focuses,
-                      "lever": lever, "prepare_days": PREPARE_DAYS,
+                      "lever": lever, "prepare_days": PREPARE_DAYS, "window_choice": window_choice,
                       "window_rule": "first day with no land war starting within 90 days; in winter (Nov-Feb) while a land war runs"})
     for lv in lever_rows:
         for a in assumptions:
@@ -1136,7 +1270,7 @@ def targets_and_weights(world, tag, wars, path, levers):
 
 
 # ---------------------------------------------------------------- D7 rows
-LATE_DAYS = 60   # a row counts as late this long after its expected date (seat K's `latest`; the planner is told)
+LATE_DAYS = 60   # a row counts as late this long after its expected date (the plan's `latest`; the planner is told)
 
 
 def _plus(day_str, n):
@@ -1144,7 +1278,7 @@ def _plus(day_str, n):
 
 
 def plan_rows(tag, wars):
-    """Rows in seat K's format F1: `expect` (the computed date, a prior, never a gate), `latest`, `prior_source`
+    """Rows in the plan format's dated-row fields: `expect` (the computed date, a prior, never a gate), `latest`, `prior_source`
     on diplomacy, operations, invasions and goals; `assumes` (predicates) on goals and operations. Only rows whose
     order cannot be valued locally (declarations, operations, landings, goals); no economy/research rows."""
     dip, ops, inv, goals, expect = [], [], [], [], []
@@ -1224,6 +1358,27 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
         order = sorted(tree, key=lambda f: (tree[f].get("y") or 0, tree[f].get("x") or 0))
     start = derive.day(date)
     sim = simulate(world, tag, order, hints, start, derive.day(horizon))
+    # dated directives: a war on a target at a date (a prior with a latest date). The focus that opens that war
+    # gets a hint so it finishes before the date, and the declaration waits for it; then the frame is re-run.
+    dated, dated_notes = {}, []
+    for dv in directives or []:
+        if dv.get("kind") != "war_date":
+            continue
+        w0 = next((w for w in sim["wars"] if dv["target"] in w["targets"] and w.get("focus")), None)
+        if not w0:
+            dated_notes.append({"directive": dv.get("id"), "note": f"no war on {dv['target']} in the frame to date"})
+            continue
+        dated[dv["target"]] = derive.day(dv["expect"])
+        hints = dict(hints, **{w0["focus"]: fmt_day(derive.day(dv["expect"]) - 21)})
+        hints["_weak"] = [x for x in hints.get("_weak", []) if x != w0["focus"]]
+        dated_notes.append({"directive": dv.get("id"), "focus": w0["focus"], "was": w0["expected"], "set": dv["expect"],
+                            "latest": dv.get("latest")})
+    if dated:
+        sim = simulate(world, tag, order, hints, start, derive.day(horizon), dated)
+        for n in dated_notes:
+            w1 = next((w for w in sim["wars"] if w.get("focus") == n.get("focus")), None)
+            n["now"] = w1["expected"] if w1 else None
+    sim["dated"] = dated_notes
     ally_runs = {}
     if allies_depth > 0:
         cp0 = sim["cp"]
@@ -1272,7 +1427,7 @@ def run(game_dir, tag, date="1936.1.1", mods=(), frame="historical", horizon="19
     res = {"tag": tag, "date": date, "frame": frame, "frame_source": source, "path": sim["path"], "blocked": sim["blocked"],
            "wars": wars, "factions": sim["factions"], "assumptions": assumptions, "great_powers": gp, "levers": levers,
            "targets": tw["targets"], "weights": tw["weights"],
-           "directives": directives or [],
+           "directives": directives or [], "dated": sim.get("dated", []),
            "allies_frames": {a: r.get("wars", []) for a, r in ally_runs.items()},
            "decision_wars": dwars, "notes": notes, "after": after, "rows": rows, "judgement": dict(judge_default(wars, after), **{k: v for k, v in judged.items()})}
     from strategist import knowledge as KN

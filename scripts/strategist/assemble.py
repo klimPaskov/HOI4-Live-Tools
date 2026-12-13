@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble a campaign plan from the route's derivation (route.py) in seat K's format F1 (expect, latest,
+"""Assemble a campaign plan from the route's derivation (route.py) in the plan format's dated-row fields (expect, latest,
 prior_source on the dated rows; assumes on goals and operations).
 
 Two modes:
@@ -56,7 +56,7 @@ def _claims_for(route, kind, target):
 
 
 def _f1(row, w, assumes=False, late=60):
-    """Seat K's format F1 on a reference row: the route's date is the prior; the reference's own date, if any,
+    """The dated-row fields on a reference row: the route's date is the prior; the reference's own date, if any,
     is kept in prior_source."""
     old = row.get("expect")
     row["expect"] = w["expected"]
@@ -94,13 +94,13 @@ def with_reference(route, ref):
         _f1(op, w, assumes=True)
         covered.add(id(w))
         report.append({"row": op.get("id"), "match": w["focus"] or w["kind"], "expect": w["expected"]})
-    # F1 (seat K, ec20555e): expect/latest/prior_source sit on the rows; the rest of the overlay beside them
+    # expect/latest/prior_source sit on the rows; the rest of the overlay beside them
     plan["_route_rows"] = over
     unplaced = [_route_note(w) for w in route["wars"] if id(w) not in covered]
     plan["_route_unplaced_wars"] = unplaced
     plan["_route_focus_schedule"] = [r for r in route["path"] if r.get("id")][:200]
     plan["_route_open_goals"] = route.get("after", [])
-    plan["_targets"] = route.get("targets", [])      # FORMAT-NEEDS F15: becomes `targets` / `weights`
+    plan["_targets"] = route.get("targets", [])      # becomes `targets` / `weights` once the schema takes them
     plan["_weights"] = route.get("weights", {})
     plan["_route_decision_wars"] = route.get("decision_wars", [])
     sections = {}

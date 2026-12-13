@@ -167,7 +167,7 @@ def judge(kind, payload, default, mode="offline", run_dir=None, timeout=900, rol
 
 def research(question, context=None, mode="offline", run_dir=None, timeout=900):
     """Web research through the researcher role. Offline: no claims (the register stays the only knowledge).
-    Returned claims are `unverified` until seat N's intake checks them against the files."""
+    Returned claims are `unverified` until the claims intake checks them against the files."""
     if mode != "model":
         return {"claims": [], "source": "offline", "note": "no web research offline"}
     r = judge("research", {"question": question, "context": context or {}}, {"claims": []}, "model", run_dir,
