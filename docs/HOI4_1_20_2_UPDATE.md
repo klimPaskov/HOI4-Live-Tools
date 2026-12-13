@@ -140,6 +140,15 @@ units.leader reads the army's commander field (+0x88) back; army-group orders re
 (`module_readback:false`); the MCP tool's own read-back decides. Final results at send time are handed over once in
 the snapshot's orders section with `at_send:true`.
 
+## War goals
+
+The game's `common/wargoals/00_invasion.txt` wraps every type in one `wargoal_types = { ... }` block. The readers of
+the war goal keys and their `expire` days now read inside that wrapper; before, every goal's `expire_days` was null and
+the only key found was the wrapper itself. A war goal's attacker (+0x38), target (+0x3c) and type key (through +0x40)
+match the game's history files on the clean starts: 1936 has none, and 1939 has Germany's one `take_state_focus` on
+Poland. The diplomacy status lists that one goal in two arrays (0x68 and 0x80). A goal object listed twice is now
+reported once with all its arrays and its `goal_id`. What each array means, and the timers, are still not established.
+
 ## Still to do
 
 The live check, run by the live engineer:

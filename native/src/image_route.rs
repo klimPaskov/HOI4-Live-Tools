@@ -14,6 +14,7 @@ use crate::{
 use serde_json::{json, Map, Value};
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -136,15 +137,20 @@ pub fn read(
     let k = key(name, args);
     if !in_snapshot {
         if let Some(v) = image::store().memo_get(&k, img.generation) {
+            note_between(name, 0.0, true);
             return Ok(v);
         }
     }
+    let began = Instant::now();
     let p = ImageProcess::new(&img, live);
     let p = if in_snapshot { p.traced() } else { p };
     let out = image::with_image_mark(|| call(&p));
     if in_snapshot {
         let t = p.take_trace();
         TRACE.with(|c| *c.borrow_mut() = t);
+    }
+    if !in_snapshot {
+        note_between(name, ms(began), false);
     }
     match out {
         Ok(v) => {
@@ -172,6 +178,39 @@ pub fn read(
         }
         Err(e) => Err(e),
     }
+}
+
+/// The image reads made outside a snapshot since the last one (a picture's extra reads): name -> (calls, memo
+/// hits, ms). The snapshot's timing row carries and clears them.
+static BETWEEN: std::sync::Mutex<BTreeMap<String, (u32, u32, f64)>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn note_between(name: &str, ms: f64, memo: bool) {
+    let mut b = BETWEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let e = b.entry(name.to_string()).or_insert((0, 0, 0.0));
+    e.0 += 1;
+    e.1 += u32::from(memo);
+    e.2 += ms;
+}
+
+fn take_between() -> Value {
+    let mut b = BETWEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let out: Map<String, Value> = std::mem::take(&mut *b)
+        .into_iter()
+        .map(|(k, (n, memo, t))| (k, json!({"calls": n, "memo": memo, "ms": (t * 100.0).round() / 100.0})))
+        .collect();
+    Value::Object(out)
+}
+
+/// One timing row per snapshot (stderr, `[snapshot]`): the hour, the total and capture times, per section its
+/// milliseconds and how it was answered (`ran`: the reader ran; `kept`: unchanged input, not run; `error`), and the
+/// image reads made between this snapshot and the previous one. Pure.
+fn timing_row(hour: i32, total: f64, capture: f64, sec: &Map<String, Value>, how: &Map<String, Value>, between: Value) -> Value {
+    let r2 = |v: &Value| v.as_f64().map_or(Value::Null, |x| json!((x * 100.0).round() / 100.0));
+    let sections: Map<String, Value> = sec
+        .iter()
+        .map(|(k, v)| (k.clone(), json!({"ms": r2(v), "how": how.get(k).cloned().unwrap_or(json!("ran"))})))
+        .collect();
+    json!({"hour": hour, "ms": r2(&json!(total)), "capture_ms": r2(&json!(capture)), "sections": sections, "between": between})
 }
 
 fn is_structural(e: &Error) -> bool {
@@ -321,6 +360,7 @@ pub fn snapshot(
     let clock_body = clock()?;
     let mut sections = Map::new();
     let mut sec_ms = Map::new();
+    let mut how = Map::new();
     for &name in &wanted {
         if name == "orders" || name == "signals" {
             continue; // after every other section (below)
@@ -414,6 +454,7 @@ pub fn snapshot(
                 section_value(k.counter, since, name, &k.body, img.date_raw),
             );
             sec_ms.insert(name.into(), json!(ms(st)));
+            how.insert(name.into(), json!("kept"));
             continue;
         }
         SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
@@ -457,6 +498,7 @@ pub fn snapshot(
                 );
             }
             Err(e) => {
+                how.insert(name.into(), json!("error"));
                 let counter = kept.as_ref().map_or(0, |k| k.counter);
                 let code = if is_structural(&e) || e.code == "torn_read" {
                     "torn_read"
@@ -495,6 +537,11 @@ pub fn snapshot(
             section_value(seq, since, "signals", &body, img.date_raw),
         );
     }
+    let total_ms = ms(began);
+    eprintln!(
+        "[snapshot] {}",
+        timing_row(img.date_raw, total_ms, capture_ms, &sec_ms, &how, take_between())
+    );
     let clock_fields = &clock_body;
     Ok(json!({
         "schema": 1,
@@ -505,7 +552,7 @@ pub fn snapshot(
         "speed": clock_fields.get("speed").cloned().unwrap_or(Value::Null),
         "paused": clock_fields.get("paused").cloned().unwrap_or(Value::Null),
         "image": img.summary(),
-        "ms": {"total": ms(began), "capture": capture_ms, "sections": sec_ms},
+        "ms": {"total": total_ms, "capture": capture_ms, "sections": sec_ms},
         "sections": sections,
     }))
 }
@@ -1243,4 +1290,30 @@ mod tests {
             "pending"
         );
     }
+
+    #[test]
+    fn the_timing_row_names_each_section_with_its_time_and_how_it_was_answered() {
+        let mut sec = Map::new();
+        sec.insert("armies".into(), json!(12.3456));
+        sec.insert("country".into(), json!(0.0123));
+        let mut how = Map::new();
+        how.insert("country".into(), json!("kept"));
+        let row = timing_row(7, 20.0, 1.5, &sec, &how, json!({"hoi4_supply": {"calls": 1, "memo": 0, "ms": 3.0}}));
+        assert_eq!(row["hour"], json!(7));
+        assert_eq!(row["sections"]["armies"], json!({"ms": 12.35, "how": "ran"}));
+        assert_eq!(row["sections"]["country"], json!({"ms": 0.01, "how": "kept"}));
+        assert_eq!(row["between"]["hoi4_supply"]["calls"], json!(1));
+    }
+
+    #[test]
+    fn reads_between_snapshots_are_counted_and_cleared() {
+        let _g = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = take_between();
+        note_between("hoi4_x_test", 2.0, false);
+        note_between("hoi4_x_test", 0.0, true);
+        let b = take_between();
+        assert_eq!(b["hoi4_x_test"], json!({"calls": 2, "memo": 1, "ms": 2.0}));
+        assert!(take_between().get("hoi4_x_test").is_none());
+    }
+
 }

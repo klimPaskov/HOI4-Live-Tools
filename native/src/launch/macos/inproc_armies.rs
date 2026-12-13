@@ -226,9 +226,47 @@ pub(super) fn current(ch: &mut Channel) -> Result<Snapshot> {
 
 /// What `hoi4_armies` takes from the module when it is used: None (the memory reads run) without the route or on
 /// any refusal.
-pub(super) fn prefetch() -> Option<Snapshot> {
+pub(super) fn prefetch(hour: Option<i32>) -> Option<Snapshot> {
+    if let Some(kept) = reuse(hour) {
+        return Some(kept);
+    }
     let mut ch = route()?;
-    current(&mut ch).ok().filter(Snapshot::plausible)
+    let writes = inproc::writes();
+    let snap = current(&mut ch).ok().filter(Snapshot::plausible)?;
+    if let Some(h) = hour {
+        *READ_AT.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((h, writes, std::time::Instant::now()));
+    }
+    Some(snap)
+}
+
+/// (game hour, module write count, wall time) of the last armies read that `prefetch` may reuse.
+static READ_AT: Mutex<Option<(i32, u64, std::time::Instant)>> = Mutex::new(None);
+
+/// The longest wall time a read is reused within its game hour: a paused game keeps its hour while the player's
+/// own input (not counted as a module write) may move units.
+const REUSE_WALL: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// The kept armies read when it is of this game hour, no module request since may have changed the game, and it
+/// is younger than `REUSE_WALL`: the armies, divisions and reach reads of one picture share one main-thread read
+/// (each read waits for a frame of the main thread: 29 ms median, 215 ms max live, against 1.8 ms of reading).
+fn reuse(hour: Option<i32>) -> Option<Snapshot> {
+    let h = hour?;
+    let at = *READ_AT.lock().unwrap_or_else(|p| p.into_inner());
+    let (kept_hour, kept_writes, when) = at?;
+    if !reusable(kept_hour, kept_writes, when.elapsed(), h, inproc::writes()) {
+        return None;
+    }
+    CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .filter(Snapshot::plausible)
+}
+
+/// Pure: whether a read of `kept_hour` after `kept_writes` module writes, `age` old, may answer at `hour` after `writes`.
+pub(super) fn reusable(kept_hour: i32, kept_writes: u64, age: std::time::Duration, hour: i32, writes: u64) -> bool {
+    kept_hour == hour && kept_writes == writes && age <= REUSE_WALL
 }
 
 /// `hoi4_army_state`: the module's answer itself (a delta when the caller names the epoch and generation it saw).
@@ -534,4 +572,15 @@ mod tests {
             q(&mut delta, 0.95)
         );
     }
+
+    #[test]
+    fn an_armies_read_is_reused_only_in_its_hour_without_writes_and_while_young() {
+        use std::time::Duration;
+        let young = Duration::from_millis(100);
+        assert!(reusable(10, 3, young, 10, 3));
+        assert!(!reusable(10, 3, young, 11, 3), "another game hour reads again");
+        assert!(!reusable(10, 3, young, 10, 4), "a module write since reads again");
+        assert!(!reusable(10, 3, Duration::from_millis(900), 10, 3), "a paused hour reads again after the wall limit");
+    }
+
 }

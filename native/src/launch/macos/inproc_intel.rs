@@ -27,6 +27,43 @@ pub(super) fn read(ch: &mut Channel, target: i32) -> Result<Value> {
     Ok(reply)
 }
 
+/// The intel rows kept for reuse: (day, module write count, targets) -> rows.
+type KeptIntel = (i32, u64, Vec<i32>, std::collections::HashMap<i32, Value>);
+static KEPT: std::sync::Mutex<Option<KeptIntel>> = std::sync::Mutex::new(None);
+
+/// The game day of a raw game hour (24-hour windows; the reuse key only).
+pub(super) fn day_of(hour: i32) -> i32 {
+    hour.div_euclid(24)
+}
+
+/// `read_many` for the hourly war and border rows: the ledger's intel levels move by the day (agency, operations,
+/// decryption), so the rows read once in a game day are reused for the rest of that day while no module request may
+/// have changed the game (live, the read cost a main-thread frame every hour: 16.5 ms median, 611 ms max). Each row
+/// carries `read_hour`, the game hour of the read it is from. A direct ledger call (`ledger`) always reads.
+pub(super) fn read_many_daily(ch: &mut Channel, targets: &[i32]) -> std::collections::HashMap<i32, Result<Value>> {
+    let mut want: Vec<i32> = targets.iter().copied().filter(|t| *t > 0).collect();
+    want.sort_unstable();
+    want.dedup();
+    let Some(hour) = crate::image::store().hour() else {
+        return read_many(ch, targets);
+    };
+    let writes = inproc::writes();
+    if let Some((day, w, t, rows)) = KEPT.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        if *day == day_of(hour) && *w == writes && *t == want {
+            return rows.iter().map(|(k, v)| (*k, Ok(v.clone()))).collect();
+        }
+    }
+    let mut got = read_many(ch, &want);
+    for v in got.values_mut().flatten() {
+        v["read_hour"] = json!(hour);
+    }
+    if !got.is_empty() && got.values().all(Result::is_ok) {
+        let rows = got.iter().filter_map(|(k, v)| Some((*k, v.as_ref().ok()?.clone()))).collect();
+        *KEPT.lock().unwrap_or_else(|p| p.into_inner()) = Some((day_of(hour), writes, want, rows));
+    }
+    got
+}
+
 /// The module's answers for many target tag ids in one main-thread job (`intel` with `targets`); a module without it
 /// is asked one target at a time. Every target gets its answer or its error.
 pub(super) fn read_many(ch: &mut Channel, targets: &[i32]) -> std::collections::HashMap<i32, Result<Value>> {
@@ -102,7 +139,7 @@ pub(super) fn row_fields(reply: &Value) -> Value {
             "divisions_low": if has { e["lo"].clone() } else { Value::Null },
             "divisions_high": if has { e["hi"].clone() } else { Value::Null },
             "ledger_text": if has { json!(format!("{} - {}", e["lo"], e["hi"])) } else { json!("NO_INTEL") },
-            "source": SOURCE},
+            "source": SOURCE, "read_hour": reply.get("read_hour").cloned().unwrap_or(Value::Null)},
     })
 }
 
@@ -190,7 +227,7 @@ pub(super) fn attach_wars(wars: &mut Value) {
         _ => None,
     };
     let mut many = match ch.as_mut() {
-        Some(c) => read_many(c, &ids.iter().map(|t| *t as i32).collect::<Vec<_>>()),
+        Some(c) => read_many_daily(c, &ids.iter().map(|t| *t as i32).collect::<Vec<_>>()),
         None => Default::default(),
     };
     for row in rows.iter_mut() {
@@ -290,7 +327,7 @@ pub(super) fn attach_borders(wars: &mut Value, ids: &std::collections::HashMap<S
         .filter_map(|row| row["neighbour_tag"].as_str().and_then(|t| ids.get(t)).copied())
         .collect();
     let many = match ch.as_mut() {
-        Some(c) => read_many(c, &wanted),
+        Some(c) => read_many_daily(c, &wanted),
         None => Default::default(),
     };
     for row in rows.iter_mut().take(64) {
@@ -379,4 +416,25 @@ mod tests {
         assert_eq!(row["own_naval_intel"], Value::Null);
         assert!(row["enemy_army_estimate_reason"].is_string());
     }
+
+    #[test]
+    fn intel_rows_are_kept_by_game_day_and_reads_do_not_count_as_writes() {
+        assert_eq!(day_of(0), 0);
+        assert_eq!(day_of(23), 0);
+        assert_eq!(day_of(24), 1);
+        assert_eq!(day_of(-1), -1);
+        assert!(super::inproc::is_read_op("intel"));
+        assert!(super::inproc::is_read_op("armies"));
+        assert!(!super::inproc::is_read_op("post"));
+        assert!(!super::inproc::is_read_op("post_many"));
+        assert!(!super::inproc::is_read_op("load_save"));
+        assert!(!super::inproc::is_read_op("click"));
+    }
+
+    #[test]
+    fn a_ledger_row_says_the_game_hour_it_was_read() {
+        let r = row_fields(&json!({"intel_level": [1, 2, 3, 4], "army_estimate": {"has_intel": false}, "read_hour": 60791051}));
+        assert_eq!(r["enemy_army_estimate"]["read_hour"], json!(60791051));
+    }
+
 }
