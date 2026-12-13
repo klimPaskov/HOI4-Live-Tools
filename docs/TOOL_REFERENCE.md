@@ -411,7 +411,7 @@ _read_. Own civilian, military and dockyard factory counts (validated against th
 
 ### `hoi4_mio_design_team`
 
-_action_. Browse only, assigns nothing (live pp4, 17 Nov 2026): the politics view's organisation slots open a roster to look at; the game assigns an organisation from a task (a production line: hoi4_mio_line; a technology; a design).
+_action_. Browse only, assigns nothing (verified live): the politics view's organisation slots open a roster to look at; the game assigns an organisation from a task (a production line: hoi4_mio_line; a technology; a design).
 
 | argument | type | required |
 | --- | --- | --- |
@@ -1334,7 +1334,7 @@ _action_. give an own army general an assignable trait for command power (NDefin
 
 ### `hoi4_officer_corps`
 
-_action_. Live-verified read (pp18, pp23, 17 Nov 2026) and pick (fk1, 18 Nov 2026: army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot ...
+_action_. Live-verified read and pick (army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot button's rect, selected, taken: a spirit ...
 
 | argument | type | required |
 | --- | --- | --- |

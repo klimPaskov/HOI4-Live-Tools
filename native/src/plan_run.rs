@@ -445,7 +445,7 @@ pub fn arg_built(tool: &str, arg: &str) -> bool {
 /// orders, shakedown sk2). `act` refuses any tool not listed here; a test checks every tool
 /// named at an `act` call is listed. Add a tool only once its handler journals a receipt.
 /// The tools with a bulk path and the `manage.bulk` name that turns it on. A path is off until
-/// its live probe passes (docs/dev/LIVE_VALIDATION_QUEUE.md, BATCHING PROBES); a passed path is on
+/// its live probe passes; a passed path is on
 /// by default (`BULK_DEFAULT`).
 pub const BULK_PATHS: &[(&str, &str)] = &[
     ("hoi4_production_set", "production_chords"),

@@ -42,6 +42,9 @@ played on Linux on the current game version.
   tools ended in 19 and 26 days. The western campaign (the Low Countries and France) is not won yet, and no full
   1936-1945 campaign has been finished.
 
+The record by platform and game build, with the tools not yet verified live, is in
+[What is verified live](dev/LIVE_VERIFICATION.md).
+
 ## Known gaps
 
 - Tools marked "not live-tested" in the [tool reference](TOOL_REFERENCE.md) have passed only offline tests.
