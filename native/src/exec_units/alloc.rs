@@ -1,0 +1,775 @@
+//! PIECE 2: FORCE ALLOCATION over every segment and the reserve, and the command structure.
+//!
+//! Objective, stated: hold every segment that must be held (at war or hostile) at the least force
+//! that reaches the hold confidence ([`super::front::Segment::need`]); spend the rest where the
+//! expected gain per day is highest; keep what is left as a reserve behind the weakest valuable
+//! segment. Gain per day of n attackers on segment s:
+//!     gain_s(n) = value_s × p_s(n) × min(ratio_s(n), 4) / 4
+//! (p the attack odds, ratio the force ratio: a bigger ratio advances faster, capped where the
+//! game's width and speed stop paying). Attacks come in packages: a segment is opened only with
+//! the attackers that reach `attack_confidence` (concentration: no force is spread thin over
+//! many weak attacks); packages are taken by gain per division, best first, then single extra
+//! divisions by marginal gain. Separable and greedy by ratio, which is optimal for a concave
+//! gain per segment and a good bound for the package step (the knapsack's greedy).
+//!
+//! Hysteresis: the quotas of the previous allocation stand unless the front changed materially
+//! or a held segment fell below its need; divisions keep their task when their segment still has
+//! room (the first pass), so a re-run moves only what must move. Operation claims are fixed
+//! inputs: an operation's divisions are never allocated elsewhere.
+//!
+//! Command structure ([`structure`]): few armies (no more than the line divisions need at the
+//! commanders' limits), every army in an army group under a field marshal, groups made as the
+//! armies need them (no cap of two), each step strictly lowering a potential (armies above need,
+//! armies over their limit, armies without a group) so nothing is created and dissolved again.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+use serde_json::{json, Value};
+
+use super::core_draft::GameHour;
+use super::front::{FrontModel, FrontParams, Relation};
+use super::odds::{self, Fighter, Ground, GroundRules};
+use super::world::{StateId, World};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Task {
+    Hold(String),
+    Attack(String),
+    Reserve(String),
+    /// claimed by an operation: (operation id, role)
+    Op(String, String),
+}
+
+impl Task {
+    pub fn segment(&self) -> Option<&str> {
+        match self {
+            Task::Hold(s) | Task::Attack(s) | Task::Reserve(s) => Some(s),
+            Task::Op(..) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Allocation {
+    /// division id -> task
+    pub task: BTreeMap<String, Task>,
+    /// segment key -> (hold quota, attack quota)
+    pub quota: BTreeMap<String, (usize, usize)>,
+    pub armour_axis: Option<String>,
+    /// the segment the reserve stands behind (kept against small changes)
+    pub reserve_at: Option<String>,
+    pub objective: f64,
+    /// divisions still missing on must-hold segments after every free division was used
+    pub hold_shortfall: usize,
+    pub made_at: GameHour,
+    pub front_signature: u64,
+    /// divisions whose task changed against the previous allocation
+    pub moved: usize,
+}
+
+impl Allocation {
+    pub fn json(&self) -> Value {
+        let mut by: BTreeMap<String, usize> = BTreeMap::new();
+        for t in self.task.values() {
+            let k = match t {
+                Task::Hold(_) => "hold",
+                Task::Attack(_) => "attack",
+                Task::Reserve(_) => "reserve",
+                Task::Op(..) => "operation",
+            };
+            *by.entry(k.into()).or_default() += 1;
+        }
+        json!({"tasks": by, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
+               "hold_shortfall": self.hold_shortfall, "moved": self.moved,
+               "quota": self.quota.iter().filter(|(_, q)| q.0 + q.1 > 0).map(|(k, q)| json!([k, q.0, q.1])).collect::<Vec<_>>()})
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AllocParams {
+    /// a re-run's quota on a segment stands when the new one differs by no more than this share
+    pub quota_hysteresis: f64,
+    /// share of the free force kept back as reserve before attacks are packaged (a strong
+    /// player keeps a counter-attack force; 0 when the plan wants everything in)
+    pub reserve_share: f64,
+    pub attack_cap: usize,
+}
+
+impl Default for AllocParams {
+    fn default() -> Self {
+        AllocParams {
+            quota_hysteresis: 0.15,
+            reserve_share: 0.1,
+            attack_cap: 64,
+        }
+    }
+}
+
+impl AllocParams {
+    pub fn from_plan(plan: &Value) -> AllocParams {
+        let d = AllocParams::default();
+        let a = &plan["units"]["allocation"];
+        AllocParams {
+            quota_hysteresis: a["quota_hysteresis"].as_f64().unwrap_or(d.quota_hysteresis),
+            reserve_share: a["reserve_share"].as_f64().unwrap_or(d.reserve_share),
+            attack_cap: a["attack_cap"].as_u64().map(|x| x as usize).unwrap_or(d.attack_cap),
+        }
+    }
+}
+
+/// Hops between states over the map's province graph and the reads' adjacency (BFS once per
+/// source state, cached for the allocation call).
+pub struct Hops {
+    graph: HashMap<StateId, BTreeSet<StateId>>,
+    cache: HashMap<StateId, HashMap<StateId, u32>>,
+}
+
+impl Hops {
+    pub fn new(w: &World) -> Hops {
+        let mut graph: HashMap<StateId, BTreeSet<StateId>> = w.adj.clone();
+        for p in w.provs.values() {
+            for (n, _) in &p.neighbours {
+                if let Some(q) = w.provs.get(n) {
+                    if q.state != p.state {
+                        graph.entry(p.state).or_default().insert(q.state);
+                        graph.entry(q.state).or_default().insert(p.state);
+                    }
+                }
+            }
+        }
+        Hops {
+            graph,
+            cache: HashMap::new(),
+        }
+    }
+
+    pub fn from(&mut self, s: StateId) -> &HashMap<StateId, u32> {
+        if !self.cache.contains_key(&s) {
+            let mut d = HashMap::new();
+            let mut q = VecDeque::new();
+            d.insert(s, 0);
+            q.push_back(s);
+            while let Some(x) = q.pop_front() {
+                let k = d[&x];
+                for n in self.graph.get(&x).into_iter().flatten() {
+                    if !d.contains_key(n) {
+                        d.insert(*n, k + 1);
+                        q.push_back(*n);
+                    }
+                }
+            }
+            self.cache.insert(s, d);
+        }
+        &self.cache[&s]
+    }
+
+    /// Hops from a to b; unknown (no path in the reads) counts as far.
+    pub fn between(&mut self, a: Option<StateId>, b: StateId) -> u32 {
+        match a {
+            Some(a) => self.from(b).get(&a).copied().unwrap_or(64),
+            None => 64,
+        }
+    }
+}
+
+/// gain_s(n) of the stated objective.
+fn gain(value: f64, o: odds::Odds) -> f64 {
+    value * o.p * (o.ratio.min(4.0) / 4.0)
+}
+
+/// Allocate. `claims`: division id -> (operation, role) fixed by the operation layer.
+/// `prev`: the previous allocation for hysteresis.
+#[allow(clippy::too_many_arguments)]
+pub fn allocate(
+    w: &World,
+    m: &FrontModel,
+    fp: &FrontParams,
+    gr: &GroundRules,
+    ap: &AllocParams,
+    claims: &BTreeMap<String, (String, String)>,
+    prev: Option<&Allocation>,
+    hour: GameHour,
+) -> Allocation {
+    let mut out = Allocation {
+        made_at: hour,
+        front_signature: m.signature,
+        ..Default::default()
+    };
+    for (d, (op, role)) in claims {
+        if w.div_index.contains_key(d) {
+            out.task.insert(d.clone(), Task::Op(op.clone(), role.clone()));
+        }
+    }
+    let free: Vec<usize> = (0..w.divs.len()).filter(|i| !claims.contains_key(&w.divs[*i].id)).collect();
+    let mut hops = Hops::new(w);
+    // ---- quotas
+    let material = prev.is_none_or(|p| p.front_signature != m.signature);
+    let mut quota: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let must: Vec<usize> = (0..m.segments.len()).filter(|i| m.segments[*i].relation != Relation::Peace).collect();
+    let mut left = free.len();
+    // holds first, the most threatened (largest gap) first
+    let mut order = must.clone();
+    order.sort_by_key(|i| std::cmp::Reverse(m.segments[*i].need.saturating_sub(m.segments[*i].own.len())));
+    for &i in &order {
+        let s = &m.segments[i];
+        let q = s.need.min(left);
+        left -= q;
+        out.hold_shortfall += s.need - q;
+        quota.insert(s.key.clone(), (q, 0));
+    }
+    // attack packages
+    let reserve_keep = ((left as f64) * ap.reserve_share).floor() as usize;
+    let mut attackable = left.saturating_sub(reserve_keep);
+    let foe = Fighter {
+        class: fp.enemy_class,
+        ..Fighter::infantry()
+    };
+    struct Pkg {
+        seg: usize,
+        n: usize,
+        gain: f64,
+    }
+    let ground = |s: &super::front::Segment| Ground {
+        terrain: s.terrain,
+        river: s.river,
+        forts: s.enemy_forts,
+        planning: s.planning,
+        air_share: s.air_share,
+        weather: s.weather,
+        frontage: s.frontage,
+        entrenched: fp.entrenched,
+    };
+    let mut pkgs: Vec<Pkg> = Vec::new();
+    for &i in &must {
+        let s = &m.segments[i];
+        if s.relation != Relation::War {
+            continue;
+        }
+        let foes = vec![foe; s.enemy.unwrap_or(0.0).round().max(0.0) as usize];
+        let holders = quota.get(&s.key).map_or(0, |q| q.0);
+        // the holders attack with the plan; the package is what has to come on top
+        let need = odds::attackers_needed(&foes, Fighter::infantry(), &ground(s), gr, fp.attack_confidence, ap.attack_cap);
+        if need > ap.attack_cap {
+            continue;
+        }
+        let n = need.saturating_sub(holders).max(1);
+        let o = odds::closed_form(&vec![Fighter::infantry(); holders + n], &foes, &ground(s), gr);
+        pkgs.push(Pkg {
+            seg: i,
+            n,
+            gain: gain(s.value, o),
+        });
+    }
+    pkgs.sort_by(|a, b| (b.gain / b.n as f64).total_cmp(&(a.gain / a.n as f64)));
+    let mut opened: Vec<usize> = Vec::new();
+    for p in &pkgs {
+        if p.n <= attackable && p.gain > 0.0 {
+            attackable -= p.n;
+            quota.get_mut(&m.segments[p.seg].key).unwrap().1 = p.n;
+            opened.push(p.seg);
+            out.objective += p.gain;
+        }
+    }
+    // single extras by marginal gain on opened segments
+    while attackable > 0 && !opened.is_empty() {
+        let mut best: Option<(usize, f64)> = None;
+        for &i in &opened {
+            let s = &m.segments[i];
+            let q = quota[&s.key];
+            let foes = vec![foe; s.enemy.unwrap_or(0.0).round().max(0.0) as usize];
+            let now = gain(s.value, odds::closed_form(&vec![Fighter::infantry(); q.0 + q.1], &foes, &ground(s), gr));
+            let next = gain(s.value, odds::closed_form(&vec![Fighter::infantry(); q.0 + q.1 + 1], &foes, &ground(s), gr));
+            let d = next - now;
+            if d > 1e-9 && best.is_none_or(|b| d > b.1) {
+                best = Some((i, d));
+            }
+        }
+        let Some((i, d)) = best else { break };
+        quota.get_mut(&m.segments[i].key).unwrap().1 += 1;
+        out.objective += d;
+        attackable -= 1;
+    }
+    // hysteresis on quotas: holds keep the previous quota only when the front did not change
+    // materially (a hold must answer a new threat); attack quotas keep theirs within the band
+    // either way (a re-ranked package elsewhere is not a reason to move divisions)
+    if let Some(p) = prev {
+        for (k, q) in quota.iter_mut() {
+            if let Some(pq) = p.quota.get(k) {
+                let close = |a: usize, b: usize| {
+                    (a as f64 - b as f64).abs() <= (ap.quota_hysteresis * b.max(1) as f64).max(1.0)
+                };
+                // a hold below its need is never kept
+                if !material && close(q.0, pq.0) && pq.0 >= q.0 {
+                    q.0 = pq.0;
+                }
+                if close(q.1, pq.1) {
+                    q.1 = pq.1;
+                }
+            }
+        }
+    }
+    // the armour axis: the opened segment of the highest gain
+    out.armour_axis = opened
+        .iter()
+        .max_by(|a, b| m.segments[**a].value.total_cmp(&m.segments[**b].value))
+        .map(|i| m.segments[*i].key.clone());
+    // ---- divisions onto quotas: keep tasks first, then nearest, infantry holds, armour attacks
+    let mut room_hold: HashMap<String, usize> = quota.iter().map(|(k, q)| (k.clone(), q.0)).collect();
+    let mut room_att: HashMap<String, usize> = quota.iter().map(|(k, q)| (k.clone(), q.1)).collect();
+    let mut taken: HashSet<usize> = HashSet::new();
+    if let Some(p) = prev {
+        for &i in &free {
+            let id = &w.divs[i].id;
+            match p.task.get(id) {
+                Some(Task::Hold(s)) if room_hold.get(s).copied().unwrap_or(0) > 0 => {
+                    *room_hold.get_mut(s).unwrap() -= 1;
+                    out.task.insert(id.clone(), Task::Hold(s.clone()));
+                    taken.insert(i);
+                }
+                Some(Task::Attack(s)) if room_att.get(s).copied().unwrap_or(0) > 0 => {
+                    *room_att.get_mut(s).unwrap() -= 1;
+                    out.task.insert(id.clone(), Task::Attack(s.clone()));
+                    taken.insert(i);
+                }
+                // an attacker whose attack was dropped holds where it stands when the hold has room
+                Some(Task::Attack(s)) if room_hold.get(s).copied().unwrap_or(0) > 0 => {
+                    *room_hold.get_mut(s).unwrap() -= 1;
+                    out.task.insert(id.clone(), Task::Hold(s.clone()));
+                    taken.insert(i);
+                }
+                _ => {}
+            }
+        }
+    }
+    // holds: segments by threat; candidates nearest first, infantry before fast
+    for &si in &order {
+        let s = &m.segments[si];
+        let mut room = room_hold.get(&s.key).copied().unwrap_or(0);
+        if room == 0 {
+            continue;
+        }
+        let mut cand: Vec<(u32, bool, usize)> = free
+            .iter()
+            .filter(|i| !taken.contains(i))
+            .map(|&i| (hops.between(w.divs[i].state, s.own_state), w.divs[i].fast, i))
+            .collect();
+        cand.sort();
+        for (_, _, i) in cand {
+            if room == 0 {
+                break;
+            }
+            taken.insert(i);
+            room -= 1;
+            out.task.insert(w.divs[i].id.clone(), Task::Hold(s.key.clone()));
+        }
+        room_hold.insert(s.key.clone(), room);
+    }
+    // attacks: the armour axis first takes the fast divisions
+    let mut att_order: Vec<usize> = opened.clone();
+    att_order.sort_by_key(|i| Some(&m.segments[*i].key) != out.armour_axis.as_ref());
+    for &si in &att_order {
+        let s = &m.segments[si];
+        let axis = Some(&s.key) == out.armour_axis.as_ref();
+        let mut room = room_att.get(&s.key).copied().unwrap_or(0);
+        let mut cand: Vec<(bool, u32, usize)> = free
+            .iter()
+            .filter(|i| !taken.contains(i))
+            .map(|&i| (axis != w.divs[i].fast, hops.between(w.divs[i].state, s.own_state), i))
+            .collect();
+        cand.sort();
+        for (_, _, i) in cand {
+            if room == 0 {
+                break;
+            }
+            taken.insert(i);
+            room -= 1;
+            out.task.insert(w.divs[i].id.clone(), Task::Attack(s.key.clone()));
+        }
+    }
+    // reserve: behind the valuable segment with the weakest defence
+    let reserve_at = must
+        .iter()
+        .min_by(|a, b| {
+            let (x, y) = (&m.segments[**a], &m.segments[**b]);
+            (x.defend.p - 0.01 * x.value).total_cmp(&(y.defend.p - 0.01 * y.value))
+        })
+        .map(|i| m.segments[*i].key.clone())
+        .or_else(|| m.segments.first().map(|s| s.key.clone()));
+    // the reserve stays where it stood unless the new place is weaker by more than the band
+    let reserve_at = match (prev.and_then(|p| p.reserve_at.clone()), reserve_at) {
+        (Some(old), Some(new)) if old != new => {
+            let p_of = |k: &str| m.by_key.get(k).map(|i| m.segments[*i].defend.p);
+            match (p_of(&old), p_of(&new)) {
+                (Some(po), Some(pn)) if po - pn <= ap.quota_hysteresis => Some(old),
+                _ => Some(new),
+            }
+        }
+        (_, new) => new,
+    };
+    out.reserve_at = reserve_at.clone();
+    for &i in &free {
+        if !taken.contains(&i) {
+            if let Some(r) = &reserve_at {
+                out.task.insert(w.divs[i].id.clone(), Task::Reserve(r.clone()));
+            }
+        }
+    }
+    out.quota = quota;
+    out.moved = match prev {
+        Some(p) => out.task.iter().filter(|(d, t)| p.task.get(*d).is_some_and(|q| q != *t)).count(),
+        None => 0,
+    };
+    out
+}
+
+// ------------------------------------------------------------------ command structure
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StructOrder {
+    /// merge the first army into the second
+    Merge { from: String, into: String },
+    /// move the divisions out of an over-limit army into another with room
+    Detach { from: String, into: String, divisions: Vec<String> },
+    /// a new army group of these armies
+    Group { armies: Vec<String> },
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StructPlan {
+    pub orders: Vec<(StructOrder, String)>,
+    pub needed_armies: usize,
+    pub needed_groups: usize,
+    /// (armies above need, divisions over limits, armies without a group): strictly lower after
+    /// the orders are applied
+    pub potential_before: (usize, usize, usize),
+    pub kept: Vec<(String, String)>,
+}
+
+/// The potential every structure order lowers.
+pub fn potential(w: &World, task_armies: &BTreeSet<String>) -> (usize, usize, usize) {
+    let line: Vec<_> = w.armies.iter().filter(|a| !task_armies.contains(&a.name) && !a.divs.is_empty()).collect();
+    let divs: usize = line.iter().map(|a| a.divs.len()).sum();
+    let limit = line.iter().map(|a| a.limit as usize).max().unwrap_or(24).max(1);
+    let needed = divs.div_ceil(limit);
+    let over: usize = w.armies.iter().map(|a| a.divs.len().saturating_sub(a.limit as usize)).sum();
+    let ungrouped = line.iter().filter(|a| a.group.is_none()).count();
+    (line.len().saturating_sub(needed), over, ungrouped)
+}
+
+/// The structure orders for this picture. `task_armies` are armies kept apart for a named task
+/// (a landing, a paradrop, volunteers); `busy` armies are in an offensive that a merge or a
+/// detachment would disturb (never touched).
+pub fn structure(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<String>) -> StructPlan {
+    let mut plan = StructPlan {
+        potential_before: potential(w, task_armies),
+        ..Default::default()
+    };
+    let line: Vec<usize> = (0..w.armies.len())
+        .filter(|i| !task_armies.contains(&w.armies[*i].name) && !w.armies[*i].divs.is_empty())
+        .collect();
+    for a in task_armies {
+        plan.kept.push((a.clone(), "task army".into()));
+    }
+    let divs: usize = line.iter().map(|i| w.armies[*i].divs.len()).sum();
+    let limit = line.iter().map(|i| w.armies[*i].limit as usize).max().unwrap_or(24).max(1);
+    plan.needed_armies = divs.div_ceil(limit);
+    // sizes as orders apply (so two orders never fill the same room twice)
+    let mut size: HashMap<String, usize> = w.armies.iter().map(|a| (a.name.clone(), a.divs.len())).collect();
+    let room = |size: &HashMap<String, usize>, i: usize| (w.armies[i].limit as usize).saturating_sub(size[&w.armies[i].name]);
+    let shares_state = |a: usize, b: usize| w.armies[a].states.keys().any(|s| w.armies[b].states.contains_key(s));
+    // 1. over-limit armies give their excess to a neighbour with room (never a new army)
+    for &i in &line {
+        let a = &w.armies[i];
+        let over = size[&a.name].saturating_sub(a.limit as usize);
+        if over == 0 || busy.contains(&a.name) {
+            continue;
+        }
+        let target = line
+            .iter()
+            .copied()
+            .filter(|j| *j != i && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= over)
+            .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == a.group, room(&size, *j)));
+        if let Some(j) = target {
+            let ids: Vec<String> = a.divs.iter().rev().take(over).map(|d| w.divs[*d].id.clone()).collect();
+            *size.get_mut(&a.name).unwrap() -= over;
+            *size.get_mut(&w.armies[j].name).unwrap() += over;
+            plan.orders.push((
+                StructOrder::Detach {
+                    from: a.name.clone(),
+                    into: w.armies[j].name.clone(),
+                    divisions: ids,
+                },
+                format!("{} holds {} over its general's limit of {}", a.name, over, a.limit),
+            ));
+        }
+    }
+    // 2. while more line armies than needed: the smallest goes into a neighbour with room
+    let mut alive: Vec<usize> = line.clone();
+    loop {
+        if alive.len() <= plan.needed_armies {
+            break;
+        }
+        let mut by_size: Vec<usize> = alive.iter().copied().filter(|i| !busy.contains(&w.armies[*i].name)).collect();
+        by_size.sort_by_key(|i| size[&w.armies[*i].name]);
+        let mut done = false;
+        for &i in &by_size {
+            let n = size[&w.armies[i].name];
+            let target = alive
+                .iter()
+                .copied()
+                .filter(|j| *j != i && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= n)
+                .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == w.armies[i].group, size[&w.armies[*j].name]));
+            if let Some(j) = target {
+                let (from, into) = (w.armies[i].name.clone(), w.armies[j].name.clone());
+                *size.get_mut(&into).unwrap() += n;
+                size.insert(from.clone(), 0);
+                plan.orders.push((
+                    StructOrder::Merge {
+                        from: from.clone(),
+                        into: into.clone(),
+                    },
+                    format!(
+                        "{} line armies for {} divisions at a limit of {}: {from} ({n}) joins {into}",
+                        alive.len(),
+                        divs,
+                        limit
+                    ),
+                ));
+                alive.retain(|x| *x != i);
+                done = true;
+                break;
+            }
+        }
+        if !done {
+            break;
+        }
+    }
+    // 3. ungrouped line armies: into new groups filled to the marshal limit (any number of them)
+    let glimit = w.groups.iter().map(|g| g.limit as usize).max().unwrap_or(5).max(2);
+    let ungrouped: Vec<String> = alive
+        .iter()
+        .filter(|i| w.armies[**i].group.is_none())
+        .map(|i| w.armies[*i].name.clone())
+        .collect();
+    let all_line = alive.len();
+    plan.needed_groups = all_line.div_ceil(glimit);
+    let mut chunk: Vec<String> = Vec::new();
+    for (k, a) in ungrouped.iter().enumerate() {
+        chunk.push(a.clone());
+        let last = k + 1 == ungrouped.len();
+        if chunk.len() == glimit || (last && chunk.len() >= 2) {
+            plan.orders.push((
+                StructOrder::Group { armies: chunk.clone() },
+                format!("{} armies without a field marshal", chunk.len()),
+            ));
+            chunk.clear();
+        }
+    }
+    for a in chunk {
+        plan.kept.push((a, "alone without a group: needs an existing-army-into-group order (NEEDS-FROM-BRIDGE)".into()));
+    }
+    plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec_units::front::FrontModel;
+    use crate::exec_units::synth;
+    use crate::exec_units::world::{Army, TemplateBook};
+
+    fn run(w: &World, prev: Option<&Allocation>) -> (FrontModel, Allocation) {
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(w, &TemplateBook::default(), &fp, &gr);
+        let a = allocate(w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), prev, 10);
+        (m, a)
+    }
+
+    #[test]
+    fn holds_come_first_and_the_rest_concentrates() {
+        let w = synth::line(6, 120, 3.0);
+        let (m, a) = run(&w, None);
+        assert_eq!(a.hold_shortfall, 0);
+        for s in &m.segments {
+            assert!(a.quota[&s.key].0 >= s.need.min(1), "{}", s.key);
+        }
+        let opened = a.quota.values().filter(|q| q.1 > 0).count();
+        assert!(opened >= 1 && opened < m.segments.len(), "attacks are concentrated: {opened}");
+        assert!(a.armour_axis.is_some());
+        // fast divisions go to the armour axis first
+        let axis = a.armour_axis.clone().unwrap();
+        let fast_on_axis = a
+            .task
+            .iter()
+            .filter(|(d, t)| w.divs[w.div_index[*d]].fast && **t == Task::Attack(axis.clone()))
+            .count();
+        assert!(fast_on_axis > 0);
+    }
+
+    #[test]
+    fn too_few_divisions_reports_the_shortfall_and_attacks_nothing() {
+        let w = synth::line(10, 8, 4.0);
+        let (_, a) = run(&w, None);
+        assert!(a.hold_shortfall > 0);
+        assert!(a.quota.values().all(|q| q.1 == 0));
+    }
+
+    #[test]
+    fn a_rerun_on_the_same_front_moves_nothing() {
+        let w = synth::line(6, 120, 3.0);
+        let (_, a) = run(&w, None);
+        let (_, b) = run(&w, Some(&a));
+        assert_eq!(b.moved, 0);
+        assert_eq!(a.task, b.task);
+    }
+
+    #[test]
+    fn a_small_change_keeps_almost_every_task() {
+        let w = synth::line(6, 120, 3.0);
+        let (m1, a) = run(&w, None);
+        let mut w2 = w.clone();
+        // two more enemy divisions seen on one state
+        w2.states.get_mut(&1003).unwrap().enemy_divs = Some(5.0);
+        let (m2, b) = run(&w2, Some(&a));
+        // the divisions the higher need asks for, each moved once, and as many again for the
+        // gaps their departure opens: nothing beyond that is churn
+        let extra: usize = m2.segments.iter().map(|s| s.need.saturating_sub(m1.segments[m1.by_key[&s.key]].need)).sum();
+        // attacks the stronger enemy made unworthy release their divisions: those moves are the
+        // answer, not churn
+        let dropped: usize = b.quota.iter().map(|(k, q)| a.quota.get(k).map_or(0, |p| p.1.saturating_sub(q.1))).sum();
+        let diff: Vec<String> = b.task.iter().filter_map(|(d, t)| a.task.get(d).filter(|q| *q != t).map(|q| format!("{d}: {q:?} -> {t:?}"))).collect();
+        assert!(b.moved <= extra + dropped, "moved {} for {} more needed and {dropped} attackers released: {diff:?} quotas {:?} -> {:?}", b.moved, extra, a.quota, b.quota);
+    }
+
+    #[test]
+    fn operation_claims_are_never_reallocated() {
+        let w = synth::line(4, 60, 2.0);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let mut claims = BTreeMap::new();
+        claims.insert("d3".to_string(), ("op1".to_string(), "close".to_string()));
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &claims, None, 1);
+        assert_eq!(a.task["d3"], Task::Op("op1".into(), "close".into()));
+    }
+
+    fn army(name: &str, n: usize, group: Option<&str>, w: &mut World, state: u32) {
+        let mut a = Army {
+            name: name.into(),
+            group: group.map(str::to_string),
+            limit: 24,
+            ..Default::default()
+        };
+        for k in 0..n {
+            let i = w.divs.len();
+            w.divs.push(crate::exec_units::world::Div {
+                id: format!("{name}-{k}"),
+                army: Some(name.into()),
+                state: Some(state),
+                ..Default::default()
+            });
+            a.divs.push(i);
+        }
+        a.states.insert(state, n as u32);
+        w.army_index.insert(name.into(), w.armies.len());
+        w.armies.push(a);
+    }
+
+    /// Apply structure orders to the world (what the game would do).
+    fn apply(w: &mut World, p: &StructPlan) {
+        for (o, _) in &p.orders {
+            match o {
+                StructOrder::Merge { from, into } => {
+                    let (f, t) = (w.army_index[from], w.army_index[into]);
+                    let moved = std::mem::take(&mut w.armies[f].divs);
+                    w.armies[t].divs.extend(moved);
+                }
+                StructOrder::Detach { from, into, divisions } => {
+                    let (f, t) = (w.army_index[from], w.army_index[into]);
+                    let ids: Vec<usize> = divisions.iter().map(|d| w.divs.iter().position(|x| &x.id == d).unwrap()).collect();
+                    w.armies[f].divs.retain(|d| !ids.contains(d));
+                    w.armies[t].divs.extend(ids);
+                }
+                StructOrder::Group { armies } => {
+                    let g = format!("G{}", w.groups.len());
+                    for a in armies {
+                        let i = w.army_index[a];
+                        w.armies[i].group = Some(g.clone());
+                    }
+                    w.groups.push(crate::exec_units::world::Group {
+                        name: g,
+                        limit: 5,
+                        armies: armies.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn structure_converges_without_churn() {
+        // the stream-2 shape: one army far over its limit, many small armies, most ungrouped
+        let mut w = World::default();
+        army("Big", 46, Some("G0"), &mut w, 1);
+        for k in 0..9 {
+            army(&format!("Small{k}"), 2 + k % 3, None, &mut w, 1 + k as u32 % 3);
+        }
+        army("Mid", 12, None, &mut w, 2);
+        w.groups.push(crate::exec_units::world::Group {
+            name: "G0".into(),
+            limit: 5,
+            armies: vec!["Big".into()],
+            ..Default::default()
+        });
+        let none = BTreeSet::new();
+        // StructOrder has no variant that creates an army: an army is never made to be dissolved
+        let mut last = potential(&w, &none);
+        for _round in 0..6 {
+            let p = structure(&w, &none, &none);
+            if p.orders.is_empty() {
+                break;
+            }
+            apply(&mut w, &p);
+            w.armies.retain(|a| !a.divs.is_empty());
+            w.army_index = w.armies.iter().enumerate().map(|(i, a)| (a.name.clone(), i)).collect();
+            let now = potential(&w, &none);
+            assert!(now < last, "the potential falls: {last:?} -> {now:?}");
+            last = now;
+        }
+        assert!(w.armies.iter().all(|a| a.divs.len() <= a.limit as usize));
+        let divs: usize = w.armies.iter().map(|a| a.divs.len()).sum();
+        assert!(w.armies.len() <= divs.div_ceil(24) + 1, "{} armies for {divs}", w.armies.len());
+        let final_plan = structure(&w, &none, &none);
+        assert!(final_plan.orders.is_empty(), "{:?}", final_plan.orders);
+    }
+
+    #[test]
+    fn busy_and_task_armies_are_left_alone() {
+        let mut w = World::default();
+        army("Strike", 3, None, &mut w, 1);
+        army("Landing", 2, None, &mut w, 1);
+        army("Line", 10, None, &mut w, 1);
+        let tasks: BTreeSet<String> = ["Landing".to_string()].into();
+        let busy: BTreeSet<String> = ["Strike".to_string()].into();
+        let p = structure(&w, &tasks, &busy);
+        for (o, _) in &p.orders {
+            if let StructOrder::Merge { from, into } = o {
+                assert!(from != "Strike" && into != "Strike" && from != "Landing" && into != "Landing");
+            }
+        }
+    }
+
+    #[test]
+    fn groups_have_no_cap_of_two() {
+        let mut w = World::default();
+        for k in 0..15 {
+            army(&format!("A{k}"), 24, None, &mut w, 1 + k as u32);
+        }
+        let p = structure(&w, &BTreeSet::new(), &BTreeSet::new());
+        let groups = p.orders.iter().filter(|(o, _)| matches!(o, StructOrder::Group { .. })).count();
+        assert_eq!(groups, 3);
+        assert_eq!(p.needed_groups, 3);
+    }
+}

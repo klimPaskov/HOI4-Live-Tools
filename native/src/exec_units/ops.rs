@@ -1,0 +1,925 @@
+//! PIECE 4: OPERATIONS as a life cycle that always ends.
+//!
+//!   Prepare -> Breakthrough -> Exploit -> Close -> Reduce -> (Exploit | Release) -> Done
+//!        \__________\______________\_________\________\____ abort by rule ____/
+//!
+//! - Prepare: the axis armies assemble; ready when planning, supply and the air gate hold and the
+//!   plan's execute condition is true.
+//! - Breakthrough: the axis attacks; it has broken when the enemy across an axis segment is gone
+//!   or the first enemy state on the axis is ours. That is the point of no return: from then on
+//!   an abort keeps the ground (the release hands the armies back to the allocation, which holds).
+//! - Exploit: a pocket is chosen by value per effort from the encirclement candidates (the
+//!   hoi4_encirclement_candidates read that plan_encircle also uses), arms near the axis.
+//! - Close: the fast divisions of the arms march on the neck; closed when every neck state is
+//!   ours.
+//! - Reduce: the arms hold the wall (their plans stop), the reducing army attacks the pocket;
+//!   reduced when no pocket state is enemy-held; then the next pocket or the release.
+//! - Release: the operation's claims end (that is all a release is here: ownership is computed
+//!   from the phase every hour, so there is nothing to forget) and it goes to Done in the same
+//!   step.
+//!
+//! The three bugs open since 10 Dec are impossible by construction (a test each):
+//! - H1 "an aborted operation never ends": abort is a transition to Release, and Release always
+//!   goes to Done in the same step; `owns()` is false in Release and Done.
+//! - H2 "phantom assignments block retakes": there is no stored assignment table. Claims are
+//!   computed each hour from the operation's armies that exist in the picture and its phase.
+//! - H3 "a guard's held moves eat the war step's turn": there is no single order per step; each
+//!   division's order is independent and a held one blocks nothing (control.rs test).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{json, Value};
+
+use super::control::{Intent, OpIntents};
+use super::core_draft::{GameHour, DAY};
+use super::front::{FrontModel, Relation};
+use super::world::{StateId, World};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Phase {
+    Prepare,
+    Breakthrough,
+    Exploit,
+    Close,
+    Reduce,
+    Release,
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Land,
+    /// a combined sea operation (theatre.rs gates it)
+    Sea,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Axis {
+    /// the army group whose front carries the axis, when the plan names one
+    pub group: Option<String>,
+    pub armies: Vec<String>,
+    pub from_states: Vec<StateId>,
+    /// objectives in order (states)
+    pub objectives: Vec<StateId>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pocket {
+    pub key: String,
+    pub states: Vec<StateId>,
+    pub neck: Vec<StateId>,
+    /// (own state the arm starts from, neck state it closes)
+    pub arms: Vec<(StateId, StateId)>,
+    pub value: f64,
+    pub effort: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpParams {
+    /// planning share the axis armies wait for before going (the game's max is about 0.3 plus
+    /// traits; the plan sets it)
+    pub planning_ready: f64,
+    /// days Prepare may wait for planning once the execute condition is true
+    pub prepare_max_days: i64,
+    pub breakthrough_max_days: i64,
+    pub close_max_days: i64,
+    pub reduce_max_days: i64,
+    /// attack odds below which a Breakthrough before the point of no return is aborted
+    pub abort_odds: f64,
+    /// hours the odds must stay below the line before the abort (one bad hour is noise)
+    pub abort_hours: i64,
+    pub min_supply: f64,
+    /// fewest pocket value per effort worth closing
+    pub min_pocket_score: f64,
+    /// share of the air over the axis an operation with an air gate needs
+    pub air_gate: Option<f64>,
+    /// an operation whose failure would lose the campaign (a sea invasion, a declaration that
+    /// opens another front): it starts only when the attack odds minus the model's error band
+    /// reach `decisive_odds`, and never on the prepare timeout (owner decision 12, 13 Dec)
+    pub decisive: bool,
+    pub decisive_odds: f64,
+    /// the odds model's error band, counted against us for a decisive operation (C2 fit replaces
+    /// the stated default when it exists)
+    pub error_band: f64,
+    /// pockets given up before the operation stops trying pockets and pushes on a broad front
+    /// (the strongest method first; a change of approach by rule when it fails live)
+    pub pocket_failures_max: usize,
+}
+
+impl Default for OpParams {
+    fn default() -> Self {
+        OpParams {
+            planning_ready: 0.25,
+            prepare_max_days: 14,
+            breakthrough_max_days: 30,
+            close_max_days: 30,
+            reduce_max_days: 30,
+            abort_odds: 0.3,
+            abort_hours: 72,
+            min_supply: 0.4,
+            min_pocket_score: 1.0,
+            air_gate: None,
+            decisive: false,
+            decisive_odds: 0.75,
+            error_band: 0.15,
+            pocket_failures_max: 2,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Operation {
+    pub id: String,
+    pub kind: Kind,
+    pub enemies: Vec<String>,
+    pub axes: Vec<Axis>,
+    pub phase: Phase,
+    pub phase_since: GameHour,
+    pub started: GameHour,
+    pub pocket: Option<Pocket>,
+    pub no_return: bool,
+    pub outcome: Option<String>,
+    pub bad_since: Option<GameHour>,
+    pub tried_pockets: BTreeSet<String>,
+    /// pockets given up (not closed or not reduced in time)
+    pub pocket_failures: usize,
+    /// the method in use: "pockets" (strongest) or "broad" after pockets failed by rule
+    pub method: &'static str,
+    /// decision records of this operation not yet handed to the lane (chosen, reason, value,
+    /// rejected alternatives, assumptions)
+    pub records: Vec<Value>,
+    /// the hour the attack began (Breakthrough entered) and the daily assessment's memory
+    pub attack_start: Option<GameHour>,
+    pub assess: super::assess::AssessMemory,
+    /// days from the attack's start to the deadline (row `deadline_days`), else the assessment default
+    pub deadline_days: Option<i64>,
+    pub params: OpParams,
+    /// the execute condition as the plan wrote it
+    pub go: Value,
+    /// the plan row or the computation that made it
+    pub source: String,
+    pub log: Vec<(GameHour, String)>,
+}
+
+impl Operation {
+    pub fn new(id: &str, enemies: Vec<String>, axes: Vec<Axis>, hour: GameHour) -> Operation {
+        Operation {
+            id: id.to_string(),
+            kind: Kind::Land,
+            enemies,
+            axes,
+            phase: Phase::Prepare,
+            phase_since: hour,
+            started: hour,
+            pocket: None,
+            no_return: false,
+            outcome: None,
+            bad_since: None,
+            tried_pockets: BTreeSet::new(),
+            pocket_failures: 0,
+            method: "pockets",
+            records: Vec::new(),
+            attack_start: None,
+            assess: Default::default(),
+            deadline_days: None,
+            params: OpParams::default(),
+            go: Value::Bool(true),
+            source: "computed".into(),
+            log: Vec::new(),
+        }
+    }
+
+    /// Does the operation own its armies now? Never in Release or Done.
+    pub fn owns(&self) -> bool {
+        !matches!(self.phase, Phase::Release | Phase::Done)
+    }
+
+    /// The daily assessment (absorbs plan_judge D5, the casualty rule and war value): a failing
+    /// verdict at `ABORT_CHECKS` checks running ends the operation by rule. Returns it for the record.
+    pub fn assess(
+        &mut self,
+        w: &World,
+        reads: &[super::assess::EnemyRead],
+        p: &super::assess::AssessParams,
+    ) -> Option<super::assess::Assessment> {
+        let start = self.attack_start?;
+        if !self.owns() || self.phase == Phase::Prepare {
+            return None;
+        }
+        if self.assess.last_check.is_some_and(|h| w.hour - h < DAY) {
+            return None;
+        }
+        let deadline = start + self.deadline_days.unwrap_or(p.deadline_days) * DAY;
+        let a = super::assess::check(w, reads, start, deadline, p, &mut self.assess);
+        self.records.push(json!({"kind": "operation_assessment", "operation": self.id, "hour": w.hour,
+            "chosen": format!("{:?}", a.verdict), "value": a.war_value, "reason": a.reasons, "assumptions": a.evidence}));
+        if a.abort() {
+            self.abort(w.hour, format!("failing at {} checks running: {}", a.failing_run, a.reasons.join("; ")));
+            if self.phase == Phase::Release {
+                self.to(Phase::Done, w.hour, self.outcome.clone().unwrap_or_default());
+            }
+        }
+        Some(a)
+    }
+
+    fn to(&mut self, phase: Phase, hour: GameHour, why: String) {
+        self.log.push((hour, format!("{:?} -> {:?}: {why}", self.phase, phase)));
+        self.records.push(json!({"kind": "operation_phase", "operation": self.id, "hour": hour,
+            "chosen": format!("{phase:?}"), "from": format!("{:?}", self.phase), "reason": why,
+            "method": self.method, "assumptions": {"source": self.source, "decisive": self.params.decisive}}));
+        if phase == Phase::Breakthrough && self.attack_start.is_none() {
+            self.attack_start = Some(hour);
+        }
+        self.phase = phase;
+        self.phase_since = hour;
+        self.bad_since = None;
+    }
+
+    fn abort(&mut self, hour: GameHour, why: String) {
+        let kept = if self.no_return { " (past the point of no return: the ground taken is held)" } else { "" };
+        self.outcome = Some(format!("aborted: {why}{kept}"));
+        self.to(Phase::Release, hour, format!("abort: {why}"));
+    }
+
+    /// A pocket given up: after `pocket_failures_max` the operation changes approach by rule to a
+    /// broad-front push (its armies keep executing their plans; no more pockets).
+    fn pocket_failure(&mut self, hour: GameHour) {
+        self.pocket_failures += 1;
+        if self.method == "pockets" && self.pocket_failures >= self.params.pocket_failures_max {
+            self.method = "broad";
+            self.records.push(json!({"kind": "method_change", "operation": self.id, "hour": hour,
+                "chosen": "broad", "rejected": [{"option": "pockets", "why": format!("{} pockets given up", self.pocket_failures)}],
+                "reason": "the strongest method failed live; a broad push keeps the tempo while the failure goes to the fault list"}));
+        }
+    }
+
+    fn days(&self, hour: GameHour) -> i64 {
+        (hour - self.phase_since) / DAY
+    }
+
+    pub fn armies(&self) -> BTreeSet<String> {
+        self.axes.iter().flat_map(|a| a.armies.iter().cloned()).collect()
+    }
+
+    pub fn json(&self) -> Value {
+        json!({"id": self.id, "phase": format!("{:?}", self.phase), "since": self.phase_since,
+               "no_return": self.no_return, "outcome": self.outcome, "pocket": self.pocket.as_ref().map(|p| &p.key),
+               "armies": self.armies(), "axes": self.axes.len(), "source": self.source})
+    }
+}
+
+/// What the operation layer hands to allocation and control this hour.
+#[derive(Clone, Debug, Default)]
+pub struct OpsOut {
+    /// division id -> (operation, role): fixed inputs to the allocation
+    pub claims: BTreeMap<String, (String, String)>,
+    pub intents: OpIntents,
+    /// army -> (execute, cause)
+    pub armies_want: BTreeMap<String, (bool, String)>,
+    /// armies kept apart for a named task (the structure rule does not merge them)
+    pub task_armies: BTreeSet<String>,
+    /// armies in an offensive a merge would disturb
+    pub busy: BTreeSet<String>,
+    pub notes: Vec<String>,
+}
+
+/// Pockets from a hoi4_encirclement_candidates answer.
+pub fn pockets_of(body: &Value) -> Vec<Pocket> {
+    let ids = |v: &Value| -> Vec<StateId> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x["state_id"].as_u64().or(x.as_u64()).map(|s| s as u32))
+            .collect()
+    };
+    body["pockets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let states = ids(&p["states"]).into_iter().chain(ids(&p["pocket_states"])).collect::<Vec<_>>();
+            let neck = ids(&p["neck_states"]);
+            let arms = p["pincer_arms"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| {
+                    Some((
+                        a["from_own_state"]["state_id"].as_u64()? as u32,
+                        a["into_neck_state"]["state_id"].as_u64()? as u32,
+                    ))
+                })
+                .collect();
+            let industry = &p["industry"];
+            let value = p["value"].as_f64().or_else(|| p["score"].as_f64().map(|s| s * p["effort"].as_f64().unwrap_or(1.0))).unwrap_or_else(|| {
+                industry["civ"].as_f64().unwrap_or(0.0)
+                    + industry["mil"].as_f64().unwrap_or(0.0)
+                    + p["manpower"].as_f64().unwrap_or(0.0) / 1.0e6
+            });
+            let mut key: Vec<StateId> = states.iter().chain(neck.iter()).copied().collect();
+            key.sort_unstable();
+            Pocket {
+                key: key.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("-"),
+                states,
+                neck,
+                arms,
+                value,
+                effort: p["effort"].as_f64().unwrap_or(1.0).max(0.1),
+            }
+        })
+        .collect()
+}
+
+/// The pocket worth closing: value per effort, times how well the arms can attack (the front
+/// model's attack odds on the arm's segment toward the neck), the arms near the operation's
+/// axis.
+pub fn choose_pocket<'a>(op: &Operation, pockets: &'a [Pocket], m: &FrontModel, w: &World) -> Option<&'a Pocket> {
+    let axis: BTreeSet<StateId> = op.axes.iter().flat_map(|a| a.from_states.iter().chain(a.objectives.iter()).copied()).collect();
+    pockets
+        .iter()
+        .filter(|p| !op.tried_pockets.contains(&p.key) && !p.neck.is_empty())
+        .filter(|p| p.neck.iter().any(|s| !w.is_own(*s)))
+        .map(|p| {
+            let arm_odds = p
+                .arms
+                .iter()
+                .map(|(from, neck)| {
+                    m.by_state
+                        .get(from)
+                        .into_iter()
+                        .flatten()
+                        .filter(|i| m.segments[**i].enemy_states.contains(neck))
+                        .map(|i| m.segments[*i].attack.p)
+                        .fold(0.0, f64::max)
+                })
+                .fold(1.0, f64::min);
+            let near = p.arms.iter().any(|(f, n)| axis.is_empty() || axis.contains(f) || axis.contains(n));
+            (p, p.value / p.effort * arm_odds * if near { 1.0 } else { 0.5 })
+        })
+        .filter(|(_, s)| *s >= op.params.min_pocket_score)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(p, _)| p)
+}
+
+/// The province of a state an order goes to: its first province in the map read.
+fn province_of(w: &World, s: StateId) -> Option<u32> {
+    w.state_provs.get(&s).and_then(|v| v.first().copied())
+}
+
+/// Step one operation. `go` = the plan's execute condition now (None = not yet decidable);
+/// `pockets` = the candidates read for its enemies.
+pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, pockets: &[Pocket], hour: GameHour) {
+    let alive = op.armies().iter().any(|a| w.army_index.contains_key(a));
+    if op.owns() && !alive && !op.axes.is_empty() {
+        op.abort(hour, "none of its armies exists any more".into());
+    }
+    let axis_segs: Vec<usize> = op
+        .axes
+        .iter()
+        .flat_map(|a| a.from_states.iter())
+        .flat_map(|s| m.by_state.get(s).into_iter().flatten().copied())
+        .filter(|i| op.enemies.contains(&m.segments[*i].tag))
+        .collect();
+    let odds = if axis_segs.is_empty() {
+        0.0
+    } else {
+        axis_segs.iter().map(|i| m.segments[*i].attack.p).fold(0.0, f64::max)
+    };
+    let supply = axis_segs.iter().filter_map(|i| m.segments[*i].own_supply).fold(1.0, f64::min);
+    let objectives: Vec<StateId> = op.axes.iter().flat_map(|a| a.objectives.iter().copied()).collect();
+    let taken = objectives.iter().filter(|s| w.is_own(**s)).count();
+    let p = op.params.clone();
+    match op.phase {
+        Phase::Prepare => {
+            let planning = op
+                .armies()
+                .iter()
+                .filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning))
+                .fold(f64::INFINITY, f64::min);
+            let planning = if planning.is_finite() { planning } else { 0.0 };
+            let air_ok = match p.air_gate {
+                None => true,
+                Some(g) => axis_segs.iter().all(|i| m.segments[*i].air_share.is_some_and(|s| s >= g)),
+            };
+            match go {
+                // a land operation's own front odds; a sea operation's gates are folded into `go`
+                Some(true) if p.decisive && !axis_segs.is_empty() && odds - p.error_band < p.decisive_odds => {
+                    // a decisive operation waits for high odds with the error band against us;
+                    // the prepare clock does not force it
+                    if op.bad_since.is_none() {
+                        op.bad_since = Some(hour);
+                        op.records.push(json!({"kind": "operation_wait", "operation": op.id, "hour": hour,
+                            "chosen": "wait", "reason": format!("decisive: odds {odds:.2} minus band {:.2} below {:.2}", p.error_band, p.decisive_odds),
+                            "value": odds, "rejected": [{"option": "start", "why": "odds under the decisive line"}]}));
+                    }
+                }
+                Some(true) => {
+                    let waited = op.days(hour) >= p.prepare_max_days && !p.decisive;
+                    if (planning >= p.planning_ready && supply >= p.min_supply && air_ok) || waited {
+                        let why = if waited {
+                            format!("prepare wait of {} days over (planning {planning:.2}, supply {supply:.2}, air {air_ok})", p.prepare_max_days)
+                        } else {
+                            format!("ready: planning {planning:.2}, supply {supply:.2}")
+                        };
+                        op.to(Phase::Breakthrough, hour, why);
+                    }
+                }
+                Some(false) | None => {
+                    // waiting for the execute condition keeps the clock of the prepare at zero
+                    op.phase_since = hour;
+                }
+            }
+        }
+        Phase::Breakthrough => {
+            // a hole: an enemy state across the axis that shows no enemy division, or a state taken
+            let hole = axis_segs.iter().any(|i| {
+                m.segments[*i].enemy_states.iter().any(|s| w.states.get(s).and_then(|x| x.enemy_divs) == Some(0.0))
+            });
+            let broke = hole || taken > 0;
+            if broke {
+                op.no_return = true;
+                op.to(Phase::Exploit, hour, "the line broke on the axis".into());
+            } else if !axis_segs.is_empty() && odds < p.abort_odds {
+                let since = *op.bad_since.get_or_insert(hour);
+                if hour - since >= p.abort_hours {
+                    op.abort(hour, format!("attack odds {odds:.2} below {:.2} for {} hours", p.abort_odds, hour - since));
+                }
+            } else {
+                op.bad_since = None;
+            }
+            if op.phase == Phase::Breakthrough && op.days(hour) >= p.breakthrough_max_days {
+                op.abort(hour, format!("no break in {} days", p.breakthrough_max_days));
+            }
+        }
+        Phase::Exploit => {
+            if !objectives.is_empty() && taken == objectives.len() {
+                op.outcome = Some("objectives taken".into());
+                op.to(Phase::Release, hour, "every objective is ours".into());
+            } else if let Some(pk) = (op.method == "pockets").then(|| choose_pocket(op, pockets, m, w)).flatten() {
+                let rejected: Vec<Value> = pockets
+                    .iter()
+                    .filter(|x| x.key != pk.key)
+                    .take(5)
+                    .map(|x| json!({"option": x.key, "value_per_effort": x.value / x.effort}))
+                    .collect();
+                op.records.push(json!({"kind": "pocket_choice", "operation": op.id, "hour": hour, "chosen": pk.key,
+                    "value": pk.value / pk.effort, "reason": "highest value per effort times the arms' attack odds, near the axis",
+                    "rejected": rejected, "assumptions": {"min_pocket_score": p.min_pocket_score}}));
+                op.pocket = Some(pk.clone());
+                op.tried_pockets.insert(pk.key.clone());
+                op.to(Phase::Close, hour, format!("pocket {} (value {:.1} per effort {:.1})", pk.key, pk.value, pk.effort));
+            } else if op.days(hour) >= p.breakthrough_max_days && taken == 0 {
+                op.abort(hour, "exploitation took nothing".into());
+            }
+        }
+        Phase::Close => {
+            let pk = op.pocket.clone().unwrap_or_default();
+            if pk.neck.iter().all(|s| w.is_own(*s)) {
+                op.to(Phase::Reduce, hour, format!("pocket {} closed", pk.key));
+            } else if op.days(hour) >= p.close_max_days {
+                op.pocket = None;
+                op.pocket_failure(hour);
+                op.to(Phase::Exploit, hour, format!("pocket {} not closed in {} days: given up", pk.key, p.close_max_days));
+            }
+        }
+        Phase::Reduce => {
+            let pk = op.pocket.clone().unwrap_or_default();
+            if pk.neck.iter().any(|s| !w.is_own(*s)) {
+                op.to(Phase::Close, hour, format!("the ring of {} opened again", pk.key));
+            } else if pk.states.iter().all(|s| w.is_own(*s)) {
+                op.pocket = None;
+                op.to(Phase::Exploit, hour, format!("pocket {} reduced", pk.key));
+            } else if op.days(hour) >= p.reduce_max_days {
+                op.pocket = None;
+                op.pocket_failure(hour);
+                op.to(Phase::Exploit, hour, format!("pocket {} not reduced in {} days: left to the line", pk.key, p.reduce_max_days));
+            }
+        }
+        Phase::Release | Phase::Done => {}
+    }
+    if op.phase == Phase::Release {
+        op.to(Phase::Done, hour, op.outcome.clone().unwrap_or_else(|| "released".into()));
+    }
+}
+
+/// Claims, intents and army wishes of every operation, from this picture (never stored).
+pub fn outputs(ops: &[Operation], w: &World, _m: &FrontModel) -> OpsOut {
+    let mut out = OpsOut::default();
+    for op in ops.iter().filter(|o| o.owns()) {
+        let pk = op.pocket.as_ref();
+        let neck_prov: Vec<(StateId, u32)> = pk
+            .map(|p| p.neck.iter().filter_map(|s| Some((*s, province_of(w, *s)?))).collect())
+            .unwrap_or_default();
+        let arm_from: BTreeSet<StateId> = pk.map(|p| p.arms.iter().map(|a| a.0).collect()).unwrap_or_default();
+        for army in op.armies() {
+            let Some(&ai) = w.army_index.get(&army) else { continue };
+            let a = &w.armies[ai];
+            let is_arm = a.states.keys().any(|s| arm_from.contains(s));
+            let role = match (op.phase, is_arm) {
+                (Phase::Close, true) => "arm",
+                (Phase::Reduce, true) => "wall",
+                (Phase::Reduce, false) => "reduce",
+                _ => "axis",
+            };
+            if op.phase >= Phase::Breakthrough {
+                out.busy.insert(army.clone());
+            }
+            for &i in &a.divs {
+                let d = &w.divs[i];
+                out.claims.insert(d.id.clone(), (op.id.clone(), role.into()));
+                match (op.phase, role) {
+                    (Phase::Close, "arm") if d.fast => {
+                        // the nearest neck state's province (by the arm it starts from)
+                        if let Some((s, prov)) = neck_prov.first() {
+                            out.intents.insert(d.id.clone(), (Intent::Close { to: *prov }, format!("{}:close:{s}", op.id)));
+                        }
+                    }
+                    (Phase::Reduce, "wall") => {
+                        if let Some(p) = d.province {
+                            out.intents.insert(d.id.clone(), (Intent::Wall { at: p }, format!("{}:wall", op.id)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let want = match (op.phase, role) {
+                (Phase::Prepare, _) => Some((false, format!("{}:prepare", op.id))),
+                (Phase::Reduce, "wall") => Some((false, format!("{}:hold the ring", op.id))),
+                (Phase::Breakthrough | Phase::Exploit | Phase::Close, _) | (Phase::Reduce, _) => {
+                    Some((true, format!("{}:{:?}", op.id, op.phase)))
+                }
+                _ => None,
+            };
+            if let Some(wn) = want {
+                out.armies_want.insert(army.clone(), wn);
+            }
+        }
+        if op.kind == Kind::Sea {
+            out.task_armies.extend(op.armies());
+        }
+    }
+    out
+}
+
+/// Operations from plan rows `operations[]` (the existing plan format: id, enemies, formations[]
+/// .army, front.own_states, offensive.axis / target_line, execute_on). Rows already known keep
+/// their state.
+pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
+    for row in plan["operations"].as_array().into_iter().flatten() {
+        let Some(id) = row["id"].as_str() else { continue };
+        if known.iter().any(|o| o.id == id) {
+            continue;
+        }
+        let states = |v: &Value| -> Vec<StateId> {
+            v.as_array().into_iter().flatten().filter_map(|x| x.as_u64().map(|s| s as u32)).collect()
+        };
+        let armies: Vec<String> = row["formations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["army"].as_str().map(str::to_string))
+            .collect();
+        let mut objectives = states(&row["offensive"]["target_line"]);
+        if objectives.is_empty() {
+            objectives = states(&row["offensive"]["axis"]).into_iter().skip(1).collect();
+        }
+        let axis = Axis {
+            group: row["group"].as_str().map(str::to_string),
+            armies,
+            from_states: states(&row["front"]["own_states"]),
+            objectives,
+        };
+        // a multi-axis row (any number of army groups): axes: [{group, armies, from_states,
+        // objectives}]
+        let axes: Vec<Axis> = match row["axes"].as_array() {
+            Some(list) if !list.is_empty() => list
+                .iter()
+                .map(|a| Axis {
+                    group: a["group"].as_str().map(str::to_string),
+                    armies: a["armies"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                    from_states: states(&a["from_states"]),
+                    objectives: states(&a["objectives"]),
+                })
+                .collect(),
+            _ => vec![axis],
+        };
+        let mut op = Operation::new(
+            id,
+            row["enemies"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(str::to_string)).collect(),
+            axes,
+            hour,
+        );
+        if row["kind"].as_str() == Some("sea") || row["invasions"].is_array() || row["sea"].is_object() {
+            op.kind = Kind::Sea;
+            // the beaches are the first objectives of a sea operation
+            let beaches: Vec<StateId> = row["sea"]["landings"].as_array().into_iter().flatten().filter_map(|l| l["state"].as_u64().map(|s| s as u32)).collect();
+            if let Some(a) = op.axes.first_mut() {
+                if a.objectives.is_empty() {
+                    a.objectives = beaches;
+                }
+            }
+        }
+        // decisive: a sea operation always; otherwise the row says (one that opens another front)
+        op.params.decisive = op.kind == Kind::Sea || row["decisive"].as_bool() == Some(true);
+        if let Some(x) = row["units"]["decisive_odds"].as_f64() {
+            op.params.decisive_odds = x;
+        }
+        if let Some(x) = row["units"]["error_band"].as_f64() {
+            op.params.error_band = x;
+        }
+        let pr = &row["units"];
+        if let Some(x) = pr["planning_ready"].as_f64() {
+            op.params.planning_ready = x;
+        }
+        if row["air"]["superiority"].as_bool() == Some(true) {
+            op.params.air_gate = Some(pr["air_gate"].as_f64().unwrap_or(0.5));
+        }
+        op.deadline_days = row["deadline_days"].as_i64().or(row["units"]["deadline_days"].as_i64());
+        if let Some(d) = row["stall_days"].as_i64() {
+            op.params.breakthrough_max_days = d;
+        }
+        op.go = row["execute_on"].clone();
+        op.source = format!("plan operations[{id}]");
+        known.push(op);
+    }
+}
+
+/// An operation computed for a war front that no operation covers (no plan row): the axis is
+/// the at-war segment of the highest attack gain, its army the one standing there, objectives
+/// the enemy states across sorted by victory points. Nothing names a country or a state.
+pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -> Option<Operation> {
+    let covered: BTreeSet<&str> = known.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
+    let best = m
+        .segments
+        .iter()
+        .filter(|s| s.relation == Relation::War && !covered.contains(s.tag.as_str()) && !s.own.is_empty())
+        .max_by(|a, b| (a.value * a.attack.p).total_cmp(&(b.value * b.attack.p)))?;
+    let mut armies: BTreeMap<&str, usize> = BTreeMap::new();
+    for i in &best.own {
+        if let Some(a) = w.divs[*i].army.as_deref() {
+            *armies.entry(a).or_default() += 1;
+        }
+    }
+    let army = armies.into_iter().max_by_key(|x| x.1)?.0.to_string();
+    let mut objectives = best.enemy_states.clone();
+    objectives.sort_by(|a, b| {
+        let v = |s: &StateId| w.states.get(s).map_or(0.0, |x| x.vp);
+        v(b).total_cmp(&v(a))
+    });
+    let mut op = Operation::new(
+        &format!("computed:{}:{}", best.tag, best.own_state),
+        vec![best.tag.clone()],
+        vec![Axis {
+            group: w.army_index.get(&army).and_then(|i| w.armies[*i].group.clone()),
+            armies: vec![army],
+            from_states: vec![best.own_state],
+            objectives,
+        }],
+        hour,
+    );
+    op.source = format!("computed: segment {} gain {:.2}", best.key, best.value * best.attack.p);
+    Some(op)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec_units::front::{FrontModel, FrontParams};
+    use crate::exec_units::odds::GroundRules;
+    use crate::exec_units::synth;
+    use crate::exec_units::world::TemplateBook;
+
+    fn model(w: &World) -> FrontModel {
+        FrontModel::build(w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla())
+    }
+
+    fn op_on(_w: &World) -> Operation {
+        let mut o = Operation::new(
+            "op1",
+            vec!["E".into()],
+            vec![Axis {
+                group: None,
+                armies: vec!["A0".into()],
+                from_states: vec![1],
+                objectives: vec![1001, 1002],
+            }],
+            0,
+        );
+        o.params.planning_ready = 0.0;
+        o
+    }
+
+    #[test]
+    fn h1_an_operation_aborted_in_prepare_ends_and_owns_nothing() {
+        let mut w = synth::line(2, 24, 2.0);
+        let m = model(&w);
+        let mut op = op_on(&w);
+        step(&mut op, &w, &m, Some(false), &[], 0);
+        assert_eq!(op.phase, Phase::Prepare);
+        assert!(!outputs(&[op.clone()], &w, &m).claims.is_empty());
+        // its army is merged away: the operation must end, not keep ordering
+        w.armies.clear();
+        w.army_index.clear();
+        step(&mut op, &w, &m, Some(false), &[], 10);
+        assert_eq!(op.phase, Phase::Done);
+        assert!(op.outcome.as_deref().unwrap().starts_with("aborted"));
+        assert!(outputs(&[op], &w, &m).claims.is_empty());
+    }
+
+    #[test]
+    fn h1_an_operation_aborted_on_bad_odds_ends_within_the_abort_window() {
+        let w = synth::line(2, 24, 40.0);
+        let m = model(&w);
+        let mut op = op_on(&w);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.phase, Phase::Breakthrough);
+        let mut h = 1;
+        while op.phase != Phase::Done && h < 200 {
+            step(&mut op, &w, &m, Some(true), &[], h);
+            h += 1;
+        }
+        assert_eq!(op.phase, Phase::Done, "{:?}", op.log);
+        assert!(h <= 80, "ended at hour {h}");
+        assert!(outputs(&[op], &w, &m).armies_want.is_empty());
+    }
+
+    #[test]
+    fn h2_claims_follow_the_picture_not_a_stored_table() {
+        let mut w = synth::line(2, 48, 2.0);
+        let m = model(&w);
+        let op = op_on(&w);
+        let before = outputs(&[op.clone()], &w, &m).claims.len();
+        assert_eq!(before, 24);
+        // division d0 left the army (merged into A1): the claim on it goes with it
+        let i = w.div_index["d0"];
+        w.armies[0].divs.retain(|x| *x != i);
+        w.divs[i].army = Some("A1".into());
+        w.armies[1].divs.push(i);
+        let after = outputs(&[op], &w, &m).claims;
+        assert_eq!(after.len(), 23);
+        assert!(!after.contains_key("d0"));
+    }
+
+    #[test]
+    fn a_break_passes_the_point_of_no_return_and_a_pocket_is_closed_and_reduced() {
+        let mut w = synth::line(3, 72, 2.0);
+        for d in w.divs.iter_mut() {
+            d.fast = true;
+        }
+        let m = model(&w);
+        let mut op = op_on(&w);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.phase, Phase::Breakthrough);
+        // the enemy across state 1 is gone
+        w.states.get_mut(&1001).unwrap().enemy_divs = Some(0.0);
+        let m = model(&w);
+        step(&mut op, &w, &m, Some(true), &[], 24);
+        assert_eq!(op.phase, Phase::Exploit);
+        assert!(op.no_return);
+        let pk = Pocket {
+            key: "1003-1002".into(),
+            states: vec![1003],
+            neck: vec![1002],
+            arms: vec![(1, 1002), (2, 1002)],
+            value: 20.0,
+            effort: 2.0,
+        };
+        step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 48);
+        assert_eq!(op.phase, Phase::Close);
+        let out = outputs(&[op.clone()], &w, &m);
+        assert!(out.intents.values().any(|(i, _)| matches!(i, Intent::Close { .. })));
+        // the neck falls to us: reduce, the arms hold the wall
+        w.states.get_mut(&1002).unwrap().controller = Some(synth::PLAYER.into());
+        let m = model(&w);
+        step(&mut op, &w, &m, Some(true), &[], 72);
+        assert_eq!(op.phase, Phase::Reduce);
+        let out = outputs(&[op.clone()], &w, &m);
+        assert!(out.armies_want.values().any(|(e, _)| !e), "the ring's arms stop");
+        // the pocket is ours: back to exploit, the same pocket is never tried again
+        w.states.get_mut(&1003).unwrap().controller = Some(synth::PLAYER.into());
+        let m = model(&w);
+        step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 96);
+        assert_eq!(op.phase, Phase::Exploit);
+        step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 97);
+        assert_ne!(op.phase, Phase::Close);
+    }
+
+    #[test]
+    fn every_phase_has_a_way_out() {
+        // a stuck pocket is given up, then an exploitation that takes nothing aborts, then done
+        let w = synth::line(3, 72, 2.0);
+        let m = model(&w);
+        let mut op = op_on(&w);
+        op.phase = Phase::Close;
+        op.pocket = Some(Pocket {
+            key: "x".into(),
+            neck: vec![1002],
+            ..Default::default()
+        });
+        let mut h = 0;
+        while op.phase != Phase::Done && h < 24 * 200 {
+            step(&mut op, &w, &m, Some(true), &[], h);
+            h += 24;
+        }
+        assert_eq!(op.phase, Phase::Done, "{:?}", op.log);
+    }
+
+    #[test]
+    fn a_decisive_operation_waits_for_odds_with_the_error_band_and_ignores_the_prepare_clock() {
+        let w = synth::line(2, 24, 12.0);
+        let m = model(&w);
+        let mut op = op_on(&w);
+        op.params.decisive = true;
+        for h in [0, 24 * 30] {
+            step(&mut op, &w, &m, Some(true), &[], h);
+        }
+        assert_eq!(op.phase, Phase::Prepare, "{:?}", op.log);
+        assert!(op.records.iter().any(|r| r["kind"] == "operation_wait"));
+        // the same front with a weak enemy: it goes
+        let w2 = synth::line(2, 48, 0.5);
+        let m2 = model(&w2);
+        step(&mut op, &w2, &m2, Some(true), &[], 24 * 31);
+        assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
+    }
+
+    #[test]
+    fn failed_pockets_change_the_method_by_rule() {
+        let w = synth::line(3, 72, 2.0);
+        let m = model(&w);
+        let mut op = op_on(&w);
+        op.phase = Phase::Exploit;
+        op.no_return = true;
+        let pk = |k: &str, n: u32| Pocket { key: k.into(), states: vec![1003], neck: vec![n], arms: vec![(1, n)], value: 50.0, effort: 1.0 };
+        let pockets = vec![pk("a", 1002), pk("b", 1001)];
+        let mut h = 0;
+        while op.method == "pockets" && h < 24 * 400 {
+            step(&mut op, &w, &m, Some(true), &pockets, h);
+            h += 24;
+        }
+        assert_eq!(op.method, "broad", "{:?}", op.log);
+        assert!(op.records.iter().any(|r| r["kind"] == "method_change"));
+        assert!(op.records.iter().any(|r| r["kind"] == "pocket_choice" && r["rejected"].is_array()));
+    }
+
+    #[test]
+    fn a_failing_assessment_ends_the_operation_by_rule() {
+        use crate::exec_units::assess::{AssessParams, EnemyRead};
+        let mut w = synth::line(2, 24, 2.0);
+        let m = model(&w);
+        let mut op = op_on(&w);
+        op.deadline_days = Some(20);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.attack_start, Some(0));
+        let r = |s: f64, o: f64, e: f64| vec![EnemyRead { tag: "E".into(), capitulated: false, surrender: Some(s), cas_own: Some(o), cas_enemy: Some(e) }];
+        let p = AssessParams::default();
+        w.hour = 1;
+        op.assess(&w, &r(0.0, 0.0, 0.0), &p);
+        w.hour = 15 * DAY;
+        op.assess(&w, &r(0.0, 30000.0, 9000.0), &p);
+        assert!(op.owns());
+        w.hour = 16 * DAY;
+        op.assess(&w, &r(0.0, 40000.0, 10000.0), &p);
+        assert_eq!(op.phase, Phase::Done, "{:?}", op.log);
+        assert!(outputs(&[op.clone()], &w, &m).claims.is_empty());
+        assert!(op.records.iter().any(|x| x["kind"] == "operation_assessment"));
+    }
+
+    #[test]
+    fn pockets_are_read_from_the_candidates_answer() {
+        let body: Value = serde_json::from_str(include_str!("../plan_encircle/poland_mid.json")).unwrap();
+        let p = pockets_of(&body);
+        assert!(!p.is_empty());
+        assert!(!p[0].neck.is_empty() && !p[0].arms.is_empty());
+        assert!(p[0].value > 0.0);
+    }
+
+    #[test]
+    fn plan_rows_become_operations_once() {
+        let plan = json!({"operations": [{"id": "op_x", "enemies": ["E"], "formations": [{"army": "A0"}],
+            "front": {"own_states": [1]}, "offensive": {"axis": [1, 1001, 1002], "target_line": [1002]},
+            "execute_on": "at_war_with:E", "air": {"superiority": true}}]});
+        let mut known = Vec::new();
+        from_plan(&plan, &mut known, 0);
+        from_plan(&plan, &mut known, 5);
+        assert_eq!(known.len(), 1);
+        assert_eq!(known[0].axes[0].objectives, vec![1002]);
+        assert_eq!(known[0].params.air_gate, Some(0.5));
+        let multi = json!({"operations": [{"id": "op_m", "enemies": ["E"], "axes": [
+            {"group": "G0", "armies": ["A0"], "from_states": [1], "objectives": [1001]},
+            {"group": "G1", "armies": ["A5"], "from_states": [5], "objectives": [1005]},
+            {"group": "G2", "armies": ["A10"], "from_states": [9], "objectives": [1009]},
+            {"group": "G3", "armies": ["A14"], "from_states": [12], "objectives": [1012]}]}]});
+        from_plan(&multi, &mut known, 0);
+        assert_eq!(known[1].axes.len(), 4);
+    }
+
+    #[test]
+    fn a_war_front_without_a_row_gets_a_computed_operation() {
+        let w = synth::line(3, 72, 2.0);
+        let m = model(&w);
+        let op = propose(&w, &m, &[], 0).unwrap();
+        assert!(op.id.starts_with("computed:E:"));
+        assert!(!op.axes[0].objectives.is_empty());
+        assert!(propose(&w, &m, &[op], 0).is_none(), "one front, one operation");
+    }
+}

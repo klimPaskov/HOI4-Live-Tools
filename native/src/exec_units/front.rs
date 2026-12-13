@@ -1,0 +1,557 @@
+//! PIECE 1: THE FRONT MODEL, computed once per picture.
+//!
+//! A segment is the contact of one own state with the land of one neighbour country: its own
+//! border provinces against that country's provinces across (province level when the map read
+//! gives provinces, state level otherwise). Every neighbour is a segment, at war or not, so the
+//! declaration rule can ask "is the border with the target and its guarantors manned" before
+//! the war ([`FrontModel::coverage`]).
+//!
+//! Per segment: own divisions and their effective strength, the enemy divisions the player's map
+//! shows across, frontage (contact provinces), terrain, river, forts on both sides, supply on
+//! both sides (the enemy's is unread: None), air and weather, the odds of an attack and of a
+//! defence ([`super::odds`]), the divisions needed to hold it at the stated confidence, and the
+//! value of attacking it (victory points and ground across, per expected day).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde_json::{json, Value};
+
+use super::odds::{self, Fighter, Ground, GroundRules, Odds};
+use super::world::{ProvId, StateId, TemplateBook, World};
+
+/// How a segment relates to us.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Relation {
+    /// at war with the country across
+    War,
+    /// hostile without a war relation (occupation, or named as an enemy to the read)
+    Hostile,
+    /// a neighbour at peace
+    Peace,
+}
+
+/// The answer the declaration rule needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    Held,
+    Thin,
+    Empty,
+}
+
+impl Coverage {
+    pub fn name(self) -> &'static str {
+        match self {
+            Coverage::Held => "held",
+            Coverage::Thin => "thin",
+            Coverage::Empty => "empty",
+        }
+    }
+}
+
+/// Parameters of the model. Each is a modelling choice with its reason; plan rows under
+/// `units.front` override them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrontParams {
+    /// defence odds a held segment must reach (above even: a hold that loses half the time is
+    /// not a hold)
+    pub hold_confidence: f64,
+    /// divisions per contact province a held war border keeps at least: an empty province on a
+    /// front is walked into without a battle (game fact), so every contact province needs one
+    pub per_province: f64,
+    /// contact provinces assumed when the map read has no provinces for the pair: the mean of
+    /// state contacts measured from the map files (seat S: 8 provinces over ~3-4 states)
+    pub frontage_default: f64,
+    /// an unseen enemy division counts as this many line infantry (1: as strong as ours)
+    pub enemy_class: f64,
+    /// attack odds an attack is worth starting at
+    pub attack_confidence: f64,
+    /// the attacked side's divisions are entrenched when the front stood still
+    pub entrenched: bool,
+    /// terrain key -> attacker's attack modifier (common/terrain via hoi4_sim; empty: 0)
+    pub terrain_attack: HashMap<String, f64>,
+}
+
+impl Default for FrontParams {
+    fn default() -> Self {
+        FrontParams {
+            hold_confidence: 0.6,
+            per_province: 1.0,
+            frontage_default: 2.0,
+            enemy_class: 1.0,
+            attack_confidence: 0.65,
+            entrenched: true,
+            terrain_attack: HashMap::new(),
+        }
+    }
+}
+
+impl FrontParams {
+    pub fn from_plan(plan: &Value) -> FrontParams {
+        let mut p = FrontParams::default();
+        let f = &plan["units"]["front"];
+        let get = |k: &str, d: f64| f[k].as_f64().unwrap_or(d);
+        p.hold_confidence = get("hold_confidence", p.hold_confidence);
+        p.per_province = get("per_province", p.per_province);
+        p.frontage_default = get("frontage_default", p.frontage_default);
+        p.enemy_class = get("enemy_class", p.enemy_class);
+        p.attack_confidence = get("attack_confidence", p.attack_confidence);
+        if let Some(m) = f["terrain_attack"].as_object() {
+            for (k, v) in m {
+                if let Some(x) = v.as_f64() {
+                    p.terrain_attack.insert(k.clone(), x);
+                }
+            }
+        }
+        p
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Segment {
+    pub key: String,
+    pub own_state: StateId,
+    pub tag: String,
+    pub relation: Relation,
+    pub enemy_states: Vec<StateId>,
+    pub own_provinces: Vec<ProvId>,
+    pub enemy_provinces: Vec<ProvId>,
+    /// an own province of the state away from the contact (withdrawal and reserve post)
+    pub rear: Option<ProvId>,
+    pub frontage: f64,
+    /// own division indexes standing in the own state
+    pub own: Vec<usize>,
+    pub own_value: f64,
+    pub enemy: Option<f64>,
+    pub terrain: f64,
+    pub river: f64,
+    pub enemy_forts: f64,
+    pub own_forts: f64,
+    pub own_supply: Option<f64>,
+    pub enemy_supply: Option<f64>,
+    pub air_share: Option<f64>,
+    pub weather: f64,
+    pub planning: f64,
+    pub attack: Odds,
+    pub defend: Odds,
+    /// divisions (line infantry) needed to hold at the confidence
+    pub need: usize,
+    /// the need if the country across were at war with us (the declaration rule asks this of
+    /// the target and its guarantors before the war: every contact province manned at least)
+    pub need_if_war: usize,
+    pub coverage: Coverage,
+    /// victory points and ground across
+    pub value: f64,
+    /// battles of ours on this segment: (we attack, we win)
+    pub battles: Vec<(bool, Option<bool>)>,
+}
+
+impl Segment {
+    pub fn json(&self) -> Value {
+        json!({"key": self.key, "own_state": self.own_state, "tag": self.tag,
+               "relation": format!("{:?}", self.relation), "enemy_states": self.enemy_states,
+               "frontage": self.frontage, "own": self.own.len(), "enemy": self.enemy,
+               "need": self.need, "coverage": self.coverage.name(),
+               "attack_p": (self.attack.p * 1000.0).round() / 1000.0,
+               "defend_p": (self.defend.p * 1000.0).round() / 1000.0,
+               "river": self.river, "forts": self.enemy_forts, "supply": self.own_supply,
+               "air": self.air_share, "weather": self.weather, "value": self.value})
+    }
+}
+
+/// A whole front against one country: its segments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Front {
+    pub tag: String,
+    pub relation: Relation,
+    pub segments: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FrontModel {
+    pub segments: Vec<Segment>,
+    pub by_key: HashMap<String, usize>,
+    pub fronts: Vec<Front>,
+    /// state -> segments of that own state
+    pub by_state: HashMap<StateId, Vec<usize>>,
+    /// division -> the segment of the state it stands in (first one when a state faces two)
+    pub div_segment: HashMap<usize, usize>,
+    /// a short fingerprint of what allocation depends on (see [`FrontModel::signature`])
+    pub signature: u64,
+}
+
+fn fighter_of(w: &World, book: &TemplateBook, i: usize, defence: bool) -> Fighter {
+    let d = &w.divs[i];
+    let f = book.facts(d.template.as_deref());
+    Fighter {
+        class: if defence { f.defence } else { f.attack },
+        strength: d.strength,
+        org: d.org,
+        supply: d.supply,
+        width: f.width,
+    }
+}
+
+fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
+    let (mut s, mut n) = (0.0, 0.0);
+    for x in v {
+        s += x;
+        n += 1.0;
+    }
+    (n > 0.0).then(|| s / n)
+}
+
+impl FrontModel {
+    pub fn build(w: &World, book: &TemplateBook, p: &FrontParams, r: &GroundRules) -> FrontModel {
+        let mut m = FrontModel::default();
+        let by_state = w.own_divs_by_state();
+        // own state -> neighbour tag -> their states, from the adjacency the reads gave
+        let mut pairs: BTreeMap<(StateId, String), BTreeSet<StateId>> = BTreeMap::new();
+        let mut own_states: Vec<StateId> = w.adj.keys().copied().filter(|s| w.is_own(*s)).collect();
+        own_states.sort_unstable();
+        for o in own_states {
+            for t in &w.adj[&o] {
+                if w.is_own(*t) {
+                    continue;
+                }
+                let Some(c) = w.controller(*t) else { continue };
+                pairs.entry((o, c.to_string())).or_default().insert(*t);
+            }
+        }
+        // border rows that the adjacency did not carry (a border row with no state lists)
+        let border_divs: HashMap<&str, (f64, usize)> = w
+            .borders
+            .iter()
+            .filter_map(|b| Some((b.tag.as_str(), (b.their_divs?, b.their_states.len().max(1)))))
+            .collect();
+        let battles_by_state: HashMap<StateId, Vec<(bool, Option<bool>)>> = {
+            let mut h: HashMap<StateId, Vec<(bool, Option<bool>)>> = HashMap::new();
+            for b in &w.battles {
+                if let Some(s) = b.state {
+                    h.entry(s).or_default().push((b.we_attack, b.we_win));
+                }
+            }
+            h
+        };
+        for ((o, tag), theirs) in pairs {
+            let relation = if w.enemies.contains(&tag) {
+                Relation::War
+            } else if w.hostile.contains(&tag) {
+                Relation::Hostile
+            } else {
+                Relation::Peace
+            };
+            let theirs: Vec<StateId> = theirs.into_iter().collect();
+            // province contacts
+            let mut own_p: BTreeSet<ProvId> = BTreeSet::new();
+            let mut their_p: BTreeSet<ProvId> = BTreeSet::new();
+            let mut rivers: Vec<f64> = Vec::new();
+            for pid in w.state_provs.get(&o).into_iter().flatten() {
+                let Some(pr) = w.provs.get(pid) else { continue };
+                for (n, river) in &pr.neighbours {
+                    let Some(np) = w.provs.get(n) else { continue };
+                    if theirs.contains(&np.state) {
+                        own_p.insert(*pid);
+                        their_p.insert(*n);
+                        rivers.push(*river);
+                    }
+                }
+            }
+            let frontage = if their_p.is_empty() {
+                p.frontage_default * theirs.len() as f64
+            } else {
+                their_p.len() as f64
+            };
+            let rear = w
+                .state_provs
+                .get(&o)
+                .and_then(|v| v.iter().find(|x| !own_p.contains(x)).copied())
+                .or_else(|| own_p.iter().next().copied());
+            // ground across (what an attack meets) and on our side (what a defence has)
+            let terrain = mean(their_p.iter().filter_map(|x| {
+                let pr = w.provs.get(x)?;
+                pr.attack_mod.or_else(|| p.terrain_attack.get(&pr.terrain).copied())
+            }))
+            .unwrap_or(0.0);
+            let own_terrain = mean(own_p.iter().filter_map(|x| {
+                let pr = w.provs.get(x)?;
+                pr.attack_mod.or_else(|| p.terrain_attack.get(&pr.terrain).copied())
+            }))
+            .unwrap_or(0.0);
+            // the river penalty an attack along the whole segment meets: the mean over contacts
+            let river = mean(rivers.iter().copied()).unwrap_or(0.0);
+            let enemy_forts = their_p.iter().filter_map(|x| w.provs.get(x)).map(|x| x.forts).fold(0.0, f64::max);
+            let own_forts = own_p.iter().filter_map(|x| w.provs.get(x)).map(|x| x.forts).fold(0.0, f64::max);
+            let own: Vec<usize> = by_state.get(&o).cloned().unwrap_or_default();
+            let seen: Vec<f64> = theirs.iter().filter_map(|t| w.states.get(t)?.enemy_divs).collect();
+            let enemy = if !seen.is_empty() {
+                Some(seen.iter().sum())
+            } else {
+                border_divs.get(tag.as_str()).map(|(d, n)| d * theirs.len() as f64 / *n as f64)
+            };
+            // the enemy reader's expectation raises what the segment must hold against, never
+            // lowers it below what is seen
+            let expected: f64 = theirs.iter().filter_map(|t| w.threat.get(t)).sum();
+            let enemy = match (enemy, expected > 0.0) {
+                (Some(e), true) => Some(e.max(expected)),
+                (None, true) => Some(expected),
+                (e, false) => e,
+            };
+            let own_supply = mean(own.iter().filter(|i| w.divs[**i].read).map(|i| w.divs[*i].supply));
+            let air_share = theirs.iter().find_map(|t| w.air_share.get(t)).or_else(|| w.air_share.get(&o)).copied();
+            let weather = theirs
+                .iter()
+                .filter_map(|t| w.weather_attack.get(t))
+                .copied()
+                .fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.min(x))))
+                .or_else(|| w.weather_attack.get(&o).copied())
+                .unwrap_or(0.0);
+            let planning = mean(own.iter().filter_map(|i| w.army_of(*i)).map(|a| a.planning)).unwrap_or(0.0);
+            let att: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, false)).collect();
+            let def: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, true)).collect();
+            let enemy_n = enemy.unwrap_or(0.0).round().max(0.0) as usize;
+            let foe = Fighter {
+                class: p.enemy_class,
+                ..Fighter::infantry()
+            };
+            let foes = vec![foe; enemy_n];
+            let g_att = Ground {
+                terrain,
+                river,
+                forts: enemy_forts,
+                planning,
+                air_share,
+                weather,
+                frontage,
+                entrenched: p.entrenched,
+            };
+            let g_def = Ground {
+                terrain: own_terrain,
+                river,
+                forts: own_forts,
+                planning: 0.0,
+                air_share: air_share.map(|s| 1.0 - s),
+                weather,
+                frontage,
+                entrenched: true,
+            };
+            let attack = odds::closed_form(&att, &foes, &g_att, r);
+            let defend = odds::defence(&foes, &def, &g_def, r);
+            let floor = match relation {
+                Relation::Peace if enemy.is_none() => 0,
+                _ => (p.per_province * frontage).ceil() as usize,
+            };
+            let by_odds = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, r, p.hold_confidence, 96);
+            let need = floor.max(by_odds);
+            let need_if_war = need.max((p.per_province * frontage).ceil() as usize);
+            let coverage = if need == 0 || own.len() >= need {
+                Coverage::Held
+            } else if own.is_empty() {
+                Coverage::Empty
+            } else {
+                Coverage::Thin
+            };
+            let vp: f64 = theirs.iter().filter_map(|t| w.states.get(t)).map(|s| s.vp).sum();
+            let key = format!("{o}:{tag}");
+            let i = m.segments.len();
+            m.by_key.insert(key.clone(), i);
+            m.by_state.entry(o).or_default().push(i);
+            for d in &own {
+                m.div_segment.entry(*d).or_insert(i);
+            }
+            m.segments.push(Segment {
+                key,
+                own_state: o,
+                tag,
+                relation,
+                enemy_states: theirs.clone(),
+                own_provinces: own_p.into_iter().collect(),
+                enemy_provinces: their_p.into_iter().collect(),
+                rear,
+                frontage,
+                own_value: att.iter().map(Fighter::value).sum(),
+                own,
+                enemy,
+                terrain,
+                river,
+                enemy_forts,
+                own_forts,
+                own_supply,
+                enemy_supply: None,
+                air_share,
+                weather,
+                planning,
+                attack,
+                defend,
+                need,
+                need_if_war,
+                coverage,
+                value: vp + theirs.len() as f64,
+                battles: theirs
+                    .iter()
+                    .chain(std::iter::once(&o))
+                    .flat_map(|s| battles_by_state.get(s).cloned().unwrap_or_default())
+                    .collect(),
+            });
+        }
+        let mut fronts: BTreeMap<String, Front> = BTreeMap::new();
+        for (i, s) in m.segments.iter().enumerate() {
+            fronts
+                .entry(s.tag.clone())
+                .or_insert_with(|| Front {
+                    tag: s.tag.clone(),
+                    relation: s.relation,
+                    segments: Vec::new(),
+                })
+                .segments
+                .push(i);
+        }
+        m.fronts = fronts.into_values().collect();
+        m.signature = m.compute_signature();
+        m
+    }
+
+    /// What allocation depends on, bucketed so that noise does not count as change: per
+    /// segment its key, relation, coverage, own count and the enemy count in steps of 2.
+    fn compute_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for s in &self.segments {
+            s.key.hash(&mut h);
+            (s.relation as u8).hash(&mut h);
+            s.coverage.name().hash(&mut h);
+            s.own.len().hash(&mut h);
+            s.enemy.map(|e| (e / 2.0).round() as i64).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// The front has changed materially since `prev` (a segment appeared or went, a coverage
+    /// class changed, or a war started or ended).
+    pub fn material_change(&self, prev: Option<&FrontModel>) -> bool {
+        let Some(prev) = prev else { return true };
+        if self.segments.len() != prev.segments.len() {
+            return true;
+        }
+        self.segments.iter().any(|s| match prev.by_key.get(&s.key) {
+            None => true,
+            Some(&j) => {
+                let q = &prev.segments[j];
+                q.relation != s.relation || q.coverage != s.coverage
+            }
+        })
+    }
+
+    /// Coverage of every segment against these countries (the declaration rule: the target,
+    /// its guarantors and allies), each judged as if at war with us (`need_if_war`): rows of
+    /// (segment, coverage, own divisions, need). Empty `tags` = every hostile or at-war segment
+    /// as it stands.
+    pub fn coverage(&self, tags: &[&str]) -> Vec<(String, Coverage, usize, usize)> {
+        self.segments
+            .iter()
+            .filter(|s| {
+                if tags.is_empty() {
+                    s.relation != Relation::Peace
+                } else {
+                    tags.contains(&s.tag.as_str())
+                }
+            })
+            .map(|s| {
+                let need = if tags.is_empty() { s.need } else { s.need_if_war };
+                let c = if need == 0 || s.own.len() >= need {
+                    Coverage::Held
+                } else if s.own.is_empty() {
+                    Coverage::Empty
+                } else {
+                    Coverage::Thin
+                };
+                (s.key.clone(), c, s.own.len(), need)
+            })
+            .collect()
+    }
+
+    /// The border with these countries as a whole: Held only when every segment is held, Empty
+    /// when no own division stands on any, Thin otherwise. No segment: Held (no border).
+    pub fn border_coverage(&self, tags: &[&str]) -> Coverage {
+        let rows = self.coverage(tags);
+        if rows.iter().all(|r| r.1 == Coverage::Held) {
+            Coverage::Held
+        } else if rows.iter().all(|r| r.2 == 0) {
+            Coverage::Empty
+        } else {
+            Coverage::Thin
+        }
+    }
+
+    /// Divisions missing to hold the border with these countries.
+    pub fn missing(&self, tags: &[&str]) -> usize {
+        self.coverage(tags).iter().map(|r| r.3.saturating_sub(r.2)).sum()
+    }
+
+    pub fn json(&self) -> Value {
+        json!({"segments": self.segments.iter().map(Segment::json).collect::<Vec<_>>(),
+               "fronts": self.fronts.iter().map(|f| json!({"tag": f.tag, "relation": format!("{:?}", f.relation), "segments": f.segments.len()})).collect::<Vec<_>>()})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec_units::synth;
+
+    fn model(w: &World) -> FrontModel {
+        FrontModel::build(w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla())
+    }
+
+    #[test]
+    fn every_border_is_a_segment_and_coverage_follows_the_need() {
+        // own states 1, 2; enemy E holds 11 (4 divisions seen), neutral N holds 12
+        let w = synth::two_borders(&[(1, 6), (2, 0)], &[(11, "E", Some(4.0)), (12, "N", None)], &[(1, 11), (2, 12), (2, 11)]);
+        let m = model(&w);
+        let keys: Vec<&str> = m.segments.iter().map(|s| s.key.as_str()).collect();
+        assert!(keys.contains(&"1:E") && keys.contains(&"2:E") && keys.contains(&"2:N"), "{keys:?}");
+        let s1 = &m.segments[m.by_key["1:E"]];
+        let s2 = &m.segments[m.by_key["2:E"]];
+        assert_eq!(s1.relation, Relation::War);
+        assert_eq!(s2.coverage, Coverage::Empty);
+        assert!(s1.need >= 2, "{}", s1.need);
+        assert_eq!(m.border_coverage(&["E"]), Coverage::Thin);
+        assert!(m.missing(&["E"]) >= s2.need);
+        // a peaceful neighbour with nothing seen needs nothing
+        assert_eq!(m.segments[m.by_key["2:N"]].coverage, Coverage::Held);
+    }
+
+    #[test]
+    fn a_guarantor_named_as_hostile_is_covered_before_the_war() {
+        let mut w = synth::two_borders(&[(1, 0)], &[(11, "G", Some(3.0))], &[(1, 11)]);
+        w.enemies.clear();
+        w.hostile.insert("G".into());
+        let m = model(&w);
+        assert_eq!(m.segments[0].relation, Relation::Hostile);
+        assert_eq!(m.border_coverage(&["G"]), Coverage::Empty);
+    }
+
+    #[test]
+    fn odds_rise_with_force_and_fall_with_rivers() {
+        let w = synth::two_borders(&[(1, 12), (2, 3)], &[(11, "E", Some(3.0))], &[(1, 11), (2, 11)]);
+        let m = model(&w);
+        let a = &m.segments[m.by_key["1:E"]];
+        let b = &m.segments[m.by_key["2:E"]];
+        assert!(a.attack.p > b.attack.p);
+        assert!(a.defend.p > b.defend.p);
+    }
+
+    #[test]
+    fn signature_ignores_noise_and_sees_coverage() {
+        let w = synth::two_borders(&[(1, 6)], &[(11, "E", Some(4.0))], &[(1, 11)]);
+        let a = model(&w);
+        let mut w2 = w.clone();
+        w2.states.get_mut(&11).unwrap().enemy_divs = Some(4.4);
+        let b = model(&w2);
+        assert!(!b.material_change(Some(&a)));
+        assert_eq!(a.signature, b.signature);
+        let mut w3 = w.clone();
+        w3.states.get_mut(&11).unwrap().enemy_divs = Some(30.0);
+        let c = model(&w3);
+        assert!(c.material_change(Some(&a)));
+    }
+}

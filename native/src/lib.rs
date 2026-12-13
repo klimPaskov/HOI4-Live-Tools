@@ -10,6 +10,8 @@ pub(crate) mod call_ms;
 pub(crate) mod decision_facts;
 pub mod doctor;
 pub mod error;
+// unit control and operations (seat U, c10): pure lanes over one picture per game hour
+pub mod exec_units;
 pub mod fair_guard;
 pub mod focus_rules;
 #[cfg(any(target_os = "linux", test))]
