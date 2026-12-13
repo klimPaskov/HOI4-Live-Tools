@@ -276,6 +276,10 @@ pub fn port_guards(w: &World, m: &FrontModel, reserve: &[String], plan: &Value) 
         .filter_map(|s| s.as_u64().map(|x| x as u32))
         .collect();
     if coasts.is_empty() {
+        // the enemy reader's coasts where a landing is possible (p_attack at least 0.3, its own line)
+        coasts.extend(w.coast_threat.iter().filter(|(_, (p, _))| *p >= 0.3).map(|(s, _)| *s));
+    }
+    if coasts.is_empty() {
         // own states facing an at-war segment whose map has a coastal province
         for s in &m.segments {
             if s.relation == Relation::War {

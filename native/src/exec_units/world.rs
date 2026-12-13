@@ -249,6 +249,11 @@ pub struct World {
     /// from the extra `enemy_estimate {}` (rows {state_id, expected_divisions}) or the plan's
     /// `units.threat`; absent = only what is seen now.
     pub threat: HashMap<StateId, f64>,
+    /// per segment key ("<own_state>:<tag>") the enemy reader's force to hold against: `worst`
+    /// where its attack probability is at least one half, else `expected` (c10/enemy/API.md)
+    pub seg_threat: HashMap<String, f64>,
+    /// own coastal states the enemy reader expects landings on (p_attack, expected)
+    pub coast_threat: BTreeMap<StateId, (f64, f64)>,
 }
 
 fn u32_of(v: &Value) -> Option<u32> {
@@ -363,6 +368,17 @@ impl World {
             w.read_weather(wx);
         }
         for e in pic.extra_of("enemy_estimate") {
+            for r in e["segments"].as_array().into_iter().flatten() {
+                let (Some(k), Some(x)) = (r["key"].as_str(), r["expected"].as_f64()) else { continue };
+                let worst = r["worst"].as_f64().unwrap_or(x);
+                let v = if r["p_attack"].as_f64().unwrap_or(0.0) >= 0.5 { worst } else { x };
+                w.seg_threat.insert(k.to_string(), v.max(0.0));
+            }
+            for r in e["coasts"].as_array().into_iter().flatten() {
+                if let Some(s) = u32_of(&r["own_state"]) {
+                    w.coast_threat.insert(s, (r["p_attack"].as_f64().unwrap_or(0.0), r["expected"].as_f64().unwrap_or(0.0)));
+                }
+            }
             for r in e["states"].as_array().into_iter().flatten() {
                 if let (Some(s), Some(x)) = (u32_of(&r["state_id"]), r["expected_divisions"].as_f64()) {
                     w.threat.insert(s, x.max(0.0));

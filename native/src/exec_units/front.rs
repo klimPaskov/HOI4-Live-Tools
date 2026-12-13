@@ -290,7 +290,12 @@ impl FrontModel {
             };
             // the enemy reader's expectation raises what the segment must hold against, never
             // lowers it below what is seen
-            let expected: f64 = theirs.iter().filter_map(|t| w.threat.get(t)).sum();
+            let key_here = format!("{o}:{tag}");
+            let expected: f64 = w
+                .seg_threat
+                .get(&key_here)
+                .copied()
+                .unwrap_or_else(|| theirs.iter().filter_map(|t| w.threat.get(t)).sum());
             let enemy = match (enemy, expected > 0.0) {
                 (Some(e), true) => Some(e.max(expected)),
                 (None, true) => Some(expected),
@@ -551,6 +556,13 @@ mod tests {
         assert_eq!(a.signature, b.signature);
         let mut w3 = w.clone();
         w3.states.get_mut(&11).unwrap().enemy_divs = Some(30.0);
+        // the enemy reader's worst case on a likely attack raises the need, never lowers it
+        let mut w4 = w.clone();
+        w4.seg_threat.insert("1:E".into(), 40.0);
+        let m4 = model(&w4);
+        let (s0, s4) = (&a.segments[a.by_key["1:E"]], &m4.segments[m4.by_key["1:E"]]);
+        assert!(s4.need >= s0.need);
+        assert!(s4.enemy >= Some(40.0));
         let c = model(&w3);
         assert!(c.material_change(Some(&a)));
     }
