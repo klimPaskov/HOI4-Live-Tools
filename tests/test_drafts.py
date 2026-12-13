@@ -103,5 +103,45 @@ class Drafts(unittest.TestCase):
         self.assertEqual(D.draft(self.run, scan(), self.tmp, REFUSALS)["judged"], 1)
 
 
+class NewReturnedGone(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.run = os.path.join(self.tmp, "runB")
+        os.makedirs(self.run)
+        self.reg = os.path.join(self.tmp, "FAULT-TABLE.md")
+        with open(self.reg, "w") as f:
+            f.write("| # | class |\n|---|---|\n| 7 | Repeated refused orders: railway_build route_not_controlled 3601 |\n"
+                    "| 9 | Game paused, nothing resumed: autosave |\n")
+        self.status = os.path.join(self.tmp, "STATUS.md")
+        with open(self.status, "w") as f:
+            f.write("- (seat X) row 9 DONE: the runtime resumes a pause\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_new_returned_still_open_gone(self):
+        base = os.path.join(self.tmp, "runA.postmortem", "drafts")
+        os.makedirs(base)
+        with open(os.path.join(base, "INDEX.json"), "w") as f:
+            json.dump({"run": "runA", "drafts": [
+                {"key": "orders undone|army_plan execute then clear_orders encirclement"},
+                {"key": "duplicate dispatches|production_add N"}],
+                "comparison": {"gone_keys": ["responder never helps|lane:construction"]}}, f)
+        out = os.path.join(self.tmp, "runB.postmortem")
+        s = D.draft(self.run, scan(), out, REFUSALS, register=[self.reg, self.status])
+        c = s["comparison"]
+        with open(os.path.join(out, "drafts", "INDEX.json")) as f:
+            st = {r["what"]: r["status"] for r in json.load(f)["drafts"]}
+        self.assertTrue(c["baseline"].endswith(os.path.join("runA.postmortem", "drafts", "INDEX.json")))
+        self.assertEqual(st["hoi4_railway_build:route_not_controlled"], "still_open")    # register row 7, open
+        self.assertEqual(st["paused by game:autosave"], "returned")                     # register row 9 DONE
+        self.assertEqual(st["lane:construction"], "returned")                            # gone last time, back
+        self.assertEqual(st["army_plan execute then clear_orders encirclement"], "still_open")
+        self.assertEqual(st["hoi4_army_move:action_not_applied"], "new")
+        self.assertEqual((c["gone"], c["returned"]), (1, 2))
+        with open(os.path.join(out, "drafts", "DRAFTS.md")) as f:
+            self.assertIn("RETURNED: 2", f.read())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -92,7 +92,7 @@ class RunScan(unittest.TestCase):
                {"date": "1936.01.07.00", "kind": "own_province_lost", "detail": {}, "poll_unix": T0 + 600}]
         self.w("decisions.jsonl", jl(dec))
         m = lambda i, resp, eff, cls="c": {"id": i, "responder": resp, "effect": eff, "class": cls,  # noqa: E731
-                                           "outcome": "measured", "hour": 1}
+                                           "outcome": "measured", "hour": 60759371 + 24 * int(i[1:])}
         self.w("issue_outcomes.jsonl", jl([
             {"id": "I1", "outcome": "waiting", "reason": "x", "hour": 1},
             m("I1", "lane:war", "not_improved", "battle_being_lost"), m("I1", "lane:war", "improved", "battle_being_lost"),
@@ -186,7 +186,7 @@ class RunScan(unittest.TestCase):
         lines = buf.getvalue().splitlines()
         self.assertEqual([l.split(" ")[0] for l in lines], ["CAPTURE", "REACTION", "ORDERS", "RELIABILITY",
                                                             "RELIABILITY", "RELIABILITY", "WAITS", "TOOL",
-                                                            "DRAFTS", "DECISIONS"])
+                                                            "CLASSES", "DRAFTS", "DECISIONS"])
         self.assertTrue(os.path.exists(os.path.join(self.out, "drafts", "INDEX.json")))
         for name in ("scan.json", "fundamentals.json", "SCAN.md", "FAULT-DRAFT.md", "refusals.jsonl"):
             self.assertTrue(os.path.exists(os.path.join(self.out, name)), name)
@@ -203,7 +203,12 @@ class RunScan(unittest.TestCase):
         self.assertEqual(rp["by_responder"]["lane:war"]["pairs"], 2)
         self.assertEqual(rp["never_helped"], ["lane:construction"])
         self.assertEqual(rp["by_class"]["civilian_factories_idle / lane:construction"]["pairs"], 5)
-        self.assertIn("responder never helps", {r["class"] for r in o["faults"]})
+        never = [r for r in o["faults"] if r["class"] == "responder never helps"][0]
+        self.assertEqual((never["first_date"], never["first_issue"]), ("1936.01.01.12", "C0"))
+        with open(os.path.join(self.out, "drafts", "INDEX.json"), encoding="utf-8") as f:
+            idx = json.load(f)
+        row = [r for r in idx["drafts"] if r["class"] == "responder never helps"][0]
+        self.assertEqual(row["scenario"]["from"], "1935.12.30")    # cut around its first issue left unimproved
 
     def test_an_empty_run_folder_still_scans(self):
         empty = os.path.join(self.tmp, "empty")

@@ -1,14 +1,14 @@
-"""The post-mortem drafts its own fixes (owner decision, 13 Dec, round 4): for every fault class a run scan finds,
-files a seat or the battery can apply, of three kinds:
+"""The post-mortem drafts its own fixes: for every fault class a run scan finds, files a developer or the test
+battery can apply, of three kinds:
 
-  (a) scenario   a replay cut of the run that reproduces the class: seat B's cut.py command (and, with --cut,
+  (a) scenario   a replay cut of the run that reproduces the class: the cut tool's command (and, with --cut,
                  the cut itself). Mandatory for every class.
   (b) edit       a small typed change with its evidence rows: an invariant row, a chooser weight, or a
                  held-refusal dependency. The battery judges it: admitted only if its worst run beats the old
                  median and no other bed gets worse; its verdict is `<id>.verdict.json` beside the draft.
-  (c) knowledge  a line in the claims register's format for seat N (drafts/knowledge.jsonl; seat N takes it in).
+  (c) knowledge  a line in the claims register's format (drafts/knowledge.jsonl, for the register's intake).
 
-The owner's rule on retreats: a change that RETREATS from a stronger method because our execution of it is
+The rule on retreats: a change that RETREATS from a stronger method because our execution of it is
 weak (stop attempting pockets, attack less, stop invading) is never proposed as a preference. The test: does
 the strong-player reference (the claims register) or a validated model say the stronger method wins when
 executed well? If yes, the draft is filed as a FAULT OF THE METHOD with the capability it lacks (the capability
@@ -26,10 +26,13 @@ import subprocess
 import sys
 from collections import OrderedDict
 
-W = os.environ.get("HOI4_W", "/Users/klimpaskov/Projects/_scratch/hoi4-macos-native")
-CUT_PY = os.path.join(W, "c10", "battery", "cut.py")
-CLAIMS = os.path.join(W, "c10", "knowledge", "claims.jsonl")
-CAPS_PY = os.path.join(W, "c10", "knowledge", "capabilities.py")
+# the workspace's tools, named by the environment (absent: that part of the drafts is skipped and said so)
+CUT_PY = os.environ.get("HOI4_CUT_TOOL", "")          # the replay cut tool: cut.py RUN --from --to NAME
+CLAIMS = os.environ.get("HOI4_CLAIMS", "")            # the claims register (claims.jsonl)
+CAPS_PY = os.environ.get("HOI4_CAPABILITIES", "")     # the capability register (capabilities.py)
+# the fault register: markdown files whose table rows `| <n> | ... |` are fault classes and whose lines
+# `row <n> ... DONE|closed|fixed` close them (os.pathsep-separated)
+REGISTER = [p for p in os.environ.get("HOI4_FAULT_REGISTER", "").split(os.pathsep) if p]
 JUDGE = "admitted only if its worst run beats the old median and no other bed gets worse"
 
 # the stronger methods a retreat may move away from: what our records call them, and how the reference says them
@@ -159,6 +162,8 @@ def classes(o, refusal_rows=()):
             code = what.split(":", 1)[-1]
             ev += [{"unix": r["unix"], "date": r["date"], "subject": r["subject"][:120], "code": r["code"],
                     "unchanged": (r.get("since_last") or {}).get("unchanged")} for r in by_code.get(code, [])[:4]]
+        if f.get("first_issue"):
+            ev.append({"first_issue_not_improved": f["first_issue"], "date": f.get("first_date")})
         add(cls, what, f.get("count"), f.get("first_date"), f.get("last_date"), f.get("unix"), ev)
     for r in (o.get("resent_unchanged") or {}).get("top") or []:
         rows = [x for x in refusal_rows if x.get("code") == r["code"] and x.get("subject") == r["order"]]
@@ -182,12 +187,12 @@ def cut_spec(run, c, cid):
     to = week if _date_parts(end)[:3] > _date_parts(week)[:3] else end
     name = f"{os.path.basename(os.path.abspath(run))}-{cid}"
     return {"name": name, "from": fr, "to": to,
-            "cmd": ["python3", CUT_PY, os.path.abspath(run), "--from", fr, "--to", to, name],
+            "cmd": ["python3", CUT_PY or "cut.py", os.path.abspath(run), "--from", fr, "--to", to, name],
             "note": "the first occurrence and the week after it" if to != end else "the whole range"}
 
 
 def edit_for(c, caps):
-    """The typed edit for a class, or None. Retreats go through the owner's test."""
+    """The typed edit for a class, or None. Retreats go through the retreat test."""
     cls, what = c["class"], c["what"]
     ev = c["evidence"]
     if cls in ("refused orders", "re-sent unchanged"):
@@ -231,7 +236,7 @@ def edit_for(c, caps):
 
 
 def retreat(edit, method, caps, why):
-    """The owner's rule: a retreat from a stronger method is filed as that method's fault when the reference
+    """The retreat rule: a retreat from a stronger method is filed as that method's fault when the reference
     says the method wins executed well."""
     ids, q = reference_for(method)
     edit["retreat_from"] = method
@@ -258,8 +263,8 @@ def knowledge_line(run, c, cid, edit):
 
 
 def capability_rows(run, baseline=None, out_dir=None, timeout=300):
-    """capabilities.py --not-used (seat N): (markdown, {id: row}); ({} when the register is not there)."""
-    if not os.path.exists(CAPS_PY):
+    """capabilities.py --not-used (the capability register): (markdown, {id: row}); ({} when the register is not there)."""
+    if not CAPS_PY or not os.path.exists(CAPS_PY):
         return None, {}
     caps = {}
     try:
@@ -283,7 +288,7 @@ def capability_rows(run, baseline=None, out_dir=None, timeout=300):
 
 
 def decision_records(run):
-    """Seat C's decision records (CONTRACT.md "decision record", v 1) in RUN/decisions.jsonl: the lines with
+    """The executor's decision records (schema v 1) in RUN/decisions.jsonl: the lines with
     "v": 1 and a "by" (the other kinds of that file are the runtime's events)."""
     recs = []
     path = os.path.join(run, "decisions.jsonl")
@@ -325,8 +330,97 @@ def explain(c, recs, limit=3):
              "rule": r.get("rule")} for r in hits]
 
 
-def draft(run, o, out_dir, refusal_rows=(), do_cut=False, caps=None):
-    """Writes OUT/drafts/ and returns the summary."""
+# ---------------------------------------------------------------- new, returned, still open, gone
+
+def find_baseline(run, out_dir):
+    """The previous post-mortem: the newest other `drafts/INDEX.json` beside this run or this output folder,
+    older than this output; None when there is none."""
+    own = os.path.realpath(out_dir)
+    cands = []
+    for root in {os.path.dirname(os.path.abspath(run)), os.path.dirname(os.path.abspath(out_dir))}:
+        try:
+            names = os.listdir(root)
+        except OSError:
+            continue
+        for n in names:
+            d = os.path.join(root, n)
+            idx = os.path.join(d, "drafts", "INDEX.json")
+            if os.path.realpath(d) != own and os.path.exists(idx):
+                cands.append((os.path.getmtime(idx), idx))
+    mine = os.path.join(out_dir, "drafts", "INDEX.json")
+    t0 = os.path.getmtime(mine) if os.path.exists(mine) else float("inf")
+    older = [c for c in cands if c[0] < t0] or cands
+    return max(older)[1] if older else None
+
+
+def _tokens(c):
+    """The words that name a class in a person's fault table."""
+    what = c["what"]
+    if c["class"] in ("refused orders",):
+        return [t.replace("hoi4_", "") for t in what.split(":")]
+    if c["class"] == "re-sent unchanged":
+        return [c.get("code") or what.split(" ")[-1]]
+    if c["class"] in ("duplicate dispatches", "orders undone"):
+        return [what.split(" ")[0]]
+    if c["class"] == "pauses":
+        return [what.replace("paused by ", "").split(":")[-1]]
+    return [what.split(" ")[0]]
+
+
+def read_register(paths=None):
+    """{row id: (text, closed)} from the fault register's markdown."""
+    rows, closed = {}, set()
+    for p in paths if paths is not None else REGISTER:
+        try:
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    m = re.match(r"\|\s*(\d+[a-z]?)\s*\|(.*)", line)
+                    if m:
+                        rows[m.group(1)] = rows.get(m.group(1), "") + m.group(2)
+                    for rid in re.findall(r"\brow (\d+[a-z]?)\b[^\n]*\b(?:DONE|closed|fixed)\b", line, re.I):
+                        closed.add(rid)
+        except OSError:
+            continue
+    return {k: (v, k in closed) for k, v in rows.items()}
+
+
+def compare(index, baseline_path=None, register=None):
+    """Each class: new | returned (closed before, back now) | still_open; plus the baseline's classes gone now."""
+    base, base_gone = {}, set()
+    if baseline_path:
+        try:
+            with open(baseline_path, encoding="utf-8") as f:
+                b = json.load(f)
+            base = {r["key"]: r for r in b.get("drafts") or []}
+            base_gone = set((b.get("comparison") or {}).get("gone_keys") or [])
+        except (OSError, ValueError, KeyError):
+            pass
+    register = register if register is not None else read_register()
+    now = set()
+    for r in index:
+        now.add(r["key"])
+        toks = [t.lower() for t in _tokens(r) if t and len(t) > 3]
+        reg = [rid for rid, (text, _) in register.items() if toks and all(t in text.lower() for t in toks)]
+        closed_reg = [rid for rid in reg if register[rid][1]]
+        if r["key"] in base_gone or (closed_reg and len(closed_reg) == len(reg)):
+            r["status"] = "returned"
+        elif r["key"] in base or reg:
+            r["status"] = "still_open"
+        else:
+            r["status"] = "new"
+        r["register_rows"] = reg
+    gone = sorted(k for k in base if k not in now)
+    count = lambda st: sum(1 for r in index if r["status"] == st)  # noqa: E731
+    return {"baseline": baseline_path, "register_rows": len(register), "new": count("new"),
+            "returned": count("returned"), "still_open": count("still_open"), "gone": len(gone),
+            "gone_keys": gone, "returned_keys": [r["key"] for r in index if r["status"] == "returned"]}
+
+
+def draft(run, o, out_dir, refusal_rows=(), do_cut=False, caps=None, baseline=None, register=None):
+    """Writes OUT/drafts/ and returns the summary. baseline: the previous post-mortem's drafts/INDEX.json
+    (default: found beside the run); register: the fault register's files (default HOI4_FAULT_REGISTER)."""
+    if baseline is None:
+        baseline = find_baseline(run, out_dir)
     recs = decision_records(run)
     d = os.path.join(out_dir, "drafts")
     os.makedirs(d, exist_ok=True)
@@ -341,7 +435,7 @@ def draft(run, o, out_dir, refusal_rows=(), do_cut=False, caps=None):
                "dates": [c["first_date"], c["last_date"]], "scenario": cut, "edit": edit, "knowledge": kl["id"],
                "explained_by": explain(c, recs) if recs else [],
                "judge": JUDGE if edit and edit["kind"] not in ("fault", "method_fault") else None}
-        if cut and do_cut:
+        if cut and do_cut and CUT_PY:
             mf = os.path.join(os.path.dirname(CUT_PY), "cuts", cut["name"], "manifest.json") if cut else None
             if not os.path.exists(mf):
                 try:
@@ -359,7 +453,11 @@ def draft(run, o, out_dir, refusal_rows=(), do_cut=False, caps=None):
         for k in know:
             f.write(json.dumps(k, ensure_ascii=False) + "\n")
     with open(os.path.join(d, "cut.sh"), "w", encoding="utf-8") as f:
-        f.write("#!/bin/sh\n# one replay cut per fault class (seat B's cut.py)\n" + "\n".join(cuts) + "\n")
+        f.write("#!/bin/sh\n# one replay cut per fault class (cut tool)\n" + "\n".join(cuts) + "\n")
+    cmp_ = compare(index, baseline or None, read_register(register) if register is not None else None)
+    for r in index:
+        with open(os.path.join(d, r["id"] + ".json"), "w", encoding="utf-8") as f:
+            json.dump(r, f, ensure_ascii=False, indent=1)
     judged = sum(1 for r in index if os.path.exists(os.path.join(d, r["id"] + ".verdict.json")))
     s = {"classes": len(index), "scenario": sum(1 for r in index if r["scenario"]),
          "cut": sum(1 for r in index if (r["scenario"] or {}).get("manifest")),
@@ -367,9 +465,11 @@ def draft(run, o, out_dir, refusal_rows=(), do_cut=False, caps=None):
          "method_faults": sum(1 for r in index if r["edit"] and r["edit"]["kind"] == "method_fault"),
          "route_faults": sum(1 for r in index if r["edit"] and r["edit"]["kind"] == "fault"),
          "knowledge": len(know), "judged": judged, "decision_records": len(recs),
-         "explained": sum(1 for r in index if r["explained_by"])}
+         "explained": sum(1 for r in index if r["explained_by"]),
+         "comparison": {k: v for k, v in cmp_.items() if k not in ("gone_keys",)}}
     with open(os.path.join(d, "INDEX.json"), "w", encoding="utf-8") as f:
-        json.dump({"run": os.path.basename(os.path.abspath(run)), "summary": s, "drafts": index}, f,
+        json.dump({"run": os.path.basename(os.path.abspath(run)), "summary": s, "comparison": cmp_,
+                   "drafts": index}, f,
                   ensure_ascii=False, indent=1)
     with open(os.path.join(d, "DRAFTS.md"), "w", encoding="utf-8") as f:
         f.write(render(index, s))
@@ -377,13 +477,21 @@ def draft(run, o, out_dir, refusal_rows=(), do_cut=False, caps=None):
 
 
 def render(index, s):
-    L = [f"# Drafted fixes ({s['classes']} fault classes)", "",
+    c = s.get("comparison") or {}
+    L = [f"# Drafted fixes ({s['classes']} fault classes)", ""]
+    ret = [r for r in index if r.get("status") == "returned"]
+    if ret:
+        L += [f"**RETURNED: {len(ret)} class(es) closed before are back:** "
+              + "; ".join(f"{r['class']} - {r['what'][:60]} (register {','.join(r['register_rows']) or 'baseline'})"
+                          for r in ret), ""]
+    L += [f"classes: new {c.get('new')}, returned {c.get('returned')}, still open {c.get('still_open')}, "
+          f"gone {c.get('gone')} (baseline {c.get('baseline')}; register rows {c.get('register_rows')})", "",
          f"scenario {s['scenario']} (cut {s['cut']}), typed edits {s['edits']} for the battery to judge, "
          f"method faults {s['method_faults']}, route faults {s['route_faults']}, knowledge {s['knowledge']}, "
          f"judged {s['judged']}", "", f"Judge: {JUDGE}.", ""]
     for r in index:
         e = r["edit"] or {}
-        L.append(f"## {r['id']}: {r['class']} - {r['what'][:100]} ({r['count']}, {r['dates'][0]} - {r['dates'][1]})")
+        L.append(f"## {r['id']} [{r.get('status')}]: {r['class']} - {r['what'][:100]} ({r['count']}, {r['dates'][0]} - {r['dates'][1]})")
         sc = r["scenario"]
         L.append(f"- scenario: {sc['name']} {sc['from']} - {sc['to']}" if sc else "- scenario: no game date known")
         if e:
