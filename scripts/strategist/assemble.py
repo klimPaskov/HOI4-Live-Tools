@@ -69,6 +69,9 @@ def _f1(row, w, assumes=False, late=60):
             row["assumes"] = sorted(set(row.get("assumes") or []) | set(joined))
 
 
+JOINER_WINDOW_DAYS = 60   # the route's estimate of a war's date may run this far past a hand row's date (route LATE_DAYS)
+
+
 def _accept_joiners(row, route):
     """A reference declaration accepts the joiners the route computes for its war (route.joiners_ok: the target's
     faction, guarantors, overlord and protectors, and the war's other targets), kept with its own list. A target the
@@ -81,7 +84,7 @@ def _accept_joiners(row, route):
     by = max((derive.day(d) or 0 for d in dates), default=None)
     ws = [w for w in route.get("wars", []) if t in w.get("targets", [])][:1] or \
          [w for w in route.get("wars", []) if t in w.get("joiners", [])
-          and (by is None or (derive.day(w.get("expected")) or 0) <= by)]
+          and (by is None or (derive.day(w.get("expected")) or 0) <= by + JOINER_WINDOW_DAYS)]
     if not ws or not isinstance(t, str):
         return
     from strategist.route import joiners_ok
