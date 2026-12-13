@@ -1,0 +1,279 @@
+use super::*;
+use crate::exec_core::{Expect, ExpectTest, Request};
+use std::cell::RefCell;
+
+/// A server: `hoi4_snapshot` answers from a queue of (hour, speed, sections), the rest from a map.
+struct Server {
+    hours: RefCell<VecDeque<(GameHour, u8, Value)>>,
+    replies: BTreeMap<String, Value>,
+    calls: RefCell<Vec<(String, Value)>>,
+}
+
+impl Tools for Server {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls.borrow_mut().push((name.into(), args.clone()));
+        if name == "hoi4_snapshot" {
+            let q = self.hours.borrow();
+            let (h, s, secs) = q.front().cloned().expect("an hour queued");
+            let mut sections = json!({"clock": {"counter": h, "changed": true,
+                "body": {"speed": s, "paused": false}}});
+            for (k, v) in secs.as_object().unwrap() {
+                sections[k] = json!({"counter": h, "changed": true, "body": v});
+            }
+            return Ok(json!({"date_raw": h, "image": {"generation": h}, "sections": sections}));
+        }
+        if name == "hoi4_orders" {
+            let results: Vec<Value> = args["orders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| {
+                    let refused = o["args"]["refuse"] == json!(true);
+                    json!({"id": o["id"], "tool": o["tool"],
+                        "result": if refused { "refused" } else { "applied" },
+                        "code": if refused { json!("not_allowed") } else { Value::Null }})
+                })
+                .collect();
+            return Ok(json!({"posted": results.len(), "results": results}));
+        }
+        self.replies
+            .get(name)
+            .cloned()
+            .ok_or_else(|| Error::new("unknown_tool", name))
+    }
+}
+
+fn server(replies: Vec<(&str, Value)>) -> Server {
+    Server {
+        hours: RefCell::new(VecDeque::new()),
+        replies: replies.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+        calls: RefCell::new(Vec::new()),
+    }
+}
+
+impl Server {
+    fn at(&self, hour: GameHour, speed: u8, sections: Value) {
+        let mut q = self.hours.borrow_mut();
+        q.clear();
+        q.push_back((hour, speed, sections));
+    }
+    fn sent(&self, tool: &str) -> Vec<Value> {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_orders")
+            .flat_map(|(_, a)| a["orders"].as_array().cloned().unwrap_or_default())
+            .filter(|o| o["tool"] == tool)
+            .collect()
+    }
+}
+
+/// A lane that sends one order per hour from its section, with what the test gives it.
+struct Probe {
+    order: Option<Order>,
+    seen: Vec<Outcome>,
+    request: Option<Request>,
+}
+
+impl Lane for Probe {
+    fn name(&self) -> &'static str {
+        "probe"
+    }
+    fn sections(&self) -> &[&'static str] {
+        &["research"]
+    }
+    fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
+        true
+    }
+    fn decide(&mut self, _: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+        self.seen.extend(out.iter().cloned());
+        Decision {
+            orders: self.order.clone().into_iter().collect(),
+            writes: Vec::new(),
+            requests: self.request.take().into_iter().collect(),
+        }
+    }
+}
+
+fn research_order(cause: &str) -> Order {
+    let mut o = Order::new("probe", "r1", "hoi4_research_start", json!({"slot": 1, "tech": "radio"}));
+    o.objects = vec!["slot:research:1".into()];
+    o.cause = cause.into();
+    o.facts = vec!["research".into()];
+    o.expect = Some(Expect {
+        section: "research".into(),
+        path: "/slots/0/tech".into(),
+        test: ExpectTest::Equals(json!("radio")),
+    });
+    o
+}
+
+#[test]
+fn the_loop_runs_on_a_new_hour_only_and_sends_one_batch() {
+    let s = server(vec![]);
+    let dir = std::env::temp_dir().join(format!("exec_loop_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("decisions.jsonl");
+    let _ = std::fs::remove_file(&path);
+    let mut core = Core::new("t", Some(path.clone()));
+    core.add_lane(Box::new(Probe { order: Some(research_order("c1")), seen: vec![], request: None }));
+    s.at(100, 3, json!({"research": {"slots": [{"tech": null}]}}));
+    let rep = core.hour(&s, &json!({}), "L").unwrap().expect("a new hour");
+    assert_eq!(rep.sent, 1);
+    assert_eq!(s.sent("hoi4_research_start").len(), 1);
+    // the same hour again: nothing decided, nothing sent
+    assert!(core.hour(&s, &json!({}), "L").unwrap().is_none());
+    assert_eq!(s.sent("hoi4_research_start").len(), 1);
+    // the record names the choice
+    let text = std::fs::read_to_string(&path).unwrap();
+    let row: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(row["kind"], "choose");
+    assert_eq!(row["chose"]["order"], "hoi4_research_start");
+    assert_eq!(row["hour"], 100);
+}
+
+#[test]
+fn an_order_is_judged_from_the_next_picture_and_never_left_pending() {
+    let s = server(vec![]);
+    let mut core = Core::new("t", None);
+    core.add_lane(Box::new(Probe { order: Some(research_order("c1")), seen: vec![], request: None }));
+    s.at(100, 3, json!({"research": {"slots": [{"tech": null}]}}));
+    core.hour(&s, &json!({}), "L").unwrap();
+    assert_eq!(core.pending(), 1);
+    // the next picture shows it: applied; the lane's same order (same cause) is then already so
+    s.at(101, 3, json!({"research": {"slots": [{"tech": "radio"}]}}));
+    let rep = core.hour(&s, &json!({}), "L").unwrap().unwrap();
+    assert_eq!(rep.judged, 1);
+    assert_eq!(core.pending(), 0);
+
+    // an order the pictures never show is diverged after UNSEEN_PICTURES, not pending for good
+    let s = server(vec![]);
+    let mut core = Core::new("t", None);
+    let mut once = research_order("c2");
+    once.id = "r2".into();
+    core.add_lane(Box::new(Probe { order: Some(once), seen: vec![], request: None }));
+    s.at(200, 3, json!({"research": {"slots": [{"tech": null}]}}));
+    core.hour(&s, &json!({}), "L").unwrap();
+    core.lanes.clear();
+    let probe = Probe { order: None, seen: vec![], request: None };
+    core.add_lane(Box::new(probe));
+    for h in 201..=200 + UNSEEN_PICTURES as GameHour {
+        s.at(h, 3, json!({"research": {"slots": [{"tech": null}]}}));
+        core.hour(&s, &json!({}), "L").unwrap();
+    }
+    assert_eq!(core.pending(), 0);
+}
+
+#[test]
+fn a_refused_order_with_an_unchanged_cause_is_not_sent_again() {
+    let s = server(vec![]);
+    let mut core = Core::new("t", None);
+    let mut o = research_order("same");
+    o.expect = None;
+    o.args["refuse"] = json!(true);
+    core.add_lane(Box::new(Probe { order: Some(o), seen: vec![], request: None }));
+    for h in 300..305 {
+        s.at(h, 3, json!({"research": {"slots": [{"tech": null}]}}));
+        core.hour(&s, &json!({}), "L").unwrap();
+    }
+    assert_eq!(s.sent("hoi4_research_start").len(), 1, "one send, then held by its cause");
+}
+
+#[test]
+fn a_request_unanswered_by_its_deadline_runs_its_default() {
+    let s = server(vec![]);
+    let mut core = Core::new("t", None);
+    let mut d = Order::new("probe", "ev1", "hoi4_event_choose", json!({"event": "e.1", "option": 0}));
+    d.cause = "event:e.1".into();
+    core.add_lane(Box::new(Probe {
+        order: None,
+        seen: vec![],
+        request: Some(Request { key: "e.1".into(), answerer: "model".into(), deadline: 405, default: d }),
+    }));
+    s.at(400, 3, json!({"research": {}}));
+    core.hour(&s, &json!({}), "L").unwrap();
+    assert!(s.sent("hoi4_event_choose").is_empty());
+    s.at(405, 3, json!({"research": {}}));
+    core.hour(&s, &json!({}), "L").unwrap();
+    assert_eq!(s.sent("hoi4_event_choose").len(), 1, "the default runs at the deadline");
+    s.at(406, 3, json!({"research": {}}));
+    core.hour(&s, &json!({}), "L").unwrap();
+    assert_eq!(s.sent("hoi4_event_choose").len(), 1, "once");
+}
+
+#[test]
+fn s1936_a_guard_intent_fronts_the_nearest_army_and_faults_past_its_limit() {
+    // a recorded run: the French border stood empty while Poland was declared on; the refused
+    // declaration leaves intent:guard:FRA and the core fronts the army the front plan names
+    let fp = json!({"fronts": [{"front": "f1", "enemy": "FRA", "role": "hold",
+        "divisions": {"missing": 6},
+        "armies_here": [{"army": "1. Armee", "divisions": 8, "hops_to_border": 1}],
+        "suggested_calls": [
+            {"tool": "hoi4_army_front", "args": {"army": "1. Armee", "state_id": 28}},
+            {"tool": "hoi4_army_plan", "args": {"army": "1. Armee", "execute": true}}]}]});
+    let s = server(vec![("hoi4_front_plan", fp)]);
+    let mut core = Core::new("t", None);
+    core.mem.insert("intent:guard:FRA".into(), json!(1000));
+    s.at(1000, 3, json!({"armies": {"armies": []}}));
+    let rep = core.hour(&s, &json!({}), "L").unwrap().unwrap();
+    let sent = s.sent("hoi4_army_front");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["args"]["army"], "1. Armee");
+    assert!(s.sent("hoi4_army_plan").is_empty(), "a guard draws the line, it does not attack");
+    assert!(rep.faults.is_empty());
+    let limit = guard_limit(Some(1));
+    s.at(1000 + limit + 1, 3, json!({"armies": {"armies": []}}));
+    let rep = core.hour(&s, &json!({}), "L").unwrap().unwrap();
+    assert_eq!(rep.faults, vec!["guard_unanswered:FRA".to_string()]);
+    assert!(core.mem.contains_key("fault:guard_unanswered:FRA"));
+}
+
+#[test]
+fn a_guard_whose_border_is_held_is_dropped() {
+    let fp = json!({"fronts": [{"front": "f1", "enemy": "FRA", "role": "hold", "divisions": {"missing": 0},
+        "armies_here": [], "suggested_calls": []}]});
+    let s = server(vec![("hoi4_front_plan", fp)]);
+    let mut core = Core::new("t", None);
+    core.mem.insert("intent:guard:FRA".into(), json!(1000));
+    s.at(1001, 3, json!({"armies": {}}));
+    core.hour(&s, &json!({}), "L").unwrap();
+    assert!(!core.mem.contains_key("intent:guard:FRA"));
+}
+
+#[test]
+fn the_speed_steps_down_on_a_lagged_hour_and_up_after_a_clean_day_that_fits() {
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+    let mut p = SpeedPolicy::default();
+    // speed 3: 400 ms an hour, the loop takes 50 ms
+    for h in 0..=SpeedPolicy::WINDOW as GameHour {
+        p.observe(h, Some(3), false, 50.0, ms(h as u64 * 400));
+    }
+    // speed 4 unmeasured: assumed 200 ms; the slowest hour (50) fits
+    assert_eq!(p.want(SpeedPolicy::WINDOW as GameHour, Some(3), false), Some(4));
+    // at 4 an hour goes by unseen: down at once
+    let base = SpeedPolicy::WINDOW as GameHour;
+    p.observe(base + 1, Some(4), false, 50.0, ms(base as u64 * 400 + 200));
+    p.observe(base + 3, Some(4), false, 50.0, ms(base as u64 * 400 + 600));
+    assert_eq!(p.want(base + 3, Some(4), false), Some(3));
+    // a loop slower than the next speed's hour never steps up
+    let mut p = SpeedPolicy::default();
+    for h in 0..=SpeedPolicy::WINDOW as GameHour {
+        p.observe(h, Some(3), false, 300.0, ms(h as u64 * 400));
+    }
+    assert_eq!(p.want(SpeedPolicy::WINDOW as GameHour, Some(3), false), None);
+    // paused: no change
+    assert_eq!(p.want(100, Some(3), true), None);
+}
+
+#[test]
+fn a_method_is_offered_only_with_its_capabilities_proven() {
+    let none = Support::default();
+    assert!(none.offered("pockets").is_ok(), "no table read: offered, the record says so");
+    assert!(none.offered("teleport").is_err(), "an undeclared method never runs");
+    let s = Support::from_value(&json!({"proven": ["army_front", "front_plan"]}));
+    assert!(s.offered("border_guard").is_ok());
+    let why = s.offered("pockets").unwrap_err();
+    assert!(why.contains("army_offensive"), "{why}");
+    assert_eq!(s.table().as_array().unwrap().len(), METHODS.len());
+}

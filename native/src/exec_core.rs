@@ -1,4 +1,4 @@
-//! The executor core (draft 0 of W/c10/perf/CONTRACT.md "executor core interface", 13 Dec 2026):
+//! The executor core (draft 0 of CONTRACT.md "executor core interface"):
 //! one immutable picture per game hour in, every lane decides, one batch out, verified from the
 //! next picture. Driven by the hour signal (a new clock counter), never by a wall timer; no lane
 //! calls a tool.
@@ -306,6 +306,10 @@ pub struct Order {
     pub expect: Option<Expect>,
     /// the kind of order this one reverses on the same objects (merge <-> split, add <-> remove)
     pub undoes: Option<String>,
+    /// what it spends: (pool, amount); pools are political_power, command_power,
+    /// experience:<army|navy|air> and equipment:<name>. The game checks every order of a batch
+    /// against the pools as they stood before the batch, so the core keeps the running budget
+    pub spends: Vec<(String, f64)>,
 }
 
 impl Order {
@@ -322,6 +326,7 @@ impl Order {
             max_age: 24,
             expect: None,
             undoes: None,
+            spends: Vec::new(),
         }
     }
 }
