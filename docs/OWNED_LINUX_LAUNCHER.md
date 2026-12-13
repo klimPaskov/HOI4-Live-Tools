@@ -5,7 +5,7 @@ parent. MCP clients connect over a private local socket, so closing or restartin
 a client does not relaunch the game or remove its owner. Observations execute in
 that parent process and never attach, suspend, capture screenshots or parse saves.
 
-This is development source. Read-only tools cover own state, focus/research
+For developers. Read-only tools cover own state, focus/research
 catalogs, GUI diagnostics and bounded waits. An explicit
 owned binding can additionally enable exclusive leases and ordinary clock keys.
 Engine commands, strategic actions, daily automation, display provisioning and
@@ -253,7 +253,7 @@ Normal difficulty, historical AI and the selected own-player tag.
 | Binding field | Value |
 | --- | --- |
 | `game` | Actual game identity from this run's endpoint |
-| `controller` | Exclusive player identifier, e.g. `luna-linux-player` |
+| `controller` | Exclusive player identifier, e.g. `linux-player` |
 | `player` | Own country tag, e.g. `GER` |
 | `window` | Verified owned X11 window ID |
 | `window_class` | Exact complete `WM_CLASS` property as a byte array |
@@ -298,7 +298,7 @@ limits. The separate opening tool can open production; equipment-line creation
 remains unavailable.
 
 The MCP then advertises `hoi4_input_lease` and `hoi4_time`. Acquire with
-`{"op":"acquire","holder":"luna-linux-player","seconds":300}`. Only the
+`{"op":"acquire","holder":"linux-player","seconds":300}`. Only the
 configured controller may acquire; the owner generates the returned token.
 Renew with `{"op":"renew","lease_token":"RETURNED_TOKEN","seconds":300}`
 or release with `{"op":"release","lease_token":"RETURNED_TOKEN"}`. Do not
@@ -323,7 +323,7 @@ The persisted ID does **not** prove same-campaign load generation. Do not load o
 switch campaigns under this binding; use a fresh owned run. Full generation,
 strategic actions and campaign acceptance remain open gates.
 
-The recorded Luna medium clock test passed speed changes, unpause, a server wait
+A recorded clock test passed speed changes, unpause, a server wait
 to 3 January 1936 and verified pause under unchanged Yama 1. It used no screenshots
 or cursor movement. This verifies the installed-game clock adapter on that build;
 it does not verify strategic actions or a complete campaign. See the
@@ -334,9 +334,9 @@ it does not verify strategic actions or a complete campaign. See the
 The owner may add `"research_profile": "linux_builtin_absolute_1920x1080_v1"`
 to the private binding after corroborating its owned client. This requires the
 exact physical/logical dimensions and builtin absolute SDL/X11 association listed
-above. Installed-game qualification of this resolution remains pending. Recorded
-run 019 used the older diagnostic profile and passed the assembled owner adapter with
-exclusive Luna medium input: exact-ID selection/assignment, independent canonical
+above. Installed-game qualification of this resolution remains pending. A recorded
+run used the older diagnostic profile and passed the assembled owner adapter with
+exclusive player input: exact-ID selection/assignment, independent canonical
 slot readback and counter advancement. Later runs verified panel opening and
 empty-slot navigation. Full campaign acceptance remains unfinished. See
 [live evidence](dev/CLAUSEWITZ_VALIDATION.md).
@@ -346,12 +346,12 @@ empty-slot navigation. Full campaign acceptance remains unfinished. See
 for each stage, and `lease_token`. The new `open_panel` stage requires known
 closed own views with no managed view selected and sends one ordinary `W` pair without
 pointer movement. An already open panel verifies without toggling it. This stage
-passed recorded run 022. `select_slot` requires an open own panel
+passed a recorded run. `select_slot` requires an open own panel
 and verifies the selected empty own tree; View/Research require that tree.
 Selection retains the planned technology ID in its durable target. It accepts
 no coordinates.
-Recorded run 020 verified SelectSlot 0, View/Research and SelectSlot 1 with
-exclusive Luna medium input and independent own-state readback. Each stage derives its point from fresh internal observations and
+A recorded run verified SelectSlot 0, View/Research and SelectSlot 1 with
+exclusive player input and independent own-state readback. Each stage derives its point from fresh internal observations and
 pins campaign, own status and full slot identities. A final read-only check
 follows X11 preparation. It attempts at most one motion/left-button pair.
 
@@ -365,7 +365,7 @@ and state fields; Drag fields stay separate.
 Raw category diagnostics retain false frame/routing/input-authority flags even
 when their typed Sprite fields are available. These flags never authorize a
 click. The opt-in action adapter separately checks its owned profile, candidate,
-lease and current state. Run 023 verified industry selection and a no-input
+lease and current state. A recorded run verified industry selection and a no-input
 completion, then quarantined an electronics switch that exceeded the five-second
 deadline. Do not retry an uncertain attempt.
 
@@ -404,7 +404,7 @@ own records and still stops on an unproven navigation or Focus step.
 `close_politics` requires the requested focus to be active, settled Politics
 mode12, a hidden Focus root and zero complete own detail/Info blockers. It sends
 one ordinary Q and requires settled mode23 with both roots hidden and the same
-active focus. Run043 verified the ordinary route with a private diagnostic;
+active focus. A recorded run verified the ordinary route with a diagnostic;
 the new Rust service and automatic worker handoff still need recorded acceptance.
 
 Start the daily preview with an existing exclusive lease and an explicit plan:
@@ -517,7 +517,7 @@ identities and limits. The final Linux ordinary suite passed 25 library checks,
 12 integration checks and the isolated Xvfb check; 13 opt-in kernel checks were
 excluded from that ordinary pass and ran separately as described above.
 
-These are generated-process fixtures. They do not prove HOI4 commands or Luna
+These are generated-process fixtures. They do not prove HOI4 commands or
 campaign acceptance. The previous native posting failure remains quarantined.
 
 Run the ordinary suite first, then the opt-in memory tests on an ordinary Linux

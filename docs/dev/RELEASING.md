@@ -1,14 +1,9 @@
 # Releasing
 
-These packaging steps apply to the released Windows Python package. Run them
-from the repository root on Windows. The Rust source remains a development
-preview; this guide does not package it or establish its release acceptance.
-
-Do not create a release or change downstream pins until the required live
-acceptance passes. Current component tests and offline CI are insufficient.
-See [the current acceptance requirements](LINUX_RUST_HANDOFF.md). Source preview
-commits can be published separately after tests and a full reachable-history
-audit of the exact branch.
+A release is built by `.github/workflows/release.yml` from a tag: the Python package and installer archive, the
+native runtime for macOS and Linux, the one-line installers and their checksums. Offline tests and CI are necessary
+but not sufficient: a release is published only after its candidate ran against the game. Before anything is pushed,
+audit the full reachable history of the exact branch and tag.
 
 ## Docs on master never link an unpublished release
 
@@ -53,20 +48,17 @@ raw file copies them too). On that day remove the "not published yet" lines and 
    `RELEASE_URL`, `RELEASE_SHA256`, `RELEASE_SIZE`, and update the same values in the `mcp.hoi4_live.bootstrap`
    component of `hoi4-mod-setup.manifest.json` (the contract test `scripts/test_live_bootstrap_contract.py` fails
    until both agree). Run `python -m unittest discover -s scripts -p "test_*.py"` there.
-8. **Publish.** After live acceptance, audit every reachable commit/tag/blob of
-   the exact branch and release tag for credentials, private paths, mod data and
-   unintended artifacts. Use only explicit branch/tag refspecs; never push
-   `private/*`, `--all`, `--mirror` or unrelated tags. Tag and push this repository,
-   create the GitHub release `v<version>` with the changelog entry as its
-   notes and attach exactly the built `hoi4-live-tools-<version>.zip` and `SHA256SUMS.txt`:
+8. **Publish.** Audit every reachable commit, tag and blob of the exact branch and release tag for credentials,
+   private paths, mod data and unintended artifacts. Push only explicit branch and tag refspecs; never push `--all`,
+   `--mirror` or unrelated tags. Pushing the tag starts the release workflow, which builds every archive, checks the
+   one-line installer against them and creates a **draft** release; read the draft, then publish it:
 
    ```
    git tag -a v<version> -m "HOI4 Live Tools <version>"
    git push origin refs/heads/master:refs/heads/master refs/tags/v<version>:refs/tags/v<version>
-   gh release create v<version> dist/hoi4-live-tools-<version>.zip dist/SHA256SUMS.txt --title "HOI4 Live Tools <version>" --notes "<the changelog entry>"
    ```
 
-   Download the asset from the release page and compare its SHA-256 with the pinned value before pushing the
+   Download the assets from the release page and compare their SHA-256 with the pinned values before pushing the
    Agentic HOI4 Modding repository.
 9. **Push the dependents** in this order: Agentic HOI4 Modding (CI refreshes its manifest), then HOI4 Agentic Setup
    (its source manifest copy follows the published manifest).
@@ -101,20 +93,8 @@ The files listed by `install.py` (`PAYLOAD_DIRS`, `PAYLOAD_DOCS`, `PAYLOAD_FILES
 the installer, the launcher, the licence and notice, the readme, changelog and the main docs. Tests, fixtures and
 the evidence images stay in the repository.
 
-## Known limits to repeat in the release notes
+## Limits to state in the release notes
 
-The Python server drives the game on Windows (and, untested live, on macOS); the native runtime reads HOI4
-1.19.4.1 only, on macOS (Apple silicon) and Linux x86_64, and has no Windows adapter; nothing in the install starts
-a native game yet (`hoi4-live play` hands the campaign to the coding client through the Python server on Windows and
-macOS and names the missing piece on Linux); windowed or borderless at interface scale 1; the screen language of
-the game must match the OCR language; no full campaign has been accepted on any runtime (see `docs/STATUS.md`).
-
-## What the first release with the installer needs
-
-1. Merge the installer, doctor and play changes, then set the new version in `hoi4_live/__init__.py`,
-   `pyproject.toml`, `native/Cargo.toml` (and `Cargo.lock`) and the top `CHANGELOG.md` entry.
-2. Push the tag `v<version>` (the owner does this). The workflow builds, checks the one-line installer against the
-   built files, attests and publishes `install.py`, `install.sh` and `install.ps1` beside the archives.
-3. On each system, run the README's one-line install from the published release into a fresh account, then
-   `hoi4-live doctor` and `hoi4-live play`, and record what each printed. Until this is done the one-line install is
-   tested only against release folders in CI.
+The release notes repeat the limits [Status](../STATUS.md) lists for the release: which game build each native
+archive reads, which systems have MCP client registration and campaigns, and which tool families have not passed a
+live test.

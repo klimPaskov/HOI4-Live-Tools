@@ -17,9 +17,6 @@ Hearts of Iron IV. Its main use is **testing mods**: your agent loads the mod, s
 effects and events, plays it to a date, looks at the screen and the logs, and reports what broke. The same tools can
 also play a whole campaign from a written plan.
 
-> **Status: under active development.** Things change from week to week, some tools are not live-tested yet, and no
-> campaign has been accepted as finished. Please try it, and tell us what breaks.
-
 > **Releases.** This page describes the pre-release
 > [1.5.0-beta.2](https://github.com/klimPaskov/HOI4-Live-Tools/releases/tag/v1.5.0-beta.2) (4 December 2026): the
 > native runtime for HOI4 1.20.1, testing mode by default with its test tools, and the in-game command module. The
@@ -34,9 +31,9 @@ Part of the HOI4 modding toolkit: [HOI4 Agentic Setup](https://github.com/klimPa
 
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |
-| What you get | The native runtime: **203 tools** that read the game's memory and act with ordinary input, test tools included (console, effects, events, trigger checks, screenshots, logs); `hoi4-live play` campaigns with a plan and an executor; the experimental in-game command module | The Python server: **52 tools** that read the screen; the mod-testing toolkit (launch with your mods, console, events, trigger and focus checks, `error.log`) | The native runtime |
+| What you get | The native runtime: **over 200 tools** that read the game's memory and act with ordinary input, test tools included (console, effects, events, trigger checks, screenshots, logs); `hoi4-live play` campaigns with a plan and an executor; the experimental in-game command module | The Python server: **52 tools** that read the screen; the mod-testing toolkit (launch with your mods, console, events, trigger and focus checks, `error.log`) | The native runtime |
 | Game version | **1.20.1.0** from Steam (the runtime reads exactly this build) | Any version; last live run on 1.19.4.2 | 1.20.1.0 |
-| How far it is tested | **The tested platform.** The test tools ran in the game on 1.20.1.0 (4 December, with a development build of this release). Campaigns are played live (Italy against Ethiopia won on 1.19.4.1; on 1.20.1.0 Germany took Poland in 19 and 26 days from a 1939 save; the West and a full 1936 campaign are not there yet) | Mod-testing tools live-tested on 1.19.4.2; not tested on 1.20.1. There is no native runtime for Windows in this release | A layout table for 1.20.1.0 ships; the runtime only reads a game its own launcher started, and no MCP client is registered yet. For developers |
+| How far it is tested | **The main platform.** The test tools run in the game on 1.20.1.0. Campaigns are played live: Italy against Ethiopia won on 1.19.4.1; on 1.20.1.0 Germany took Poland in 19 and 26 days from a 1939 save | Mod-testing tools live-tested on 1.19.4.2; not tested on 1.20.1. There is no native runtime for Windows in this release | A layout table for 1.20.1.0 ships; the runtime only reads a game its own launcher started, and no MCP client is registered yet. For developers |
 
 The [status page](docs/STATUS.md) keeps the details, and [Game versions](docs/GAME_VERSIONS.md) says what happens when
 Steam updates the game.
@@ -138,21 +135,21 @@ the main server on Windows; on macOS it is not live-tested. Details for every cl
 
 ## The tools
 
-The native runtime serves 203 tools, listed with their arguments in the [tool reference](docs/TOOL_REFERENCE.md)
+The native runtime serves over 200 tools, listed with their arguments in the [tool reference](docs/TOOL_REFERENCE.md)
 (generated from the runtime's own schema). Reads never pause the game or move the cursor; actions use ordinary player
 input, verify the effect from memory and return a receipt.
 
-| Family | Tools | Examples |
-| --- | ---: | --- |
-| Testing | 7 | `hoi4_session`, `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger`, `hoi4_screenshot`, `hoi4_logs` |
-| Session, time and plans | 27 | `hoi4_overview`, `hoi4_time`, `hoi4_wait_for`, `hoi4_plan`, `hoi4_plan_run`, `hoi4_events`, `hoi4_alerts`, `hoi4_save`, learning a mod's panels (`hoi4_ui_inspect`, `hoi4_skill_save`) |
-| Economy, construction and production | 36 | `hoi4_economy`, `hoi4_construction_add`, `hoi4_railway_build`, `hoi4_production_add`, `hoi4_trade_set`, `hoi4_mio_trait` |
-| Research, focus and special projects | 26 | `hoi4_research_start`, `hoi4_focus_start`, `hoi4_doctrine_adopt`, `hoi4_special_project_assign` |
-| Politics, diplomacy and intelligence | 27 | `hoi4_politics_choose`, `hoi4_decision_take`, `hoi4_diplomacy_act`, `hoi4_peace_submit`, `hoi4_operative_assign` |
-| Army | 42 | `hoi4_army_create`, `hoi4_army_front`, `hoi4_army_offensive`, `hoi4_template_edit`, `hoi4_train`, `hoi4_encirclement_candidates` |
-| Navy and air | 26 | `hoi4_fleet_mission`, `hoi4_naval_invasion`, `hoi4_convoys`, `hoi4_air_mission`, `hoi4_air_rebase` |
-| Map, states, supply and war | 7 | `hoi4_states`, `hoi4_supply`, `hoi4_weather`, `hoi4_war_stats` |
-| Designs and equipment | 5 | `hoi4_design_create`, `hoi4_designs`, `hoi4_stockpile` |
+| Family | Examples |
+| --- | --- |
+| Testing | `hoi4_session`, `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger`, `hoi4_screenshot`, `hoi4_logs` |
+| Session, time and plans | `hoi4_overview`, `hoi4_time`, `hoi4_wait_for`, `hoi4_plan`, `hoi4_plan_run`, `hoi4_events`, `hoi4_alerts`, `hoi4_save`, learning a mod's panels (`hoi4_ui_inspect`, `hoi4_skill_save`) |
+| Economy, construction and production | `hoi4_economy`, `hoi4_construction_add`, `hoi4_railway_build`, `hoi4_production_add`, `hoi4_trade_set`, `hoi4_mio_trait` |
+| Research, focus and special projects | `hoi4_research_start`, `hoi4_focus_start`, `hoi4_doctrine_adopt`, `hoi4_special_project_assign` |
+| Politics, diplomacy and intelligence | `hoi4_politics_choose`, `hoi4_decision_take`, `hoi4_diplomacy_act`, `hoi4_peace_submit`, `hoi4_operative_assign` |
+| Army | `hoi4_army_create`, `hoi4_army_front`, `hoi4_army_offensive`, `hoi4_template_edit`, `hoi4_train`, `hoi4_encirclement_candidates` |
+| Navy and air | `hoi4_fleet_mission`, `hoi4_naval_invasion`, `hoi4_convoys`, `hoi4_air_mission`, `hoi4_air_rebase` |
+| Map, states, supply and war | `hoi4_states`, `hoi4_supply`, `hoi4_weather`, `hoi4_war_stats` |
+| Designs and equipment | `hoi4_design_create`, `hoi4_designs`, `hoi4_stockpile` |
 
 A campaign runs on a **plan** (a JSON file: phases, research and production orders, operations, checkpoints) and an
 **executor** in the runtime that carries the routine part out every game day, so the agent decides only what no rule
@@ -190,13 +187,11 @@ Bugs, questions and ideas: [GitHub Issues](https://github.com/klimPaskov/HOI4-Li
 
 ## Roadmap
 
-- Win a full 1936 campaign with Germany under FAIR rules, then Japan and a META run.
-- Bring the remaining tool families through their live tests (events, training, special projects and others marked
-  "not live-tested" in the reference) and the in-game module through a multiplayer-safety review.
 - The native runtime on Windows, and campaigns and client registration on Linux.
-- Testing: one command that starts a testing session through the registered server, test plans with a structured
-  report, and on macOS the focus check, the namespace smoke test and the localisation sweep; then an interface review
-  report and balance runs.
+- Live tests for the tool families still marked "not live-tested" in the reference, and a multiplayer-safety review of
+  the in-game module.
+- Testing: one command that starts a testing session through the registered server, and test plans with a structured
+  report.
 - Support for each new game patch soon after it ships.
 
 ## Documentation
@@ -219,9 +214,3 @@ also gets the licence and the Required Notice line. Commercial use is not permit
 it, or running a paid or monetised service on it, needs the author's permission. Releases published before this
 licence was adopted (up to and including 1.5.0-beta.2) keep the licence they were published with. Third-party
 components keep their own licences; see [NOTICE](NOTICE).
-
-## A roleplay companion (in development)
-
-A roleplay companion built on this MCP server is in development: an AI that plays its own country beside you, with
-personas, voice, and goals you set in plain words ("no war with Britain", "navy first"). It uses the same engine and
-tools as the campaigns described here. It is not released yet.

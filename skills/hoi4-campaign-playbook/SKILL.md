@@ -1,6 +1,6 @@
 ---
 name: hoi4-campaign-playbook
-description: Plan and operate Hearts of Iron IV campaigns with a reusable FAIR default or explicitly selected META rules profile, country strategy, daily standing plans, event-driven control, and verified victory evidence. Use for autonomous HOI4 campaign play and Germany, Nationalist China, or Poland showcases; excludes mod QA and cheat-based setup.
+description: Plan and operate Hearts of Iron IV campaigns with a reusable FAIR default or explicitly selected META rules profile, country strategy, daily standing plans, event-driven control, and verified victory evidence. Use for autonomous HOI4 campaign play (for example Germany, Nationalist China or Poland); excludes mod QA and cheat-based setup.
 ---
 
 # HOI4 campaign playbook
@@ -11,9 +11,7 @@ selected by the user or the recorded campaign assignment. It permits powerful
 normal-UI metas and game-mechanic exploits; it never permits privileged access.
 Do not switch a losing FAIR run to META or relabel earlier actions.
 
-For this repository read applicable `AGENTS.md` and the current
-`docs/dev/LINUX_RUST_HANDOFF.md` first. `docs/dev/HANDOFF_MAC.md` preserves the original
-campaign specifications; its old Mac test order is superseded.
+For this repository read `AGENTS.md` first.
 This playbook supplies strategy, not evidence that the MCP implements it or that
 live acceptance passed. Discover tool schemas and capabilities at run time.
 The older `hoi4-live-campaign` skill's test-mode setup, save-per-briefing,
@@ -58,10 +56,8 @@ tool that does not exist, hand back with the exact gap; never improvise raw inpu
   are permitted. Read-only observation does not authorize hidden information.
 - Never enter test mode to prepare a campaign. A checkpoint may resume a real
   interruption; never pick an older checkpoint to reverse an outcome.
-- One Haiku 5.5 player at medium effort owns acceptance-run input (latest user direction; supersedes the older Luna instruction).
-  Builder and offline helpers do not control the same game. Verify Linux first;
-  Windows and macOS need independent live acceptance. The shared Windows game
-  remains reserved for separate mod testing.
+- One player owns the game's input during a run. Other agents and offline
+  helpers never control the same game.
 - Verify session ownership using PID, creation identity and executable. A
   desktop lease alone is not process ownership. Do not take over unrelated games.
 - Run-time policy can enforce only constraints supported by validated inputs.
@@ -74,11 +70,8 @@ model/reasoning, code revision, UTC start and artifact location before unpausing
 Resolve current focus/tech/unit/state/region IDs from the installed build.
 Keep the public repository free of private paths and campaign artifacts.
 
-The ordered showcase assignment is Germany FAIR, Nationalist China FAIR, then
-Poland META, after the separate clean two-year Haiku acceptance. Country cards
-define milestones and evidence; a plan is not a result. Recording starts before
-the campaign and ends after the victory proof. Five hours per campaign is a
-target budget, not a substitute for a conclusive result.
+Country cards define milestones and evidence; a plan is not a result. A
+recording starts before the campaign and ends after the victory proof.
 
 The daily governor executes declared routine while the player thinks. Use a
 fresh compact digest and server-side event waits, with roughly one strategic

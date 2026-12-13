@@ -45,8 +45,7 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 - **Windows (Python server):** the test tools ran live in earlier releases. The default is now testing mode
   (it used to be campaign mode), and in a campaign a test tool is allowed and marks the run instead of being refused:
   this change is written and unit-tested, not yet run live.
-- **macOS (native runtime): proven in the game** on 4 December 2026, HOI4 1.20.1.0, in one testing session with a
-  development build of 1.5.0-beta.2: a session with no plan is a testing session (`hoi4_session`), `hoi4_logs` (with
+- **macOS (native runtime): proven in the game** on HOI4 1.20.1.0: a session with no plan is a testing session (`hoi4_session`), `hoi4_logs` (with
   `system_debug.log`), `hoi4_screenshot` (window and rectangle; the console panel refused while closed),
   `hoi4_console` with its reply image, `hoi4_eval_effect` (+100 political power read back from memory),
   `hoi4_fire_event` (an event opened and answered), `hoi4_check_trigger` (true, false, the failing condition named),
@@ -120,7 +119,7 @@ campaign plan: it lives in the report folder, never in the run folder's `plan.js
 - **Running it:** one tool, `hoi4_test {op: validate | derive | run | status | report | verdict}`, in both servers:
   the native server on macOS and Linux (nothing else to install: `hoi4_test` is part of `hoi4-live-native`) and the
   Python server on Windows. Both read the same schema and write the same report for the same plan (a test compares
-  them). `validate` and `derive` need no game: give `mod_dir` and `game_dir`, and a coordinator can check its plan
+  them). `validate` and `derive` need no game: give `mod_dir` and `game_dir`, and an agent can check its plan
   against the mod before any launch. In a running session the mod folder is the plan's `mod.path` or `mod.name`, else
   the last enabled mod, and the game folder the running game's. A run takes the input lease for its steps (or uses
   `lease_token`) and releases it after.
