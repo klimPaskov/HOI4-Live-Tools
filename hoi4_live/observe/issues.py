@@ -38,6 +38,7 @@ from . import closure
 from . import relevance
 from . import findings as findings_mod
 from . import idle_days as idle_mod
+from . import idle_rows as idle_rows_mod
 from . import sinks as sinks_mod
 from . import issue_rules as R
 from .runlogs import date_of_days, game_days
@@ -137,6 +138,7 @@ class Detector:
         # raised again while it lasts (relevance.py)
         self.regime = None
         self.moot = {}
+        self.idle_rows = idle_rows_mod.IdleRows()   # the idle facts with their days (idle_rows.json)
 
     # --- issue lifecycle ---------------------------------------------------------------------
 
@@ -384,6 +386,7 @@ class Detector:
             for key in self._trends(snap, prev):
                 present.add(key)
             self._stale_rows(stale, present)
+            self._idle_rows(snap, present)
             for k, v in (snap.get("read_errors") or {}).items():
                 key = f"read_errors:{k}"
                 self.raise_issue(key, "read_errors", f"the snapshot's {k} read failed: {str(v)[:120]}",
@@ -423,6 +426,23 @@ class Detector:
             if why in ("regime_changed", "country_gone"):
                 self.moot[it["key"]] = why
                 self.close(it, closure.ENDED_UNKNOWN, why, "its subject is gone: " + why)
+
+    IDLE_HIGH = ("focus", "research_slot", "military_factories")
+
+    def _idle_rows(self, snap, present):
+        """Each idle fact of the snapshot as an issue row with its days idle (idle_rows.py); a fact the
+        snapshot did not read keeps its issue as it is (never closed by a missing read)."""
+        for r in self.idle_rows.step(snap, self.days, self.plan):
+            k = r["key"]
+            if r["idle"] is True:
+                sev = "high" if r["fact"] in self.IDLE_HIGH or r.get("at_cap") else "medium"
+                nums = {x: r.get(x) for x in ("amount", "level", "since", "days_idle", "at_cap") if r.get(x) is not None}
+                self.raise_issue(k, f"idle:{r['fact']}", f"{r['text']}; idle {r['days_idle']:g} game days "
+                                 f"since {r['since']}", sev, nums, lane=r["lane"], origin="snapshot",
+                                 subject=r.get("subject"))
+                present.add(k)
+            elif r["idle"] is None and k in self.issues:
+                present.add(k)
 
     def _stale_rows(self, stale, present):
         """One technical issue for the rows that keep arriving after their subject is gone (the executor's
@@ -973,7 +993,11 @@ class Detector:
             # closes); without `numbers` above its gauges read nothing (every Source::Issue measure was unknown)
             "closed": list(self.recent_closed),
             # the short list (worst first, one row per class or idle sink): what a model or a person reads
-            "now": self.now_rows()[0]}, ensure_ascii=False, indent=1))
+            "now": self.now_rows()[0],
+            # every idle fact with its days idle (the executor's idle watchdog reads these)
+            "idle": [r for r in self.idle_rows.rows if r["idle"] is not False]}, ensure_ascii=False, indent=1))
+        _atomic(os.path.join(self.out, "idle_rows.json"), json.dumps(
+            {"date": self.date, "rows": self.idle_rows.rows}, ensure_ascii=False, indent=1))
         _atomic(os.path.join(self.out, "issues_counts.json"), json.dumps(self.count_table(), indent=1))
         _atomic(os.path.join(self.out, "ISSUES.md"), self.render())
 

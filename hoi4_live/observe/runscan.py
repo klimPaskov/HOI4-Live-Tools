@@ -691,6 +691,37 @@ class Scan:
         self.out["planner"] = {"updates": n, "error_rows": errors, "applied_by_proposer": dict(applied),
                                "by_outcome": dict(res.most_common(20)), "by_model": dict(models.most_common())}
 
+    def scan_responders(self):
+        """issue_outcomes.jsonl `measured` rows: per responder and per issue class, how many issue x responder
+        pairs were measured and how many ever improved, so a responder that never helps is seen."""
+        last, ever, cls = {}, {}, {}
+        for r in _jsonl(self.p("issue_outcomes.jsonl")):
+            if r.get("outcome") != "measured" or "effect" not in r:
+                continue
+            k = (r.get("id"), r.get("responder") or "?")
+            e = r.get("effect")
+            e = e if e in ("improved", "not_improved", "unknown") else "other"
+            last[k] = e
+            ever[k] = ever.get(k, False) or e == "improved"
+            cls[k] = r.get("class") or "?"
+
+        def table(keyf):
+            t = defaultdict(lambda: {"pairs": 0, "ever_improved": 0, "improved_last": 0, "not_improved_last": 0,
+                                     "unknown_last": 0, "other_last": 0})
+            for k, e in last.items():
+                row = t[keyf(k)]
+                row["pairs"] += 1
+                row["ever_improved"] += ever[k]
+                row[f"{e}_last"] += 1
+            return dict(sorted(t.items(), key=lambda kv: -kv[1]["pairs"]))
+
+        by_resp = table(lambda k: k[1])
+        by_cls = table(lambda k: f"{cls[k]} / {k[1]}")
+        never = [r for r, v in by_resp.items() if v["pairs"] >= 5 and v["ever_improved"] == 0]
+        self.out["responders"] = {"pairs": len(last), "ever_improved": sum(ever.values()),
+                                  "improved_last": sum(1 for e in last.values() if e == "improved"),
+                                  "by_responder": by_resp, "by_class": by_cls, "never_helped": never}
+
     def scan_end(self):
         try:
             from .postmortem import end_cause
@@ -713,6 +744,7 @@ class Scan:
         self.scan_stderr(out_dir)
         self.scan_pauses()
         self.scan_planner()
+        self.scan_responders()
         self.scan_end()
         self.out["seconds"] = round(time.time() - t0, 1)
         self.out["fundamentals"] = fundamentals(self.out)
@@ -723,9 +755,12 @@ class Scan:
 # --------------------------------------------------------------------------- the one-line marks
 
 def fundamentals(o):
-    """One line per fundamental (W/c10/FUNDAMENTALS.md), the same numbers for every run."""
+    """One line per measurement of W/c10/FUNDAMENTALS.md (version 2) that the run's records carry; no pass
+    marks. CAPTURE (change -> held), SCALE and COST TO THE GAME are not in a run's records: the battery's
+    live beds measure them; their lines say so."""
     st = o.get("steps") or {}
-    segs = "; ".join(f"{s['segment']} p95 {s['p95_ms']} ms (n {s['n']})" for s in st.get("segments") or []) or "no steps"
+    segs = "; ".join(f"{s['segment']} median {s['median_ms']} p95 {s['p95_ms']} ms (n {s['n']})"
+                     for s in st.get("segments") or []) or "no steps"
     pz = (o.get("pauses") or {}).get("by_maker") or {}
     pauses = ", ".join(f"{m} {v['n']} ({v['seconds']:.0f} s)" for m, v in sorted(pz.items())) or "none"
     rd = o.get("reads") or {}
@@ -735,25 +770,31 @@ def fundamentals(o):
     worst = min(by.items(), key=lambda kv: kv[1]) if by else None
     ru = o.get("resent_unchanged") or {}
     un = o.get("undone") or {}
+    rp = o.get("responders") or {}
     top = lambda d: ", ".join(f"{k} {v}" for k, v in list(d.items())[:3])  # noqa: E731
+    resp = ", ".join(f"{k} {v['ever_improved']}/{v['pairs']}" for k, v in list((rp.get("by_responder") or {}).items())[:6])
     return [
-        {"f": "F2", "name": "repeated reads per tick", "value": rd.get("repeated_per_step_p95"),
-         "line": f"F2 repeated reads per tick: median {rd.get('repeated_per_step_median')}, p95 "
-                 f"{rd.get('repeated_per_step_p95')} over {rd.get('steps')} steps (top: {top(rd.get('top_tools') or {})})"},
-        {"f": "F3", "name": "verified actions per game day", "value": od.get("verified_per_game_day"),
-         "line": f"F3 verified actions per game day: {od.get('verified_per_game_day')} over the run "
+        {"f": "CAPTURE", "name": "repeated reads per step", "value": rd.get("repeated_per_step_p95"),
+         "line": f"CAPTURE repeated reads per step: median {rd.get('repeated_per_step_median')}, p95 "
+                 f"{rd.get('repeated_per_step_p95')} over {rd.get('steps')} steps (top: {top(rd.get('top_tools') or {})}); "
+                 "change-to-held ms is not in the run's records"},
+        {"f": "REACTION", "name": "step time per build", "value": st.get("p95_ms"),
+         "line": f"REACTION step time per build: {segs}"},
+        {"f": "ORDERS", "name": "verified orders per game day", "value": od.get("verified_per_game_day"),
+         "line": f"ORDERS verified per game day: {od.get('verified_per_game_day')} over the run "
                  f"({od.get('verified')} verified); best year {best}, worst {worst}"},
-        {"f": "F4", "name": "step p95 per build", "value": st.get("p95_ms"),
-         "line": f"F4 step p95 per build: {segs}"},
-        {"f": "F4", "name": "pauses by maker", "value": sum(v["n"] for m, v in pz.items() if m != "start"),
-         "line": f"F4 pauses by maker: {pauses}"},
-        {"f": "F5", "name": "orders re-sent with an unchanged cause", "value": ru.get("n"),
-         "line": f"F5 orders re-sent with an unchanged cause: {ru.get('n')} (top: "
+        {"f": "RELIABILITY", "name": "orders re-sent with an unchanged cause", "value": ru.get("n"),
+         "line": f"RELIABILITY re-sent with an unchanged cause: {ru.get('n')} (top: "
                  + ", ".join(f"{r['order'][:50]} {r['code']} {r['n']}" for r in (ru.get('top') or [])[:3]) + ")"},
-        {"f": "F5", "name": "order pairs undone inside a game week", "value": un.get("pairs"),
-         "line": f"F5 order pairs undone inside a game week: {un.get('pairs')} (top: {top(un.get('by_kind') or {})})"},
-        {"f": "F6", "name": "post-mortem seconds", "value": o.get("seconds"),
-         "line": f"F6 post-mortem: {o.get('seconds')} s"},
+        {"f": "RELIABILITY", "name": "order pairs undone inside a game week", "value": un.get("pairs"),
+         "line": f"RELIABILITY pairs undone inside a game week: {un.get('pairs')} (top: {top(un.get('by_kind') or {})})"},
+        {"f": "RELIABILITY", "name": "responders that improved their issue", "value": rp.get("ever_improved"),
+         "line": f"RELIABILITY responders: {rp.get('ever_improved')} of {rp.get('pairs')} issue x responder pairs "
+                 f"ever improved ({resp}); never helped: {', '.join(rp.get('never_helped') or []) or 'none'}"},
+        {"f": "WAITS", "name": "pauses by maker", "value": sum(v["n"] for m, v in pz.items() if m != "start"),
+         "line": f"WAITS pauses by maker: {pauses}"},
+        {"f": "TOOL", "name": "post-mortem seconds", "value": o.get("seconds"),
+         "line": f"TOOL post-mortem: {o.get('seconds')} s"},
     ]
 
 
@@ -796,6 +837,10 @@ def fault_draft(o):
         rows.append({"class": "own states lost", "what": f"{stt['lost']} lost, {stt['regained']} regained, "
                      f"{stt['provinces_lost']} provinces", "count": stt["lost"],
                      "first_date": min(stt["lost_by_year"]), "last_date": max(stt["lost_by_year"]), "unix": None})
+    for r, v in ((o.get("responders") or {}).get("by_responder") or {}).items():
+        if r in (o.get("responders") or {}).get("never_helped", []):
+            rows.append({"class": "responder never helps", "what": r, "count": v["pairs"], "first_date": None,
+                         "last_date": None, "unix": None})
     for s in (o.get("steps") or {}).get("segments", []):
         if (s.get("p95_ms") or 0) > 1000:
             rows.append({"class": "slow steps", "what": f"{s['segment']}: median {s['median_ms']} ms, p95 {s['p95_ms']} ms",
@@ -848,6 +893,18 @@ def render(o):
           f"(last {ev['timeout_last']})"]
     for y, v in ev["by_year"].items():
         L.append(f"- {y} {v}")
+    rp = o.get("responders") or {}
+    L += ["", f"## Responders: {rp.get('ever_improved')} of {rp.get('pairs')} issue x responder pairs ever improved "
+          f"({rp.get('improved_last')} at their last measure)", "",
+          "| responder | pairs | ever improved | last: improved / not / unknown |", "|---|---|---|---|"]
+    for k, v in (rp.get("by_responder") or {}).items():
+        L.append(f"| {k} | {v['pairs']} | {v['ever_improved']} | {v['improved_last']} / {v['not_improved_last']} / "
+                 f"{v['unknown_last']} |")
+    L += ["", "By issue class (top 25 by pairs):", ""]
+    for k, v in list((rp.get("by_class") or {}).items())[:25]:
+        L.append(f"- {k}: {v['ever_improved']} of {v['pairs']}")
+    if rp.get("never_helped"):
+        L.append(f"- never helped (5+ pairs, none improved): {', '.join(rp['never_helped'])}")
     L += ["", "## Planner", "", f"- {o['planner']['updates']} updates; {o['planner']['by_outcome']}",
           f"- models {o['planner']['by_model']}"]
     s = o["states"]

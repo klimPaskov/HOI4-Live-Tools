@@ -100,9 +100,22 @@ def tool_sink(tool):
     return None
 
 
+# idle rows (idle_rows.py `idle:<fact>`) -> sink
+IDLE_FACT_SINK = {"focus": "focus", "research_slot": "research slots", "military_factories": "military factories",
+                  "dockyards": "dockyards", "civilian_factories": "civilian factories",
+                  "political_power": "political power", "officer_corps": "officer corps",
+                  "doctrine": "army experience", "operatives": "intelligence", "deployment": "manpower",
+                  "air_wings": "air wings", "fleets": "task forces", "armies": "armies without orders"}
+
+
 def sink_of(issue):
     """The sink an issue counts for, or None."""
     code = str(issue.get("code") or "")
+    if code.startswith("idle:"):
+        fact = code.split(":")[1]
+        if fact == "experience":
+            return f"{issue.get('subject') or 'army'} experience"
+        return IDLE_FACT_SINK.get(fact)
     name = R.alert_name(code) or code.split(":", 1)[0]
     subject = issue.get("subject")
     if name in TOOL_FAULT_CODES:

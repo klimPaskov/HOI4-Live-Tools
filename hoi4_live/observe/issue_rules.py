@@ -276,6 +276,7 @@ _POOL = (
     "events_open", "events_or_decisions_timeout", "doctrine_done_not_held",
     "deployment_ready",   # test beds: trained divisions waiting to deploy; deploying them uses the pool
     "lane_due_idle", "lane_wait_outlived", "lane_silent", "read_errors",
+    "idle",   # the idle rows (idle_rows.py): `idle:<fact>`, used when a read shows the fact used
     # a lane's own silence: any order of the lane is its answer
     "war_orders_silent", "executor_silent",
     # game alerts named by their own rule
@@ -429,6 +430,12 @@ def rule(code):
     name = alert_name(code)
     if name:
         return RULES.get(name) or RULES.get(family(name)) or ALERT_RULES.get(name) or DEFAULT_RULE
+    if code.startswith("idle:"):
+        # an idle row (idle_rows.py): its fact's lane and deadlines
+        from .idle_rows import FACTS
+        f = FACTS.get(code.split(":")[1])
+        if f:
+            return ("idling",) + f
     base = code.split(":", 1)[0]
     return RULES.get(code) or RULES.get(base) or DEFAULT_RULE
 

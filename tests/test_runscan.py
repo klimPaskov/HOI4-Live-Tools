@@ -91,6 +91,13 @@ class RunScan(unittest.TestCase):
                {"date": "1936.01.07.00", "kind": "own_state_lost", "detail": {"state_id": 3}, "poll_unix": T0 + 600},
                {"date": "1936.01.07.00", "kind": "own_province_lost", "detail": {}, "poll_unix": T0 + 600}]
         self.w("decisions.jsonl", jl(dec))
+        m = lambda i, resp, eff, cls="c": {"id": i, "responder": resp, "effect": eff, "class": cls,  # noqa: E731
+                                           "outcome": "measured", "hour": 1}
+        self.w("issue_outcomes.jsonl", jl([
+            {"id": "I1", "outcome": "waiting", "reason": "x", "hour": 1},
+            m("I1", "lane:war", "not_improved", "battle_being_lost"), m("I1", "lane:war", "improved", "battle_being_lost"),
+            m("I2", "lane:war", "not_improved", "battle_being_lost")]
+            + [m(f"C{i}", "lane:construction", "not_improved", "civilian_factories_idle") for i in range(5)]))
         self.w(os.path.join("planner", "journal.jsonl"), jl([
             {"update": 1, "proposals": [{"proposer": "model", "model": "m1", "result": "no change"}]},
             {"update": 2, "proposals": [{"proposer": "model", "model": "m1", "result": "skipped: 6 model calls in the last hour (ceiling 6)"}]},
@@ -177,13 +184,24 @@ class RunScan(unittest.TestCase):
             rc = observe_main(["postmortem", self.run, "--out", self.out])
         self.assertEqual(rc, 0)
         lines = buf.getvalue().splitlines()
-        self.assertEqual([l.split(" ")[0] for l in lines], ["F2", "F3", "F4", "F4", "F5", "F5", "F6"])
+        self.assertEqual([l.split(" ")[0] for l in lines], ["CAPTURE", "REACTION", "ORDERS", "RELIABILITY",
+                                                            "RELIABILITY", "RELIABILITY", "WAITS", "TOOL"])
         for name in ("scan.json", "fundamentals.json", "SCAN.md", "FAULT-DRAFT.md", "refusals.jsonl"):
             self.assertTrue(os.path.exists(os.path.join(self.out, name)), name)
         with open(os.path.join(self.out, "FAULT-DRAFT.md"), encoding="utf-8") as f:
             draft = f.read()
         self.assertIn("refused orders", draft)
         self.assertIn("orders undone", draft)
+
+    def test_responder_effectiveness_per_responder_and_class(self):
+        o, _ = runscan.scan_run(self.run, self.out)
+        rp = o["responders"]
+        self.assertEqual((rp["pairs"], rp["ever_improved"]), (7, 1))
+        self.assertEqual(rp["by_responder"]["lane:war"]["ever_improved"], 1)
+        self.assertEqual(rp["by_responder"]["lane:war"]["pairs"], 2)
+        self.assertEqual(rp["never_helped"], ["lane:construction"])
+        self.assertEqual(rp["by_class"]["civilian_factories_idle / lane:construction"]["pairs"], 5)
+        self.assertIn("responder never helps", {r["class"] for r in o["faults"]})
 
     def test_an_empty_run_folder_still_scans(self):
         empty = os.path.join(self.tmp, "empty")
