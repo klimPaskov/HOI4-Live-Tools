@@ -6,7 +6,9 @@
 //! A lane whose facts have no picture section yet declares the read as an extra read at most
 //! once a game day, or at once on its signal (an empty slot, a changed section), and keeps the
 //! body until the next one.
-use crate::exec_core::{Decision, Expect, ExpectTest, Lane, Memory, Order, Outcome, Picture, Result_};
+use crate::exec_core::{
+    Decision, Expect, ExpectTest, Lane, Memory, MemoryWrite, Order, Outcome, Picture, Result_,
+};
 use crate::owners;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -19,10 +21,10 @@ const DAY: GameHour = 24;
 /// family (the factories, production, balance and stockpile lanes) also opens lines, answers
 /// shortages and keeps the train line, which the core lane does not yet; owning the pool there
 /// made two writers.
-pub const CORE_POOLS: [&str; 3] = ["research", "construction", "training"];
+pub const CORE_POOLS: [&str; 4] = ["research", "construction", "training", "decisions"];
 
 /// Every pool with a core lane, owned or not (the writers row names each one's writer).
-pub const POOLS: [&str; 4] = ["research", "construction", "factories", "training"];
+pub const POOLS: [&str; 5] = ["research", "construction", "factories", "training", "decisions"];
 
 /// Whether the old tick lane `name` is off because a core lane owns its pool. Construction is
 /// owned while the plan has no construction rows and no build order (the core lane builds what
@@ -145,6 +147,7 @@ pub fn lanes() -> Vec<Box<dyn Lane>> {
         Box::new(ConstructionLane::default()),
         Box::new(FactoriesLane::default()),
         Box::new(TrainingLane::default()),
+        Box::new(DecisionsLane::default()),
     ]
 }
 
@@ -1372,6 +1375,301 @@ impl Lane for TrainingLane {
         d.records.push(json!({"kind": "choose", "by": "pool:training",
             "chose": {"id": template, "order": "hoi4_train", "count": count, "deploy_state": deploy},
             "why": why}));
+        d.orders.push(o);
+        d
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Decisions
+
+/// Decisions, on the game's decisions_available alert: the plan's rows first (`decisions`, and
+/// `decision_rules` with their target, `max` and a date `when`; a never-take rule is never
+/// taken), then any other offered decision by value: what its effects give (crate::pick_value,
+/// in factory-years for this country, from the game's own scripts) per political power, taken
+/// only with the power above what the plan's own political picks hold. The listing opens the
+/// panel (it takes the input lease), so it goes the slow path as a read order, at most once a
+/// game day and at once when the alert rises; the take follows from that listing.
+#[derive(Default)]
+pub struct DecisionsLane {
+    /// the last listing (hour, body)
+    listing: Option<(GameHour, Value)>,
+    /// the read order out and its hour (its answer comes back as `answer:<id>`)
+    asked: Option<(GameHour, String)>,
+    /// hoi4_economy (hour, body): political power and the country the value is judged for
+    economy: Option<(GameHour, Value)>,
+    /// decision -> hour it rests until (taken, or refused)
+    rest: HashMap<String, GameHour>,
+    /// rule id -> successful takes
+    taken: HashMap<String, u64>,
+    /// order id -> (decision, rule id)
+    sent: HashMap<String, (String, Option<String>)>,
+    alert_since: Option<GameHour>,
+    told: Option<GameHour>,
+    gate: Gate,
+    watch: IdleWatch,
+}
+
+const DECISION_ALERT: &str = "decisions_available";
+const DECISIONS_READ: &str = "hoi4_decisions_list";
+/// A decision taken rests this long before it is looked at again (its effects show first).
+const DECISION_REST: GameHour = 30 * DAY;
+/// A decision the game refused rests this long (the listing of the next day judges it again).
+const DECISION_REFUSED_REST: GameHour = 3 * DAY;
+
+impl DecisionsLane {
+    fn pp(&self) -> Option<f64> {
+        let (_, e) = self.economy.as_ref()?;
+        e["political_power"]["raw_signed"].as_f64().map(|r| r / 100_000.0)
+    }
+    fn quiet(&mut self, d: &mut Decision, hour: GameHour, why: String) {
+        if self.told.is_none_or(|t| hour - t >= DAY) {
+            self.told = Some(hour);
+            d.records.push(json!({"kind": "hold", "by": "pool:decisions",
+                "chose": {"id": "decisions"}, "why": why}));
+        }
+    }
+    /// The listing is due: none in the last game day, or the alert rose after the last.
+    fn listing_due(&self, hour: GameHour) -> bool {
+        match &self.asked {
+            Some((at, _)) => hour - *at >= DAY || self.alert_since.is_some_and(|s| s > *at),
+            None => true,
+        }
+    }
+}
+
+impl Lane for DecisionsLane {
+    fn name(&self) -> &'static str {
+        "decisions"
+    }
+    fn sections(&self) -> &[&'static str] {
+        &["alerts"]
+    }
+    fn due(&self, pic: &Picture, mem: &dyn Memory) -> bool {
+        self.gate.asking(pic.hour)
+            || (self.gate.owns()
+                && (alert_up(pic, DECISION_ALERT)
+                    || self
+                        .asked
+                        .as_ref()
+                        .is_some_and(|(_, id)| mem.get(&format!("answer:{id}")).is_some_and(|v| !v.is_null()))))
+    }
+    fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
+        if self.gate.owns()
+            && alert_up(pic, DECISION_ALERT)
+            && self.economy.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY || self.listing.as_ref().is_some_and(|(l, _)| l > at))
+        {
+            vec![(ECONOMY.to_string(), json!({}))]
+        } else {
+            Vec::new()
+        }
+    }
+    fn decide(
+        &mut self,
+        pic: &Picture,
+        mem: &dyn Memory,
+        plan: &Value,
+        outcomes: &[Outcome],
+        _broken: &[crate::exec_core::Assumption],
+    ) -> Decision {
+        let mut d = Decision::default();
+        // one writer per pool: the tick lane writes it while the core does not own it
+        if !self.gate.set(plan, "decisions", pic.hour) {
+            return d;
+        }
+        let h = pic.hour;
+        let alert = alert_up(pic, DECISION_ALERT);
+        if alert {
+            self.alert_since.get_or_insert(h);
+        } else {
+            self.alert_since = None;
+        }
+        d.records.extend(self.watch.see(pic, DECISION_ALERT, "decisions", true));
+        if let Some(e) = pic.extra(ECONOMY, &json!({})) {
+            self.economy = Some((h, e.clone()));
+        }
+        // the listing the slow path made
+        if let Some((_, id)) = &self.asked {
+            let key = format!("answer:{id}");
+            if let Some(v) = mem.get(&key).filter(|v| !v.is_null()) {
+                self.listing = Some((h, v.clone()));
+                d.writes.push(MemoryWrite { key, value: Value::Null });
+            }
+        }
+        for o in outcomes {
+            if let Some((key, rule)) = self.sent.get(&o.id).cloned() {
+                match &o.result {
+                    Result_::Applied => {
+                        self.rest.insert(key, h + DECISION_REST);
+                        if let Some(r) = rule {
+                            *self.taken.entry(r).or_insert(0) += 1;
+                        }
+                        // the take changed what is enabled: the next listing judges again
+                        self.listing = None;
+                    }
+                    Result_::Refused(why) | Result_::Diverged(why) => {
+                        self.rest.insert(key.clone(), h + DECISION_REFUSED_REST);
+                        d.records.push(json!({"kind": "hold", "by": "pool:decisions", "chose": {"id": key},
+                            "why": format!("the game did not take it ({why}): rests 3 days")}));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.rest.retain(|_, until| *until > h);
+        if !alert {
+            return d;
+        }
+        // a listing older than a game day is read again (at most once a day, or on the alert)
+        let fresh = self.listing.as_ref().is_some_and(|(at, _)| h - *at < DAY);
+        if !fresh {
+            if self.listing_due(h) {
+                let id = format!("read:decisions:{h}");
+                let mut o = Order::new("decisions", id.clone(), DECISIONS_READ, json!({}));
+                o.objects = vec!["decisions:panel".into()];
+                o.cause = id.clone();
+                o.max_age = DAY;
+                self.asked = Some((h, id));
+                d.orders.push(o);
+            }
+            return d;
+        }
+        let Some(pp) = self.pp() else {
+            self.quiet(&mut d, h, "no political power read (hoi4_economy did not answer)".into());
+            return d;
+        };
+        let reserve = mem.get("politics:reserve").and_then(|v| v["pp"].as_f64()).unwrap_or(0.0);
+        let listing = self.listing.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
+        let rows: Vec<&Value> = listing["decisions"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+        let ready = |r: &Value, budget: f64| {
+            r["enabled"] == json!(true)
+                && !r["active_timer"].as_bool().unwrap_or(false)
+                && r["cost"].as_f64().is_none_or(|c| c <= budget + 1e-6)
+        };
+        let resting = |k: &str| self.rest.contains_key(k);
+        let mut why_not: Vec<String> = Vec::new();
+        // (decision, target, rule id, why)
+        let mut pick: Option<(String, Option<String>, Option<String>, String)> = None;
+        // the plan's rules, in order
+        for (i, rule) in plan["decision_rules"].as_array().into_iter().flatten().enumerate() {
+            let key = rule["decision"].as_str().unwrap_or("");
+            if key.is_empty() || rule["never"] == json!(true) || resting(key) {
+                continue;
+            }
+            let id = rule["id"].as_str().map_or_else(|| format!("{i}:{key}"), str::to_string);
+            if rule["max"].as_u64().is_some_and(|m| self.taken.get(&id).copied().unwrap_or(0) >= m) {
+                continue;
+            }
+            match when_date_holds(&rule["when"], h) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    why_not.push(format!("{key}: its when is a predicate the core does not read"));
+                    continue;
+                }
+            }
+            let target = rule["target"].as_str().map(str::to_string);
+            let found = rows.iter().any(|r| {
+                r["decision"] == json!(key)
+                    && ready(r, pp)
+                    && target.as_ref().is_none_or(|t| {
+                        r["title"].as_str().is_some_and(|x| x.to_lowercase().contains(&t.to_lowercase()))
+                            || r["target"] == json!(t)
+                    })
+            });
+            if found {
+                pick = Some((key.to_string(), target, Some(id), "the plan's decision rule".into()));
+                break;
+            }
+        }
+        if pick.is_none() {
+            for key in plan["decisions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if crate::plan_run::decision_forbidden(plan, key) || resting(key) {
+                    continue;
+                }
+                if rows.iter().any(|r| r["decision"] == json!(key) && ready(r, pp)) {
+                    pick = Some((key.to_string(), None, None, "the plan's decisions list".into()));
+                    break;
+                }
+            }
+        }
+        if pick.is_none() {
+            // by value: what the effects give per political power, above the plan's own picks
+            let ctx = crate::pick_value::Ctx::from_reads(
+                self.economy.as_ref().map_or(&Value::Null, |(_, e)| e),
+                None,
+                plan,
+            );
+            let budget = pp - reserve;
+            let planned: Vec<&str> = plan["decision_rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["decision"].as_str())
+                .collect();
+            let mut best: Option<(f64, String, String, f64, f64)> = None;
+            let mut short: Vec<String> = Vec::new();
+            for r in &rows {
+                let key = r["decision"].as_str().unwrap_or("");
+                if key.is_empty()
+                    || planned.contains(&key)
+                    || crate::plan_run::decision_forbidden(plan, key)
+                    || resting(key)
+                    || r["enabled"] != json!(true)
+                    || r["active_timer"].as_bool().unwrap_or(false)
+                {
+                    continue;
+                }
+                let Some((value, terms, _)) = crate::pick_value::value(&r["effects"], &ctx, plan) else {
+                    why_not.push(format!("{key}: nothing in its effects is valued"));
+                    continue;
+                };
+                if value <= 0.0 {
+                    why_not.push(format!("{key}: worth {value:+.1} factory-years ({})", terms.join(", ")));
+                    continue;
+                }
+                let cost = r["cost"].as_f64().unwrap_or(0.0);
+                if cost > budget + 1e-6 {
+                    short.push(format!("{key} ({cost:.0} power, {value:+.1})"));
+                    continue;
+                }
+                let per = value / cost.max(1.0);
+                if best.as_ref().is_none_or(|b| per > b.0) {
+                    best = Some((per, key.to_string(), terms.join(", "), value, cost));
+                }
+            }
+            if !short.is_empty() {
+                why_not.push(format!(
+                    "worth taking when the power pays: {} ({budget:.0} free above the plan's picks' {reserve:.0})",
+                    short.join(", ")
+                ));
+            }
+            if let Some((_, key, terms, value, cost)) = best {
+                pick = Some((key, None, None, format!(
+                    "by value: {value:+.1} factory-years for {cost:.0} political power ({terms}); {:.0} free above the plan's picks' {reserve:.0}",
+                    pp - reserve
+                )));
+            }
+        }
+        let Some((key, target, rule, why)) = pick else {
+            let shown: Vec<String> = why_not.iter().take(6).cloned().collect();
+            self.quiet(&mut d, h, format!("no decision taken: {}", if shown.is_empty() { "none offered is enabled and affordable".to_string() } else { shown.join("; ") }));
+            return d;
+        };
+        let mut args = json!({"decision": key});
+        if let Some(t) = &target {
+            args["target"] = json!(t);
+        }
+        let id = format!("take:{key}");
+        let mut o = Order::new("decisions", id.clone(), "hoi4_decision_take", args);
+        o.objects = vec![format!("decision:{key}")];
+        o.cause = format!("{h}:{key}");
+        o.max_age = DAY;
+        self.sent.insert(id, (key.clone(), rule));
+        // no second take of it until the outcome or its rest
+        self.rest.insert(key.clone(), h + DAY);
+        d.records.push(json!({"kind": "choose", "by": "pool:decisions",
+            "chose": {"id": key, "order": "hoi4_decision_take", "target": target}, "why": why}));
         d.orders.push(o);
         d
     }

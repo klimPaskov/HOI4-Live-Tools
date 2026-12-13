@@ -24,6 +24,8 @@ struct Game {
     calls: RefCell<HashMap<String, usize>>,
     /// lines queued for training
     lines: RefCell<u64>,
+    /// decisions taken
+    decided: RefCell<Vec<String>>,
 }
 
 const NOT_TAKEN: [&str; 4] = ["t_big_a", "t_big_b", "t_big_c", "t_big_d"];
@@ -41,6 +43,7 @@ impl Game {
             image_slots,
             calls: RefCell::new(HashMap::new()),
             lines: RefCell::new(0),
+            decided: RefCell::new(Vec::new()),
         }
     }
     fn idle_civ(&self) -> i64 {
@@ -56,6 +59,9 @@ impl Game {
         }
         if *self.lines.borrow() == 0 {
             a.push(json!({"alert": "no_divisions_in_training"}));
+        }
+        if !self.decided.borrow().iter().any(|t| t == "d_good") {
+            a.push(json!({"alert": "decisions_available"}));
         }
         json!({"alerts": a})
     }
@@ -105,6 +111,11 @@ impl Tools for Game {
             "hoi4_orders" => {
                 let mut results = Vec::new();
                 for o in args["orders"].as_array().into_iter().flatten() {
+                    // a tool with no in-process route goes alone (the listing opens a panel)
+                    if o["tool"] == "hoi4_decisions_list" {
+                        results.push(json!({"id": o["id"], "tool": o["tool"], "result": "refused", "code": "ui_route_only"}));
+                        continue;
+                    }
                     self.sent.borrow_mut().push(o.clone());
                     let ok = match o["tool"].as_str().unwrap_or("") {
                         "hoi4_research_start" => {
@@ -115,6 +126,10 @@ impl Tools for Game {
                                 self.slots.borrow_mut()[i] = Some(t);
                             }
                             ok
+                        }
+                        "hoi4_decision_take" => {
+                            self.decided.borrow_mut().push(o["args"]["decision"].as_str().unwrap_or("").to_string());
+                            true
                         }
                         "hoi4_train" => {
                             *self.lines.borrow_mut() += o["args"]["count"].as_u64().unwrap_or(0);
@@ -148,6 +163,18 @@ impl Tools for Game {
                     "effects": {"x_factor": if t.starts_with("t_big") { 1.0 } else { 0.05 }},
                     "enables": [], "research_cost": 1.0}))).collect::<serde_json::Map<_, _>>()})),
             "hoi4_research" => Ok(self.research()),
+            // the listing opens the panel: it takes the lease (the slow path's read order)
+            "hoi4_decisions_list" => {
+                assert!(args["lease_token"].is_string(), "{args}");
+                let taken = self.decided.borrow();
+                let row = |k: &str, cost: f64, effects: Value| json!({"decision": k, "cost": cost,
+                    "enabled": !taken.iter().any(|t| t == k), "effects": effects});
+                Ok(json!({"decisions": [
+                    row("d_bad", 25.0, json!({"once": {"stability": -0.1}})),
+                    row("d_rule", 10.0, json!({})),
+                    row("d_dear", 500.0, json!({"once": {"building:industrial_complex": 9.0}})),
+                    row("d_good", 50.0, json!({"once": {"building:industrial_complex": 2.0}}))]}))
+            }
             "hoi4_division_templates" => Ok(json!({"templates": [
                 {"template": "Tank", "queued_lines": 0}, {"template": "Inf", "queued_lines": *self.lines.borrow()}]})),
             "hoi4_template_get" => Ok(json!({"templates": [
@@ -158,6 +185,7 @@ impl Tools for Game {
             "hoi4_economy" => {
                 let idle = self.idle_civ();
                 Ok(json!({"player": "ZZA", "civilian_factories_idle": idle,
+                    "political_power": {"raw_signed": 100.0 * 100_000.0},
                     "civilian_factories_available_for_projects": idle,
                     "factory_trigger_count": {"military": 27}}))
             }
@@ -245,7 +273,8 @@ fn full_plan() -> Value {
         "production": [{"equipment": "eq_rifle_1", "factories": 4, "from": "1936.1.1"}],
         "production_priority": ["eq_rifle_1"],
         "training": [{"template": "Inf", "queue": 2, "deploy_state": 7, "when": "date >= 1939.1.1",
-            "only_if_stockpile": {"infantry_equipment": 100}}]})
+            "only_if_stockpile": {"infantry_equipment": 100}}],
+        "decision_rules": [{"decision": "d_rule", "when": "date >= 1939.1.1", "max": 1}]})
 }
 
 /// Both live plans on the live image (the research section is the bonuses, the slots are
@@ -296,7 +325,9 @@ fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
         } else {
             assert_eq!(built, 0, "{label}: the tick owns construction");
             assert_eq!(g.calls("hoi4_states"), 0, "{label}: a dormant lane read the state table");
-            assert_eq!(g.calls("hoi4_economy"), 0, "{label}: a dormant lane read the economy");
+            // the economy is the decisions lane's read (political power): once a game day and
+            // after a listing, never every hour
+            assert!(g.calls("hoi4_economy") <= 2, "{label}: {} economy reads", g.calls("hoi4_economy"));
         }
         assert!(!g.sent.borrow().iter().any(|o| o["tool"] == "hoi4_production_set"), "{label}");
         // training: the plan's row where it has one, else by need (the most fielded template, as
@@ -309,6 +340,12 @@ fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
             json!({"template": "Inf", "count": 2, "deploy_state_id": 9})
         };
         assert_eq!(train, vec![want], "{label}");
+        // decisions: the plan's rule first; else by value per power (d_good: two factories for
+        // 50; d_bad loses stability; d_dear is worth more but the power does not pay it); one
+        // listing in the first game day
+        assert_eq!(g.calls("hoi4_decisions_list"), 1, "{label}");
+        let want = if label == "full" { "d_rule" } else { "d_good" };
+        assert_eq!(*g.decided.borrow(), vec![want.to_string()], "{label}");
     }
 }
 

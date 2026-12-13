@@ -17752,12 +17752,17 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
         .filter(|(k, _)| k.starts_with("intent:guard:"))
         .map(|(k, v)| (k.clone(), *v))
         .collect();
+    // the political power the plan's own picks hold (the politics lane's reserve): the core's
+    // decisions lane spends only what is above it (read before the core's lock is taken)
+    let now = state.clock;
+    let (reserve, _) = plan_manage::politics_reserve(state, tools, plan, now);
     let queued = {
         let mut map = cores().lock().unwrap_or_else(|e| e.into_inner());
         let c = map
             .entry(plan_path.to_path_buf())
             .or_insert_with(|| new_core(plan_path));
         c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
+        c.mem.insert("politics:reserve".into(), json!({"pp": reserve}));
         for (k, v) in &guards {
             c.mem.entry(k.clone()).or_insert(json!(v));
         }
