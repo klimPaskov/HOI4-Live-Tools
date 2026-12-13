@@ -26,6 +26,7 @@ mod construction_find;
 mod fair_facts;
 mod inproc;
 mod inproc_armies;
+mod inproc_capture;
 mod inproc_cfocus;
 mod inproc_construction;
 mod inproc_decrypt;
@@ -1390,6 +1391,7 @@ impl Commands for MacClock {
     // no input, no cursor); an external broker allowlist that names the other
     // read-only tools (hoi4_armies, hoi4_states, hoi4_events) should list it too.
     fn supports(&self, name: &str) -> bool {
+        inproc_capture::install();
         fleetops::handles(name)
             || name == camera::TOOL
             || crate::test_tools::handles(name)
@@ -1785,7 +1787,11 @@ impl MacClock {
         // uses the map (a panel, an in-process order) leaves it where the camera put it
         let camera_on = camera::auto_on();
         let camera_tool = name == camera::TOOL;
+        // c10 batch (hoi4_orders): no zoom, no Escape, no panel sweep, no screen preparation: the
+        // order goes in process or is refused ui_route_only (crate::image::no_ui)
+        let no_ui = crate::image::no_ui();
         if !army_tool
+            && !no_ui
             && !camera_tool
             && !(camera_on && camera::panel_only(name))
             && !journaled
@@ -1798,6 +1804,7 @@ impl MacClock {
         // by the last army order keeps the unit list and the battle-plan bar over the map and
         // the panels, and map clicks then land on them or become orders.
         if !army_tool
+            && !no_ui
             && !camera_tool
             && !journaled
             && name != "hoi4_time"
@@ -1814,6 +1821,7 @@ impl MacClock {
         // action that found no top-bar panel open closes any its own steps left open, with a log
         // line naming it; a panel open before it (a human's) is left alone
         let sweep = !journaled
+            && !no_ui
             && !camera_tool
             && sweeps_panels(name)
             && arguments.get("lease_token").is_some()
@@ -1987,7 +1995,7 @@ impl MacClock {
         // hoi4_army_assign_plan runs on the read lane, beside an action, and must send nothing.
         let army_tool =
             (name.starts_with("hoi4_army_") || name == "hoi4_division_disband") && leased;
-        if !army_tool || process.identity() != self.process.identity() {
+        if !army_tool || process.identity() != self.process.identity() || crate::image::no_ui() {
             return Ok(());
         }
         // the army order just before this one prepared the screen and no other action ran
@@ -10306,12 +10314,14 @@ impl MacClock {
                 // this build.
                 let ids_now = ui::read(process, |r, i| armies::army_division_ids(r, i, army))
                     .unwrap_or_default();
-                let by_path = ui::read(process, armies::division_path_ends).ok().map(|ends| {
-                    ids_now
-                        .iter()
-                        .filter(|d| ends.get(*d).is_some_and(|p| wanted.contains(p)))
-                        .count()
-                });
+                let by_path = ui::read(process, armies::division_path_ends)
+                    .ok()
+                    .map(|ends| {
+                        ids_now
+                            .iter()
+                            .filter(|d| ends.get(*d).is_some_and(|p| wanted.contains(p)))
+                            .count()
+                    });
                 let now = now.max(by_path.unwrap_or(0));
                 let elsewhere = now == 0 && started;
                 let mut detail = json!({"army":army,"state_id":state,"divisions_heading":now,"divisions":total,
@@ -10613,25 +10623,60 @@ impl MacClock {
                 authority.authorize(token, &epoch)?;
                 let keys = &self.keys;
                 let retry = actions.receipt_exists(id);
-                if !retry {
+                // c10 (coordinator 10, 13 Dec): every order deleted by the game's own delete command
+                // in process (orders.delete, as delete_order) when the orders family is usable; the
+                // bar's delete button only without the module
+                let mut clear_route = if retry {
+                    None
+                } else {
+                    inproc::route_unproven("orders")
+                };
+                if !retry && clear_route.is_none() {
                     self.keys.preflight()?;
                 }
                 let action = json!({"kind":"army_plan","army":army,"clear_orders":true});
+                let clear_posted: std::cell::Cell<Option<std::time::Instant>> =
+                    std::cell::Cell::new(None);
                 let mut settle = || {
                     let left = ui::read(process, |r, i| armies::plan_nodes(r, i, army))?;
                     let left_kinds = ui::read(process, |r, i| armies::orders_left(r, i, army))
                         .unwrap_or_default();
                     let detail = json!({"army":army,"orders_left":left,"left":left_kinds});
-                    Ok(if left == 0 {
+                    let o = if left == 0 {
                         journal::Outcome::Reached(detail)
                     } else if retry {
                         journal::Outcome::Diverged(detail)
                     } else {
                         journal::Outcome::Unchanged(detail)
-                    })
+                    };
+                    Ok(settle::after_post(clear_posted.get(), o))
                 };
                 let mut dispatch = || {
                     authority.authorize(token, &epoch)?;
+                    if let Some(ch) = clear_route.as_mut() {
+                        // children before roots: an offensive's id dies with its front
+                        let ids = ui::read(process, |r, i| armies::order_ids(r, i, army))?;
+                        let mut posted = 0;
+                        let mut last_error = None;
+                        for &order in ids.iter().rev() {
+                            match delete_in_process(process, ch, army, order) {
+                                Ok(Some(_)) => posted += 1,
+                                Ok(None) => {}
+                                Err(e) => last_error = Some(e),
+                            }
+                        }
+                        if posted > 0 {
+                            clear_posted.set(Some(std::time::Instant::now()));
+                        }
+                        return match (posted, last_error) {
+                            (0, Some(e)) => Err(e),
+                            (0, None) if !ids.is_empty() => Err(Error::new(
+                                "inproc_refused",
+                                "the module posted no delete for the army's orders; nothing was clicked",
+                            )),
+                            _ => Ok(()),
+                        };
+                    }
                     armies::mode::clear_orders(process, keys, army)
                 };
                 let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
@@ -10733,7 +10778,10 @@ impl MacClock {
                     )
                 })?)
             } else {
-                None
+                // c10 (coordinator 10, 13 Dec): every army's execute/stop goes by command when the
+                // live-passed orders family is routable (COrderExecuteCommand, as for an army
+                // abroad); the card button only when the module is not there
+                inproc::route("orders")
             };
             if !retry && exec_route.is_none() {
                 self.keys.preflight()?;

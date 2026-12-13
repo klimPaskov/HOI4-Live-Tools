@@ -12035,9 +12035,17 @@ fn prepare(
             !war_now || !owned_elsewhere(state, id, name)
         }
     };
+    // AN OPERATION'S ARMY IN ANOTHER GROUP IS OUTSIDE ITS GROUP, in peace too (S1936, 11 Dec
+    // 2026: the structure step put Mitte Brandenburg into a theatre group of its own, Army Group 2,
+    // while Armee Süd stood in Army Group 1; only an army in no group counted as outside, so the
+    // operation went to war under two marshals and two fronts). At war only with
+    // `regroup_at_war` (and `movable` keeps out any army in contact or another operation's).
     let outside_of = |r: &Value| -> bool {
-        if at_war_regroup {
-            r["army_group"].as_str() != group
+        if at_war_regroup || !war_now {
+            match group {
+                Some(_) => r["army_group"].as_str() != group,
+                None => r["army_group"].is_null(),
+            }
         } else {
             r["army_group"].is_null()
         }

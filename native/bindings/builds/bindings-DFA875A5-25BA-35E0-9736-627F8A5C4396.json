@@ -12,7 +12,7 @@
   "label": "1.19.4.1"
  },
  "timing_seconds": {
-  "stage1": 25.2,
+  "stage1": 12.8,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",

@@ -275,6 +275,7 @@ if [ -f "$V120" ]; then ./build/orders_test $V120 | grep -E "FAIL|ALL PASS" || f
 echo "== the own armies reader and its change tracker (bridge c9 slice 4) on a synthetic image"
 ./build/armies_test | grep -E "FAIL|ALL PASS" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
+./build/capture_test | grep -E "FAIL|bench|ALL PASS" || fail=1; [ ${pipestatus[1]} = 0 ] || fail=1 # c10 seat H: the coherent image capture
 echo "== the national focus readers (bridge c9 slice 2) on a synthetic image laid out with the scanned facts"
 ./build/focus_test | grep -E "FAIL|ALL PASS" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1

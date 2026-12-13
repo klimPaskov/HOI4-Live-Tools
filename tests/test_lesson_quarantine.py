@@ -86,5 +86,23 @@ class Quarantine(unittest.TestCase):
         self.assertIn("mixed_worked", [u["id"] for u in p["unverified"]])
 
 
+    def test_a_lesson_written_in_the_launch_clock_tick_is_the_beds(self):
+        """A coarse file clock (Windows) gives launch.json and a lesson written just after it the same time."""
+        bed = os.path.join(self.tmp, "bedrun")
+        os.makedirs(bed)
+        launch = os.path.join(bed, "launch.json")
+        with open(launch, "w") as f:
+            f.write("{}")
+        old = os.path.getmtime(launch) - 10
+        for fn in os.listdir(os.path.join(self.store, "lessons")):
+            os.utime(os.path.join(self.store, "lessons", fn), (old, old))
+        same = os.path.join(self.store, "lessons", "hand_failed.json")
+        with open(same, "w", encoding="utf-8") as f:
+            json.dump({"id": "hand_failed", "evidence": ["bedrun 1940: x"]}, f)
+        t = os.path.getmtime(launch)
+        os.utime(same, (t, t))
+        p = quarantine.plan(self.store, self.audit, "runb", self.dest, self.side, bed=bed)
+        self.assertIn("hand_failed", [m["id"] for m in p["move"]])
+
 if __name__ == "__main__":
     unittest.main()

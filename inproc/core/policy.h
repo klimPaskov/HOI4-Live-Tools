@@ -28,6 +28,8 @@ const post_build *policy_build(const char *uuid, char *why, size_t n);
 /* Fill the posting policy from the scan, the build identity and the launcher's opt-in (comma-separated family names).
  * Sets p->build_verified; when the build is not verified, posting is off and every family says why. */
 void policy_init(ipc_policy *p, const caps_table *t, const char *uuid, const char *optin);
+/* c10: the fast stage-2 limits (HOI4_INPROC_FAST=1 at launch) */
+void policy_fast(ipc_policy *p);
 
 /* bridge c9 (the research notes, Q3): whose event window the player may answer. recipient = the country of the window's
  * scope (the player for every window the player sees; 0 for a state-scoped event), from = the window's country field

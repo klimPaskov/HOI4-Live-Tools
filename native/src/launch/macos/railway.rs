@@ -91,7 +91,23 @@ pub(super) fn parse_victory_points(text: &str) -> Vec<(i32, f64)> {
     out
 }
 
+/// Kept per (folder, state) (hoi4_reach read the folder once per neighbouring state per call).
 pub(super) fn state_text(dir: &Path, state: i32) -> Result<String> {
+    type Kept = std::collections::HashMap<(std::path::PathBuf, i32), String>;
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Kept>> = std::sync::OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    let key = (dir.to_path_buf(), state);
+    if let Some(t) = kept.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+        return Ok(t.clone());
+    }
+    let t = state_text_uncached(dir, state)?;
+    kept.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, t.clone());
+    Ok(t)
+}
+
+fn state_text_uncached(dir: &Path, state: i32) -> Result<String> {
     let entries = std::fs::read_dir(dir.join("history/states"))
         .map_err(|_| Error::new("map_data_unavailable", "State history unreadable"))?;
     for entry in entries.flatten() {
@@ -315,7 +331,7 @@ fn queue_lines(process: &dyn Process) -> Result<i64> {
     let mut attempt = 0;
     loop {
         match queue_work(process) {
-            Err(e) if e.code == "torn_read" && attempt < 8 => {
+            Err(e) if e.code == "torn_read" && attempt < 8 && !crate::image::on_image() => {
                 attempt += 1;
                 crate::phase::sleep(Duration::from_millis(15 * attempt));
             }
