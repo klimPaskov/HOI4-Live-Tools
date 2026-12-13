@@ -412,8 +412,8 @@ impl Memory for BTreeMap<String, Value> {
 
 /// A lane: pure over the picture, the memory, the plan and its last outcomes. No tool calls, no
 /// sleeps, no model waits (a lane that wants the model writes a `Request` and keeps deciding
-/// with its computed default).
-pub trait Lane {
+/// with its computed default). `Send`: the core lives in the session's state across runs.
+pub trait Lane: Send {
     fn name(&self) -> &'static str;
     /// the sections it reads
     fn sections(&self) -> &[&'static str];
