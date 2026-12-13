@@ -624,7 +624,7 @@ pub fn control_with(
         }
         // once per plan: the key names the army's newest plan order (a new line is a new plan);
         // the army's executing flag in the armies read judges it
-        let plan_id = army.orders.iter().map(|o| o.id).max().unwrap_or(0);
+        let plan_id = army.orders.iter().flat_map(|o| std::iter::once(o.id).chain(o.children.iter().map(|c| c.id))).max().unwrap_or(0);
         if let Some((want, why)) = armies_want.get(&army.name) {
             if *want != army.executing {
                 let key = format!("army:{}|execute|{want}|plan:{plan_id}", army.name);

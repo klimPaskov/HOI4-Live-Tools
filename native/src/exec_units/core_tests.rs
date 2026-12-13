@@ -209,7 +209,14 @@ fn first_hour_on_a_start_the_lane_has_never_seen_builds_the_command_structure() 
     assert!(tools.contains(&"hoi4_army_assign"), "unassigned divisions folded into armies: {tools:?}");
     assert!(tools.contains(&"hoi4_army_detach"), "the over-limit army spills: {tools:?}");
     assert!(tools.contains(&"hoi4_army_group_create"), "armies grouped: {tools:?}");
-    assert!(tools.iter().any(|t| *t == "hoi4_army_move" || *t == "hoi4_army_front"), "the line gets holders: {tools:?}");
+    // the line's holders: in the first hour, or in the next when the structure reshapes the
+    // armies first (a merged or filled army gets its orders once the reshaping is sent)
+    game.hour.borrow_mut().0 += 1;
+    let _ = core.hour(&game, &json!({}), "L").unwrap();
+    let second: Vec<String> = game.batches().iter().skip(1).flat_map(|b| b["orders"].as_array().cloned().unwrap_or_default())
+        .filter_map(|o| o["tool"].as_str().map(str::to_string)).collect();
+    assert!(tools.iter().any(|t| *t == "hoi4_army_move" || *t == "hoi4_army_front")
+        || second.iter().any(|t| t == "hoi4_army_move" || t == "hoi4_army_front"), "the line gets holders: {tools:?} then {second:?}");
     // no order names an army the game does not have
     let known: Vec<String> = (1..=4).map(|k| format!("Army {k}")).collect();
     for o in &orders {
@@ -664,7 +671,9 @@ fn at_war_every_border_army_gets_a_front_an_offensive_and_executes_within_two_da
     eprintln!("[units-core poland war] first front +{:?} offensive +{:?} execute +{:?}; judged {judged}; sent {:?}",
         first("hoi4_army_front"), first("hoi4_army_offensive"), first("hoi4_army_plan"),
         sent.iter().map(|s| (s.0 - 60_791_157, s.1.as_str())).collect::<Vec<_>>());
-    assert_eq!(first("hoi4_army_front"), Some(0), "fronts in the war's first hour");
+    // the war's first hour, or the next when the structure moves divisions in the first (the
+    // remnant filled: the armies it touches get their lines once the reshaping is sent)
+    assert!(first("hoi4_army_front").is_some_and(|h| h <= 1), "fronts in the war's first hours");
     assert!(first("hoi4_army_offensive").is_some_and(|h| h <= 2), "offensives once the fronts stand");
     assert!(first("hoi4_army_plan").is_some_and(|h| h <= 26), "the plan executes within the first day's wait");
     let armies = game.armies.borrow();

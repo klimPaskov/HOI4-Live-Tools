@@ -462,6 +462,38 @@ pub fn potential(w: &World, task_armies: &BTreeSet<String>) -> (usize, usize, us
 /// (a landing, a paradrop, volunteers); `busy` armies are in an offensive that a merge or a
 /// detachment would disturb (never touched).
 pub fn structure(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<String>) -> StructPlan {
+    structure_with(w, task_armies, busy, &BTreeMap::new())
+}
+
+/// The divisions each army needs to hold its piece of the border at the enemy's force there:
+/// the front model's per-segment need (at war, or if war came; the frontage when no enemy force
+/// is read) summed over the border states the army stands in; an army on no border state needs
+/// an even share of the whole border's need. Empty when nothing borders an enemy (then no army is a remnant).
+pub fn hold_needs(w: &World, m: &crate::exec_units::front::FrontModel) -> BTreeMap<String, usize> {
+    let mut per_state: BTreeMap<u32, usize> = BTreeMap::new();
+    for g in &m.segments {
+        // with no enemy force read, the piece's frontage (a division a province of the line)
+        *per_state.entry(g.own_state).or_insert(0) += g.need.max(g.need_if_war).max(g.frontage.ceil() as usize);
+    }
+    let total: usize = per_state.values().sum();
+    let armies = w.armies.iter().filter(|a| !a.divs.is_empty()).count().max(1);
+    if total == 0 {
+        return BTreeMap::new();
+    }
+    // an army on no border state would get an even share of the whole border
+    let even = total.div_ceil(armies);
+    w.armies
+        .iter()
+        .map(|a| {
+            let n: usize = a.states.keys().filter_map(|s| per_state.get(s)).sum();
+            (a.name.clone(), if n == 0 { even } else { n })
+        })
+        .collect()
+}
+
+/// `structure` with each army's hold need (`hold_needs`): an army smaller than the need of its
+/// piece of the border is a remnant.
+pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<String>, hold: &BTreeMap<String, usize>) -> StructPlan {
     let mut plan = StructPlan {
         potential_before: potential(w, task_armies),
         ..Default::default()
@@ -546,19 +578,18 @@ pub fn structure(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<Stri
             break;
         }
     }
-    // 2b. a remnant (under a sixth of the limit, at least 4 divisions) goes into a neighbour with
-    // room even when the army count is not over the need: a 2-division army has no front worth
-    // a general
-    let remnant = (limit / 6).max(4);
+    // 2b. a remnant (too small to hold its piece of the border at the enemy's force there, see
+    // hold_needs) goes into a neighbour with room even when the army count is not over the need
     for i in alive.clone() {
         let n = size[&w.armies[i].name];
+        let Some(&remnant) = hold.get(&w.armies[i].name) else { continue };
         if n == 0 || n >= remnant || busy.contains(&w.armies[i].name) {
             continue;
         }
         let target = alive
             .iter()
             .copied()
-            .filter(|j| *j != i && !busy.contains(&w.armies[*j].name) && size[&w.armies[*j].name] >= remnant && room(&size, *j) >= n)
+            .filter(|j| *j != i && !busy.contains(&w.armies[*j].name) && size[&w.armies[*j].name] >= n && room(&size, *j) >= n)
             .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == w.armies[i].group, room(&size, *j)));
         if let Some(j) = target {
             let (from, into) = (w.armies[i].name.clone(), w.armies[j].name.clone());
@@ -566,7 +597,7 @@ pub fn structure(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<Stri
             size.insert(from.clone(), 0);
             plan.orders.push((
                 StructOrder::Merge { from: from.clone(), into: into.clone() },
-                format!("{from} is a remnant of {n} divisions (under {remnant}): it joins {into}"),
+                format!("{from} is a remnant of {n} divisions (its piece of the border needs {remnant} at the enemy's force): it joins {into}"),
             ));
             alive.retain(|x| *x != i);
         } else {

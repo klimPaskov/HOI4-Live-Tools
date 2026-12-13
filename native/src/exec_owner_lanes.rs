@@ -21,10 +21,10 @@ const DAY: GameHour = 24;
 /// family (the factories, production, balance and stockpile lanes) also opens lines, answers
 /// shortages and keeps the train line, which the core lane does not yet; owning the pool there
 /// made two writers.
-pub const CORE_POOLS: [&str; 4] = ["research", "construction", "training", "decisions"];
+pub const CORE_POOLS: [&str; 5] = ["research", "construction", "training", "decisions", "officer_corps"];
 
 /// Every pool with a core lane, owned or not (the writers row names each one's writer).
-pub const POOLS: [&str; 5] = ["research", "construction", "factories", "training", "decisions"];
+pub const POOLS: [&str; 6] = ["research", "construction", "factories", "training", "decisions", "officer_corps"];
 
 /// Whether the old tick lane `name` is off because a core lane owns its pool. Construction is
 /// owned while the plan has no construction rows and no build order (the core lane builds what
@@ -148,6 +148,7 @@ pub fn lanes() -> Vec<Box<dyn Lane>> {
         Box::new(FactoriesLane::default()),
         Box::new(TrainingLane::default()),
         Box::new(DecisionsLane::default()),
+        Box::new(OfficerCorpsLane::default()),
     ]
 }
 
@@ -898,8 +899,11 @@ pub struct TrainingLane {
     /// hoi4_template_get (hour, body): per template its fielded divisions, training days,
     /// manpower and equipment need
     details: Option<(GameHour, Value)>,
-    /// template -> hour the game refused it (it rests two days)
-    held: HashMap<String, GameHour>,
+    /// template -> signature of the template reads it was refused at (held until they change)
+    held: HashMap<String, u64>,
+    /// an event window refused the last order (events_open): no order until an events read shows
+    /// none open
+    events_block: bool,
     /// order id -> template
     sent: HashMap<String, String>,
     /// the hour a train order went out (the templates are read again before the next)
@@ -918,12 +922,51 @@ const DETAILS_READ: &str = "hoi4_template_get";
 /// The most lines one train order queues (the tool's bound).
 const TRAIN_MAX: u64 = 24;
 
-/// A training row's `when`, where the core can read it: no `when`, a date ("YYYY.MM.DD",
-/// "date >= YYYY.MM.DD", "date:YYYY.MM.DD") or an `all` of those. None: a predicate the core
-/// does not read (the row waits and says so).
+/// The memory row in which the tick writes its own verdicts of the plan's `when` predicates the
+/// core lanes read (decision rules, training rows, officer corps rows), judged by the tick's
+/// evaluator (plan_run::judge: focuses, wars, stocks, dates...) once a game hour.
+pub const WHEN_ROW: &str = "plan:when";
+
+/// The plan predicates a core lane asks the tick to judge (their text is the key of WHEN_ROW).
+pub fn core_whens(plan: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let rows = |k: &str| -> Vec<Value> {
+        match &plan[k] {
+            Value::Array(a) => a.clone(),
+            o @ Value::Object(_) => vec![o.clone()],
+            _ => Vec::new(),
+        }
+    };
+    for r in rows("decision_rules").iter().chain(rows("training").iter()).chain(rows("officer_corps").iter()) {
+        let w = &r["when"];
+        if !w.is_null() && !out.contains(w) {
+            out.push(w.clone());
+        }
+    }
+    out
+}
+
+/// A plan `when` as the core reads it: the tick's own verdict of this game hour (WHEN_ROW), else
+/// what the core reads itself: dates ("YYYY.MM.DD", "date >= ...", "date:..."), `all` (false when
+/// any part is false), `any` (true when any part is true), `not`. None: neither knows (the caller
+/// says so in its record and treats the row as a prior).
+fn plan_when(mem: &dyn Memory, when: &Value, now: GameHour) -> Option<bool> {
+    if when.is_null() {
+        return Some(true);
+    }
+    if let Some(row) = mem.get(WHEN_ROW).filter(|r| r["hour"].as_i64().is_some_and(|h| now - h < DAY)) {
+        if let Some(b) = row["truth"][when.to_string()].as_bool() {
+            return Some(b);
+        }
+    }
+    when_date_holds(when, now)
+}
+
+/// The part of a `when` the core reads without the tick (see `plan_when`).
 fn when_date_holds(when: &Value, now: GameHour) -> Option<bool> {
     match when {
         Value::Null => Some(true),
+        Value::String(t) if t.trim().is_empty() => Some(true),
         Value::String(t) => {
             let t = t.trim();
             let d = t
@@ -934,12 +977,26 @@ fn when_date_holds(when: &Value, now: GameHour) -> Option<bool> {
             crate::plan_predicate::date_hour(d).map(|at| now >= at)
         }
         Value::Object(m) if m.len() == 1 && m.contains_key("all") => {
-            let mut all = true;
-            for w in m["all"].as_array()? {
-                all &= when_date_holds(w, now)?;
+            let parts: Vec<Option<bool>> = m["all"].as_array()?.iter().map(|w| when_date_holds(w, now)).collect();
+            if parts.contains(&Some(false)) {
+                Some(false)
+            } else if parts.iter().all(|p| *p == Some(true)) {
+                Some(true)
+            } else {
+                None
             }
-            Some(all)
         }
+        Value::Object(m) if m.len() == 1 && m.contains_key("any") => {
+            let parts: Vec<Option<bool>> = m["any"].as_array()?.iter().map(|w| when_date_holds(w, now)).collect();
+            if parts.contains(&Some(true)) {
+                Some(true)
+            } else if parts.iter().all(|p| *p == Some(false)) {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Value::Object(m) if m.len() == 1 && m.contains_key("not") => when_date_holds(&m["not"], now).map(|b| !b),
         _ => None,
     }
 }
@@ -975,7 +1032,8 @@ pub struct TrainingNeed {
 
 /// The lines of `template` (its hoi4_template_get row) to open now. `stock`: hoi4_stockpile rows;
 /// `manpower`: the country's available manpower; `fielded`, `queued`: all own divisions and lines;
-/// `queued_here`: the template's queued lines; `wanted`: a plan row's own queue gap, if any.
+/// `queued_draw`: what every queued line of every template still draws per equipment archetype
+/// (they share the stock); `wanted`: a plan row's own queue gap, if any.
 #[allow(clippy::too_many_arguments)]
 pub fn training_need(
     plan: &Value,
@@ -984,7 +1042,7 @@ pub fn training_need(
     manpower: Option<f64>,
     fielded: u64,
     queued: u64,
-    queued_here: u64,
+    queued_draw: &HashMap<String, f64>,
     wanted: Option<u64>,
     now: GameHour,
 ) -> TrainingNeed {
@@ -1040,16 +1098,20 @@ pub fn training_need(
             .or_else(|| row["stockpile"].as_f64())
             .unwrap_or(0.0);
         let made = row["produced_per_day"].as_f64().unwrap_or(0.0).max(0.0);
-        let avail = cover + made * horizon - per * queued_here as f64;
+        let drawn = queued_draw.get(archetype.as_str()).copied().unwrap_or(0.0);
+        let avail = cover + made * horizon - drawn;
         let n = (avail / per).floor().max(0.0) as u64;
         if equip.as_ref().is_none_or(|(m, _)| n < *m) {
             let short = row["fielded_short"].as_f64().unwrap_or(0.0);
+            // the stock after the shortfall already counts the reinforcement first: the fielded
+            // divisions take what they lack before a new line draws anything
             let reinforce = if short > 0.0 {
-                format!(", the fielded divisions lacking {short:.0} come first (reinforcing them is worth more than a new division)")
+                format!("the fielded divisions' shortfall of {short:.0} is made good first ({cover:.0} left in stock after it)")
             } else {
-                String::new()
+                format!("{cover:.0} in stock")
             };
-            equip = Some((n, format!("{archetype} equips {n}: {cover:.0} in stock after the shortfall + {made:.1} a day over {horizon:.0} days, {per:.0} a division{reinforce}")));
+            let queued_part = if drawn > 0.0 { format!(", less {drawn:.0} the queued lines still draw") } else { String::new() };
+            equip = Some((n, format!("{archetype} equips {n}: {reinforce}, + {made:.1} a day over {horizon:.0} days{queued_part}, {per:.0} a division")));
         }
     }
     let by_men = match (manpower, totals["manpower"].as_f64().filter(|m| *m > 0.0)) {
@@ -1103,6 +1165,24 @@ impl TrainingLane {
                 .filter_map(|r| r["queued_lines"].as_u64())
                 .sum()
         })
+    }
+    /// What the queued lines of every template still draw per equipment archetype (their lines x
+    /// each division's need: the game equips a line as it trains).
+    fn queued_draw(&self) -> HashMap<String, f64> {
+        let mut out: HashMap<String, f64> = HashMap::new();
+        let Some((_, t)) = self.templates.as_ref() else {
+            return out;
+        };
+        for r in t["templates"].as_array().into_iter().flatten() {
+            let lines = r["queued_lines"].as_f64().unwrap_or(0.0);
+            let Some(name) = r["template"].as_str().filter(|_| lines > 0.0) else {
+                continue;
+            };
+            for (k, per) in self.detail(name).and_then(|d| d["totals"]["equipment_need"].as_object()).into_iter().flatten() {
+                *out.entry(k.clone()).or_insert(0.0) += lines * per.as_f64().unwrap_or(0.0);
+            }
+        }
+        out
     }
     fn detail(&self, template: &str) -> Option<&Value> {
         let (_, d) = self.details.as_ref()?;
@@ -1175,7 +1255,7 @@ impl TrainingLane {
             manpower,
             self.fielded_all(),
             self.queued_all(),
-            self.queued(template).unwrap_or(0),
+            &self.queued_draw(),
             wanted,
             pic.hour,
         ))
@@ -1205,12 +1285,15 @@ impl Lane for TrainingLane {
         if Self::stale(&self.details, pic.hour, None) {
             out.push((DETAILS_READ.to_string(), json!({})));
         }
+        if self.events_block {
+            out.push((EVENTS_READ.to_string(), json!({})));
+        }
         out
     }
     fn decide(
         &mut self,
         pic: &Picture,
-        _mem: &dyn Memory,
+        mem: &dyn Memory,
         plan: &Value,
         outcomes: &[Outcome],
         _broken: &[crate::exec_core::Assumption],
@@ -1228,17 +1311,37 @@ impl Lane for TrainingLane {
         if let Some(b) = pic.extra(DETAILS_READ, &json!({})) {
             self.details = Some((h, b.clone()));
         }
+        let reads_sig = |l: &Self| {
+            owners::signature(&(
+                l.templates.as_ref().map(|(_, b)| b.to_string()),
+                l.details.as_ref().map(|(_, b)| b.to_string()),
+            ))
+        };
         for o in outcomes {
-            if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) = (&o.result, self.sent.get(&o.id)) {
-                self.held.insert(t.clone(), h);
-                d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
-                    "why": format!("the game did not take it ({why}): rests two days")}));
+            if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) = (&o.result, self.sent.get(&o.id).cloned()) {
+                if why == "events_open" {
+                    // the template is not at fault: an event window stands; wait for it to close
+                    self.events_block = true;
+                    d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
+                        "why": "an event window refused the order (events_open): no train order until the events read shows none open"}));
+                } else {
+                    let sig = reads_sig(self);
+                    self.held.insert(t.clone(), sig);
+                    d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
+                        "why": format!("the game did not take it ({why}): held until the template reads change")}));
+                }
             }
             if !matches!(o.result, Result_::Pending) && o.id.starts_with("train:") {
                 self.waiting = None;
             }
         }
-        self.held.retain(|_, at| h - *at < 2 * DAY);
+        if let Some(e) = pic.extra(EVENTS_READ, &json!({})) {
+            if e["events"].as_array().is_none_or(|a| a.is_empty()) {
+                self.events_block = false;
+            }
+        }
+        let now_sig = reads_sig(self);
+        self.held.retain(|_, sig| *sig == now_sig);
         if self.waiting.is_some_and(|w| h - w >= DAY) {
             self.waiting = None;
         }
@@ -1260,6 +1363,10 @@ impl Lane for TrainingLane {
         if !alert_up(pic, TRAIN_ALERT) || self.waiting.is_some() {
             return d;
         }
+        if self.events_block {
+            self.quiet(&mut d, h, "nothing trains while an event window stands (the last order was refused events_open)".into());
+            return d;
+        }
         if self.templates.is_none() || self.details.is_none() {
             self.quiet(&mut d, h, "nothing trains; the template reads have not answered (hoi4_division_templates, hoi4_template_get)".into());
             return d;
@@ -1272,6 +1379,7 @@ impl Lane for TrainingLane {
         };
         let mut why_not: Vec<String> = Vec::new();
         let mut pick: Option<(String, u64, Option<i64>, String)> = None;
+        let rows_empty = rows.is_empty();
         if !rows.is_empty() {
             // several rows of one template add up (the game counts queued lines per template)
             let mut before: HashMap<String, u64> = HashMap::new();
@@ -1281,19 +1389,19 @@ impl Lane for TrainingLane {
                     why_not.push(format!("{template}: no such template in the game"));
                     continue;
                 };
-                match when_date_holds(&row["when"], h) {
+                match plan_when(mem, &row["when"], h) {
                     Some(true) => {}
                     Some(false) => {
                         why_not.push(format!("{template}: its when does not hold"));
                         continue;
                     }
                     None => {
-                        why_not.push(format!("{template}: its when is a predicate the core does not read"));
+                        why_not.push(format!("{template}: its when is read by neither the tick nor the core"));
                         continue;
                     }
                 }
                 if self.held.contains_key(&template) {
-                    why_not.push(format!("{template}: rests after a refusal"));
+                    why_not.push(format!("{template}: held after a refusal until the template reads change"));
                     continue;
                 }
                 let prior = before.entry(template.clone()).or_insert(0);
@@ -1313,23 +1421,32 @@ impl Lane for TrainingLane {
                     }
                     wanted = wanted.min(room);
                 }
-                if let Some(short) = Self::short(pic, &Self::guards(plan, row)) {
-                    why_not.push(format!("{template}: waits, {short}"));
-                    continue;
-                }
                 let Some(need) = self.need(pic, plan, &template, Some(wanted)) else {
                     why_not.push(format!("{template}: no template detail read"));
                     continue;
                 };
+                // the row's stock threshold is a prior: the computation (stock after the fielded
+                // shortfall plus the lines' output up to the next reachable theatre) overrules it
+                let short = Self::short(pic, &Self::guards(plan, row));
                 if need.lines == 0 {
-                    why_not.push(need.why);
+                    why_not.push(match short {
+                        Some(s) => format!("{template}: {s}, and {}", need.why),
+                        None => need.why,
+                    });
                     continue;
                 }
                 let deploy = row["deploy_state"].as_i64().or(deploy_default);
-                pick = Some((template, need.lines, deploy, format!("the plan's training row; {}", need.why)));
+                let why = match short {
+                    Some(s) => format!("the plan's training row; the computation overrules its stock threshold ({s}): {}", need.why),
+                    None => format!("the plan's training row; {}", need.why),
+                };
+                pick = Some((template, need.lines, deploy, why));
                 break;
             }
-        } else {
+        }
+        // the plan's rows are a prior: when they open no line, the lane's own computation decides
+        // among the templates that exist
+        if pick.is_none() {
             // by need: the templates the fielded divisions use, most used first
             let mut names: Vec<(u64, String)> = self.details.as_ref().map_or(Vec::new(), |(_, t)| {
                 t["templates"]
@@ -1356,15 +1473,22 @@ impl Lane for TrainingLane {
                 why_not.push("no template the game has not refused".into());
             }
         }
+        if let Some(p) = pick.as_mut().filter(|_| !rows_empty) {
+            if !p.3.starts_with("the plan's") {
+                p.3 = format!("the plan's rows opened no line ({}); {}", why_not.iter().take(4).cloned().collect::<Vec<_>>().join("; "), p.3);
+            }
+        }
         let Some((template, count, deploy, why)) = pick else {
             let shown: Vec<String> = why_not.iter().take(6).cloned().collect();
             self.quiet(&mut d, h, format!("nothing trains: {}", shown.join("; ")));
             return d;
         };
-        let mut args = json!({"template": template, "count": count});
-        if let Some(id) = deploy {
-            args["deploy_state_id"] = json!(id);
-        }
+        // the train tool needs a location (a queue without one never deploys)
+        let Some(deploy) = deploy else {
+            self.quiet(&mut d, h, format!("{template}: {count} lines wanted, no deploy state (no plan row names one, the wars read gives no capital or front state)"));
+            return d;
+        };
+        let args = json!({"template": template, "count": count, "deploy_state_id": deploy});
         let id = format!("train:{template}");
         let mut o = Order::new("training", id.clone(), "hoi4_train", args);
         o.objects = vec![format!("training:{template}")];
@@ -1389,17 +1513,28 @@ impl Lane for TrainingLane {
 /// in factory-years for this country, from the game's own scripts) per political power, taken
 /// only with the power above what the plan's own political picks hold. The listing opens the
 /// panel (it takes the input lease), so it goes the slow path as a read order, at most once a
-/// game day and at once when the alert rises; the take follows from that listing.
+/// game day, at once when the alert rises and after a take; the take follows from that listing.
+///
+/// No rest by the clock: a taken decision is held until a listing made after the take shows it
+/// enabled again (no timer of it running); a refused one until what refused it changed: the
+/// power reaches its cost (a refusal for power), else its own rows in the listing or the open
+/// events differ from those at the refusal.
 #[derive(Default)]
 pub struct DecisionsLane {
-    /// the last listing (hour, body)
+    /// the last listing (hour asked, body)
     listing: Option<(GameHour, Value)>,
     /// the read order out and its hour (its answer comes back as `answer:<id>`)
     asked: Option<(GameHour, String)>,
     /// hoi4_economy (hour, body): political power and the country the value is judged for
     economy: Option<(GameHour, Value)>,
-    /// decision -> hour it rests until (taken, or refused)
-    rest: HashMap<String, GameHour>,
+    /// the open events' signature (hoi4_events), read while a take is out or a refusal is held
+    events: Option<u64>,
+    /// decision -> why it is not offered again until a fact changes
+    held: HashMap<String, DecisionHold>,
+    /// decision -> hour its take went out (no second take until its outcome)
+    pending: HashMap<String, GameHour>,
+    /// the hour of the last take the game applied (the next listing is due at once)
+    changed: Option<GameHour>,
     /// rule id -> successful takes
     taken: HashMap<String, u64>,
     /// order id -> (decision, rule id)
@@ -1410,12 +1545,80 @@ pub struct DecisionsLane {
     watch: IdleWatch,
 }
 
+/// Why a decision is not offered again, and the facts that release it.
+#[derive(Clone, Debug, PartialEq)]
+enum DecisionHold {
+    /// taken at this hour: offered again once a listing asked later shows it enabled
+    Taken(GameHour),
+    /// refused with `code` at `at`: its rows' signature, the power and its cost, the open events
+    Refused { code: String, at: GameHour, rows: u64, pp: f64, cost: Option<f64>, events: Option<u64> },
+}
+
 const DECISION_ALERT: &str = "decisions_available";
 const DECISIONS_READ: &str = "hoi4_decisions_list";
-/// A decision taken rests this long before it is looked at again (its effects show first).
-const DECISION_REST: GameHour = 30 * DAY;
-/// A decision the game refused rests this long (the listing of the next day judges it again).
-const DECISION_REFUSED_REST: GameHour = 3 * DAY;
+const EVENTS_READ: &str = "hoi4_events";
+
+/// The rows of `key` in a listing, as the facts a refusal rests on (enabled, timer, title, cost).
+fn decision_rows_sig(listing: &Value, key: &str) -> u64 {
+    let mut rows: Vec<String> = listing["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["decision"] == json!(key))
+        .map(|r| format!("{}|{}|{}|{}", r["enabled"], r["active_timer"], r["title"], r["cost"]))
+        .collect();
+    rows.sort();
+    owners::signature(&rows)
+}
+
+/// The open events (their keys, in order), as a signature.
+fn events_sig(body: &Value) -> u64 {
+    let keys: Vec<String> = body["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| e["event"].to_string())
+        .collect();
+    owners::signature(&keys)
+}
+
+/// A row of `key` is offered: enabled, and no timer of the decision runs.
+fn decision_ready(listing: &Value, key: &str) -> bool {
+    let rows: Vec<&Value> = listing["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["decision"] == json!(key))
+        .collect();
+    !rows.iter().any(|r| r["active_timer"] == json!(true)) && rows.iter().any(|r| r["enabled"] == json!(true))
+}
+
+impl DecisionHold {
+    /// Whether the facts the hold rests on changed (`listed`: the hour the listing was asked).
+    fn released(&self, key: &str, listing: &Value, listed: GameHour, pp: Option<f64>, events: Option<u64>) -> Option<String> {
+        match self {
+            DecisionHold::Taken(at) => (listed > *at && decision_ready(listing, key))
+                .then(|| "a listing after the take shows it enabled again".to_string()),
+            DecisionHold::Refused { code, at, rows, pp: was, cost, events: ev } => {
+                if code == "insufficient_political_power" {
+                    let now = pp?;
+                    return match cost {
+                        Some(c) if now + 1e-6 >= *c => Some(format!("the power {now:.0} reaches its cost {c:.0}")),
+                        None if now > *was => Some(format!("the power rose from {was:.0} to {now:.0}")),
+                        _ => None,
+                    };
+                }
+                if listed > *at && decision_rows_sig(listing, key) != *rows {
+                    return Some(format!("its rows in the listing changed since the refusal ({code})"));
+                }
+                if ev.is_some() && events.is_some() && events != *ev {
+                    return Some(format!("the open events changed since the refusal ({code})"));
+                }
+                None
+            }
+        }
+    }
+}
 
 impl DecisionsLane {
     fn pp(&self) -> Option<f64> {
@@ -1429,12 +1632,22 @@ impl DecisionsLane {
                 "chose": {"id": "decisions"}, "why": why}));
         }
     }
-    /// The listing is due: none in the last game day, or the alert rose after the last.
+    /// The listing is due: none in the last game day, the alert rose after the last, or a take
+    /// changed what is offered since.
     fn listing_due(&self, hour: GameHour) -> bool {
         match &self.asked {
-            Some((at, _)) => hour - *at >= DAY || self.alert_since.is_some_and(|s| s > *at),
+            Some((at, _)) => {
+                hour - *at >= DAY
+                    || self.alert_since.is_some_and(|s| s > *at)
+                    || self.changed.is_some_and(|c| c >= *at)
+            }
             None => true,
         }
+    }
+    /// The open events are read while a take is out or a refusal waits on them.
+    fn wants_events(&self) -> bool {
+        !self.pending.is_empty()
+            || self.held.values().any(|h| matches!(h, DecisionHold::Refused { code, .. } if code != "insufficient_political_power"))
     }
 }
 
@@ -1455,14 +1668,17 @@ impl Lane for DecisionsLane {
                         .is_some_and(|(_, id)| mem.get(&format!("answer:{id}")).is_some_and(|v| !v.is_null()))))
     }
     fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
-        if self.gate.owns()
-            && alert_up(pic, DECISION_ALERT)
-            && self.economy.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY || self.listing.as_ref().is_some_and(|(l, _)| l > at))
-        {
-            vec![(ECONOMY.to_string(), json!({}))]
-        } else {
-            Vec::new()
+        let mut out = Vec::new();
+        if !self.gate.owns() || !alert_up(pic, DECISION_ALERT) {
+            return out;
         }
+        if self.economy.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY || self.listing.as_ref().is_some_and(|(l, _)| l > at)) {
+            out.push((ECONOMY.to_string(), json!({})));
+        }
+        if self.wants_events() {
+            out.push((EVENTS_READ.to_string(), json!({})));
+        }
+        out
     }
     fn decide(
         &mut self,
@@ -1488,37 +1704,77 @@ impl Lane for DecisionsLane {
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((h, e.clone()));
         }
-        // the listing the slow path made
-        if let Some((_, id)) = &self.asked {
+        if let Some(e) = pic.extra(EVENTS_READ, &json!({})) {
+            self.events = Some(events_sig(e));
+        }
+        // the listing the slow path made (kept with the hour it was asked)
+        if let Some((at, id)) = &self.asked {
             let key = format!("answer:{id}");
             if let Some(v) = mem.get(&key).filter(|v| !v.is_null()) {
-                self.listing = Some((h, v.clone()));
+                self.listing = Some((*at, v.clone()));
                 d.writes.push(MemoryWrite { key, value: Value::Null });
             }
         }
+        let pp_now = self.pp();
         for o in outcomes {
             if let Some((key, rule)) = self.sent.get(&o.id).cloned() {
                 match &o.result {
+                    Result_::Pending => continue,
                     Result_::Applied => {
-                        self.rest.insert(key, h + DECISION_REST);
+                        self.held.insert(key.clone(), DecisionHold::Taken(h));
                         if let Some(r) = rule {
                             *self.taken.entry(r).or_insert(0) += 1;
                         }
                         // the take changed what is enabled: the next listing judges again
                         self.listing = None;
+                        self.changed = Some(h);
                     }
                     Result_::Refused(why) | Result_::Diverged(why) => {
-                        self.rest.insert(key.clone(), h + DECISION_REFUSED_REST);
+                        let listing = self.listing.as_ref().map(|(_, l)| l);
+                        let cost = listing.and_then(|l| {
+                            l["decisions"].as_array().into_iter().flatten()
+                                .find(|r| r["decision"] == json!(key))
+                                .and_then(|r| r["cost"].as_f64())
+                        });
+                        let hold = DecisionHold::Refused {
+                            code: why.clone(),
+                            at: h,
+                            rows: listing.map_or(0, |l| decision_rows_sig(l, &key)),
+                            pp: pp_now.unwrap_or(0.0),
+                            cost,
+                            events: self.events,
+                        };
                         d.records.push(json!({"kind": "hold", "by": "pool:decisions", "chose": {"id": key},
-                            "why": format!("the game did not take it ({why}): rests 3 days")}));
+                            "why": format!("the game did not take it ({why}): held until {}", if why == "insufficient_political_power" {
+                                "the power reaches its cost".to_string()
+                            } else {
+                                "its rows in the listing or the open events change".to_string()
+                            })}));
+                        self.held.insert(key.clone(), hold);
                     }
-                    _ => {}
+                    Result_::Deferred(_) => {}
                 }
+                self.pending.remove(&key);
+                self.sent.remove(&o.id);
             }
         }
-        self.rest.retain(|_, until| *until > h);
+        // a take whose order outlived its own age without an outcome no longer blocks the key
+        self.pending.retain(|_, at| h - *at < DAY);
         if !alert {
             return d;
+        }
+        // a hold ends when the facts it rests on changed (never by the clock)
+        if let Some((listed, listing)) = self.listing.clone() {
+            let events = self.events;
+            let mut freed = Vec::new();
+            self.held.retain(|key, hold| match hold.released(key, &listing, listed, pp_now, events) {
+                Some(why) => {
+                    freed.push(json!({"kind": "release", "by": "pool:decisions", "chose": {"id": key}, "why": why}));
+                    false
+                }
+                None => true,
+            });
+            d.records.extend(freed);
         }
         // a listing older than a game day is read again (at most once a day, or on the alert)
         let fresh = self.listing.as_ref().is_some_and(|(at, _)| h - *at < DAY);
@@ -1546,8 +1802,9 @@ impl Lane for DecisionsLane {
                 && !r["active_timer"].as_bool().unwrap_or(false)
                 && r["cost"].as_f64().is_none_or(|c| c <= budget + 1e-6)
         };
-        let resting = |k: &str| self.rest.contains_key(k);
+        let resting = |k: &str| self.held.contains_key(k) || self.pending.contains_key(k);
         let mut why_not: Vec<String> = Vec::new();
+        let mut rule_why: Vec<String> = Vec::new();
         // (decision, target, rule id, why)
         let mut pick: Option<(String, Option<String>, Option<String>, String)> = None;
         // the plan's rules, in order
@@ -1560,11 +1817,13 @@ impl Lane for DecisionsLane {
             if rule["max"].as_u64().is_some_and(|m| self.taken.get(&id).copied().unwrap_or(0) >= m) {
                 continue;
             }
-            match when_date_holds(&rule["when"], h) {
+            match plan_when(mem, &rule["when"], h) {
                 Some(true) => {}
                 Some(false) => continue,
                 None => {
-                    why_not.push(format!("{key}: its when is a predicate the core does not read"));
+                    // a condition neither the tick nor the core reads is no gate: the decision
+                    // is judged by value below like any other
+                    rule_why.push(format!("{key}: its when is read by neither the tick nor the core (judged by value)"));
                     continue;
                 }
             }
@@ -1601,18 +1860,30 @@ impl Lane for DecisionsLane {
                 plan,
             );
             let budget = pp - reserve;
-            let planned: Vec<&str> = plan["decision_rules"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| r["decision"].as_str())
-                .collect();
+            // a decision the plan's rules time is left to them while every rule of it is known
+            // not to hold now (its date, its condition) or used up; a rule nobody can read is a
+            // prior, and its decision is judged by value
+            let rules_of = |key: &str| -> Vec<&Value> {
+                plan["decision_rules"].as_array().into_iter().flatten().filter(|r| r["decision"] == json!(key)).collect()
+            };
+            let left_to_rules = |key: &str| {
+                let rs = rules_of(key);
+                !rs.is_empty()
+                    && rs.iter().enumerate().all(|(i, r)| {
+                        let id = r["id"].as_str().map_or_else(|| format!("{i}:{key}"), str::to_string);
+                        r["max"].as_u64().is_some_and(|m| self.taken.get(&id).copied().unwrap_or(0) >= m)
+                            || plan_when(mem, &r["when"], h) == Some(false)
+                    })
+            };
             let mut best: Option<(f64, String, String, f64, f64)> = None;
             let mut short: Vec<String> = Vec::new();
             for r in &rows {
                 let key = r["decision"].as_str().unwrap_or("");
+                if !key.is_empty() && left_to_rules(key) && r["enabled"] == json!(true) {
+                    why_not.push(format!("{key}: left to the plan's rules (none holds now)"));
+                }
                 if key.is_empty()
-                    || planned.contains(&key)
+                    || left_to_rules(key)
                     || crate::plan_run::decision_forbidden(plan, key)
                     || resting(key)
                     || r["enabled"] != json!(true)
@@ -1621,7 +1892,18 @@ impl Lane for DecisionsLane {
                     continue;
                 }
                 let Some((value, terms, _)) = crate::pick_value::value(&r["effects"], &ctx, plan) else {
-                    why_not.push(format!("{key}: nothing in its effects is valued"));
+                    // not worthless: unpriced, with the effect names the value function lacks
+                    let mut names: Vec<String> = Vec::new();
+                    fn walk(v: &Value, at: &str, out: &mut Vec<String>) {
+                        if let Some(m) = v.as_object() {
+                            for (k, x) in m {
+                                let path = if at.is_empty() { k.clone() } else { format!("{at}.{k}") };
+                                if x.is_object() { walk(x, &path, out) } else { out.push(path) }
+                            }
+                        }
+                    }
+                    walk(&r["effects"], "", &mut names);
+                    why_not.push(format!("{key}: unpriced (effects {})", if names.is_empty() { "not read".to_string() } else { names.iter().take(6).cloned().collect::<Vec<_>>().join(", ") }));
                     continue;
                 };
                 if value <= 0.0 {
@@ -1652,8 +1934,15 @@ impl Lane for DecisionsLane {
             }
         }
         let Some((key, target, rule, why)) = pick else {
-            let shown: Vec<String> = why_not.iter().take(6).cloned().collect();
-            self.quiet(&mut d, h, format!("no decision taken: {}", if shown.is_empty() { "none offered is enabled and affordable".to_string() } else { shown.join("; ") }));
+            // what the value judged first (each with its numbers), then the rules
+            let shown: Vec<String> = why_not.iter().take(8).cloned().collect();
+            let offered = rows.iter().filter(|r| r["enabled"] == json!(true)).count();
+            self.quiet(&mut d, h, format!(
+                "no decision taken: {} offered, {offered} enabled, {pp:.0} power ({reserve:.0} held for the plan's picks): {}{}",
+                rows.len(),
+                if shown.is_empty() { "none enabled is affordable and unheld".to_string() } else { shown.join("; ") },
+                if rule_why.is_empty() { String::new() } else { format!("; rules: {}", rule_why.iter().take(4).cloned().collect::<Vec<_>>().join("; ")) }
+            ));
             return d;
         };
         let mut args = json!({"decision": key});
@@ -1666,11 +1955,317 @@ impl Lane for DecisionsLane {
         o.cause = format!("{h}:{key}");
         o.max_age = DAY;
         self.sent.insert(id, (key.clone(), rule));
-        // no second take of it until the outcome or its rest
-        self.rest.insert(key.clone(), h + DAY);
+        // no second take of it until the outcome
+        self.pending.insert(key.clone(), h);
         d.records.push(json!({"kind": "choose", "by": "pool:decisions",
             "chose": {"id": key, "order": "hoi4_decision_take", "target": target}, "why": why}));
         d.orders.push(o);
+        d
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Officer corps
+
+/// Officer corps spirits, on the game's modify_officer_corps alert: every empty spirit slot of a
+/// branch is filled from the spirits its category offers (hoi4_officer_corps_state: a pure read,
+/// spirits per slot with the modifiers and prices of their scripts). The plan's `officer_corps`
+/// rows rank first (a date in a row's `when` is kept only with `when_strict`; other terms are the
+/// plan's preferred moment, a prior the core does not read); else each spirit is valued by its
+/// modifiers (owners::modifier_points, `value.doctrine_weights`) times the stake of the targets
+/// the branch's experience serves, per experience point. The best of a branch is taken when the
+/// experience above the reserve the tick holds (`xp:reserve`) pays for it, else the branch saves
+/// for it. One order per branch at a time (the spend changes the experience). A refused spirit is
+/// held until what refused it changed: the experience grew (too little experience), else the
+/// spirits taken or the slot's offer changed.
+#[derive(Default)]
+pub struct OfficerCorpsLane {
+    /// the read (hour, body)
+    read: Option<(GameHour, Value)>,
+    /// an outcome came since the last read (the next one is due at once)
+    stale: bool,
+    /// spirit -> (refusal code, what frees it)
+    held: HashMap<String, (String, SpiritHold)>,
+    /// order id -> (spirit, branch, experience at sending)
+    sent: HashMap<String, (String, String, f64)>,
+    /// branch -> hour of the order out
+    waiting: HashMap<String, GameHour>,
+    alert_since: Option<GameHour>,
+    told: Option<GameHour>,
+    gate: Gate,
+    watch: IdleWatch,
+    /// branch -> hour its saving was last said
+    saving_told: HashMap<String, GameHour>,
+}
+
+/// What frees a refused spirit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SpiritHold {
+    /// too little experience: the branch's experience at the refusal (more frees it)
+    Experience(f64),
+    /// any other refusal: the signature of the spirits taken and its slot's offer
+    Facts(u64),
+}
+
+const OFFICER_READ: &str = "hoi4_officer_corps_state";
+const OFFICER_ALERT: &str = "modify_officer_corps";
+
+/// A spirit name or key as compared with a plan row (case, spaces and punctuation ignored).
+fn spirit_norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The doctrine folder whose targets a branch's experience serves.
+fn branch_folder(branch: &str) -> &'static str {
+    match branch {
+        "navy" => "naval",
+        "air" => "air",
+        _ => "land",
+    }
+}
+
+impl OfficerCorpsLane {
+    fn quiet(&mut self, d: &mut Decision, hour: GameHour, why: String) {
+        if self.told.is_none_or(|t| hour - t >= DAY) {
+            self.told = Some(hour);
+            d.records.push(json!({"kind": "hold", "by": "pool:officer_corps",
+                "chose": {"id": "officer_corps"}, "why": why}));
+        }
+    }
+    /// What a non-experience refusal of `spirit` rests on: every slot's taken spirits and the
+    /// offer of its own slot.
+    fn sig(read: &Value, spirit: &str) -> u64 {
+        let taken: Vec<String> = read["slots"].as_array().into_iter().flatten().map(|s| s["taken"].to_string()).collect();
+        let offer: Vec<String> = read["slots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["offered"].as_array().is_some_and(|o| o.iter().any(|x| x["spirit"] == json!(spirit))))
+            .map(|s| s["offered"].to_string())
+            .collect();
+        owners::signature(&(taken, offer))
+    }
+    fn xp(read: &Value, branch: &str) -> Option<f64> {
+        read["experience"][branch].as_f64()
+    }
+}
+
+impl Lane for OfficerCorpsLane {
+    fn name(&self) -> &'static str {
+        "officer_corps"
+    }
+    fn sections(&self) -> &[&'static str] {
+        &["alerts"]
+    }
+    fn due(&self, pic: &Picture, _mem: &dyn Memory) -> bool {
+        self.gate.asking(pic.hour)
+            || (self.gate.owns() && (alert_up(pic, OFFICER_ALERT) || !self.waiting.is_empty()))
+    }
+    fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
+        let alert = alert_up(pic, OFFICER_ALERT);
+        if self.gate.owns()
+            && alert
+            && (self.stale
+                || self.read.as_ref().is_none_or(|(at, _)| {
+                    pic.hour - *at >= DAY || self.alert_since.is_some_and(|s| s > *at)
+                }))
+        {
+            vec![(OFFICER_READ.to_string(), json!({}))]
+        } else {
+            Vec::new()
+        }
+    }
+    fn decide(
+        &mut self,
+        pic: &Picture,
+        mem: &dyn Memory,
+        plan: &Value,
+        outcomes: &[Outcome],
+        _broken: &[crate::exec_core::Assumption],
+    ) -> Decision {
+        let mut d = Decision::default();
+        if !self.gate.set(plan, "officer_corps", pic.hour) {
+            return d;
+        }
+        let h = pic.hour;
+        let alert = alert_up(pic, OFFICER_ALERT);
+        if alert {
+            self.alert_since.get_or_insert(h);
+        } else {
+            self.alert_since = None;
+        }
+        d.records.extend(self.watch.see(pic, OFFICER_ALERT, "officer_corps", true));
+        if let Some(b) = pic.extra(OFFICER_READ, &json!({})) {
+            self.read = Some((h, b.clone()));
+            self.stale = false;
+        }
+        for o in outcomes {
+            let Some((spirit, branch, xp_at)) = self.sent.get(&o.id).cloned() else {
+                continue;
+            };
+            match &o.result {
+                Result_::Pending => continue,
+                Result_::Refused(code) | Result_::Diverged(code) => {
+                    let hold = if code == "insufficient_experience" {
+                        SpiritHold::Experience(xp_at)
+                    } else {
+                        SpiritHold::Facts(self.read.as_ref().map_or(0, |(_, r)| Self::sig(r, &spirit)))
+                    };
+                    d.records.push(json!({"kind": "hold", "by": "pool:officer_corps", "chose": {"id": spirit},
+                        "why": format!("the game did not take it ({code}): held until {}", if code == "insufficient_experience" {
+                            "the experience grows"
+                        } else {
+                            "the spirits taken or its slot's offer change"
+                        })}));
+                    self.held.insert(spirit.clone(), (code.clone(), hold));
+                }
+                Result_::Applied | Result_::Deferred(_) => {}
+            }
+            self.waiting.remove(&branch);
+            self.sent.remove(&o.id);
+            self.stale = true;
+        }
+        self.waiting.retain(|_, at| h - *at < DAY);
+        // after an outcome the experience and the slots changed: decide on the next read only
+        if !alert || self.stale {
+            return d;
+        }
+        let Some((_, read)) = self.read.clone() else {
+            return d;
+        };
+        // a hold ends when the fact it rests on changed
+        let mut freed = Vec::new();
+        self.held.retain(|spirit, (code, hold)| {
+            let why = match *hold {
+                SpiritHold::Experience(was) => {
+                    let branch = read["slots"].as_array().into_iter().flatten()
+                        .find(|s| s["offered"].as_array().is_some_and(|o| o.iter().any(|x| x["spirit"] == json!(spirit))))
+                        .and_then(|s| s["branch"].as_str())
+                        .unwrap_or("army");
+                    Self::xp(&read, branch)
+                        .filter(|xp| *xp > was + 1e-6)
+                        .map(|xp| format!("the {branch} experience grew from {was:.1} to {xp:.1} since the refusal"))
+                }
+                SpiritHold::Facts(sig) => (Self::sig(&read, spirit) != sig)
+                    .then(|| format!("the spirits taken or its slot's offer changed since the refusal ({code})")),
+            };
+            match why {
+                Some(why) => {
+                    freed.push(json!({"kind": "release", "by": "pool:officer_corps", "chose": {"id": spirit}, "why": why}));
+                    false
+                }
+                None => true,
+            }
+        });
+        d.records.extend(freed);
+        if read["slots"].as_array().is_none_or(|a| a.iter().all(|s| s["taken"].is_null())) {
+            self.quiet(&mut d, h, "the officer corps read shows no slot or no taken spirits (unreadable): nothing is picked blind".into());
+            return d;
+        }
+        let rows: Vec<&Value> = plan["officer_corps"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+        let weights = plan["value"]["doctrine_weights"].as_object();
+        let reserve_of = |branch: &str| {
+            mem.get("xp:reserve")
+                .and_then(|r| r[branch].as_f64())
+                .or_else(|| plan["manage"]["xp_reserve"][branch].as_f64())
+                .unwrap_or(0.0)
+        };
+        let mut why_not: Vec<String> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        // (branch) -> best (rank, score, spirit, slot arg, category, cost, why)
+        let mut best: std::collections::BTreeMap<String, (u8, f64, String, String, String, f64, String)> = Default::default();
+        for slot in read["slots"].as_array().into_iter().flatten() {
+            let branch = slot["branch"].as_str().unwrap_or("army").to_string();
+            let category = slot["slot"].as_str().unwrap_or("").to_string();
+            // the window's slot index: the category's place among its branch's (the order of
+            // common/idea_tags, as the view draws them)
+            let k = {
+                let n = index.entry(branch.clone()).or_insert(0);
+                *n += 1;
+                *n - 1
+            };
+            if slot["taken"].as_array().is_none_or(|t| !t.is_empty()) {
+                continue;
+            }
+            let stake: f64 = owners::targets(plan)
+                .iter()
+                .filter(|t| owners::folder_serves(branch_folder(&branch), &t.kind))
+                .map(|t| t.weight * owners::urgency(t, h))
+                .sum();
+            for o in slot["offered"].as_array().into_iter().flatten() {
+                let key = o["spirit"].as_str().unwrap_or("");
+                if key.is_empty() || self.held.contains_key(key) {
+                    continue;
+                }
+                let cost = o["cost"].as_f64().unwrap_or(f64::INFINITY);
+                let name = o["name"].as_str().unwrap_or("");
+                let row = rows.iter().position(|r| {
+                    r["spirit"].as_str().is_some_and(|w| {
+                        let w = spirit_norm(w);
+                        w == spirit_norm(key) || (!name.is_empty() && w == spirit_norm(name))
+                    }) && (r["when_strict"] != json!(true) || plan_when(mem, &r["when"], h) == Some(true))
+                });
+                let slot_arg = row
+                    .and_then(|i| rows[i]["slot"].as_str())
+                    .filter(|s| s.starts_with(&format!("{branch}:")))
+                    .map_or_else(|| format!("{branch}:{k}"), str::to_string);
+                let (rank, score, why) = match row {
+                    Some(i) => (3u8, -(i as f64), "the plan's officer corps row".to_string()),
+                    None => {
+                        let m = o["modifiers"].as_object();
+                        let points = m.map_or(0.0, |m| owners::modifier_points(m, weights));
+                        if points <= 0.0 || !cost.is_finite() {
+                            why_not.push(format!("{key}: nothing in its script is valued ({points:+.3})"));
+                            continue;
+                        }
+                        let value = if stake > 0.0 { stake * points } else { points };
+                        (1, value / cost.max(1.0), format!(
+                            "by value: {points:.3} modifier points{} for {cost:.0} {branch} experience ({})",
+                            if stake > 0.0 { format!(" x stake {stake:.3} of the targets the {branch} experience serves") } else { String::new() },
+                            owners::DOCTRINE_SCALE))
+                    }
+                };
+                let better = best.get(&branch).is_none_or(|b| (rank, score) > (b.0, b.1));
+                if better {
+                    best.insert(branch.clone(), (rank, score, key.to_string(), slot_arg, category.clone(), cost, why));
+                }
+            }
+        }
+        for (branch, (rank, score, spirit, slot_arg, category, cost, why)) in best {
+            if self.waiting.contains_key(&branch) {
+                continue;
+            }
+            let xp = Self::xp(&read, &branch).unwrap_or(0.0);
+            let reserve = reserve_of(&branch);
+            if xp - reserve + 1e-6 < cost {
+                let line = format!("{branch}: saves for {spirit} ({why}): costs {cost:.0}, {xp:.1} held, {reserve:.0} kept back");
+                // a saving branch is said once a game day, each branch on its own
+                if self.saving_told.get(&branch).is_none_or(|t| h - *t >= DAY) {
+                    self.saving_told.insert(branch.clone(), h);
+                    d.records.push(json!({"kind": "hold", "by": "pool:officer_corps", "chose": {"id": spirit}, "why": line.clone()}));
+                }
+                why_not.push(line);
+                continue;
+            }
+            let id = format!("officer:{slot_arg}:{spirit}");
+            let mut o = Order::new("officer_corps", id.clone(), "hoi4_officer_corps", json!({"slot": slot_arg, "spirit": spirit}));
+            o.objects = vec![format!("slot:officer:{category}")];
+            o.cause = format!("{}:{spirit}", Self::sig(&read, &spirit));
+            o.value = score;
+            o.facts = vec!["alerts".into()];
+            o.max_age = DAY;
+            self.sent.insert(id, (spirit.clone(), branch.clone(), xp));
+            self.waiting.insert(branch.clone(), h);
+            d.records.push(json!({"kind": "choose", "by": "pool:officer_corps",
+                "chose": {"id": spirit, "objects": [format!("slot:officer:{category}")], "order": "hoi4_officer_corps",
+                          "rank": rank, "value": score},
+                "why": format!("{why}; {xp:.1} {branch} experience, {reserve:.0} kept back")}));
+            d.orders.push(o);
+        }
+        if d.orders.is_empty() && self.waiting.is_empty() {
+            let shown: Vec<String> = why_not.iter().take(6).cloned().collect();
+            self.quiet(&mut d, h, format!("no spirit picked: {}", if shown.is_empty() { "no empty slot offers a spirit not held".to_string() } else { shown.join("; ") }));
+        }
         d
     }
 }

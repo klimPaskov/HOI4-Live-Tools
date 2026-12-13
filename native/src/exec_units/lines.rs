@@ -109,6 +109,53 @@ fn objective_value(w: &World, s: StateId, capital: Option<StateId>) -> f64 {
     vp + pull
 }
 
+/// How many rows of enemy states an army's offensive may reach on its piece: one, and one more
+/// for each step the attack can carry: the odds on its segments (the attacker's share p of the
+/// odds model) above even, and supply on its side not short (own_supply under the enemy's is a
+/// row less). The tool draws ONE line into one target state, or across several states side by
+/// side (`states`); depth is the target's row, the game's own pathing advances the front to it.
+pub fn depth_rows(segs: &[&super::front::Segment]) -> usize {
+    if segs.is_empty() {
+        return 1;
+    }
+    let n = segs.len() as f64;
+    let p = segs.iter().map(|g| g.attack.p).sum::<f64>() / n;
+    let short = segs.iter().any(|g| matches!((g.own_supply, g.enemy_supply), (Some(o), Some(e)) if o < e));
+    // p in [0.5, 1): one more row per sixth above even (odds of 2:1 reach the third row)
+    let extra = if p > 0.5 { ((p - 0.5) * 6.0).floor() as usize } else { 0 };
+    (1 + extra).saturating_sub(usize::from(short)).max(1)
+}
+
+/// Enemy states by row from the first row, through the province graph's neighbours (row 0 is
+/// the first row); without the graph the first row only.
+fn rows_from(w: &World, first: &BTreeSet<StateId>, reach: usize, enemy: impl Fn(StateId) -> bool) -> BTreeMap<StateId, usize> {
+    let mut adj: BTreeMap<StateId, BTreeSet<StateId>> = BTreeMap::new();
+    for p in w.provs.values() {
+        for (n, _) in &p.neighbours {
+            if let Some(q) = w.provs.get(n) {
+                if q.state != p.state && q.state != 0 && p.state != 0 {
+                    adj.entry(p.state).or_default().insert(q.state);
+                }
+            }
+        }
+    }
+    let mut out: BTreeMap<StateId, usize> = first.iter().map(|s| (*s, 0)).collect();
+    let mut ring: Vec<StateId> = first.iter().copied().collect();
+    for r in 1..reach {
+        let mut next = Vec::new();
+        for s in &ring {
+            for t in adj.get(s).into_iter().flatten() {
+                if !out.contains_key(t) && enemy(*t) {
+                    out.insert(*t, r);
+                    next.push(*t);
+                }
+            }
+        }
+        ring = next;
+    }
+    out
+}
+
 pub fn draw(
     ops: &[Operation],
     w: &World,
@@ -153,11 +200,33 @@ pub fn draw(
                 .find(|o| o.states.is_empty() || o.states.iter().any(|s| facing.contains(s) || m.segments.iter().any(|g| g.own_state == *s && op.enemies.contains(&g.tag))));
             // an offensive still has work while a state it aims at is not ours
             let live = |o: &super::world::PlanOrder| o.states.is_empty() || o.states.iter().any(|s| !w.is_own(*s));
-            let offensive = a.orders.iter().any(|o| o.kind == "offensive" && live(o))
+            let mut offensive = a.orders.iter().any(|o| o.kind == "offensive" && live(o))
                 || front_here.is_some_and(|f| f.children.iter().any(|c| live(c)));
-            // the enemy states across this army's piece of the border, best first
-            // (the states that truly touch the piece when the read says so; else every enemy
-            // state of the piece's border segments)
+            // a stalled axis: its objective not taken in the days the odds give it (one day per
+            // even chance: 1/p days at the attacker's share p on the army's segments, at least
+            // two); its objective is handed on (the neighbour may take it) and it draws the next
+            let p_here = {
+                let g: Vec<f64> = m.segments.iter().filter(|g| g.relation == Relation::War && facing.contains(&g.own_state)).map(|g| g.attack.p).collect();
+                if g.is_empty() { 0.5 } else { g.iter().sum::<f64>() / g.len() as f64 }
+            };
+            let allowed_h = ((1.0 / p_here.max(0.05)).ceil().max(2.0) * DAY as f64) as GameHour;
+            let mut stalled: Option<StateId> = None;
+            if offensive {
+                if let Some(sent) = ledger.sent.get(&format!("army:{army}|offensive")) {
+                    let obj = sent.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok());
+                    if let Some(o) = obj.filter(|o| !w.is_own(*o)) {
+                        if hour - sent.hour >= allowed_h && sent.state != SentState::Pending {
+                            stalled = Some(o);
+                            offensive = false;
+                            records.push(json!({"kind": "axis_stalled", "army": army, "operation": op.id, "hour": hour, "objective": o,
+                                "days": (hour - sent.hour) as f64 / DAY as f64, "allowed_days": allowed_h as f64 / DAY as f64, "attack_p": p_here}));
+                        }
+                    }
+                }
+            }
+            // the enemy states across this army's piece of the border (the states that truly
+            // touch the piece when the read says so; else every enemy state of the piece's border
+            // segments): the first row
             let segs: BTreeSet<StateId> = m
                 .segments
                 .iter()
@@ -167,9 +236,32 @@ pub fn draw(
                 .collect();
             let touching: BTreeSet<StateId> =
                 segs.iter().copied().filter(|e| w.touch.get(e).is_some_and(|t| t.iter().any(|o| facing.contains(o)))).collect();
-            let mut across: Vec<StateId> = if touching.is_empty() { segs } else { touching }.into_iter().collect();
-            across.sort_by(|x, y| {
-                (claimed.contains(x), -objective_value(w, *x, capital)).partial_cmp(&(claimed.contains(y), -objective_value(w, *y, capital))).unwrap()
+            let first: BTreeSet<StateId> = if touching.is_empty() { segs } else { touching };
+            // deeper rows through the enemy's own map (province graph), as far as the army can
+            // carry the attack: its odds and supply on its piece decide the reach
+            let segs_here: Vec<&super::front::Segment> =
+                m.segments.iter().filter(|g| g.relation == Relation::War && facing.contains(&g.own_state)).collect();
+            let reach = depth_rows(&segs_here);
+            let rows = rows_from(w, &first, reach, |s| !w.is_own(s) && w.states.get(&s).is_none_or(|x| x.owner.as_deref().is_none_or(|o| op.enemies.iter().any(|e| e == o))));
+            let prior: BTreeSet<StateId> = op.axes.iter().filter(|x| x.armies.contains(&army)).flat_map(|x| x.objectives.iter().copied()).collect();
+            let pocket: BTreeSet<StateId> = op.pocket.as_ref().map(|p| p.neck.iter().copied().collect()).unwrap_or_default();
+            let pocket_vp: f64 = op.pocket.as_ref().map_or(0.0, |p| p.states.iter().filter_map(|s| w.states.get(s)).map(|x| x.vp).sum());
+            // value toward the war's end: victory points and the capital's pull, the neck that
+            // closes the operation's pocket (the pocket's points), the route's objectives as a
+            // prior; a state farther away counts less (one row nearer is worth the reach)
+            let score = |st: StateId, row: usize| -> f64 {
+                let mut v = objective_value(w, st, capital);
+                if pocket.contains(&st) {
+                    v += pocket_vp.max(1.0);
+                }
+                if prior.contains(&st) {
+                    v += 1.0;
+                }
+                v / (1.0 + row as f64)
+            };
+            let mut cands: Vec<(StateId, usize)> = rows.iter().map(|(s, r)| (*s, *r)).filter(|(s, _)| Some(*s) != stalled).collect();
+            cands.sort_by(|x, y| {
+                (claimed.contains(&x.0), -score(x.0, x.1), x.1, x.0).partial_cmp(&(claimed.contains(&y.0), -score(y.0, y.1), y.1, y.0)).unwrap()
             });
             let (tool, args, kind, why) = if front_here.is_none() {
                 let against: Value = if enemies.len() == 1 { json!(enemies[0]) } else { json!(enemies) };
@@ -180,16 +272,20 @@ pub fn draw(
                     format!("{}: a front on its share of the border with {} ({} own states)", op.id, enemies.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(","), facing.len()),
                 )
             } else if !offensive {
-                let Some(&obj) = across.first() else {
+                let Some(&(obj, row)) = cands.first() else {
                     // at war with a front and nothing to attack: a fault row (no named hold here)
                     records.push(json!({"kind": "fault", "fault": "front_without_offensive", "army": army, "operation": op.id,
                         "hour": hour, "share": facing, "reason": "no enemy state touches the army's piece of the border"}));
                     continue;
                 };
-                // a deep line across the states in front of the army's piece that no other army's
-                // line takes (side by side along the border), its objective the most valuable;
-                // one state: a line through it
-                let mut line: Vec<StateId> = across.iter().copied().filter(|s| *s == obj || !claimed.contains(s)).take(12).collect();
+                // the line runs across the objective's row: the unclaimed states of that row
+                // (side by side, the way the game's AI draws its offensive), the objective in it
+                let mut line: Vec<StateId> = cands
+                    .iter()
+                    .filter(|(s, r)| *r == row && (*s == obj || !claimed.contains(s)))
+                    .map(|x| x.0)
+                    .take(12)
+                    .collect();
                 claimed.extend(line.iter().copied());
                 let mut args = json!({"army": army, "state_id": obj});
                 if line.len() >= 2 {
@@ -201,25 +297,30 @@ pub fn draw(
                     "hoi4_army_offensive",
                     args,
                     "offensive".to_string(),
-                    format!("{}: the offensive into state {obj} (value {:.1}{}) across {} states", op.id,
-                        objective_value(w, obj, capital), if capital == Some(obj) { ", the capital" } else { "" }, line.len()),
+                    format!("{}: the offensive into state {obj} (value {:.1}{}{}, row {} of a reach of {reach}) across {} states", op.id,
+                        objective_value(w, obj, capital), if capital == Some(obj) { ", the capital" } else { "" },
+                        if pocket.contains(&obj) { ", the pocket's neck" } else { "" }, row + 1, line.len()),
                 )
             } else {
-                if let Some(o) = across.first() {
-                    claimed.insert(*o);
+                // its live line's targets are its own: no other army aims there
+                for o in a.orders.iter().filter(|o| o.kind == "offensive").chain(front_here.iter().flat_map(|f| f.children.iter())) {
+                    claimed.extend(o.states.iter().copied());
                 }
                 continue;
             };
             let key = format!("army:{army}|{kind}");
-            let cause = format!("{}:{kind}:{}:day{day}", op.id, args["state_id"]);
+            // an offensive's cause is its objective: a taken objective's next one goes out in
+            // the same hour (a different cause), never the same one twice within its settle
+            let cause = if kind == "offensive" { format!("{}:offensive:{}", op.id, args["state_id"]) } else { format!("{}:{kind}:day{day}", op.id) };
             let last = ledger.sent.get(&key).map(|s| format!("{:?}", s.state));
-            if !ledger.may_send_judged_by_world(&key, &cause, hour, SETTLE) {
+            let next_objective = kind == "offensive" && ledger.sent.get(&key).is_some_and(|s| s.cause != cause);
+            if !next_objective && !ledger.may_send_judged_by_world(&key, &cause, hour, SETTLE) {
                 continue;
             }
             let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
             ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
             records.push(json!({"kind": "battle_line", "operation": op.id, "hour": hour, "chosen": tool, "args": args,
-                "reason": why, "last": last, "share": facing, "across": across}));
+                "reason": why, "last": last, "share": facing, "candidates": cands, "reach": reach}));
             orders.push(Order {
                 id,
                 lane: LANE,

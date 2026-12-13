@@ -64,6 +64,26 @@ impl Picture {
     }
 }
 
+/// A request id the server takes (ASCII letters, digits and `-_.:`, at most 96 bytes) for an
+/// order id that names a game object by its shown name (a template "Leichte Division", a
+/// "Fallschirmjäger" one): other characters become `_`, and an id changed or cut that way ends in
+/// a hash of the whole, so two names never share one id. Ids already valid are kept as they are.
+pub fn request_id(raw: &str) -> String {
+    let ok = |b: u8| b.is_ascii_alphanumeric() || b"-_.:".contains(&b);
+    if raw.len() <= 96 && !raw.is_empty() && raw.bytes().all(ok) {
+        return raw.to_string();
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    raw.hash(&mut h);
+    let tail = format!(".{:016x}", h.finish());
+    let clean: String = raw.chars().map(|c| if c.is_ascii() && ok(c as u8) { c } else { '_' }).collect();
+    let keep = 96 - tail.len();
+    let mut head: String = clean.chars().take(keep).collect();
+    head.push_str(&tail);
+    head
+}
+
 /// The key of an extra read.
 pub fn extra_key(tool: &str, args: &Value) -> String {
     format!("{tool} {args}")

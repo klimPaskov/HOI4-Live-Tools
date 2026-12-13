@@ -531,7 +531,7 @@ impl UnitsLane {
         {
             self.mem.structure_day = Some(hour);
             self.mem.structure_armies = army_set;
-            let sp = alloc::structure(&w, &out.task_armies, &out.busy);
+            let sp = alloc::structure_with(&w, &out.task_armies, &out.busy, &alloc::hold_needs(&w, &m));
             for (o, why) in sp.orders {
                 let (tool, args, key) = match &o {
                     StructOrder::Merge { from, into } => (
