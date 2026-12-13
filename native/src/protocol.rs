@@ -2007,7 +2007,8 @@ impl Server {
                 };
                 let mut guard = PLAN_STATE.lock().unwrap_or_else(|p| p.into_inner());
                 let state = guard.get_or_insert_with(Default::default);
-                let body = crate::plan_run::run(state, &tools, &path, lease, seconds)?;
+                // the executor core, when on, runs on its own thread beside the run (every game hour)
+                let body = crate::plan_run::run_with_core(state, &tools, &path, lease, seconds)?;
                 // builder 286c: the executor's actions in a run the PLAYER called reach the feed
                 // too, as the background step's do (resident::autopilot_step), marked by whom.
                 // pr9b 1939.09.07-12: the orders went out in the player's hoi4_plan_run calls,

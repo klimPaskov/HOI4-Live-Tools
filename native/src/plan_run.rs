@@ -17650,6 +17650,10 @@ struct CoreTap<'a> {
 
 impl CoreTap<'_> {
     fn turn(&self) {
+        // a core thread runs beside the tick: it owns the hours
+        if CORE_BESIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         if self.last.get().elapsed().as_secs_f64() * 1000.0 < self.every_ms.get() {
             return;
         }
@@ -17678,46 +17682,134 @@ impl Tools for CoreTap<'_> {
     }
 }
 
-/// One turn of the executor core: guard intents written by the tick (`intent:guard:<TAG>` in
-/// `State::done`) are handed to it, and a guard it found answered (the border held) is dropped
-/// from the tick's memory too. Its hour report goes to stderr as a `[core]` row.
+/// While a core thread runs beside the old tick (see [`run_with_core`]): the old tick then never
+/// runs a core hour itself; it only runs the core's queued input orders and copies shared rows.
+static CORE_BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The old tick's step boundary for the executor core (CONTRACT "the core owns the loop"):
+/// guard intents written by the tick (`intent:guard:<TAG>` in `State::done`) go to the core, the
+/// core's border coverage comes back (`units:missing:<TAG>` for the declaration rule), the orders
+/// the core queued for the input run here (the slow path owns the input; the core lock is not held
+/// while they run), and, only when no core thread runs, one core hour. Rows go to stderr as `[core]`.
 fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Path, lease: &str) {
-    let mut map = cores().lock().unwrap_or_else(|e| e.into_inner());
-    let c = map
-        .entry(plan_path.to_path_buf())
-        .or_insert_with(|| new_core(plan_path));
+    let beside = CORE_BESIDE.load(std::sync::atomic::Ordering::Relaxed);
     let guards: Vec<(String, GameHour)> = state
         .done
         .iter()
         .filter(|(k, _)| k.starts_with("intent:guard:"))
         .map(|(k, v)| (k.clone(), *v))
         .collect();
-    c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
-    for (k, v) in &guards {
-        c.mem.entry(k.clone()).or_insert(json!(v));
-    }
-    match c.hour(tools, plan, lease) {
-        Ok(Some(rep)) => {
-            for (k, _) in &guards {
-                if !c.mem.contains_key(k) {
-                    state.done.remove(k);
-                }
-            }
-            // the unit layer's border coverage for the declaration rule: divisions missing per
-            // neighbour, judged as if at war (plan_affairs widening reads units:missing:<TAG>)
-            state.done.retain(|k, _| !k.starts_with("units:missing:"));
-            for (k, v) in &c.mem {
-                if let Some(tag) = k.strip_prefix("units:coverage:") {
-                    if let Some(n) = v["missing"].as_i64() {
-                        state.done.insert(format!("units:missing:{tag}"), n);
-                    }
-                }
-            }
-            eprintln!("[core] {}", rep.json());
+    let queued = {
+        let mut map = cores().lock().unwrap_or_else(|e| e.into_inner());
+        let c = map
+            .entry(plan_path.to_path_buf())
+            .or_insert_with(|| new_core(plan_path));
+        c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
+        for (k, v) in &guards {
+            c.mem.entry(k.clone()).or_insert(json!(v));
         }
-        Ok(None) => {}
-        Err(e) => eprintln!("[core] {}", json!({"error": e.code, "message": e.message})),
+        if !beside {
+            c.beside = false;
+            match c.hour(tools, plan, lease) {
+                Ok(Some(rep)) => eprintln!("[core] {}", rep.json()),
+                Ok(None) => {}
+                Err(e) => eprintln!("[core] {}", json!({"error": e.code, "message": e.message})),
+            }
+        }
+        for (k, _) in &guards {
+            if !c.mem.contains_key(k) {
+                state.done.remove(k);
+            }
+        }
+        // the unit layer's border coverage for the declaration rule: divisions missing per
+        // neighbour, judged as if at war (plan_affairs widening reads units:missing:<TAG>)
+        state.done.retain(|k, _| !k.starts_with("units:missing:"));
+        for (k, v) in &c.mem {
+            if let Some(tag) = k.strip_prefix("units:coverage:") {
+                if let Some(n) = v["missing"].as_i64() {
+                    state.done.insert(format!("units:missing:{tag}"), n);
+                }
+            }
+        }
+        let q = c.take_ui_queue();
+        q.into_iter().map(|(o, h)| { let a = c.ui_args(&o, h, lease); (o, h, a) }).collect::<Vec<_>>()
+    };
+    if queued.is_empty() {
+        return;
     }
+    // the input orders, one by one, without the core lock
+    let ran: Vec<_> = queued
+        .into_iter()
+        .map(|(o, h, args)| {
+            let out = tools.call(&o.tool, &args);
+            (o, h, out)
+        })
+        .collect();
+    let mut map = cores().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = map.get_mut(plan_path) {
+        for (o, h, out) in ran {
+            c.ui_ran(o, h, out);
+        }
+    }
+}
+
+/// The plan run with the executor core on its own thread beside it (CONTRACT "the core owns the
+/// loop"): while `executor.core` is on, the core runs every game hour on the hour signal for the
+/// whole call, whatever the old tick does; the old tick is the slow path (input, and what has no
+/// core lane yet). Without `executor.core` this is [`run`].
+pub fn run_with_core(
+    state: &mut State,
+    tools: &(dyn Tools + Sync),
+    plan_path: &Path,
+    lease: &str,
+    seconds: u64,
+) -> Result<Value> {
+    let on = read_plan(plan_path).is_ok_and(|p| p["executor"]["core"] == json!(true));
+    if !on || CORE_BESIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        return run(state, tools, plan_path, lease, seconds);
+    }
+    cores()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(plan_path.to_path_buf())
+        .or_insert_with(|| new_core(plan_path));
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    // the plan, read again only when its file changed
+    let cached: std::sync::Mutex<(Option<std::time::SystemTime>, Option<Value>)> = std::sync::Mutex::new((None, None));
+    let plan = || -> Option<Value> {
+        let m = std::fs::metadata(plan_path).and_then(|m| m.modified()).ok();
+        let mut c = cached.lock().unwrap_or_else(|e| e.into_inner());
+        if c.1.is_none() || c.0 != m {
+            *c = (m, read_plan(plan_path).ok());
+        }
+        c.1.clone().filter(|p| p["executor"]["core"] == json!(true))
+    };
+    CORE_BESIDE.store(true, std::sync::atomic::Ordering::Relaxed);
+    let out = std::thread::scope(|sc| {
+        let thread = sc.spawn(|| {
+            #[cfg(target_os = "macos")]
+            let ring = crate::launch::macos::hour_ring::RingSignal::start(5).ok();
+            #[cfg(not(target_os = "macos"))]
+            let ring: Option<crate::exec_loop::PollSignal> = None;
+            let poll = crate::exec_loop::PollSignal { every: Duration::from_millis(50) };
+            let signal: &dyn crate::exec_loop::HourSignal = match &ring {
+                Some(r) => r,
+                None => &poll,
+            };
+            crate::exec_loop::run_beside(cores(), plan_path, tools, &plan, lease, signal, &stop)
+        });
+        let out = run(state, tools, plan_path, lease, seconds);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let hours = thread.join().unwrap_or(0);
+        eprintln!("[core] {}", json!({"beside": true, "hours": hours}));
+        out
+    });
+    CORE_BESIDE.store(false, std::sync::atomic::Ordering::Relaxed);
+    // the input orders the core queued in the call's last hours
+    if let Ok(plan) = read_plan(plan_path) {
+        core_hour(state, tools, &plan, plan_path, lease);
+    }
+    out
 }
 
 pub fn run(
