@@ -2318,9 +2318,24 @@ fn declare_wait_window(
             by = format!("checkpoint {} wants the war by its date", text(&c["id"]));
         }
     }
-    let _ = state;
+    // THE GOAL'S LIFE BOUNDS THE WAIT (the owner, S1936 11 Dec 2026: "war with poland should
+    // start asap once the battleplans are properly drawn, because the war goal will expire"): the
+    // declaration waits for nothing past two days before the war goal it needs lapses
+    if let Some(lapse) = state.done.get(&format!("goalend:{target}")).copied() {
+        let last = lapse.saturating_sub(GOAL_LAPSE_MARGIN).max(start);
+        if last < end {
+            end = last;
+            by = format!(
+                "the war goal on {target} lapses at {}",
+                super::hour_ymd(lapse)
+            );
+        }
+    }
     (start, end, by)
 }
+
+/// The declaration goes out this long before the war goal it needs lapses, whatever it waits for.
+const GOAL_LAPSE_MARGIN: GameHour = 2 * DAY;
 
 /// The bounded wait is over: the declaration goes out with what stands, and the player is told
 /// ONCE, by name, what it did not wait for.
@@ -2597,8 +2612,11 @@ fn war_goal_watch(
             }
         }
         let Some(end) = end else {
+            state.done.remove(&format!("goalend:{target}"));
             return Ok(None);
         };
+        // the goal's lapse bounds the declaration's wait (see `declare_wait_window`)
+        state.done.insert(format!("goalend:{target}"), end);
         if day < end - DAY || now < end - 7 * DAY {
             return Ok(None);
         }
@@ -2657,6 +2675,7 @@ fn war_goal_watch(
         );
     }
     state.done.remove(&format!("dipearly:{key}"));
+    state.done.remove(&format!("goalend:{target}"));
     let days = justifies
         .iter()
         .find_map(|j| j["justify_days"].as_i64())
@@ -2810,6 +2829,16 @@ enum Widen {
     Cut,
 }
 
+/// The country tags of hoi4_war_risk's `borders_not_held` lines ("FRA: 0 divisions in 3 border
+/// states, 3 empty"); pure.
+fn border_tags(borders: &str) -> Vec<String> {
+    borders
+        .split("; ")
+        .filter_map(|line| line.split_once(':').map(|(t, _)| t.trim().to_string()))
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 fn widening(run: &Run<'_>, item: &Value, target: &str) -> Widen {
     let risk = match run.tools.call("hoi4_war_risk", &json!({"country": target})) {
         Ok(risk) => risk,
@@ -2867,8 +2896,69 @@ fn widening(run: &Run<'_>, item: &Value, target: &str) -> Widen {
             );
         }
     }
-    let borders = strings(&risk, "borders_not_held");
-    if !borders.is_empty() && item["accept_widening"] != json!(true) {
+    // FT row 1 (S1936, 13 Dec 2026): every declaration of the plan carried accept_widening:true,
+    // which also waived this check; Poland was declared with 0 own divisions on the French border
+    // against 19 French and 56 own states were lost. accept_widening lets the war widen to the
+    // joiners; it never lets a border with the target or a joiner stand unmanned.
+    let mut borders = strings(&risk, "borders_not_held");
+    // the attack the target and its joiners can bring: where the wars read counts their
+    // divisions in the states facing ours, ours must stand at `war.border_defence_share` of them
+    // (default one half: a dug-in defender holds about twice its number); unread counts leave
+    // the tool's own floor (a division in every border state, two per state)
+    let share = run.plan["war"]["border_defence_share"]
+        .as_f64()
+        .unwrap_or(0.5);
+    if let Ok(wars) = run.tools.call("hoi4_wars", &json!({})) {
+        let side: HashSet<String> = strings(&risk, "would_join")
+            .into_iter()
+            .chain([target.to_string()])
+            .map(|t| t.to_uppercase())
+            .collect();
+        for row in list(&wars, "borders") {
+            let tag = text(&row["neighbour_tag"]).to_uppercase();
+            let (Some(theirs), Some(ours)) = (
+                row["neighbour_divisions_in_border_states"].as_f64(),
+                row["own_divisions_in_border_states"].as_f64(),
+            ) else {
+                continue;
+            };
+            if side.contains(&tag)
+                && ours < (theirs * share).ceil()
+                && !borders.iter().any(|b| b.starts_with(&format!("{tag}:")))
+            {
+                borders.push(format!(
+                    "{tag}: {ours} divisions against {theirs} facing them (need {})",
+                    (theirs * share).ceil()
+                ));
+            }
+        }
+    }
+    // the front plan's own need per border (CONNECT-QUEUE row 1, built and never called): every
+    // front the plan holds (each joiner's, and the target's other borders) has no division missing
+    let mut side: Vec<String> = vec![target.to_string()];
+    side.extend(strings(&risk, "would_join"));
+    if let Ok(fp) = run
+        .tools
+        .call("hoi4_front_plan", &json!({"enemy": side.clone()}))
+    {
+        for f in list(&fp, "fronts") {
+            let missing = f["divisions"]["missing"].as_i64().unwrap_or(0);
+            if f["role"] != json!("hold") || missing <= 0 {
+                continue;
+            }
+            let tag = text(&f["enemy"]).to_uppercase();
+            if !borders.iter().any(|b| b.starts_with(&format!("{tag}:"))) {
+                borders.push(format!(
+                    "{tag}: {missing} divisions missing to hold front {} ({} within two states, {} \
+                     needed)",
+                    text(&f["front"]),
+                    f["divisions"]["within_2_states"],
+                    f["divisions"]["required_to_hold"]
+                ));
+            }
+        }
+    }
+    if !borders.is_empty() {
         return Widen::Borders(borders.join("; "));
     }
     Widen::Clear
@@ -3056,6 +3146,14 @@ fn declare_check(
             return Ok(None);
         }
         Widen::Borders(borders) => {
+            // the enabling work: a guard intent per country whose border is not held, read by
+            // the unit-control layer (CONTRACT "executor core interface": intent rows)
+            for tag in border_tags(&borders) {
+                state
+                    .done
+                    .entry(format!("intent:guard:{tag}"))
+                    .or_insert(now);
+            }
             wake(
                 state,
                 plan,
@@ -3070,6 +3168,7 @@ fn declare_check(
             return Ok(None);
         }
     }
+    state.done.retain(|k, _| !k.starts_with("intent:guard:"));
     let mut args = json!({"action": "declare_war", "country": target, "confirm": "declare_war"});
     if item["accept_widening"] == json!(true) {
         args["accept_widening"] = json!(true);
@@ -7035,6 +7134,88 @@ mod tests {
         );
     }
 
+    /// FT row 1 (c9q-S1936 plan.json dip_declare_pol: accept_widening true, joiners_ok ENG and
+    /// FRA; declared 1940.06.22 with 0 own divisions on the French border against 19 French; 56
+    /// own states lost): accept_widening never waives an unmanned border with a joiner. The
+    /// declaration waits and a guard intent names the border; once held, it goes.
+    #[test]
+    fn s1936_accept_widening_never_declares_with_an_unmanned_border_to_a_joiner() {
+        let weak = json!({"country": "POL", "would_join": ["ENG", "FRA"],
+            "borders_not_held": ["FRA: 0 divisions in 6 border states, 6 empty"]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", weak),
+        ]);
+        let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare",
+            "target": "POL", "accept_widening": true, "joiners_ok": ["ENG", "FRA"]}]});
+        let mut state = State::default();
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        assert!(state.done.contains_key("intent:guard:FRA"));
+        let held = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["ENG", "FRA"], "borders_not_held": []}),
+            ),
+        ]);
+        let out = declare_due_step(&mut state, &held, &plan, "l", START + 3 * DAY).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified")
+        );
+        assert!(!state.done.contains_key("intent:guard:FRA"));
+        assert_eq!(border_tags("FRA: a; ENG: b"), vec!["FRA", "ENG"]);
+        // the tool's floor met, but the joiner's divisions facing the border are known and ours
+        // stand at less than half of them: still no declaration
+        let thin = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["FRA"], "borders_not_held": []}),
+            ),
+            (
+                "hoi4_wars",
+                json!({"borders": [{"neighbour_tag": "FRA", "own_divisions_in_border_states": 4,
+                    "neighbour_divisions_in_border_states": 19}]}),
+            ),
+        ]);
+        let mut fresh = State::default();
+        assert_eq!(
+            declare_due_step(&mut fresh, &thin, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&thin).is_empty());
+        assert!(fresh.done.contains_key("intent:guard:FRA"));
+        // the front plan's hold front toward a joiner misses divisions: no declaration
+        let short = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["FRA"], "borders_not_held": []}),
+            ),
+            (
+                "hoi4_front_plan",
+                json!({"fronts": [
+                    {"front": "f1", "enemy": "POL", "role": "attack",
+                     "divisions": {"missing": 3}},
+                    {"front": "f2", "enemy": "FRA", "role": "hold",
+                     "divisions": {"missing": 12, "within_2_states": 2, "required_to_hold": 14}}]}),
+            ),
+        ]);
+        let mut third = State::default();
+        assert_eq!(
+            declare_due_step(&mut third, &short, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&short).is_empty());
+        assert!(third.done.contains_key("intent:guard:FRA"));
+        assert!(!third.done.contains_key("intent:guard:POL"));
+    }
+
     // M3 (live1206b: dated declarations fired while their operation was not ready): a row bound to
     // an operation waits until that operation runs, then goes out
     #[test]
@@ -7207,6 +7388,37 @@ mod tests {
             .filter(|a| text(&a["reason"]).starts_with("declaration_wait_over:"))
             .count();
         assert_eq!(told, 1, "{:?}", state.affairs.alarms);
+    }
+
+    /// S1936 (Stream 2, 11 Dec 2026): the take_state goal on Poland stood from 1940.06.13 (60
+    /// days by common/wargoals); the declaration waited for op_poland's prepare by the executor's
+    /// own ten days. The owner: the war goes as soon as the plans stand, because the goal
+    /// expires. The watch keeps the goal's lapse and the wait never runs past two days before it.
+    #[test]
+    fn s1936_the_declarations_wait_never_runs_past_its_war_goals_lapse() {
+        let item = json!({"id": "dip_declare_pol", "action": "declare", "target": "POL",
+            "when": "date >= 1940.6.13"});
+        let plan = json!({"operations": [{"id": "op_poland", "enemies": ["POL"]}],
+            "diplomacy": [item.clone()]});
+        let seen = date_hour("1940.6.13").unwrap();
+        let mut state = State::default();
+        state.done.insert("op:op_poland:prep".into(), 1);
+        // no lapse read: the executor's own bound
+        let (_, end, by) = declare_wait_window(&state, &plan, &item, "POL", seen);
+        assert_eq!(end, seen + OP_DECLARE_WAIT, "{by}");
+        // the watch reads the goal's life (a goal whose life ends inside the bound)
+        let tools = fake(vec![(
+            "hoi4_diplomacy_state",
+            json!({"own_war_goals": [{"type": "take_state", "target": {"tag": "POL"},
+                "expire_days": 6}]}),
+        )]);
+        let run = Run::new(&tools, &plan, "l", seen);
+        war_goal_watch(&mut state, &run, &item, "dip:id:dip_declare_pol", "POL").unwrap();
+        let lapse = seen + 6 * DAY;
+        assert_eq!(state.done.get("goalend:POL").copied(), Some(lapse));
+        let (_, end, by) = declare_wait_window(&state, &plan, &item, "POL", seen);
+        assert_eq!(end, lapse - GOAL_LAPSE_MARGIN, "{by}");
+        assert!(by.contains("lapses"), "{by}");
     }
 
     #[test]
@@ -7483,7 +7695,8 @@ mod tests {
             wake_reasons(&mut state),
             vec!["declaration_widening_unknown:dip:id:dow4"]
         );
-        // borders not held wait unless accept_widening, which is passed on
+        // borders not held wait, accept_widening or not (FT row 1); accept_widening is passed on
+        // once they are held
         tools.unreadable.borrow_mut().clear();
         tools.reply("hoi4_war_risk", json!({"would_join": [], "borders_not_held": ["POL: 2 divisions in 3 border states, 1 empty"]}));
         let plan = json!({"diplomacy": [{"id": "dow5", "action": "declare", "target": "POL"}]});
@@ -7497,7 +7710,16 @@ mod tests {
         );
         let plan = json!({"diplomacy": [{"id": "dow6", "action": "declare", "target": "POL",
             "accept_widening": true}]});
-        let out = step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap();
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap(),
+            None
+        );
+        assert_eq!(actions(&tools).len(), 1);
+        tools.reply(
+            "hoi4_war_risk",
+            json!({"would_join": [], "borders_not_held": []}),
+        );
+        let out = step(&mut state, &tools, &plan, "l", START + 11 * DAY).unwrap();
         assert_eq!(
             out.as_deref(),
             Some("diplomacy declare_war POL: true Verified")

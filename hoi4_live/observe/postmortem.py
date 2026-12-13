@@ -258,11 +258,13 @@ def _json(path):
 
 
 def _pid_alive(pid):
+    """Through the platform layer: os.kill(pid, 0) would end the process on Windows."""
+    from ..errors import CapabilityUnavailable
+    from ..platform import current
     try:
-        os.kill(int(pid), 0)
-    except (OSError, TypeError, ValueError):
+        return bool(current().pid_alive(int(pid)))
+    except (CapabilityUnavailable, OSError, TypeError, ValueError):
         return False
-    return True
 
 
 def end_cause(run):

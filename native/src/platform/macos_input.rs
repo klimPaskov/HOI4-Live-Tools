@@ -2111,6 +2111,7 @@ impl GameInput for MacKeys<'_> {
         MacKeys::capture(self, game)
     }
     fn preflight(&self) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.preflight");
         MacKeys::preflight(self)
     }
@@ -2119,6 +2120,7 @@ impl GameInput for MacKeys<'_> {
         MacKeys::confirm_input_idle(self)
     }
     fn click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::click(self, game, x, y)
     }
@@ -2129,6 +2131,7 @@ impl GameInput for MacKeys<'_> {
         y: f64,
         before_down: &dyn Fn() -> Result<()>,
     ) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::click_checked(self, game, x, y, before_down)
     }
@@ -2137,6 +2140,7 @@ impl GameInput for MacKeys<'_> {
         MacKeys::confirm_cursor_at(self, game, x, y)
     }
     fn drag(&self, game: (u32, u32), from: (f64, f64), to: (f64, f64)) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::drag(self, game, from, to)
     }
@@ -2147,38 +2151,47 @@ impl GameInput for MacKeys<'_> {
         to: (f64, f64),
         before_down: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::drag_checked(self, game, from, to, before_down)
     }
     fn shift_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::shift_click(self, game, x, y)
     }
     fn ctrl_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::ctrl_click(self, game, x, y)
     }
     fn cmd_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::cmd_click(self, game, x, y)
     }
     fn right_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::right_click(self, game, x, y)
     }
     fn right_drag(&self, game: (u32, u32), from: (f64, f64), to: (f64, f64)) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::right_drag(self, game, from, to)
     }
     fn right_drag_path(&self, game: (u32, u32), points: &[(f64, f64)]) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::right_drag_path(self, game, points)
     }
     fn drag_path(&self, game: (u32, u32), points: &[(f64, f64)]) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::drag_path(self, game, points)
     }
     fn scroll(&self, game: (u32, u32), at: (f64, f64), pixels: i32) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.scroll");
         MacKeys::scroll(self, game, at, pixels)
     }
@@ -2189,26 +2202,32 @@ impl GameInput for MacKeys<'_> {
         pixels: i32,
         count: u32,
     ) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.scroll");
         MacKeys::scroll_burst(self, game, at, pixels, count)
     }
     fn press_code(&self, code: u16) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press_code(self, code)
     }
     fn press_shifted(&self, code: u16) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press_shifted(self, code)
     }
     fn press_control(&self, code: u16) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press_control(self, code)
     }
     fn press_option(&self, code: u16) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press_option(self, code)
     }
     fn press(&self, key: Key) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press(self, key)
     }

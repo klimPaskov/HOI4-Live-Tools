@@ -14,7 +14,10 @@ fails = []
 def check(name, ok):
     print(('PASS ' if ok else 'FAIL ') + name)
     if not ok: fails.append(name)
-start = src.find('static int be_post2(')
+# c10 seat H: be_post2's validation moved into post2_prepare (a batch prepares many before one main-thread job)
+start = src.find('static job2_t *post2_prepare(')
+if start < 0:
+    start = src.find('static int be_post2(')
 body = src[start:src.find('\n}\n', start)] if start >= 0 else ''
 fam = body.find('cmd2_fields_family(ct->spec)')
 generic = body.find('} else if (nv) why = "this op takes no vals";')

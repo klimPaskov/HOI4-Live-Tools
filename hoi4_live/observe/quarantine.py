@@ -50,16 +50,17 @@ def _evidence_runs(path):
 
 
 def bed_rows(store, bed_run, since_path, dest):
-    """Lessons a test bed wrote into the shared store (files changed after `since_path`, the bed's
-    launch.json): those whose whole evidence is the bed move; those it added to are listed as touched
-    (their older evidence stays; the file is not edited)."""
+    """Lessons a test bed wrote into the shared store (files changed at or after `since_path`, the bed's
+    launch.json; a file system with a coarse clock, such as Windows', gives a lesson written in the launch's
+    clock tick the same time): those whose whole evidence is the bed move; those it added to are listed as
+    touched (their older evidence stays; the file is not edited)."""
     move, touched = [], []
     since = os.path.getmtime(since_path)
     name = os.path.basename(os.path.abspath(bed_run))
     lessons_dir = os.path.join(store, "lessons")
     for fn in sorted(os.listdir(lessons_dir)):
         src = os.path.join(lessons_dir, fn)
-        if not fn.endswith(".json") or os.path.getmtime(src) <= since:
+        if not fn.endswith(".json") or os.path.getmtime(src) < since:
             continue
         runs = _evidence_runs(src) or []
         row = {"id": fn[:-5], "sha256": _sha256(src), "runs": runs}

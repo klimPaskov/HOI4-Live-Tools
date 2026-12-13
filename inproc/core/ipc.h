@@ -18,6 +18,22 @@
 
 #define IPC_PROTOCOL 1
 
+/* c10 seat H: one order of a batch (post_many): the same members as one stage-2 post */
+typedef struct {
+    const char *op, *objs, *vals, *obj2, *provs, *divs;
+    int64_t flag;
+    int nobj;
+} ipc_order;
+#define IPC_MANY_MAX 1024
+/* the batch segment (owner-only POSIX shared memory the runtime creates; /hoi4b-...): a header, the request text (one
+ * order a line: op TAB objs TAB vals TAB obj2 TAB provs TAB divs TAB flag), then the answers (one JSON object a line,
+ * in request order) */
+#define IPC_MANY_MAGIC 0x31425048u /* "HPB1" */
+typedef struct {
+    uint32_t magic, version, count, req_bytes, req_cap, pad;
+    uint64_t out_cap, out_bytes;
+} ipc_many_header;
+
 typedef struct {
     /* each writes a JSON fragment (members without the braces) into out and returns 1, or 0 on failure */
     int (*hello)(char *out, size_t n);
@@ -71,6 +87,24 @@ typedef struct {
     /* ---- seat T2 */
     /* seat T2, 10 Dec: a typed_navair op's read-back on own objects (core/navair.h): cmd = the op, objs = hex addresses */
     int (*navair_read)(const char *cmd, const char *objs, char *out, size_t n);
+    /* ---- c10 seat H */
+    /* the coherent image capture (core/capture.h) into the runtime's shared segment `name` (/hoi4c-...): one
+     * main-thread job while the engine allows game-state access; reads only, writes only into the segment */
+    int (*capture)(const char *name, char *out, size_t n);
+    /* c10 seat H: the orders of a batch prepared, posted in ONE main-thread job (one frame) and answered each: frags[k]
+     * (fragcap bytes each) gets order k's answer, oks[k] whether it posted whole, unexplained[k] an unexplained refusal;
+     * `out` the batch's own timings. 0 when the batch could not run at all. */
+    int (*post_many)(int n, const ipc_order *orders, char *frags, size_t fragcap, int *oks, int *unexplained, long id,
+                     char *out, size_t outn);
+    /* c10 seat H: the producer (core/capture.h event ring): on = 0 stops it; ring /hoi4e-..., wake /hoi4w-... (named
+     * semaphore, optional), segment /hoi4c-... (capture each new hour, optional), every_ms the date check period */
+    int (*produce)(int on, const char *ring, const char *wake, const char *segment, int64_t every_ms, char *out, size_t n);
+    int (*produce_stats)(char *out, size_t n);
+    /* ---- test-bed save load */
+    /* TESTS ONLY (core/testload.h): load the save `name` (a file of the game's own save folder) inside the running
+     * session, as the in-game load window does; tag = the country the player takes (0: the current player's). Off unless
+     * the launcher passed the test-bed lock (HOI4_INPROC_ACCEL=1); never on the posting allow-list. */
+    int (*load_save)(const char *name, int64_t tag, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */
@@ -83,7 +117,7 @@ typedef struct {
     /* stage 2: per family (IPC_ALLOWED[1..]), opted in by the launcher AND every command type of it resolved */
     int fam_on[IPC_MAX_FAMILIES];
     char fam_reason[IPC_MAX_FAMILIES][120];
-    int stage2_jobs_per_minute, stage2_cmds_per_minute;
+    int stage2_jobs_per_minute, stage2_cmds_per_minute, stage2_min_gap_ms;
     char post_off_reason[200];
     int64_t speed_max;          /* exclusive upper bound from the scan (5) */
     long min_interval_ms;       /* between two posts */

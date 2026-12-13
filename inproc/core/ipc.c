@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
@@ -22,6 +23,10 @@ const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwi
     "typed_land",
     /* ---- seat T2 */
     "typed_navair",
+    /* ---- command rows */
+#define G_FAMILY(name) name,
+#include "gcmd_all.inc"
+#undef G_FAMILY
 };
 /* counted, so no seat edits a shared number */
 const int IPC_ALLOWED_COUNT = (int)(sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0]);
@@ -133,6 +138,10 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                 0 /* typed_navair (seat T2, 10 Dec): fleet and air wing settings without a tool (task force
                                    * engagement, underway replenishment, auto-reinforcement; wing day/night and
                                    * aggressiveness); S-TYPED, the same scenario */,
+    /* ---- command rows: every command-row family starts OFF in auto until its live bed passes */
+#define G_FAMILY(name) 0,
+#include "gcmd_all.inc"
+#undef G_FAMILY
 };
 _Static_assert(sizeof IPC_LIVE_PASSED / sizeof IPC_LIVE_PASSED[0] == sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0],
                "IPC_LIVE_PASSED needs one entry per IPC_ALLOWED family");
@@ -322,10 +331,12 @@ static int consttime_eq(const char *a, const char *b, size_t n) {
 }
 
 #define RATE_CHECKS 900
+/* c10: the stage-2 window holds up to this many requests a minute (the policy's own cap is the limit) */
+#define RATE2_SLOTS 8192
 typedef struct {
     long long last_post, window[64];
     int nwin, in_flight;
-    long long last2, win2[128]; int nwin2, cmds2[128];
+    long long last2, win2[RATE2_SLOTS]; int nwin2, cmds2[RATE2_SLOTS];
     long long lastc, winc[RATE_CHECKS]; int nwinc;
 } rate_state;
 
@@ -342,7 +353,8 @@ static int rate_check_ok(rate_state *r, char *why, size_t n) {
     return 1;
 }
 
-/* stage 2: at most p->stage2_jobs_per_minute requests and p->stage2_cmds_per_minute commands a minute, 50 ms apart */
+/* stage 2: at most p->stage2_jobs_per_minute requests and p->stage2_cmds_per_minute commands a minute,
+ * p->stage2_min_gap_ms apart (50 by default; policy_fast: 2) */
 static int rate2_ok(rate_state *r, const ipc_policy *p, int ncmds, char *why, size_t n) {
     long long now = mono_ms();
     int k = 0, cmds = 0;
@@ -350,8 +362,8 @@ static int rate2_ok(rate_state *r, const ipc_policy *p, int ncmds, char *why, si
         if (now - r->win2[i] < 60000) { r->win2[k] = r->win2[i]; r->cmds2[k] = r->cmds2[i]; cmds += r->cmds2[k]; k++; }
     r->nwin2 = k;
     if (r->in_flight) { snprintf(why, n, "a post is in flight"); return 0; }
-    if (r->last2 && now - r->last2 < 50) { snprintf(why, n, "rate limit: %lld ms since the last request (minimum 50)", now - r->last2); return 0; }
-    if (r->nwin2 >= p->stage2_jobs_per_minute || r->nwin2 >= 128) { snprintf(why, n, "rate limit: %d requests in the last minute", r->nwin2); return 0; }
+    if (r->last2 && now - r->last2 < p->stage2_min_gap_ms) { snprintf(why, n, "rate limit: %lld ms since the last request (minimum %d)", now - r->last2, p->stage2_min_gap_ms); return 0; }
+    if (r->nwin2 >= p->stage2_jobs_per_minute || r->nwin2 >= RATE2_SLOTS) { snprintf(why, n, "rate limit: %d requests in the last minute", r->nwin2); return 0; }
     if (cmds + ncmds > p->stage2_cmds_per_minute) { snprintf(why, n, "rate limit: %d commands in the last minute", cmds); return 0; }
     return 1;
 }
@@ -368,6 +380,102 @@ static int rate_ok(rate_state *r, const ipc_policy *p, char *why, size_t n) {
     }
     if (r->nwin >= p->max_per_minute || r->nwin >= 64) { snprintf(why, n, "rate limit: %d posts in the last minute", r->nwin); return 0; }
     return 1;
+}
+
+/* c10 seat H: post_many. The segment is checked (the user's own, owner-only), every order line gated like one post
+ * (family on, 1..32 objects, no check flags), the batch counted as ONE request of the sum of its objects against the
+ * stage-2 rate limits, then the backend posts all of them in one main-thread job and the answers are written back into
+ * the segment, one line per order. Returns NULL (ok set) or the refusal of the whole batch. */
+static const char *ipc_post_many(const char *name, const ipc_backend *b, ipc_policy *p, rate_state *rs, long id,
+                                 char *frag, size_t fragn, char *why, size_t whyn, int *ok) {
+    size_t len = strlen(name);
+    int good = len > 7 && len < 40 && !strncmp(name, "/hoi4b-", 7);
+    for (size_t i = 1; good && i < len; i++) good = (name[i] >= 'a' && name[i] <= 'z') || (name[i] >= '0' && name[i] <= '9') || name[i] == '-';
+    if (!good) return "segment: a name /hoi4b-<lowercase letters, digits, dashes>";
+    int fd = shm_open(name, O_RDWR, 0);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || st.st_uid != getuid() || (st.st_mode & 077) || st.st_size < (off_t)sizeof(ipc_many_header) ||
+        st.st_size > (off_t)64 << 20) {
+        if (fd >= 0) close(fd);
+        return "segment: not found, not the user's own, not owner-only, or out of size";
+    }
+    size_t size = (size_t)st.st_size;
+    uint8_t *base = (uint8_t *)mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (base == MAP_FAILED) return "segment: mmap failed";
+    ipc_many_header *h = (ipc_many_header *)base;
+    const char *bad = NULL;
+    size_t areas = sizeof *h + (size_t)h->req_cap;
+    if (h->magic != IPC_MANY_MAGIC || h->version != 1) bad = "segment: not a batch segment of this version";
+    else if (h->count < 1 || h->count > IPC_MANY_MAX) bad = "segment: 1 to 1024 orders";
+    else if (h->req_bytes > h->req_cap || areas > size || h->out_cap > size - areas) bad = "segment: areas out of bounds";
+    if (bad) { munmap(base, size); return bad; }
+    /* parse a private copy of the request text */
+    char *text = (char *)malloc((size_t)h->req_bytes + 1);
+    ipc_order *ord = (ipc_order *)calloc(h->count, sizeof *ord);
+    int *oks = (int *)calloc(h->count, sizeof *oks), *unx = (int *)calloc(h->count, sizeof *unx);
+    const size_t FC = 2048;
+    char *frags = (char *)calloc(h->count, FC);
+    if (!text || !ord || !oks || !unx || !frags) { free(text); free(ord); free(oks); free(unx); free(frags); munmap(base, size); return "out of memory"; }
+    memcpy(text, base + sizeof *h, h->req_bytes); text[h->req_bytes] = 0;
+    int n = 0, total = 0;
+    char *line = text;
+    while (!bad && line && *line && n < (int)h->count) {
+        char *nl = strchr(line, '\n'); if (nl) *nl = 0;
+        char *f[7] = {0}; int nf = 0;
+        for (char *q = line; nf < 7; ) { f[nf++] = q; char *t = strchr(q, '\t'); if (!t) break; *t = 0; q = t + 1; }
+        ipc_order *o = &ord[n];
+        int fam = nf >= 2 ? ipc_family_of(f[0]) : -1;
+        if (nf != 7) { snprintf(why, whyn, "order %d: 7 tab-separated fields", n); bad = why; break; }
+        o->op = f[0]; o->objs = f[1]; o->vals = f[2]; o->obj2 = f[3]; o->provs = f[4]; o->divs = f[5];
+        o->flag = strtoll(f[6], NULL, 10);
+        o->nobj = o->objs[0] ? 1 : 0; for (const char *q = o->objs; *q; q++) if (*q == ',') o->nobj++;
+        for (int k = 0; k < 6 && !bad; k++) for (const char *q = f[k]; *q; q++) if (*q == '"' || *q == '\\') { snprintf(why, whyn, "order %d: quote or backslash", n); bad = why; break; }
+        if (bad) break;
+        if (fam <= 0) { snprintf(why, whyn, "order %d: %.60s is not a stage-2 family command", n, o->op); bad = why; }
+        else if (fam >= IPC_MAX_FAMILIES || !p->fam_on[fam]) { snprintf(why, whyn, "order %d: family %s off: %s", n, IPC_ALLOWED[fam], fam < IPC_MAX_FAMILIES ? p->fam_reason[fam] : "?"); bad = why; }
+        else if (o->nobj < 1 || o->nobj > 32) { snprintf(why, whyn, "order %d: objs: 1 to 32 comma-separated object addresses", n); bad = why; }
+        else if (o->flag == 2 || o->flag == 3) { snprintf(why, whyn, "order %d: a check (flag 2 or 3) is not posted in a batch", n); bad = why; }
+        total += o->nobj; n++;
+        line = nl ? nl + 1 : NULL;
+    }
+    if (!bad && n != (int)h->count) { snprintf(why, whyn, "segment: %u orders declared, %d lines", h->count, n); bad = why; }
+    if (!bad && !rate2_ok(rs, p, total, why, whyn)) bad = why;
+    if (!bad) {
+        long long t0 = mono_ms();
+        rs->in_flight = 1;
+        int ran = b->post_many(n, ord, frags, FC, oks, unx, id, frag, fragn);
+        rs->in_flight = 0;
+        rs->last2 = t0;
+        if (rs->nwin2 < RATE2_SLOTS) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = total; rs->nwin2++; }
+        size_t at = 0, cap = (size_t)h->out_cap;
+        uint8_t *outp = base + areas;
+        int all = ran;
+        for (int k = 0; k < n; k++) {
+            if (unx[k]) {
+                int fam = ipc_family_of(ord[k].op);
+                if (fam > 0 && fam < IPC_MAX_FAMILIES) {
+                    p->fam_on[fam] = 0;
+                    snprintf(p->fam_reason[fam], sizeof p->fam_reason[fam], "switched off after an unexplained refusal");
+                    b->log("\"event\":\"family_off\",\"reason\":\"unexplained refusal\"");
+                }
+            }
+            all = all && oks[k];
+            int w = snprintf((char *)outp + at, at < cap ? cap - at : 0, "{\"i\":%d,\"ok\":%s%s%s}\n", k, oks[k] ? "true" : "false",
+                             frags[k * FC] ? "," : "", frags + k * FC);
+            if (w < 0 || at + (size_t)w >= cap) { snprintf(why, whyn, "segment: the answers do not fit (%zu bytes)", cap); bad = why; break; }
+            at += (size_t)w;
+        }
+        h->out_bytes = at;
+        *ok = all && !bad;
+        if (!bad) {
+            size_t fl = strlen(frag);
+            snprintf(frag + fl, fragn - fl, "%s\"orders\":%d,\"objects\":%d,\"answers_bytes\":%zu", fl ? "," : "", n, total, at);
+        }
+    }
+    free(text); free(ord); free(oks); free(unx); free(frags);
+    munmap(base, size);
+    return bad;
 }
 
 static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
@@ -428,9 +536,9 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                     snprintf(frag, sizeof frag,
                              "\"protocol\":%d,%s,\"build\":{\"verified\":%s,\"version\":\"%s\"},\"post\":{\"enabled\":%s,\"reason\":\"%s\",\"allow\":[%s],"
                              "\"min_interval_ms\":%ld,\"max_per_minute\":%d},\"families\":{%s},"
-                             "\"stage2_limits\":{\"max_objects\":32,\"requests_per_minute\":%d,\"commands_per_minute\":%d}",
+                             "\"stage2_limits\":{\"max_objects\":32,\"requests_per_minute\":%d,\"commands_per_minute\":%d,\"min_gap_ms\":%d}",
                              IPC_PROTOCOL, h, p->build_verified ? "true" : "false", p->build, p->post_enabled ? "true" : "false", p->post_off_reason, allow,
-                             p->min_interval_ms, p->max_per_minute, fams, p->stage2_jobs_per_minute, p->stage2_cmds_per_minute);
+                             p->min_interval_ms, p->max_per_minute, fams, p->stage2_jobs_per_minute, p->stage2_cmds_per_minute, p->stage2_min_gap_ms);
                     ok = 1;
                 }
             } else if (authed != 1) err = "hello first";
@@ -456,6 +564,36 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 const ipc_member *tg = get(m, nm, "tags");
                 if (!tg || tg->is_num || !tg->str[0]) err = "surrender: tags, comma-separated decimal tag ids";
                 else ok = b->surrender ? b->surrender(tg->str, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "post_many")) { /* c10 seat H: a batch of stage-2 orders in one main-thread job */
+                const ipc_member *sg = get(m, nm, "segment");
+                if (!sg || sg->is_num || !sg->str[0]) err = "post_many: segment, the shared-memory name /hoi4b-...";
+                else if (!p->build_verified) { snprintf(why, sizeof why, "unsupported_build: %.190s", p->post_off_reason); err = why; }
+                else if (!p->post_enabled) { snprintf(why, sizeof why, "posting off: %s", p->post_off_reason); err = why; }
+                else if (!b->post_many) err = "post_many: not in this module";
+                else err = ipc_post_many(sg->str, b, p, rs, id, frag, sizeof frag, why, sizeof why, &ok);
+            }
+            else if (!strcmp(op->str, "produce")) { /* c10 seat H: the producer and its event ring (reads only) */
+                const ipc_member *on = get(m, nm, "on"), *rg = get(m, nm, "ring"), *wk = get(m, nm, "wake"), *sg = get(m, nm, "segment"),
+                                 *ev = get(m, nm, "every_ms");
+                if (!on || !on->is_num || (on->num && (!rg || rg->is_num || !rg->str[0])) || (wk && wk->is_num) || (sg && sg->is_num) ||
+                    (ev && !ev->is_num))
+                    err = "produce: on (0 or 1), ring /hoi4e-..., optional wake /hoi4w-..., segment /hoi4c-..., every_ms";
+                else ok = b->produce ? b->produce((int)on->num, rg ? rg->str : "", wk ? wk->str : "", sg ? sg->str : "",
+                                                  ev ? ev->num : 5, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "produce_stats")) ok = b->produce_stats ? b->produce_stats(frag, sizeof frag) : 0;
+            /* ---- test-bed save load */
+            else if (!strcmp(op->str, "load_save")) { /* TESTS ONLY (core/testload.h): the module refuses unless launched for a test bed */
+                const ipc_member *nmb = get(m, nm, "name"), *tg = get(m, nm, "tag");
+                if (!nmb || nmb->is_num || !nmb->str[0]) err = "load_save: name, a .hoi4 file of the game's own save folder (6..22 bytes)";
+                else if (tg && (!tg->is_num || tg->num < 0 || tg->num > 4095)) err = "load_save: tag, a country tag id 1..4095 (0 or absent: the current player's)";
+                else ok = b->load_save ? b->load_save(nmb->str, tg ? tg->num : 0, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "capture")) { /* c10 seat H: the coherent image capture (a pure read) */
+                const ipc_member *sg = get(m, nm, "segment");
+                if (!sg || sg->is_num || !sg->str[0]) err = "capture: segment, the shared-memory name /hoi4c-...";
+                else ok = b->capture ? b->capture(sg->str, frag, sizeof frag) : 0;
             }
             else if (!strcmp(op->str, "dominance")) { /* naval dominance per strategic region (a pure read) */
                 const ipc_member *ob = get(m, nm, "objs");
@@ -540,7 +678,7 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                         if (check) { rs->lastc = t0; if (rs->nwinc < RATE_CHECKS) rs->winc[rs->nwinc++] = t0; }
                         else {
                             rs->last2 = t0;
-                            if (rs->nwin2 < 128) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = nobj; rs->nwin2++; }
+                            if (rs->nwin2 < RATE2_SLOTS) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = nobj; rs->nwin2++; }
                         }
                         if (unexplained) {
                             p->fam_on[fam] = 0;
@@ -629,7 +767,7 @@ int ipc_serve(const char *sock, const ipc_backend *b, ipc_policy *p) {
     snprintf(lg, sizeof lg, "\"event\":\"ipc_listening\",\"protocol\":%d,\"post_enabled\":%s,\"reason\":\"%s\"",
              IPC_PROTOCOL, p->post_enabled ? "true" : "false", p->post_off_reason);
     b->log(lg);
-    rate_state rs; memset(&rs, 0, sizeof rs);
+    static rate_state rs; memset(&rs, 0, sizeof rs); /* c10: 100 KB with RATE2_SLOTS: off the thread's stack */
     static rid_table rt; memset(&rt, 0, sizeof rt);
     while (!b->killed()) {
         struct pollfd pf = {fd, POLLIN, 0};
