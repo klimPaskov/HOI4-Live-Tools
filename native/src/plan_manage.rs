@@ -8268,11 +8268,16 @@ fn air_reserve_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // the air reserve owner: runs with or without a manage object (its defaults then); the
+    // game's air_reserve_unused alert (planes in reserve no wing draws) is the game's own word
+    // that the wings are full, so the reserve stands 3 days instead of 14 and is checked daily
     let m = &plan["manage"];
-    if !m.is_object() || off(plan, "air_reserve") || state.skipped(now, "mairres", "x") {
+    if off(plan, "air_reserve") || state.skipped(now, "mairres", "x") {
         return Ok(None);
     }
-    state.skip(now, "mairres", "x", 7 * DAY);
+    let alert = state.manage.alert_since.contains_key("air_reserve_unused");
+    let stands = if alert { 3 * DAY } else { RESERVE_STANDS };
+    state.skip(now, "mairres", "x", if alert { DAY } else { 7 * DAY });
     let Some(stock) = stockpile(state, tools, now) else {
         note(state, "air_reserve", "hoi4_stockpile unreadable");
         return Ok(None);
@@ -8294,9 +8299,17 @@ fn air_reserve_step(
         note(state, "air_reserve", "no planes in reserve");
         return Ok(None);
     }
-    let designs = tools
-        .call("hoi4_designs", &json!({"kind": "plane"}))
-        .unwrap_or(Value::Null);
+    // the design names are read only when a variant is big enough to become a wing
+    let designs = if variants
+        .iter()
+        .any(|v| v["amount"].as_f64().unwrap_or(0.0).floor() >= min)
+    {
+        tools
+            .call("hoi4_designs", &json!({"kind": "plane"}))
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     let names: HashMap<i64, String> = list(&designs, "designs")
         .iter()
         // hoi4_designs names it design_id (st1, 17 Nov 2026: read as `id`, no reserve variant
@@ -8339,7 +8352,7 @@ fn air_reserve_step(
         };
         seen.insert(key.clone(), (since, then));
         let label = name.clone().unwrap_or_else(|| kind.clone());
-        if now - since < RESERVE_STANDS || state.skipped(now, "airres", &key) {
+        if now - since < stands || state.skipped(now, "airres", &key) {
             waiting.push(format!("{label} {amount:.0}"));
             continue;
         }
@@ -19015,6 +19028,30 @@ mod tests {
             state.manage.notes["air_reserve"],
             "no unplanned reserve planes"
         );
+    }
+
+    #[test]
+    fn with_no_manage_object_the_games_unused_reserve_alert_founds_a_wing_after_three_days() {
+        let tools = fake(vec![
+            ("hoi4_air", air_read()),
+            ("hoi4_stockpile", json!({"equipment": [{"archetype": "small_plane_cas_airframe",
+                "variants": [{"type": "small_plane_cas_airframe_0", "design_id": 7, "amount": 90.0}]}]})),
+            ("hoi4_designs", json!({"designs": [{"id": 7, "name": "Hs 123"}]})),
+        ]);
+        let plan = json!({});
+        let mut state = State::default();
+        state.manage.alert_since.insert("air_reserve_unused".into(), START);
+        assert_eq!(air_reserve_step(&mut state, &tools, &plan, "l", START).unwrap(), None);
+        state.manage.stockpile = None;
+        assert_eq!(air_reserve_step(&mut state, &tools, &plan, "l", START + DAY).unwrap(), None);
+        state.manage.stockpile = None;
+        let out = air_reserve_step(&mut state, &tools, &plan, "l", START + 3 * DAY).unwrap();
+        assert!(out.is_some_and(|o| o.starts_with("air reserve: new wing of Hs 123")));
+        // manage.off air_reserve stays the plan's choice
+        let plan = json!({"manage": {"off": ["air_reserve"]}});
+        let mut state = State::default();
+        state.manage.alert_since.insert("air_reserve_unused".into(), START);
+        assert_eq!(air_reserve_step(&mut state, &tools, &plan, "l", START + 9 * DAY).unwrap(), None);
     }
 
     #[test]
