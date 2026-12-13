@@ -108,7 +108,7 @@ EXECUTOR_RULES = {"planning_wait", "supply_floor", "pocket_threshold", "advance_
                   "own_soil_default_first", "own_soil_one_operation", "own_soil_containment",
                   "own_soil_air", "own_soil_position",
                   # an operation's command (plan_structure.rs, plan_operation.rs prepare; L34)
-                  "operation_command", "tick_read_once", "border_invariant"}
+                  "operation_command", "tick_read_once", "border_invariant", "still_game_hold"}
 
 
 class Lessons(unittest.TestCase):
