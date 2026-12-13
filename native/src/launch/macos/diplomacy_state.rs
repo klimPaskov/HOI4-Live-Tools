@@ -245,6 +245,9 @@ struct Rel {
 #[derive(Clone, Debug)]
 struct Goal {
     array: u64,
+    /// every array of the diplomacy status that holds this same goal object (`array` first)
+    arrays: Vec<u64>,
+    ptr: u64,
     attacker: i32,
     target: i32,
     kind: Option<String>,
@@ -376,6 +379,19 @@ fn relations_of(r: &Reader<'_>, image: u64, country: u64) -> Result<(Vec<Rel>, u
     Ok((out, unknown))
 }
 
+/// Whether the goal object at `ptr` is already in `out` (its array is then added to that goal's arrays). Pure.
+fn listed_again(out: &mut [Goal], array: u64, ptr: u64) -> bool {
+    match out.iter_mut().find(|g| g.ptr == ptr) {
+        Some(seen) => {
+            if !seen.arrays.contains(&array) {
+                seen.arrays.push(array);
+            }
+            true
+        }
+        None => false,
+    }
+}
+
 fn goals_of(r: &Reader<'_>, image: u64, country: u64) -> Result<Vec<Goal>> {
     let abi = r.string_abi();
     let ds = diplomacy_status(r, image, country)?;
@@ -405,8 +421,15 @@ fn goals_of(r: &Reader<'_>, image: u64, country: u64) -> Result<Vec<Goal>> {
             } else {
                 None
             };
+            // one goal object listed in two arrays is one goal (the 1939 start lists Germany's one goal on Poland
+            // from its history file in arrays 0x68 and 0x80)
+            if listed_again(&mut out, array, ptr) {
+                continue;
+            }
             out.push(Goal {
                 array,
+                arrays: vec![array],
+                ptr,
                 attacker: r.i32(ptr + fld(abi, &WARGOAL, WG_ATTACKER)?)?,
                 target: r.i32(ptr + fld(abi, &WARGOAL, WG_TARGET)?)?,
                 kind,
@@ -649,11 +672,20 @@ pub(super) struct PlayerWars {
 const NAVAL_INTEL_NOT_MAPPED: &str =
     "not_read: the player's naval intel comes from the in-process module's ledger read (hoi4_wars)";
 
+/// The goal's own fields (attacker +0x38, target +0x3c, type key through +0x40) checked against the game's data: the
+/// clean 1939 start reads Germany -> Poland take_state_focus, the one `create_wargoal` of Germany's history file, and
+/// the clean 1936 start reads none. The role of each array and the timers are not established.
+const GOAL_FIELDS_VALIDATION: &str = "attacker, target and type match the game's history files on the clean 1936 and 1939 starts (1.20.2.0)";
+
 fn goal_json(names: &mut Names<'_>, g: &Goal, expiry: &HashMap<String, i64>) -> Value {
     json!({"type":g.kind,"attacker":names.who(g.attacker),"target":names.who(g.target),
         "diplomacy_array_offset":format!("0x{:x}",g.array),
+        "diplomacy_arrays":g.arrays.iter().map(|a| format!("0x{a:x}")).collect::<Vec<_>>(),
+        "goal_id":format!("0x{:x}",g.ptr),
         "role":"unclassified","justification_progress":null,
         "expires":null,"timers_reason":"offset_not_validated","validated":false,
+        "fields_validated":true,
+        "fields_validation":GOAL_FIELDS_VALIDATION,
         "expire_days":g.kind.as_ref().and_then(|k| expiry.get(k)),
         "expire_source":"the war goal type's `expire` in common/wargoals (days from its creation; null: none found)"})
 }
@@ -697,57 +729,68 @@ pub(super) fn wargoal_keys(process: &dyn Process) -> Option<std::collections::BT
     (!out.is_empty()).then_some(out)
 }
 
-/// The top-level `key = {` blocks of a wargoals file. Pure.
-fn parse_wargoal_keys(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
+/// The game's own wargoals files wrap every type in one `wargoal_types = { ... }` block; a file without the wrapper
+/// (older or modded) holds the types at the top level.
+const WARGOAL_WRAPPER: &str = "wargoal_types";
+
+/// A `name = {` line's name (identifier characters only).
+fn block_name(line: &str) -> Option<&str> {
+    let (name, rest) = line.trim().split_once('=')?;
+    let name = name.trim();
+    (rest.trim_start().starts_with('{')
+        && !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then_some(name)
+}
+
+/// Walks a wargoals file: `on_type(name)` at every type block, `on_field(type, key, value)` at every field directly
+/// inside one. Pure.
+fn walk_wargoals(text: &str, mut on_type: impl FnMut(&str), mut on_field: impl FnMut(&str, &str, &str)) {
     let mut depth = 0i32;
+    let mut base = 0i32; // the depth of the type blocks: 1 inside the wrapper
+    let mut current: Option<String> = None;
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("");
         if depth == 0 {
-            if let Some((name, rest)) = line.trim().split_once('=') {
-                let name = name.trim();
-                if rest.trim_start().starts_with('{')
-                    && !name.is_empty()
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    out.push(name.to_string());
-                }
+            base = 0;
+            if block_name(line) == Some(WARGOAL_WRAPPER) {
+                base = 1;
+            } else if let Some(name) = block_name(line) {
+                current = Some(name.to_string());
+                on_type(name);
+            }
+        } else if depth == base {
+            current = block_name(line).map(str::to_string);
+            if let Some(c) = &current {
+                on_type(c);
+            }
+        } else if depth == base + 1 {
+            if let (Some(c), Some((k, v))) = (&current, line.trim().split_once('=')) {
+                on_field(c, k.trim(), v.trim());
             }
         }
         depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
         depth = depth.max(0);
     }
+}
+
+/// The war goal type keys of a wargoals file (inside the game's `wargoal_types` wrapper, or at the top level). Pure.
+fn parse_wargoal_keys(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    walk_wargoals(text, |t| out.push(t.to_string()), |_, _, _| {});
     out
 }
 
-/// `type = { ... expire = N ... }` at the top level of a wargoals file.
+/// `type = { ... expire = N ... }` of every war goal type of a wargoals file. Pure.
 fn parse_wargoal_expiry(text: &str) -> HashMap<String, i64> {
     let mut out = HashMap::new();
-    let mut depth = 0i32;
-    let mut current: Option<String> = None;
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("");
-        let trimmed = line.trim();
-        if depth == 0 {
-            if let Some((name, rest)) = trimmed.split_once('=') {
-                if rest.trim_start().starts_with('{') {
-                    current = Some(name.trim().to_string());
-                }
-            }
-        } else if depth == 1 {
-            if let Some((k, v)) = trimmed.split_once('=') {
-                if k.trim() == "expire" {
-                    if let (Some(c), Ok(n)) = (&current, v.trim().parse::<i64>()) {
-                        out.insert(c.clone(), n);
-                    }
-                }
+    walk_wargoals(text, |_| {}, |t, k, v| {
+        if k == "expire" {
+            if let Ok(n) = v.parse::<i64>() {
+                out.insert(t.to_string(), n);
             }
         }
-        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
-        if depth <= 0 {
-            depth = 0;
-        }
-    }
+    });
     out
 }
 
@@ -1425,6 +1468,31 @@ mod tests {
             parse_wargoal_keys(text),
             vec!["take_state", "annex_everything"]
         );
+    }
+
+    #[test]
+    fn one_goal_object_in_two_arrays_is_one_goal() {
+        let mut out = vec![Goal { array: 0x68, arrays: vec![0x68], ptr: 0x6000_1000, attacker: 1, target: 2, kind: None }];
+        assert!(listed_again(&mut out, 0x80, 0x6000_1000));
+        assert!(!listed_again(&mut out, 0x80, 0x6000_2000), "another object is another goal");
+        assert_eq!(out[0].arrays, vec![0x68, 0x80]);
+        assert!(listed_again(&mut out, 0x80, 0x6000_1000));
+        assert_eq!(out[0].arrays, vec![0x68, 0x80]);
+    }
+
+    #[test]
+    fn the_games_wargoal_types_wrapper_is_read_through() {
+        // the shape of the game's own common/wargoals/00_invasion.txt (1.20.2): every type inside one wrapper
+        let text = "wargoal_types = {\n\n\ttake_state = {\n\t\tallowed = {\n\n\t\t}\n\t\texpire = 60\n\t}\n\n\ttake_state_focus = {\n\t\ttake_states = {\n\n\t\t}\n\t\texpire = 730 # two years\n\t\tthreat = 2\n\t}\n\ttopple_government = {\n\t\tthreat = 1\n\t}\n}\n";
+        assert_eq!(
+            parse_wargoal_keys(text),
+            vec!["take_state", "take_state_focus", "topple_government"]
+        );
+        let m = parse_wargoal_expiry(text);
+        assert_eq!(m.get("take_state"), Some(&60));
+        assert_eq!(m.get("take_state_focus"), Some(&730));
+        assert_eq!(m.get("topple_government"), None);
+        assert_eq!(m.len(), 2);
     }
 
     #[test]
