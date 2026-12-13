@@ -12,6 +12,8 @@ pub mod division_section;
 pub mod doctor;
 pub mod error;
 pub mod exec_core;
+pub mod exec_loop;
+pub mod exec_monitor;
 pub mod exec_pool;
 pub mod exec_rules;
 pub mod fair_guard;

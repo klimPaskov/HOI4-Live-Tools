@@ -1227,7 +1227,8 @@
             "wait": {"type": "integer", "minimum": 1, "maximum": 4},
             "far": {"type": "integer", "minimum": 1, "maximum": 5},
             "floor": {"type": "integer", "minimum": 1, "maximum": 5, "description": "the lowest speed the step-span bound may ask for (default 2): in the war and peace phases, while the executor's longest step of the last 3 game days spans more than a game day at the phase's speed, the rule asks for the highest speed at or above the floor at which it spans a day or less, and says so (plan_speed.rs span_bound)"},
-            "alone": {"type": "boolean", "description": "no human is in the game (an unattended harness): only then may the rule set speed 5; default false (a human may be present: only the human chooses 5)"}
+            "alone": {"type": "boolean", "description": "no human is in the game (an unattended harness): only then may the rule set speed 5; default false (a human may be present: only the human chooses 5)"},
+            "hold_pause": {"type": "boolean", "description": "a pause in the game is meant to stand (an owner's hold): without it, or a HOLD/RUN file in the run folder, a pause nobody marked is resumed after its grace (plan_speed.rs resume_unmade_pause)"}
           }
         }
       ]
@@ -2128,9 +2129,11 @@
       ],
       "x-owner": "executor"
     },
+    "executor": {"type": "object", "x-owner": "executor", "additionalProperties": false, "description": "the executor core beside the tick", "properties": {"core": {"type": "boolean", "description": "true runs the executor core each tick (exec_loop.rs): one picture an hour, its lanes and the border guard, one checked batch, the decision record in RUN/decision_record.jsonl; default false"}}},
     "armies": {
       "type": "object",
       "properties": {
+        "structure": {"type": "boolean", "description": "false turns off the army structure step (armies grouped under field marshals by the command limits; plan_structure.rs); default on"},
         "max": {
           "type": "integer",
           "default": 24,
@@ -8191,6 +8194,7 @@
     "war": {
       "type": "object",
       "properties": {
+        "border_defence_share": {"type": "number", "minimum": 0, "maximum": 2, "description": "before a declaration, own divisions in the border states facing each country that is or would join the enemy must reach this share of theirs (default 0.5); short, the declaration waits and the border becomes a guard intent (plan_affairs.rs widening)"},
         "why": {"type": "string", "description": "why the war is fought this way (the lint asks for it when strike or land_orders depart from the default); text for people, never read by the executor"},
         "abort_patience_days": {
           "type": "integer",

@@ -739,6 +739,9 @@ pub const RECEIPT_TOOLS: &[&str] = &[
 ];
 
 /// One tool call by name (a read, or an action with its own request id).
+/// Tools the run never orders: decision loops replaced by the executor's own lanes.
+pub(crate) const RETIRED_TOOLS: [&str; 1] = ["hoi4_daily_governor"];
+
 pub trait Tools {
     fn call(&self, name: &str, args: &Value) -> Result<Value>;
 }
@@ -3354,6 +3357,11 @@ impl State {
             object.remove("lease_token");
         }
         let signature = format!("{name} {shown}");
+        // the daily governor's decision loop is retired: the executor decides every lane itself
+        // (its UI-route modules stay in use by the typed tools); no order of the run reaches it
+        if RETIRED_TOOLS.contains(&name) {
+            return Ok((false, format!("retired_loop: {name} is not run by the executor")));
+        }
         let began = Wall::now();
         // `act` judged the fence itself, at the game's read hour (see `Metered`)
         IN_ACT.with(|c| c.set(true));
@@ -17599,6 +17607,49 @@ fn spectator_step(tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) {
     }
 }
 
+/// One turn of the executor core: guard intents written by the tick (`intent:guard:<TAG>` in
+/// `State::done`) are handed to it, and a guard it found answered (the border held) is dropped
+/// from the tick's memory too. Its hour report goes to stderr as a `[core]` row.
+fn core_hour(
+    core: &mut Option<crate::exec_loop::Core>,
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    plan_path: &Path,
+    lease: &str,
+) {
+    let c = core.get_or_insert_with(|| {
+        let dir = plan_path.parent().map(Path::to_path_buf);
+        let run = dir
+            .as_ref()
+            .and_then(|d| d.file_name())
+            .map_or_else(|| "run".to_string(), |n| n.to_string_lossy().into_owned());
+        crate::exec_loop::Core::new(run, dir.map(|d| d.join("decision_record.jsonl")))
+    });
+    let guards: Vec<(String, GameHour)> = state
+        .done
+        .iter()
+        .filter(|(k, _)| k.starts_with("intent:guard:"))
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
+    for (k, v) in &guards {
+        c.mem.entry(k.clone()).or_insert(json!(v));
+    }
+    match c.hour(tools, plan, lease) {
+        Ok(Some(rep)) => {
+            for (k, _) in &guards {
+                if !c.mem.contains_key(k) {
+                    state.done.remove(k);
+                }
+            }
+            eprintln!("[core] {}", rep.json());
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("[core] {}", json!({"error": e.code, "message": e.message})),
+    }
+}
+
 pub fn run(
     state: &mut State,
     tools: &dyn Tools,
@@ -17630,6 +17681,9 @@ pub fn run(
     // READ_SHARE_HOURS of them and no order made them stale (a new run reads afresh: the player
     // and other callers order between runs)
     let mut carry: HashMap<String, (Option<GameHour>, Value)> = HashMap::new();
+    // the executor core (exec_loop) beside the tick while plan.executor.core is true: one picture
+    // an hour, its lanes and the border guard, one batch, the decision record
+    let mut core: Option<crate::exec_loop::Core> = None;
     let reason = loop {
         // a next stage written outside the runtime is merged before the plan is read
         let last_hour = state.last_hour;
@@ -17671,6 +17725,9 @@ pub fn run(
             stop_at: Some(stop_at),
             clock_at: Default::default(),
         };
+        if plan["executor"]["core"] == json!(true) {
+            core_hour(&mut core, state, tools, &plan, plan_path, lease);
+        }
         TICK_CUT.with(|c| c.set(false));
         TICK_HOUR.with(|c| c.set(Some(now)));
         let tick_began = Wall::now();
@@ -25691,6 +25748,49 @@ mod tests {
             2,
             "the game days that passed send it again"
         );
+    }
+
+    /// The same refusal in war: the railway waits on the control of land itself, not on a
+    /// rest of game days; it goes again only when the wars read shows control changed.
+    #[test]
+    fn s1936_a_railway_refused_for_land_not_held_waits_for_control_to_change_in_war() {
+        struct Cut(RefCell<u32>, RefCell<i64>);
+        impl Tools for Cut {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                Ok(match name {
+                    "hoi4_overview" => json!({"player": "GER"}),
+                    "hoi4_wars" => json!({"wars": [{"enemy_land": {"states_controlled": *self.1.borrow()}}],
+                        "occupied_own_states": []}),
+                    "hoi4_railway_build" => {
+                        *self.0.borrow_mut() += 1;
+                        return Err(Error::new(
+                            "route_not_controlled",
+                            "The way from province 6558 toward 402 leaves own-controlled land \
+                             at its first step (province 17)",
+                        ));
+                    }
+                    _ if args.get("request_id").is_some() => {
+                        json!({"receipt": {"status": "Verified"}})
+                    }
+                    _ => json!({}),
+                })
+            }
+        }
+        let plan = json!({"construction_plan": [{"id": "cp_rail_west_brussels",
+            "building": "rail_way", "path": [6558, 402], "when": ""}]});
+        let tools = Cut(RefCell::new(0), RefCell::new(40));
+        let mut state = State::default();
+        let mut now = START;
+        for _ in 0..10 {
+            construction_plan_step(&mut state, &tools, &plan, "l", now).unwrap();
+            now += 3 * DAY;
+        }
+        assert_eq!(*tools.0.borrow(), 1, "sent again while control stood the same");
+        // the front moved: the enemy controls fewer states
+        *tools.1.borrow_mut() = 38;
+        construction_plan_step(&mut state, &tools, &plan, "l", now).unwrap();
+        construction_plan_step(&mut state, &tools, &plan, "l", now + 3 * DAY).unwrap();
+        assert_eq!(*tools.0.borrow(), 2, "control changed: it goes again");
     }
 
     #[test]

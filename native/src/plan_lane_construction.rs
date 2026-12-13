@@ -38,6 +38,25 @@ pub(super) fn construction_plan_step(
             state.plan_tries.remove(&key);
         }
     }
+    // An item the game refused for land not controlled waits on the control of land: while the
+    // wars' control (each war's enemy states controlled and the own states occupied) reads the
+    // same as at the refusal, it rests again without a send; a change lets it try
+    let held: Vec<String> = items
+        .iter()
+        .map(key_of)
+        .filter(|k| state.done.contains_key(&format!("{CONTROL_HOLD}{k}")) && !state.skipped(now, "cplan", k))
+        .collect();
+    if !held.is_empty() {
+        let sig = tools.call("hoi4_wars", &json!({})).ok().and_then(|w| control_signature(&w));
+        for k in held {
+            let hk = format!("{CONTROL_HOLD}{k}");
+            if sig.is_some() && state.done.get(&hk).copied() == sig {
+                state.skip_game(now, "cplan", &k, 2 * DAY);
+            } else {
+                state.done.remove(&hk);
+            }
+        }
+    }
     let pending = |state: &State, item: &Value| {
         let key = key_of(item);
         !state.plan_built.contains_key(&key)
@@ -199,6 +218,11 @@ pub(super) fn construction_plan_step(
             } else {
                 state.skip_game(now, "cplan", &key, 2 * DAY);
             }
+            if matches!(why.split(':').next().unwrap_or("").trim(), "route_not_controlled" | "end_not_controlled") {
+                if let Some(sig) = tools.call("hoi4_wars", &json!({})).ok().and_then(|w| control_signature(&w)) {
+                    state.done.insert(format!("{CONTROL_HOLD}{key}"), sig);
+                }
+            }
             item_failed(state, item, &key, &label, &why, now);
             // the other items of the order share the leader's verdict whatever it was: its rest,
             // its tries and its give-up, so they stay one order and one try is one order (w126a:
@@ -297,6 +321,23 @@ pub(super) fn missing_tech(
     wanted
         .into_iter()
         .find(|k| judge(state, tools, &json!(format!("tech_researched:{k}")), now) == Truth::False)
+}
+
+/// `State::done` prefix of an item held on the control of land (the control signature it met).
+pub(crate) const CONTROL_HOLD: &str = "cplan_ctl:";
+
+/// The control of land as the wars read shows it: each war's enemy states controlled and owned,
+/// and the own states occupied; a hash (as a `GameHour`-typed memory value). None in peace: land
+/// then changes hands by events the wars read does not show, so the game-day rest alone holds.
+pub(crate) fn control_signature(wars: &Value) -> Option<GameHour> {
+    use std::hash::{Hash, Hasher};
+    let list = wars["wars"].as_array().filter(|l| !l.is_empty())?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for w in list {
+        w["enemy_land"].to_string().hash(&mut h);
+    }
+    wars["occupied_own_states"].to_string().hash(&mut h);
+    Some((h.finish() >> 2) as GameHour)
 }
 
 /// Failed attempts after which a `construction_plan` item is given up and reported.

@@ -1,0 +1,3319 @@
+{
+ "idle": [
+  {
+   "name": "all facts",
+   "snapshot": {
+    "date": "1936.01.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A1",
+       "divisions": 5,
+       "orders": []
+      },
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": [
+        {
+         "kind": "front"
+        }
+       ]
+      }
+     ],
+     "division_count": 10
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 11
+      }
+     ]
+    }
+   },
+   "plan": null,
+   "rows": [
+    {
+     "fact": "focus",
+     "subject": null,
+     "idle": true,
+     "amount": null,
+     "text": "focus slot: the game marks no_national_focus",
+     "key": "idle:focus"
+    },
+    {
+     "fact": "officer_corps",
+     "subject": null,
+     "idle": true,
+     "amount": null,
+     "text": "officer corps: the game marks modify_officer_corps",
+     "key": "idle:officer_corps"
+    },
+    {
+     "fact": "doctrine",
+     "subject": null,
+     "idle": false,
+     "amount": null,
+     "text": "doctrine: no mark",
+     "key": "idle:doctrine"
+    },
+    {
+     "fact": "deployment",
+     "subject": null,
+     "idle": false,
+     "amount": null,
+     "text": "deployment queue: no mark",
+     "key": "idle:deployment"
+    },
+    {
+     "fact": "research_slot",
+     "subject": "0",
+     "idle": false,
+     "amount": null,
+     "text": "research slot 0 researches t1",
+     "key": "idle:research_slot:0"
+    },
+    {
+     "fact": "research_slot",
+     "subject": "1",
+     "idle": true,
+     "amount": null,
+     "text": "research slot 1 researches nothing",
+     "key": "idle:research_slot:1"
+    },
+    {
+     "fact": "military_factories",
+     "subject": null,
+     "idle": true,
+     "amount": 3,
+     "text": "3 of 10 military factories on no production line",
+     "key": "idle:military_factories"
+    },
+    {
+     "fact": "dockyards",
+     "subject": null,
+     "idle": false,
+     "amount": 0,
+     "text": "0 of 4 dockyards on no production line",
+     "key": "idle:dockyards"
+    },
+    {
+     "fact": "civilian_factories",
+     "subject": null,
+     "idle": false,
+     "amount": 0,
+     "text": "0 civilian factories idle",
+     "key": "idle:civilian_factories"
+    },
+    {
+     "fact": "political_power",
+     "subject": null,
+     "idle": true,
+     "amount": 700.0,
+     "text": "political power 700 against a judged level of 150",
+     "level": 150.0,
+     "at_cap": false,
+     "key": "idle:political_power"
+    },
+    {
+     "fact": "experience",
+     "subject": "army",
+     "idle": true,
+     "amount": 120.0,
+     "text": "army experience 120 (cheapest buy 50)",
+     "level": 50,
+     "key": "idle:experience:army"
+    },
+    {
+     "fact": "experience",
+     "subject": "navy",
+     "idle": false,
+     "amount": 10.0,
+     "text": "navy experience 10 (cheapest buy 100)",
+     "level": 100.0,
+     "key": "idle:experience:navy"
+    },
+    {
+     "fact": "operatives",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 operative(s) idle",
+     "key": "idle:operatives"
+    },
+    {
+     "fact": "air_wings",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 air wings without a mission (W1)",
+     "key": "idle:air_wings"
+    },
+    {
+     "fact": "fleets",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 task forces on hold with no mission (TF1)",
+     "key": "idle:fleets"
+    },
+    {
+     "fact": "armies",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 armies without an order (A1)",
+     "key": "idle:armies"
+    }
+   ]
+  },
+  {
+   "name": "saving for a costlier pick",
+   "snapshot": {
+    "date": "1936.01.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 300.0,
+     "saving_for": {
+      "cost": 200
+     }
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A1",
+       "divisions": 5,
+       "orders": []
+      },
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": [
+        {
+         "kind": "front"
+        }
+       ]
+      }
+     ],
+     "division_count": 10
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 11
+      }
+     ]
+    }
+   },
+   "plan": null,
+   "rows": [
+    {
+     "fact": "focus",
+     "subject": null,
+     "idle": true,
+     "amount": null,
+     "text": "focus slot: the game marks no_national_focus",
+     "key": "idle:focus"
+    },
+    {
+     "fact": "officer_corps",
+     "subject": null,
+     "idle": true,
+     "amount": null,
+     "text": "officer corps: the game marks modify_officer_corps",
+     "key": "idle:officer_corps"
+    },
+    {
+     "fact": "doctrine",
+     "subject": null,
+     "idle": false,
+     "amount": null,
+     "text": "doctrine: no mark",
+     "key": "idle:doctrine"
+    },
+    {
+     "fact": "deployment",
+     "subject": null,
+     "idle": false,
+     "amount": null,
+     "text": "deployment queue: no mark",
+     "key": "idle:deployment"
+    },
+    {
+     "fact": "research_slot",
+     "subject": "0",
+     "idle": false,
+     "amount": null,
+     "text": "research slot 0 researches t1",
+     "key": "idle:research_slot:0"
+    },
+    {
+     "fact": "research_slot",
+     "subject": "1",
+     "idle": true,
+     "amount": null,
+     "text": "research slot 1 researches nothing",
+     "key": "idle:research_slot:1"
+    },
+    {
+     "fact": "military_factories",
+     "subject": null,
+     "idle": true,
+     "amount": 3,
+     "text": "3 of 10 military factories on no production line",
+     "key": "idle:military_factories"
+    },
+    {
+     "fact": "dockyards",
+     "subject": null,
+     "idle": false,
+     "amount": 0,
+     "text": "0 of 4 dockyards on no production line",
+     "key": "idle:dockyards"
+    },
+    {
+     "fact": "civilian_factories",
+     "subject": null,
+     "idle": false,
+     "amount": 0,
+     "text": "0 civilian factories idle",
+     "key": "idle:civilian_factories"
+    },
+    {
+     "fact": "political_power",
+     "subject": null,
+     "idle": false,
+     "amount": 300.0,
+     "text": "political power 300 against a judged level of 350",
+     "level": 350.0,
+     "at_cap": false,
+     "key": "idle:political_power"
+    },
+    {
+     "fact": "experience",
+     "subject": "army",
+     "idle": true,
+     "amount": 120.0,
+     "text": "army experience 120 (cheapest buy 50)",
+     "level": 50,
+     "key": "idle:experience:army"
+    },
+    {
+     "fact": "experience",
+     "subject": "navy",
+     "idle": false,
+     "amount": 10.0,
+     "text": "navy experience 10 (cheapest buy 100)",
+     "level": 100.0,
+     "key": "idle:experience:navy"
+    },
+    {
+     "fact": "operatives",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 operative(s) idle",
+     "key": "idle:operatives"
+    },
+    {
+     "fact": "air_wings",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 air wings without a mission (W1)",
+     "key": "idle:air_wings"
+    },
+    {
+     "fact": "fleets",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 task forces on hold with no mission (TF1)",
+     "key": "idle:fleets"
+    },
+    {
+     "fact": "armies",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 armies without an order (A1)",
+     "key": "idle:armies"
+    }
+   ]
+  },
+  {
+   "name": "plan reserve",
+   "snapshot": {
+    "date": "1936.01.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 260.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A1",
+       "divisions": 5,
+       "orders": []
+      },
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": [
+        {
+         "kind": "front"
+        }
+       ]
+      }
+     ],
+     "division_count": 10
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 11
+      }
+     ]
+    }
+   },
+   "plan": {
+    "horizons": [
+     {
+      "targets": {
+       "pp_reserve": 100
+      }
+     }
+    ]
+   },
+   "rows": [
+    {
+     "fact": "focus",
+     "subject": null,
+     "idle": true,
+     "amount": null,
+     "text": "focus slot: the game marks no_national_focus",
+     "key": "idle:focus"
+    },
+    {
+     "fact": "officer_corps",
+     "subject": null,
+     "idle": true,
+     "amount": null,
+     "text": "officer corps: the game marks modify_officer_corps",
+     "key": "idle:officer_corps"
+    },
+    {
+     "fact": "doctrine",
+     "subject": null,
+     "idle": false,
+     "amount": null,
+     "text": "doctrine: no mark",
+     "key": "idle:doctrine"
+    },
+    {
+     "fact": "deployment",
+     "subject": null,
+     "idle": false,
+     "amount": null,
+     "text": "deployment queue: no mark",
+     "key": "idle:deployment"
+    },
+    {
+     "fact": "research_slot",
+     "subject": "0",
+     "idle": false,
+     "amount": null,
+     "text": "research slot 0 researches t1",
+     "key": "idle:research_slot:0"
+    },
+    {
+     "fact": "research_slot",
+     "subject": "1",
+     "idle": true,
+     "amount": null,
+     "text": "research slot 1 researches nothing",
+     "key": "idle:research_slot:1"
+    },
+    {
+     "fact": "military_factories",
+     "subject": null,
+     "idle": true,
+     "amount": 3,
+     "text": "3 of 10 military factories on no production line",
+     "key": "idle:military_factories"
+    },
+    {
+     "fact": "dockyards",
+     "subject": null,
+     "idle": false,
+     "amount": 0,
+     "text": "0 of 4 dockyards on no production line",
+     "key": "idle:dockyards"
+    },
+    {
+     "fact": "civilian_factories",
+     "subject": null,
+     "idle": false,
+     "amount": 0,
+     "text": "0 civilian factories idle",
+     "key": "idle:civilian_factories"
+    },
+    {
+     "fact": "political_power",
+     "subject": null,
+     "idle": true,
+     "amount": 260.0,
+     "text": "political power 260 against a judged level of 250",
+     "level": 250.0,
+     "at_cap": false,
+     "key": "idle:political_power"
+    },
+    {
+     "fact": "experience",
+     "subject": "army",
+     "idle": true,
+     "amount": 120.0,
+     "text": "army experience 120 (cheapest buy 50)",
+     "level": 50,
+     "key": "idle:experience:army"
+    },
+    {
+     "fact": "experience",
+     "subject": "navy",
+     "idle": false,
+     "amount": 10.0,
+     "text": "navy experience 10 (cheapest buy 100)",
+     "level": 100.0,
+     "key": "idle:experience:navy"
+    },
+    {
+     "fact": "operatives",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 operative(s) idle",
+     "key": "idle:operatives"
+    },
+    {
+     "fact": "air_wings",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 air wings without a mission (W1)",
+     "key": "idle:air_wings"
+    },
+    {
+     "fact": "fleets",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 task forces on hold with no mission (TF1)",
+     "key": "idle:fleets"
+    },
+    {
+     "fact": "armies",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 armies without an order (A1)",
+     "key": "idle:armies"
+    }
+   ]
+  },
+  {
+   "name": "at the cap",
+   "snapshot": {
+    "date": "1936.01.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 2000.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A1",
+       "divisions": 5,
+       "orders": []
+      },
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": [
+        {
+         "kind": "front"
+        }
+       ]
+      }
+     ],
+     "division_count": 10
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 11
+      }
+     ]
+    }
+   },
+   "plan": null,
+   "rows": [
+    {
+     "fact": "focus",
+     "subject": null,
+     "idle": true,
+     "amount": null,
+     "text": "focus slot: the game marks no_national_focus",
+     "key": "idle:focus"
+    },
+    {
+     "fact": "officer_corps",
+     "subject": null,
+     "idle": true,
+     "amount": null,
+     "text": "officer corps: the game marks modify_officer_corps",
+     "key": "idle:officer_corps"
+    },
+    {
+     "fact": "doctrine",
+     "subject": null,
+     "idle": false,
+     "amount": null,
+     "text": "doctrine: no mark",
+     "key": "idle:doctrine"
+    },
+    {
+     "fact": "deployment",
+     "subject": null,
+     "idle": false,
+     "amount": null,
+     "text": "deployment queue: no mark",
+     "key": "idle:deployment"
+    },
+    {
+     "fact": "research_slot",
+     "subject": "0",
+     "idle": false,
+     "amount": null,
+     "text": "research slot 0 researches t1",
+     "key": "idle:research_slot:0"
+    },
+    {
+     "fact": "research_slot",
+     "subject": "1",
+     "idle": true,
+     "amount": null,
+     "text": "research slot 1 researches nothing",
+     "key": "idle:research_slot:1"
+    },
+    {
+     "fact": "military_factories",
+     "subject": null,
+     "idle": true,
+     "amount": 3,
+     "text": "3 of 10 military factories on no production line",
+     "key": "idle:military_factories"
+    },
+    {
+     "fact": "dockyards",
+     "subject": null,
+     "idle": false,
+     "amount": 0,
+     "text": "0 of 4 dockyards on no production line",
+     "key": "idle:dockyards"
+    },
+    {
+     "fact": "civilian_factories",
+     "subject": null,
+     "idle": false,
+     "amount": 0,
+     "text": "0 civilian factories idle",
+     "key": "idle:civilian_factories"
+    },
+    {
+     "fact": "political_power",
+     "subject": null,
+     "idle": true,
+     "amount": 2000.0,
+     "text": "political power 2000 at the cap: power is lost every day",
+     "level": 150.0,
+     "at_cap": true,
+     "key": "idle:political_power"
+    },
+    {
+     "fact": "experience",
+     "subject": "army",
+     "idle": true,
+     "amount": 120.0,
+     "text": "army experience 120 (cheapest buy 50)",
+     "level": 50,
+     "key": "idle:experience:army"
+    },
+    {
+     "fact": "experience",
+     "subject": "navy",
+     "idle": false,
+     "amount": 10.0,
+     "text": "navy experience 10 (cheapest buy 100)",
+     "level": 100.0,
+     "key": "idle:experience:navy"
+    },
+    {
+     "fact": "operatives",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 operative(s) idle",
+     "key": "idle:operatives"
+    },
+    {
+     "fact": "air_wings",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 air wings without a mission (W1)",
+     "key": "idle:air_wings"
+    },
+    {
+     "fact": "fleets",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 task forces on hold with no mission (TF1)",
+     "key": "idle:fleets"
+    },
+    {
+     "fact": "armies",
+     "subject": null,
+     "idle": true,
+     "amount": 1,
+     "text": "1 of 2 armies without an order (A1)",
+     "key": "idle:armies"
+    }
+   ]
+  },
+  {
+   "name": "everything unread",
+   "snapshot": {
+    "date": "1936.01.01.00",
+    "land": {}
+   },
+   "plan": null,
+   "rows": [
+    {
+     "fact": "focus",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "focus slot: the alerts were not read",
+     "key": "idle:focus"
+    },
+    {
+     "fact": "officer_corps",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "officer corps: the alerts were not read",
+     "key": "idle:officer_corps"
+    },
+    {
+     "fact": "doctrine",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "doctrine: the alerts were not read",
+     "key": "idle:doctrine"
+    },
+    {
+     "fact": "deployment",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "deployment queue: the alerts were not read",
+     "key": "idle:deployment"
+    },
+    {
+     "fact": "research_slot",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "research slots unread",
+     "key": "idle:research_slot"
+    },
+    {
+     "fact": "military_factories",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "military factories unread",
+     "key": "idle:military_factories"
+    },
+    {
+     "fact": "dockyards",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "dockyards unread",
+     "key": "idle:dockyards"
+    },
+    {
+     "fact": "civilian_factories",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "civilian factories unread",
+     "key": "idle:civilian_factories"
+    },
+    {
+     "fact": "political_power",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "political power unread",
+     "key": "idle:political_power"
+    },
+    {
+     "fact": "experience",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "experience unread",
+     "key": "idle:experience"
+    },
+    {
+     "fact": "operatives",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "operatives unread",
+     "key": "idle:operatives"
+    },
+    {
+     "fact": "air_wings",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "air wings unread",
+     "key": "idle:air_wings"
+    },
+    {
+     "fact": "fleets",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "fleets unread",
+     "key": "idle:fleets"
+    },
+    {
+     "fact": "armies",
+     "subject": null,
+     "idle": null,
+     "amount": null,
+     "text": "armies unread",
+     "key": "idle:armies"
+    }
+   ]
+  }
+ ],
+ "spells": [
+  {
+   "snapshot": {
+    "date": "1936.01.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A1",
+       "divisions": 5,
+       "orders": []
+      },
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": [
+        {
+         "kind": "front"
+        }
+       ]
+      }
+     ],
+     "division_count": 10
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 11
+      }
+     ]
+    }
+   },
+   "game_days": 0.0,
+   "rows": {
+    "idle:air_wings": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:armies": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:experience:army": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:fleets": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:focus": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:military_factories": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:officer_corps": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:operatives": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:political_power": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:research_slot:1": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 0.0
+    },
+    "idle:civilian_factories": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:deployment": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:dockyards": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:doctrine": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:experience:navy": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:research_slot:0": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "date": "1936.01.11.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": null,
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A1",
+       "divisions": 5,
+       "orders": []
+      },
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": [
+        {
+         "kind": "front"
+        }
+       ]
+      }
+     ],
+     "division_count": 10
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 11
+      }
+     ]
+    }
+   },
+   "game_days": 10.0,
+   "rows": {
+    "idle:air_wings": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 10.0
+    },
+    "idle:armies": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 10.0
+    },
+    "idle:experience:army": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 10.0
+    },
+    "idle:fleets": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 10.0
+    },
+    "idle:focus": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 10.0
+    },
+    "idle:military_factories": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 10.0
+    },
+    "idle:officer_corps": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 10.0
+    },
+    "idle:operatives": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 10.0
+    },
+    "idle:political_power": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 10.0
+    },
+    "idle:civilian_factories": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:deployment": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:dockyards": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:doctrine": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:experience:navy": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:research_slot": {
+     "idle": null,
+     "since": null,
+     "days_idle": null
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "date": "1936.01.21.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A1",
+       "divisions": 5,
+       "orders": []
+      },
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": [
+        {
+         "kind": "front"
+        }
+       ]
+      }
+     ],
+     "division_count": 10
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 11
+      }
+     ]
+    }
+   },
+   "game_days": 20.0,
+   "rows": {
+    "idle:air_wings": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:armies": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:experience:army": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:fleets": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:focus": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:military_factories": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:officer_corps": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:operatives": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:political_power": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:research_slot:1": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 20.0
+    },
+    "idle:civilian_factories": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:deployment": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:dockyards": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:doctrine": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:experience:navy": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:research_slot:0": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "date": "1936.01.31.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "a"
+      },
+      {
+       "slot": 1,
+       "researching": "b"
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A1",
+       "divisions": 5,
+       "orders": []
+      },
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": [
+        {
+         "kind": "front"
+        }
+       ]
+      }
+     ],
+     "division_count": 10
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 11
+      }
+     ]
+    }
+   },
+   "game_days": 30.0,
+   "rows": {
+    "idle:air_wings": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 30.0
+    },
+    "idle:armies": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 30.0
+    },
+    "idle:experience:army": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 30.0
+    },
+    "idle:fleets": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 30.0
+    },
+    "idle:focus": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 30.0
+    },
+    "idle:military_factories": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 30.0
+    },
+    "idle:officer_corps": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 30.0
+    },
+    "idle:operatives": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 30.0
+    },
+    "idle:political_power": {
+     "idle": true,
+     "since": "0.01.01",
+     "days_idle": 30.0
+    },
+    "idle:civilian_factories": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:deployment": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:dockyards": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:doctrine": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:experience:navy": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:research_slot:0": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    },
+    "idle:research_slot:1": {
+     "idle": false,
+     "since": null,
+     "days_idle": null
+    }
+   }
+  }
+ ],
+ "moot": [
+  {
+   "code": "duty:battle_being_lost:11",
+   "subject": null,
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [],
+     "division_count": 0
+    },
+    "wars": {
+     "at_war": false,
+     "enemies": [],
+     "states_controlled": [
+      1
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": []
+    }
+   },
+   "at_war": false,
+   "regime_changed": false,
+   "cause": "war_ended",
+   "regime": [
+    "Land",
+    false
+   ]
+  },
+  {
+   "code": "duty:battle_being_lost:11",
+   "subject": null,
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": []
+      }
+     ],
+     "division_count": 5
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 12
+      }
+     ]
+    }
+   },
+   "at_war": true,
+   "regime_changed": false,
+   "cause": "subject_gone",
+   "regime": [
+    "Land",
+    true
+   ]
+  },
+  {
+   "code": "army_without_order",
+   "subject": "A1",
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": []
+      }
+     ],
+     "division_count": 5
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 12
+      }
+     ]
+    }
+   },
+   "at_war": true,
+   "regime_changed": false,
+   "cause": "subject_gone",
+   "regime": [
+    "Land",
+    true
+   ]
+  },
+  {
+   "code": "army_without_order",
+   "subject": "A2",
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": []
+      }
+     ],
+     "division_count": 5
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 12
+      }
+     ]
+    }
+   },
+   "at_war": true,
+   "regime_changed": false,
+   "cause": null,
+   "regime": [
+    "Land",
+    true
+   ]
+  },
+  {
+   "code": "checkpoint_missed",
+   "subject": "cp1",
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": []
+      }
+     ],
+     "division_count": 5
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 12
+      }
+     ]
+    }
+   },
+   "at_war": true,
+   "regime_changed": true,
+   "cause": "regime_changed",
+   "regime": [
+    "Land",
+    true
+   ]
+  },
+  {
+   "code": "research_slot_idle",
+   "subject": null,
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [],
+     "division_count": 0
+    },
+    "wars": {
+     "at_war": false,
+     "enemies": [],
+     "states_controlled": []
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 11
+      }
+     ]
+    }
+   },
+   "at_war": false,
+   "regime_changed": false,
+   "cause": "country_gone",
+   "regime": [
+    "Land",
+    false
+   ]
+  },
+  {
+   "code": "army_without_order",
+   "subject": "A1",
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "land": {},
+    "wars": {}
+   },
+   "at_war": false,
+   "regime_changed": false,
+   "cause": null,
+   "regime": null
+  },
+  {
+   "code": "duty:battle_being_lost:11",
+   "subject": null,
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "land": {},
+    "wars": {}
+   },
+   "at_war": false,
+   "regime_changed": false,
+   "cause": null,
+   "regime": null
+  },
+  {
+   "code": "duty:losing_exchange:XXX/YYY",
+   "subject": null,
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": []
+      }
+     ],
+     "division_count": 5
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 12
+      }
+     ]
+    }
+   },
+   "at_war": true,
+   "regime_changed": false,
+   "cause": null,
+   "regime": [
+    "Land",
+    true
+   ]
+  },
+  {
+   "code": "duty:losing_exchange:ZZZ",
+   "subject": null,
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [
+      {
+       "army": "A2",
+       "divisions": 5,
+       "orders": []
+      }
+     ],
+     "division_count": 5
+    },
+    "wars": {
+     "at_war": true,
+     "enemies": [
+      "XXX"
+     ],
+     "states_controlled": [
+      1,
+      2
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": [
+      {
+       "province": 12
+      }
+     ]
+    }
+   },
+   "at_war": true,
+   "regime_changed": false,
+   "cause": "subject_gone",
+   "regime": [
+    "Land",
+    true
+   ]
+  },
+  {
+   "code": "duty:province_overstacked:5",
+   "subject": null,
+   "snapshot": {
+    "date": "1941.10.01.00",
+    "country": "Land",
+    "alerts": [
+     {
+      "alert": "no_national_focus"
+     },
+     {
+      "alert": "modify_officer_corps"
+     }
+    ],
+    "research": {
+     "slots": [
+      {
+       "slot": 0,
+       "researching": "t1"
+      },
+      {
+       "slot": 1,
+       "researching": null
+      }
+     ]
+    },
+    "economy": {
+     "factories": {
+      "military": 10,
+      "naval": 4,
+      "civilian": 20
+     },
+     "civilian_idle": 0
+    },
+    "production": {
+     "lines": [
+      {
+       "equipment": "gun"
+      }
+     ],
+     "military_assigned": 7,
+     "naval_assigned": 4
+    },
+    "politics": {
+     "political_power": 700.0
+    },
+    "doctrines": {
+     "experience": {
+      "army": 120.0,
+      "navy": 10.0
+     },
+     "folders": [
+      {
+       "folder": "land",
+       "xp_type": "army",
+       "grand_xp_cost": 100,
+       "tracks": [
+        {
+         "xp_cost": 50
+        }
+       ]
+      }
+     ]
+    },
+    "intelligence": {
+     "operatives": {
+      "idle": 1
+     }
+    },
+    "air": {
+     "wings": [
+      {
+       "wing": "W1",
+       "missions": []
+      },
+      {
+       "wing": "W2",
+       "missions": [
+        "training"
+       ]
+      }
+     ]
+    },
+    "navy": {
+     "fleets": [
+      {
+       "fleet": "F",
+       "task_forces": [
+        {
+         "name": "TF1",
+         "mission": "hold"
+        },
+        {
+         "name": "TF2",
+         "mission": "patrol"
+        }
+       ]
+      }
+     ]
+    },
+    "land": {
+     "armies": [],
+     "division_count": 0
+    },
+    "wars": {
+     "at_war": false,
+     "enemies": [],
+     "states_controlled": [
+      1
+     ]
+    },
+    "battles": {
+     "readable": true,
+     "list": []
+    }
+   },
+   "at_war": false,
+   "regime_changed": false,
+   "cause": "subject_gone",
+   "regime": [
+    "Land",
+    false
+   ]
+  }
+ ]
+}

@@ -414,8 +414,8 @@ def politics(lint, tl):
 
 
 # ---------------------------------------------------------------------------------------------- borders
-def _state_neighbours(lint):
-    adj = lint.adjacency(straits=False)
+def _state_neighbours(lint, straits=False):
+    adj = lint.adjacency(straits=straits)
     ps = {}
     for sid, row in lint.states().items():
         for p in row.get("provinces") or []:

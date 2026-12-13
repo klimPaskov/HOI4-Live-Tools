@@ -173,6 +173,74 @@ pub fn check_all(
     (ok, refused)
 }
 
+/// The pools a batch spends from, read from the picture: pool -> (section, JSON pointer). The game
+/// checks every order of one batch against the pools as they stood BEFORE the batch, so two orders
+/// that together overspend both pass its check; the core keeps the running budget instead.
+pub const POOLS: &[(&str, &str, &str)] = &[
+    ("political_power", "country", "/political_power"),
+    ("command_power", "country", "/command_power"),
+    ("experience:army", "country", "/experience/army"),
+    ("experience:navy", "country", "/experience/navy"),
+    ("experience:air", "country", "/experience/air"),
+];
+
+/// What a pool holds in the picture: a listed pool, or `equipment:<name>` from the stockpile.
+pub fn pool_available(pic: &Picture, pool: &str) -> Option<f64> {
+    if let Some(eq) = pool.strip_prefix("equipment:") {
+        let body = pic.get("stockpile")?;
+        return body["equipment"]
+            .as_array()?
+            .iter()
+            .find(|r| r["equipment"].as_str() == Some(eq) || r["name"].as_str() == Some(eq))
+            .and_then(|r| r["amount"].as_f64().or_else(|| r["stockpile"].as_f64()));
+    }
+    let (_, section, ptr) = POOLS.iter().find(|p| p.0 == pool)?;
+    pic.get(section)?.pointer(ptr)?.as_f64()
+}
+
+/// Fits one batch to the pools: orders in the given order (best first) take from a running
+/// budget; an order whose spend no longer fits is dropped with the pool named. A pool the picture
+/// does not show lets one spender through (the game's own check then holds for it) and holds the
+/// rest to the next hour, when the picture shows what is left.
+pub fn fit_batch(orders: Vec<Order>, pic: &Picture) -> (Vec<Order>, Vec<(Order, String)>) {
+    let mut left: BTreeMap<String, Option<f64>> = BTreeMap::new();
+    let mut keep = Vec::new();
+    let mut held = Vec::new();
+    for o in orders {
+        let mut over: Option<String> = None;
+        for (pool, amount) in &o.spends {
+            let have = *left
+                .entry(pool.clone())
+                .or_insert_with(|| pool_available(pic, pool));
+            match have {
+                Some(v) if v + 1e-9 < *amount => {
+                    over = Some(format!("batch_budget: {pool} left {v:.1}, needs {amount:.1}"));
+                }
+                None if left.contains_key(&format!("spent:{pool}")) => {
+                    over = Some(format!("batch_budget: {pool} unread; one spender an hour"));
+                }
+                _ => {}
+            }
+            if over.is_some() {
+                break;
+            }
+        }
+        if let Some(why) = over {
+            held.push((o, why));
+            continue;
+        }
+        for (pool, amount) in &o.spends {
+            if let Some(Some(v)) = left.get_mut(pool) {
+                *v -= amount;
+            } else {
+                left.insert(format!("spent:{pool}"), None);
+            }
+        }
+        keep.push(o);
+    }
+    (keep, held)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,5 +346,56 @@ mod tests {
             &rules(),
         );
         assert_eq!(ok.len(), 1);
+    }
+
+    fn with_country(xp_army: f64) -> Picture {
+        let mut p = Picture { hour: 50, ..Default::default() };
+        p.sections.insert(
+            "country".into(),
+            crate::exec_core::Section {
+                counter: 1,
+                body: std::sync::Arc::new(json!({"experience": {"army": xp_army}})),
+                hour: 50,
+                error: None,
+            },
+        );
+        p
+    }
+
+    #[test]
+    fn two_template_edits_over_the_experience_budget_go_one_per_batch() {
+        // the game checks both edits against the experience before the batch: both would pass,
+        // the second then overspends; the core's running budget keeps the second back
+        let edit = |id: &str, t: &str| {
+            let mut o = Order::new("t", id, "hoi4_template_edit", json!({"template": t}));
+            o.objects = vec![format!("template:{t}")];
+            o.spends = vec![("experience:army".into(), 30.0)];
+            o
+        };
+        let (ok, held) = fit_batch(vec![edit("a", "Inf"), edit("b", "Arm")], &with_country(50.0));
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].id, "a");
+        assert!(held[0].1.starts_with("batch_budget: experience:army left 20.0"), "{}", held[0].1);
+        // enough for both: both go
+        let (ok, _) = fit_batch(vec![edit("a", "Inf"), edit("b", "Arm")], &with_country(60.0));
+        assert_eq!(ok.len(), 2);
+        // a pool the picture does not show: one spender, the rest wait for the next picture
+        let (ok, held) = fit_batch(vec![edit("a", "Inf"), edit("b", "Arm")], &Picture::default());
+        assert_eq!((ok.len(), held.len()), (1, 1));
+    }
+
+    #[test]
+    fn one_task_force_named_in_two_new_fleets_goes_in_one() {
+        // the game does not refuse the same object twice in one batch; the core does
+        let fleet = |id: &str, v: f64| {
+            let mut o = Order::new("t", id, "hoi4_fleet_new", json!({"task_forces": ["TF1"]}));
+            o.objects = vec!["task_force:TF1".into()];
+            o.value = v;
+            o
+        };
+        let (sent, held) = crate::exec_core::resolve_objects(vec![fleet("f1", 1.0), fleet("f2", 2.0)]);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].id, "f2");
+        assert!(held[0].1.contains("task_force:TF1"), "{}", held[0].1);
     }
 }
