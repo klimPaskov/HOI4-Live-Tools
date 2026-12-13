@@ -123,6 +123,23 @@ hence `hoi4_fleets` "Invalid bounded short string"), nothing was noted, and the 
 - navair's settings read notes a failed module object read or a shape mismatch. An empty fleets, task_forces or
   wings list then answers `read_failed`, never `[]`.
 
+## Pause gate and the start step after an in-session load
+
+The pause toggle (idler slot +0x260) first calls a predicate on its idler member +0x670 and returns without
+flipping when it answers true. The predicate's first test is the game state's "session started" byte +0x9b9. Its
+other tests ask three window members (+0x218, +0x180, +0x248). The byte is set only by the start-game command's
+execute (17CStartGameCommand, slot +0x58), through the idler's start slot +0x2a8. The module's direct load does not
+run that command, so after it the byte stays 0 and the pause key stays dead. The module scans all of these (inproc
+core/clock.c: scan_pause_gate, scan_start_step), names the holding gate in a refusal, and runs the start step after
+its load only when the byte reads 0. Offline: all six builds resolve (1.20.3 holder +0x688). Live: not yet run.
+
+## Module read-backs for army orders
+
+units.leader reads the army's commander field (+0x88) back; army-group orders read each army's parent
+(the scanned group parent field). A posted order that the module cannot read back says so
+(`module_readback:false`); the MCP tool's own read-back decides. Final results at send time are handed over once in
+the snapshot's orders section with `at_send:true`.
+
 ## Still to do
 
 The live check, run by the live engineer:

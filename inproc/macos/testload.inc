@@ -18,6 +18,7 @@ typedef struct {
     int32_t tag_req, tag_used;
     reads_t before, after;
     char reason[200];
+    int start_step, started_before, started_after; /* -1 not resolved; 0 not needed; 1 ran */
 } jobload_t;
 static void jobload_release(jobload_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
 static void jobload_finish(jobload_t *j) { dispatch_semaphore_signal(j->done); jobload_release(j); }
@@ -79,12 +80,28 @@ static void run_jobload(void *ctx) {
     nm[0] = 0; /* the destructor frees nothing of ours */
     ((desc_fn)(uintptr_t)fdtor)(desc);
     j->ran = 1; j->loaded = ok != 0;
+    /* the step a normal load ends with: the game's own start-game command's execute (it reads only globals). The direct
+     * load leaves the session's "started" byte at 0 and the pause key dead until it runs (core/clock.h); run it only then */
+    j->start_step = -1; j->started_after = -1;
+    if (ok && g_t.clock[2].ok && g_t.clock[3].ok && code_ptr(g_t.clock[3].value + (uint64_t)g_slide)) {
+        uint64_t gs2 = 0; uint8_t st = 2;
+        if (sq(g_gs_glob + (uint64_t)g_slide, &gs2) && sread(gs2 + g_t.clock[2].value, &st, 1)) {
+            j->started_before = st;
+            if (st == 0) {
+                static uint8_t dummy[0x40] __attribute__((aligned(16)));
+                ((void (*)(void *))(uintptr_t)(g_t.clock[3].value + (uint64_t)g_slide))(dummy);
+                j->start_step = 1;
+            } else j->start_step = 0;
+            st = 2;
+            if (sq(g_gs_glob + (uint64_t)g_slide, &gs2) && sread(gs2 + g_t.clock[2].value, &st, 1)) j->started_after = st;
+        }
+    }
     /* what the module keeps from the old game: the armies tracker starts a new epoch at its next read */
     g_armies_track_on = 0;
     if (!do_reads(&j->after) || !j->after.has_date) snprintf(j->reason, sizeof j->reason, "the date and country are unreadable after the load");
     else if (!ok) snprintf(j->reason, sizeof j->reason, "the game's load answered false");
-    logj("\"event\":\"load_save\",\"phase\":\"done\",\"ok\":%s,\"main_ms\":%.1f,\"date_after\":\"%s\",\"tag_after\":%d", ok ? "true" : "false",
-         j->main_us / 1000.0, j->after.date_s, j->after.tag);
+    logj("\"event\":\"load_save\",\"phase\":\"done\",\"ok\":%s,\"main_ms\":%.1f,\"date_after\":\"%s\",\"tag_after\":%d,\"start_step\":%d,\"started_before\":%d,\"started_after\":%d",
+         ok ? "true" : "false", j->main_us / 1000.0, j->after.date_s, j->after.tag, j->start_step, j->started_before, j->started_after);
     jobload_finish(j);
 }
 
@@ -129,10 +146,11 @@ static int be_load_save(const char *name, int64_t tag, char *out, size_t n) {
     int ok = j->ran && j->loaded && j->after.ok && j->after.has_date;
     snprintf(out, n, "\"result\":\"%s\",\"name\":\"%s\",\"tag\":%d,\"before\":{\"date\":\"%s\",\"tag\":%d,\"tag_s\":\"%s\"},"
              "\"after\":{\"date\":\"%s\",\"tag\":%d,\"tag_s\":\"%s\",\"paused\":%s},\"main_ms\":%.1f,\"wait_ms\":%.1f,\"requeues\":%d,"
-             "\"producer_stopped\":%s,\"reason\":\"%s\"",
+             "\"producer_stopped\":%s,\"start_step\":\"%s\",\"started_before\":%d,\"started_after\":%d,\"reason\":\"%s\"",
              ok ? "loaded" : (j->ran ? "load_failed" : "refused"), j->name, j->tag_used, j->before.date_s, j->before.tag, j->before.tag_s,
              j->after.date_s, j->after.tag, j->after.tag_s, j->after.paused ? "true" : "false", j->main_us / 1000.0,
-             (mono_us() - j->queued_us) / 1000.0, j->requeues, was_producing ? "true" : "false", j->reason);
+             (mono_us() - j->queued_us) / 1000.0, j->requeues, was_producing ? "true" : "false",
+             j->start_step < 0 ? "unresolved" : j->start_step ? "ran" : "not_needed", j->started_before, j->started_after, j->reason);
     jobload_release(j);
     return ok;
 }

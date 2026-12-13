@@ -103,6 +103,12 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     /* the clock controls (optional, never counted in resolved) */
     scan_pause_toggle(im, t->cap[CAP_IDLER_VTABLE].ok ? t->cap[CAP_IDLER_VTABLE].value : 0, &t->clock[0]);
     scan_update_flag(im, t->speed.ok ? t->speed.speed_field : 0, &t->clock[1]);
+    {
+        uint64_t toggle = 0;
+        if (t->clock[0].ok) scan_q(im, t->cap[CAP_IDLER_VTABLE].value + t->clock[0].value, &toggle);
+        scan_pause_gate(im, toggle, &t->clock[2], &t->gate_fn, &t->gate_gs_global);
+        scan_start_step(im, t->gate_gs_global, &t->clock[3]);
+    }
     return ok;
 }
 

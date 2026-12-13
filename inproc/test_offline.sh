@@ -201,6 +201,10 @@ S2_120+=(stage2_on=$S2_ON)
 # country record 0x1025f1380 before the "NAVAL_DOMINANCE_CURRENT_VALUE" formatter 0x1025ee9b0)
 IN_1194=(intel_army=0x100239cc0 intel_level=0x1002380e0 intel_tag_index=0x1012782b0 dom_own=0x1025eea40 dom_enemy=0x1025eeb50 dom_lookup=0x1025ee300 sur_progress=0x10123c370 sur_limit=0x1012604b0)
 IN_120=(intel_army=0x10023a400 intel_level=0x100238820 intel_tag_index=0x10127b7e0 dom_own=0x1025f1ac0 dom_enemy=0x1025f1bd0 dom_lookup=0x1025f1380 sur_progress=0x10123f8a0 sur_limit=0x1012639e0)
+# the pause toggle's gate and the game's start step (core/clock.c): the toggle first asks a predicate on its idler member
+# (1.20.2 +0x670 -> 0x102260960, hand-read) whose first test is the game state's "session started" byte +0x9b9 (set by
+# 0x1006e91a0, which the start-game command's execute 0x100624060 reaches through the idler's start slot +0x2a8); the
+# gate's global is the speed command's game-state global on every build
 # the clock controls (core/clock.c): the idler's pause toggle (the virtual the pause key and the top bar call; in the
 # disassembly 1.20.2 0x1007bf560, 1.20.3 0x1007c4170) with its pause byte, and the byte the hour clock checks before
 # posting an hour (clock_fn per build below)
@@ -246,7 +250,8 @@ if [ -f "$V1202" ]; then
   ./build/scan_file $V1202 command_post=0x1028571b0 queue_root=0x1037393c0 queue_slot=0x90 research_factory=0x10022e1a0 \
     research_vtable=0x1034c4358 research_type_id=0x2f70 gamestate_vtable=0x103510f88 idler_vtable=0x1035154c8 fields=1 \
     auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x103739440 \
-    forbid_desc=0x103723b88 $CLK clock_fn=0x100701d10 \
+    forbid_desc=0x103723b88 $CLK clock_fn=0x100701d10 start_byte=0x9b9 gate_holder=0x670 gate_fn=0x102260960 \
+    gate_gs_global=0x103739440 start_step=0x100624060 gate_m0=0x218 gate_m1=0x180 gate_m2=0x248 \
     $S2 $S2N $E1202 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
@@ -263,6 +268,7 @@ if [ -f "$V1203" ] && [ -f "$V1202" ]; then
     research_vtable=0x10360cf08 research_type_id=0x2f70 gamestate_vtable=0x103659aa0 idler_vtable=0x10365dfe0 fields=1 \
     auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10388e0f8 \
     forbid_desc=0x103878788 pause_slot=0x260 pause_byte=0x691 pause_table=0x691 update_byte=0x480 clock_fn=0x100706bf0 \
+    start_byte=0x9b9 gate_holder=0x688 gate_fn=0x10226ff00 gate_gs_global=0x10388e0f8 start_step=0x100624df0 \
     $S2 $S2N $E1203 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi

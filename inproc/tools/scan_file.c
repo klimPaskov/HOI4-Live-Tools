@@ -3,6 +3,7 @@
  * mismatch. Names: command_post, queue_root, queue_slot, research_factory, research_vtable, research_type_id,
  * gamestate_vtable, idler_vtable, fields (1 = a field table exists for this build). */
 #include "../core/caps.h"
+#include "../core/clock.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,6 +133,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "pause_table")) got = t.fields ? t.fields->paused : 0;
         else if (!strcmp(argv[a], "update_byte")) got = t.clock[1].ok ? t.clock[1].value : 0;
         else if (!strcmp(argv[a], "clock_fn")) got = t.clock[1].ok ? t.clock[1].extra : 0;
+        else if (!strcmp(argv[a], "start_byte")) got = t.clock[2].ok ? t.clock[2].value : 0;
+        else if (!strcmp(argv[a], "gate_holder")) got = t.clock[2].ok ? t.clock[2].extra : 0;
+        else if (!strcmp(argv[a], "gate_fn")) got = t.gate_fn;
+        else if (!strcmp(argv[a], "gate_gs_global")) got = t.gate_gs_global;
+        else if (!strcmp(argv[a], "start_step")) got = t.clock[3].ok ? t.clock[3].value : 0;
+        else if (!strncmp(argv[a], "gate_m", 6) && argv[a][6] >= '0' && argv[a][6] <= '3' && !argv[a][7])
+            got = argv[a][6] - '0' < g_gate_nmembers ? g_gate_members[argv[a][6] - '0'] : 0;
         else if (!strcmp(argv[a], "stage2_on")) got = t.cap[CAP_STAGE2_COMMON].value;
         else if (!strcmp(argv[a], "valid_slot")) got = t.st2.common.valid_slot;
         else if (!strcmp(argv[a], "exec_flag")) got = t.st2.common.exec_flag_off;
