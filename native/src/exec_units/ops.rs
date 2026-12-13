@@ -644,41 +644,82 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
     }
 }
 
-/// An operation computed for a war front that no operation covers (no plan row): the axis is
-/// the at-war segment of the highest attack gain, its army the one standing there, objectives
-/// the enemy states across sorted by victory points. Nothing names a country or a state.
-pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -> Option<Operation> {
-    let covered: BTreeSet<&str> = known.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
-    let best = m
-        .segments
-        .iter()
-        .filter(|s| s.relation == Relation::War && !covered.contains(s.tag.as_str()) && !s.own.is_empty())
-        .max_by(|a, b| (a.value * a.attack.p).total_cmp(&(b.value * b.attack.p)))?;
-    let mut armies: BTreeMap<&str, usize> = BTreeMap::new();
-    for i in &best.own {
-        if let Some(a) = w.divs[*i].army.as_deref() {
-            *armies.entry(a).or_default() += 1;
+/// The axes of a war against `tag` as the front stands: one per army with divisions on a war
+/// segment facing it (from the own states of those segments, objectives the enemy states across
+/// them by victory points), the armies not in `taken` only.
+fn axes_against(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>) -> Vec<Axis> {
+    let mut per_army: BTreeMap<String, (BTreeSet<StateId>, Vec<StateId>)> = BTreeMap::new();
+    for s in m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == tag) {
+        for i in &s.own {
+            let Some(a) = w.divs[*i].army.as_deref() else { continue };
+            if taken.contains(a) {
+                continue;
+            }
+            let e = per_army.entry(a.to_string()).or_default();
+            e.0.insert(s.own_state);
+            for x in &s.enemy_states {
+                if !e.1.contains(x) {
+                    e.1.push(*x);
+                }
+            }
         }
     }
-    let army = armies.into_iter().max_by_key(|x| x.1)?.0.to_string();
-    let mut objectives = best.enemy_states.clone();
-    objectives.sort_by(|a, b| {
-        let v = |s: &StateId| w.states.get(s).map_or(0.0, |x| x.vp);
-        v(b).total_cmp(&v(a))
-    });
-    let mut op = Operation::new(
-        &format!("computed:{}:{}", best.tag, best.own_state),
-        vec![best.tag.clone()],
-        vec![Axis {
-            group: w.army_index.get(&army).and_then(|i| w.armies[*i].group.clone()),
-            armies: vec![army],
-            from_states: vec![best.own_state],
-            objectives,
-        }],
-        hour,
-    );
-    op.source = format!("computed: segment {} gain {:.2}", best.key, best.value * best.attack.p);
+    per_army
+        .into_iter()
+        .map(|(army, (from, mut objectives))| {
+            objectives.sort_by(|a, b| {
+                let v = |s: &StateId| w.states.get(s).map_or(0.0, |x| x.vp);
+                v(b).total_cmp(&v(a))
+            });
+            Axis {
+                group: w.army_index.get(&army).and_then(|i| w.armies[*i].group.clone()),
+                armies: vec![army],
+                from_states: from.into_iter().collect(),
+                objectives,
+            }
+        })
+        .collect()
+}
+
+/// A computed operation for a war that exists and that no operation fights yet: the enemy whose
+/// border segments promise the most (value x attack odds), every army standing on that border an
+/// axis of it. A war that exists is fought from its first day: the prepare wait is one day (the
+/// lines are drawn and planning builds under them), not the planned operations' two weeks.
+pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -> Option<Operation> {
+    let covered: BTreeSet<&str> = known.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
+    let mut gain: BTreeMap<&str, f64> = BTreeMap::new();
+    for s in m.segments.iter().filter(|s| s.relation == Relation::War && !covered.contains(s.tag.as_str()) && !s.own.is_empty()) {
+        *gain.entry(s.tag.as_str()).or_default() += s.value * s.attack.p;
+    }
+    let (tag, g) = gain.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let taken: BTreeSet<String> = known.iter().filter(|o| o.owns()).flat_map(|o| o.armies()).collect();
+    let axes = axes_against(w, m, tag, &taken);
+    if axes.is_empty() {
+        return None;
+    }
+    let mut op = Operation::new(&format!("computed:{tag}"), vec![tag.to_string()], axes, hour);
+    op.params.prepare_max_days = 1;
+    op.source = format!("computed: the war with {tag} exists; border gain {g:.2}");
     Some(op)
+}
+
+/// A computed operation takes in the armies that came onto its enemies' border since it was made
+/// (one axis each); returns their names.
+pub fn enlist(op: &mut Operation, w: &World, m: &FrontModel, taken: &BTreeSet<String>) -> Vec<String> {
+    if !op.id.starts_with("computed:") || !op.owns() || op.kind != Kind::Land {
+        return Vec::new();
+    }
+    let mut taken = taken.clone();
+    taken.extend(op.armies());
+    let mut added = Vec::new();
+    for tag in op.enemies.clone() {
+        for axis in axes_against(w, m, &tag, &taken) {
+            taken.extend(axis.armies.iter().cloned());
+            added.extend(axis.armies.iter().cloned());
+            op.axes.push(axis);
+        }
+    }
+    added
 }
 
 #[cfg(test)]
@@ -918,8 +959,12 @@ mod tests {
         let w = synth::line(3, 72, 2.0);
         let m = model(&w);
         let op = propose(&w, &m, &[], 0).unwrap();
-        assert!(op.id.starts_with("computed:E:"));
+        assert_eq!(op.id, "computed:E");
         assert!(!op.axes[0].objectives.is_empty());
+        // every army on the war border is an axis of it, and the war is fought within a day
+        let on_border: BTreeSet<&str> = m.segments.iter().flat_map(|s| s.own.iter()).filter_map(|i| w.divs[*i].army.as_deref()).collect();
+        assert_eq!(op.armies().len(), on_border.len());
+        assert_eq!(op.params.prepare_max_days, 1);
         assert!(propose(&w, &m, &[op], 0).is_none(), "one front, one operation");
     }
 }

@@ -1810,7 +1810,10 @@ def plan_rows(tag, wars):
         start_goal = not w["focus"] and w.get("focus_name") == START_WARGOAL
         for t in (w["targets"] if (w["focus"] or start_goal) and w["kind"].startswith("war") and "declared on us" not in w["kind"] else []):
             when = {"all": ([w["condition"]] if w["focus"] else []) + [f"wargoal_against:{t}", {"not": f"at_war_with:{t}"}]}
+            # the joiners the route expects are accepted: the declaration goes on its historical
+            # date with the force that exists (the declaration rule still waits for manned borders)
             dip.append({"id": f"dip_declare_{t.lower()}", "action": "declare", "target": t, "when": when,
+                        "joiners_ok": [j for j in w.get("joiners", []) if j != t],
                         "expect": w["expected"], "latest": _plus(w["expected"], LATE_DAYS), "prior_source": src,
                         "why": f"route D5: war goal from {w['focus']} ({'demand first, war if refused' if w['demand_first'] else 'war'}); "
                                f"expected {w['expected']}; joiners {', '.join(w['joiners']) or 'none'}"})

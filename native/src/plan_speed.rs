@@ -721,6 +721,11 @@ pub(super) fn step(
     } else {
         state.done.remove(PAUSED_SINCE);
     }
+    // the executor core owns the speed (its policy lowers it on a missed hour and raises it after
+    // a clean day): this rule would set it back and the two would fight
+    if plan["executor"]["core"] == json!(true) {
+        return Ok(None);
+    }
     let Ok(wars) = tools.call("hoi4_wars", &json!({})) else {
         return Ok(None);
     };

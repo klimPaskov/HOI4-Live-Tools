@@ -40,6 +40,8 @@ pub struct Picture {
     pub extra: BTreeMap<String, Arc<Value>>,
     /// wall milliseconds the picture took to build
     pub build_ms: f64,
+    /// the snapshot's own timing (its `ms`: total, capture and per section), for the hour row
+    pub server_ms: Value,
 }
 
 impl Picture {
@@ -169,6 +171,7 @@ impl PictureBuilder {
 
     fn take_snapshot(&mut self, ans: &Value, want: &BTreeSet<String>, pic: &mut Picture) {
         pic.hour = ans["date_raw"].as_i64().unwrap_or(0);
+        pic.server_ms = ans["ms"].clone();
         pic.generation = ans["image"]["generation"].as_u64().unwrap_or(0);
         for name in want {
             let row = &ans["sections"][name];
@@ -182,8 +185,13 @@ impl PictureBuilder {
                     error: Some(err.to_string()),
                 }
             } else if row["changed"] == json!(false) && row["body"].is_null() {
+                // unchanged in this image: the held body is confirmed as of this hour (its age is
+                // the image's, not the hour it last changed; otherwise a quiet section looks stale)
                 match held {
-                    Some(h) => h.clone(),
+                    Some(h) => Section {
+                        hour: pic.hour,
+                        ..h.clone()
+                    },
                     None => continue,
                 }
             } else {
@@ -552,8 +560,8 @@ mod tests {
         assert!(!p2.changed.contains("armies"));
         assert_eq!(
             p2.age_hours("armies"),
-            Some(1),
-            "the held body keeps its hour"
+            Some(0),
+            "an unchanged section is confirmed as of this image"
         );
         let sent = &tools2.calls.borrow()[0].1;
         assert_eq!(sent["since"]["armies"], 41);

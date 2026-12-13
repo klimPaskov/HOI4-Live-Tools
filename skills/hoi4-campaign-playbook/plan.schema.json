@@ -8236,6 +8236,7 @@
       "type": "object",
       "properties": {
         "border_defence_share": {"type": "number", "minimum": 0, "maximum": 2, "description": "before a declaration, own divisions in the border states facing each country that is or would join the enemy must reach this share of theirs (default 0.5); short, the declaration waits and the border becomes a guard intent (plan_affairs.rs widening)"},
+        "border_wait_days": {"type": "number", "minimum": 0, "maximum": 60, "description": "a declaration row with an expect date waits for held borders only until that date plus these days (default 2); then it is declared with the force that exists, the borders not held named in a wake row and their guard intents standing (force numbers are goals, never gates)"},
         "why": {"type": "string", "description": "why the war is fought this way (the lint asks for it when strike or land_orders depart from the default); text for people, never read by the executor"},
         "abort_patience_days": {
           "type": "integer",

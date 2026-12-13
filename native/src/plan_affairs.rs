@@ -3165,6 +3165,33 @@ fn declare_check(
                     .entry(format!("intent:guard:{tag}"))
                     .or_insert(now);
             }
+            // force numbers are goals, never gates: a declaration with a historical date goes
+            // on it (plus `war.border_wait_days`, default 2, for the guards to march) with the
+            // force that exists; the unit layer then holds those borders at war
+            let grace = run.plan["war"]["border_wait_days"].as_f64().unwrap_or(2.0).max(0.0);
+            let due = item["expect"]
+                .as_str()
+                .and_then(crate::plan_predicate::date_hour)
+                .is_some_and(|at| now >= at + (grace * DAY as f64) as GameHour);
+            if due {
+                wake(
+                    state,
+                    plan,
+                    now,
+                    29,
+                    &format!("declaration_on_date_borders_thin:{key}"),
+                    format!(
+                        "war on {target} is declared on its date ({}) with borders not held: {borders}",
+                        text(&item["expect"])
+                    ),
+                    json!({"target": target, "borders_not_held": borders, "expect": item["expect"]}),
+                );
+                let mut args = json!({"action": "declare_war", "country": target, "confirm": "declare_war"});
+                if item["accept_widening"] == json!(true) {
+                    args["accept_widening"] = json!(true);
+                }
+                return Ok(Some(args));
+            }
             wake(
                 state,
                 plan,
@@ -7202,6 +7229,37 @@ mod tests {
             declare_due_step(&mut fresh, &tools, &quiet, "l", START).unwrap(),
             None
         );
+    }
+
+    /// The owner's word (13 Dec): force numbers are goals, never gates; declarations go on their
+    /// historical dates with the force that exists. A row with an `expect` date waits for held
+    /// borders only until that date plus `war.border_wait_days` (default 2); then it is declared,
+    /// with a wake row naming the borders not held and the guard intents standing.
+    #[test]
+    fn a_dated_declaration_goes_on_its_date_with_the_force_that_exists() {
+        let weak = json!({"country": "POL", "would_join": ["ENG", "FRA"],
+            "borders_not_held": ["FRA: 0 divisions in 6 border states, 6 empty"]});
+        let tools = fake(vec![("hoi4_diplomacy", declare_rows(true)), ("hoi4_war_risk", weak)]);
+        let (text, at) = ("1939.08.14", crate::plan_predicate::date_hour("1939.08.14").unwrap());
+        let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare",
+            "target": "POL", "joiners_ok": ["ENG", "FRA"], "expect": text}]});
+        // before the date and inside the grace: the declaration waits for the borders
+        let mut state = State::default();
+        assert_eq!(declare_due_step(&mut state, &tools, &plan, "l", at + DAY).unwrap(), None);
+        assert!(actions(&tools).is_empty());
+        assert!(state.done.contains_key("intent:guard:FRA"));
+        // past the date and the grace: declared with the force that exists
+        let out = declare_due_step(&mut state, &tools, &plan, "l", at + 3 * DAY).unwrap();
+        assert_eq!(out.as_deref(), Some("diplomacy declare_war POL: true Verified"));
+        // a row with no date keeps waiting for held borders
+        let undated = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare",
+            "target": "POL", "joiners_ok": ["ENG", "FRA"]}]});
+        let tools2 = fake(vec![("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", json!({"country": "POL", "would_join": ["ENG", "FRA"],
+                "borders_not_held": ["FRA: 0 divisions in 6 border states, 6 empty"]}))]);
+        let mut fresh = State::default();
+        assert_eq!(declare_due_step(&mut fresh, &tools2, &undated, "l", at + 30 * DAY).unwrap(), None);
+        assert!(actions(&tools2).is_empty());
     }
 
     /// FT row 1 (c9q-S1936 plan.json dip_declare_pol: accept_widening true, joiners_ok ENG and
