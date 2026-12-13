@@ -794,12 +794,66 @@ pub fn construction_default(plan: &Value, now: i64, civs_dropped: bool) -> (Vec<
     let civ_days = n("industrial_complex", 10800.0) / rate;
     let mil_days = n("arms_factory", 7200.0) / rate;
     let pays_after = 2.0 * civ_days + mil_days;
+    let job = |b: &str| json!({"building": b, "count": 2, "states": [], "fallback_any_own_state": true});
+    // a dated force.navy target (naval dominance for a crossing, transports and escorts) is
+    // served by dockyards when a dockyard built now still delivers ships before its date: the
+    // dockyard's build days plus one ship's build days (`ship_days`, default 120) fit before
+    // `expect`. Its stake (weight x urgency) is weighed against the nearest land or air target's;
+    // the larger stake's building comes first, the other second.
+    let dock_days = n("dockyard", 6500.0) / rate;
+    let ship_days = n("ship_days", 120.0);
+    let stake_of = |navy: bool| -> Option<(f64, f64, Target)> {
+        targets(plan)
+            .into_iter()
+            .filter(|t| (t.kind.starts_with("force.navy")) == navy)
+            .filter(|t| t.kind.starts_with("force.") || t.kind.starts_with("stock."))
+            .filter_map(|t| {
+                let at = t.expect?;
+                let days = (at - now) as f64 / 24.0;
+                // a dockyard's ships come a dockyard and a ship later: a naval target is as
+                // urgent as its date less that lead
+                let lead = if navy { (dock_days + ship_days) * 24.0 } else { 0.0 };
+                Some((t.weight * urgency(&t, now + lead as i64), days, t))
+            })
+            .filter(|(_, days, _)| !navy || *days >= dock_days + ship_days)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    if let Some((navy_stake, days, t)) = stake_of(true) {
+        let other = stake_of(false).map_or(0.0, |o| o.0);
+        let (mut jobs, base_why) = factory_default(plan, now, civs_dropped, pays_after, &job);
+        if navy_stake >= other {
+            jobs.insert(0, job("dockyard"));
+        } else {
+            jobs.push(job("dockyard"));
+        }
+        return (
+            jobs,
+            format!(
+                "no construction row; {} (naval, stake {navy_stake:.3} against {other:.3} for land and air) is due in {days:.0} days, after the {:.0} days a dockyard takes plus {ship_days:.0} for a ship: dockyards {}; how many ships the crossing still lacks is not read (no sea balance read); besides: {}",
+                t.id,
+                dock_days,
+                if navy_stake >= other { "first" } else { "second" },
+                base_why.trim_start_matches("no construction row; ")
+            ),
+        );
+    }
+    factory_default(plan, now, civs_dropped, pays_after, &job)
+}
+
+/// Civilian or military factories (see [`construction_default`]).
+fn factory_default(
+    plan: &Value,
+    now: i64,
+    civs_dropped: bool,
+    pays_after: f64,
+    job: &dyn Fn(&str) -> Value,
+) -> (Vec<Value>, String) {
     let nearest = targets(plan)
         .into_iter()
+        .filter(|t| !t.kind.starts_with("force.navy"))
         .filter(|t| t.kind.starts_with("force.") || t.kind.starts_with("stock."))
         .filter_map(|t| t.expect.map(|at| ((at - now) as f64 / 24.0, t)))
         .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.weight.total_cmp(&a.1.weight)));
-    let job = |b: &str| json!({"building": b, "count": 2, "states": [], "fallback_any_own_state": true});
     if civs_dropped {
         return (vec![job("arms_factory")], "no construction row; at war civilian factories are dropped: military factories".into());
     }
