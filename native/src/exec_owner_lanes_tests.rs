@@ -22,6 +22,8 @@ struct Game {
     image_slots: bool,
     /// tool -> calls
     calls: RefCell<HashMap<String, usize>>,
+    /// lines queued for training
+    lines: RefCell<u64>,
 }
 
 const NOT_TAKEN: [&str; 4] = ["t_big_a", "t_big_b", "t_big_c", "t_big_d"];
@@ -38,6 +40,7 @@ impl Game {
             given: RefCell::new(0),
             image_slots,
             calls: RefCell::new(HashMap::new()),
+            lines: RefCell::new(0),
         }
     }
     fn idle_civ(&self) -> i64 {
@@ -50,6 +53,9 @@ impl Game {
         }
         if self.idle_civ() > 0 {
             a.push(json!({"alert": "free_civilian_factories"}));
+        }
+        if *self.lines.borrow() == 0 {
+            a.push(json!({"alert": "no_divisions_in_training"}));
         }
         json!({"alerts": a})
     }
@@ -77,7 +83,8 @@ impl Tools for Game {
                         "research" => json!({"tech_bonuses": {"entries": []}}),
                         "alerts" => self.alerts(),
                         "construction" => json!({"queue_length": *self.queued.borrow()}),
-                        "wars" => json!({"borders": [{"hostile": true, "own_border_states": [3]}], "enemies": []}),
+                        "wars" => json!({"borders": [{"hostile": true, "own_border_states": [3]}], "enemies": [],
+                            "capital_land": {"capital_state": 9}}),
                         "production" => json!({"lines": [
                             {"entry_index": 0, "equipment_id": "eq_rifle_1", "line_kind": "military",
                              "factory_counters": {"requested_factories_raw_signed": 10 + *self.given.borrow()},
@@ -107,6 +114,10 @@ impl Tools for Game {
                             }
                             ok
                         }
+                        "hoi4_train" => {
+                            *self.lines.borrow_mut() += o["args"]["count"].as_u64().unwrap_or(0);
+                            true
+                        }
                         "hoi4_production_set" => {
                             if o["args"]["line"] == 0 {
                                 *self.given.borrow_mut() = o["args"]["factories"].as_i64().unwrap_or(10) - 10;
@@ -135,6 +146,11 @@ impl Tools for Game {
                     "effects": {"x_factor": if t.starts_with("t_big") { 1.0 } else { 0.05 }},
                     "enables": [], "research_cost": 1.0}))).collect::<serde_json::Map<_, _>>()})),
             "hoi4_research" => Ok(self.research()),
+            "hoi4_division_templates" => Ok(json!({"templates": [
+                {"template": "Tank", "queued_lines": 0}, {"template": "Inf", "queued_lines": *self.lines.borrow()}]})),
+            "hoi4_supply" => Ok(json!({"divisions": [
+                {"id": 1, "template": "Inf"}, {"id": 2, "template": "Inf"}, {"id": 3, "template": "Inf"},
+                {"id": 4, "template": "Tank"}]})),
             "hoi4_economy" => {
                 let idle = self.idle_civ();
                 Ok(json!({"player": "ZZA", "civilian_factories_idle": idle,
@@ -144,6 +160,10 @@ impl Tools for Game {
             // the state table (owned_only, min_free_slots 1): rows with room only
             "hoi4_states" => {
                 assert_eq!(args["owned_only"], true, "{args}");
+                // the table answers a country tag query only
+                if args["query"] != "ZZA" {
+                    return Err(Error::new("invalid_arguments", "Filters and sorting need a country tag as the query"));
+                }
                 let row = |id: i64, infra: i64, free: i64| json!({"state_id": id, "owner": "ZZA",
                     "controller": "ZZA", "tag_queried": "ZZA", "buildings": {"infrastructure": infra},
                     "slots": {"free": free}});
@@ -219,7 +239,9 @@ fn full_plan() -> Value {
         "research_priority": ["t_2"],
         "construction": [{"building": "industrial_complex", "count": 1, "states": [1]}],
         "production": [{"equipment": "eq_rifle_1", "factories": 4, "from": "1936.1.1"}],
-        "production_priority": ["eq_rifle_1"]})
+        "production_priority": ["eq_rifle_1"],
+        "training": [{"template": "Inf", "queue": 2, "deploy_state": 7, "when": "date >= 1939.1.1",
+            "only_if_stockpile": {"infantry_equipment": 100}}]})
 }
 
 /// Both live plans on the live image (the research section is the bonuses, the slots are
@@ -273,6 +295,15 @@ fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
             assert_eq!(g.calls("hoi4_economy"), 0, "{label}: a dormant lane read the economy");
         }
         assert!(!g.sent.borrow().iter().any(|o| o["tool"] == "hoi4_production_set"), "{label}");
+        // training: the plan's row where it has one, else by need (the most fielded template,
+        // one line with no land goal), deployed toward the danger or the capital
+        let train: Vec<Value> = g.sent.borrow().iter().filter(|o| o["tool"] == "hoi4_train").map(|o| o["args"].clone()).collect();
+        let want = if label == "full" {
+            json!({"template": "Inf", "count": 2, "deploy_state_id": 7})
+        } else {
+            json!({"template": "Inf", "count": 1, "deploy_state_id": 9})
+        };
+        assert_eq!(train, vec![want], "{label}");
     }
 }
 

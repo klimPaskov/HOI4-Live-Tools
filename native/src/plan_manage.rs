@@ -2283,7 +2283,7 @@ const TRAIN_MAX_LINES: u64 = 24;
 
 /// A training row's lines to keep queued now: the last `queue_from` entry whose `from` date has
 /// come (a schedule, so one row per template serves every stage), else `queue` (default 6).
-fn row_queue(tr: &Value, now: GameHour) -> u64 {
+pub(super) fn row_queue(tr: &Value, now: GameHour) -> u64 {
     let mut out = tr["queue"].as_u64().unwrap_or(6);
     for step in list(tr, "queue_from") {
         let due = step["from"]
