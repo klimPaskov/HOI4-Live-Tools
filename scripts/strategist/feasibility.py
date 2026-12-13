@@ -296,12 +296,7 @@ def theatre_need(ctx, th, war, route, world, mp):
                                             "second echelon) + holds; divisions by combat class",
                        "short": short},
         "fielded": total}
-    if total >= cons and not short:
-        out["verdict"] = "reachable"
-    elif not short:
-        out["verdict"] = "reachable only if the package model holds"
-    else:
-        out["verdict"] = "short: " + ", ".join(short)
+    out["verdict"] = _goal_text(total, cons, short)
     out["shortfall_conservative"] = max(0, cons - total)
     out["battery"] = {
         "theatre": th["id"], "war_day": th["execute"], "enemy": {"tags": enemy_tags, "template": ref_name,
@@ -314,6 +309,18 @@ def theatre_need(ctx, th, war, route, world, mp):
         "assumes": "classes from divstats against the enemy template on the war day; no armour/piercing term; the "
                    "bed must set up exactly this package against at least this enemy and report win or loss"}
     return out
+
+
+def _goal_text(fielded, cons, short):
+    """The needs are goals the plan pulls toward, never gates (owner, 13 Dec): the war keeps its historical date;
+    this says how far the forecast is from each goal."""
+    if fielded >= cons and not short:
+        return f"goal met: {fielded} fielded against the conservative goal {cons}"
+    if not short:
+        return (f"goal: {cons - fielded} short of the conservative goal {cons} ({fielded} fielded); the package "
+                "goal is met, so the package model carries the war; the date stays")
+    return (f"goal: {max(0, cons - fielded)} short of the conservative goal {cons} and short of the package goal "
+            f"({', '.join(short)}); the date stays")
 
 
 def _air_share(route, war):
@@ -413,8 +420,7 @@ def check(plan, route, game, with_levers=True):
             sh = r["band"]["optimistic"]["short"]
             cons = r["band"]["conservative"]["need"]
             r["shortfall_conservative"] = max(0, cons - r["fielded"]["divisions"])
-            r["verdict"] = ("short: " + ", ".join(sh) if sh else
-                            "reachable" if not r["shortfall_conservative"] else "reachable only if the package model holds")
+            r["verdict"] = _goal_text(r["fielded"]["divisions"], cons, sh)
         by_war[w.get("focus")] = r
         tot = max(1, r["fielded"]["divisions"])
         r["manpower_conservative"] = _manpower(ctx, derive.day(th["execute"]), (r["fielded"]["manpower_in_field"] or 0)
@@ -477,7 +483,7 @@ def write_targets(plan, res):
 INVITE_LEAD_DAYS = 120   # an invitation goes out this long before the war it is for (time to answer and deploy)
 
 
-def write_ally_rows(plan, res, route):
+def write_ally_rows(plan, res, route, game=None):
     """R2 levers as rows: an invite_to_faction before the war and a call_to_arms once the war runs, for every ally
     on a shared front that no plan row invites or calls yet. Countries the route fights are never invited."""
     targets = {t for w in route.get("wars") or [] for t in w.get("targets") or []}
@@ -492,8 +498,13 @@ def write_ally_rows(plan, res, route):
                 continue
             when = derive.fmt(derive.date_of(derive.day(r["date"]) - INVITE_LEAD_DAYS))
             if ("invite_to_faction", t) not in have:
+                inv_when = f"date >= {when}"
+                anchor = _history_anchor(plan, game, t)
+                if anchor:
+                    # a historical member is invited at about its historical moment (owner, 13 Dec)
+                    inv_when = {"all": [inv_when, f"focus_completed:{anchor}"]}
                 dip.append({"id": f"dip_invite_{t.lower()}", "action": "invite_to_faction", "target": t,
-                            "when": f"date >= {when}", "expect": when, "prior_source": "feasibility R2 (ally on the shared front)",
+                            "when": inv_when, "expect": when, "prior_source": "feasibility R2 (ally on the shared front)",
                             "why": f"{t} borders {', '.join(r['enemy']['tags'])} ({a['contact_provinces']} contact provinces, "
                                    f"{a['divisions']['est']} divisions est.): {a['how']}"})
                 have.add(("invite_to_faction", t))
@@ -524,6 +535,17 @@ def fair_filter(plan, game, ids):
                 bad[rid] = f["message"][:200]
     plan["diplomacy"] = [d for d in dip if d.get("id") not in bad]
     return sorted(bad.items())
+
+
+def _history_anchor(plan, game, target):
+    """The inviter's historical focus that turns to target (history_factions), when the plan lists it."""
+    if game is None:
+        return None
+    from hoi4facts import history_factions as hf
+    me = (plan.get("_validator") or {}).get("tag") or (plan.get("_meta") or {}).get("tag")
+    rel = hf.members(game, me).get(target) if me else None
+    a = (rel or {}).get("anchor")
+    return a if a and a in (plan.get("focus_path") or []) + (plan.get("focus_fallback") or []) else None
 
 
 def write_units_templates(plan, res):
@@ -906,7 +928,7 @@ def close_table(cl):
     out.append("laws (conservative manpower): " + ", ".join(f"{x['date']} {x['law']} ok={x['ok']}" for x in cl["laws"]))
     for r in cl["theatres"]:
         out.append(f"{r['theatre']} {r['date']}: conservative {r['conservative']} / optimistic {r['optimistic']} | fielded "
-                   f"before {r['fielded_before']} -> after {r['fielded_after']} | gap to conservative {r['gap_conservative']}"
+                   f"before {r['fielded_before']} -> after {r['fielded_after']} | goal gap (conservative) {r['gap_conservative']}"
                    f" (limit {r['limit_after']})" + (f" | unit lane: {json.dumps(r['unit_lane'])}" if r.get("unit_lane") else ""))
     return "\n".join(out)
 
@@ -942,7 +964,7 @@ def main(argv=None):
     write_units_templates(plan, res)
     if not a.no_ally_rows:
         before = {d.get("id") for d in plan.get("diplomacy") or []}
-        res["ally_rows_added"] = write_ally_rows(plan, res, route)
+        res["ally_rows_added"] = write_ally_rows(plan, res, route, game)
         new_ids = {d.get("id") for d in plan.get("diplomacy") or []} - before
         res["ally_rows_refused_by_fair"] = fair_filter(plan, game, new_ids) if new_ids else []
         # a country outside the faction cannot be called: a call row goes with its refused invite (coordinator 10)
