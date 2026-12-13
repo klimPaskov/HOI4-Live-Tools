@@ -285,9 +285,15 @@ pub fn score(pred: &Value, b: &Value) -> Option<Vec<Scored>> {
                 var += extra * last[m + 4].as_f64().unwrap_or(0.0);
             }
         }
-        let half = 1.96 * var.sqrt();
+        // the dice band plus the MEASURED input error (c10/model/VALIDATION-1: statistics,
+        // tactics, air and the rest vary a side's hourly loss by sd 0.74 in ln on recorded
+        // battles); without it every honest prediction scored outside and the health went SUSPECT
+        let dice = 1.96 * var.sqrt();
+        let spread = (1.96 * super::odds::FIT.sd_rate).exp();
+        let (lo, hi) = (mean / spread - dice, mean * spread + dice);
+        let half = hi - mean;
         let obs = now[m] - t0.get(m).copied().unwrap_or(0.0);
-        let within = (obs - mean).abs() <= half;
+        let within = obs >= lo && obs <= hi;
         out.push((
             metric.to_string(),
             mech.to_string(),
@@ -464,4 +470,26 @@ pub fn records(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
     }
     Ok(json!({"op": "records", "total": total, "shown": out.len(),
         "suspect": suspects(&run), "records": out}))
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    /// OBSERVATION (VALIDATION-1 section 6): recorded intervals lose x0.39..x2.6 of the prediction
+    /// at 80%; a side losing twice the prediction is inside the 95% band, six times is outside.
+    #[test]
+    fn the_band_carries_the_measured_input_error() {
+        let pred = json!({"hours0": 10, "taken0": [0.0, 0.0, 0.0, 0.0],
+            "curve": (0..24).map(|_| json!([0.5, 0.5, 0.2, 0.2, 0.0, 0.0, 0.0, 0.0])).collect::<Vec<_>>()});
+        let at = |org: f64| {
+            json!({"hours": 22,
+            "attacker": {"org_damage_taken": org, "strength_damage_taken": 2.4},
+            "defender": {"org_damage_taken": 6.0, "strength_damage_taken": 2.4}})
+        };
+        let s = score(&pred, &at(12.0)).unwrap();
+        assert!(s[0].5 && s[1].5 && s[2].5, "{s:?}");
+        let s = score(&pred, &at(36.0)).unwrap();
+        assert!(!s[0].5, "{s:?}");
+    }
 }
