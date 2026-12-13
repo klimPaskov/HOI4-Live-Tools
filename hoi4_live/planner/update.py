@@ -61,9 +61,10 @@ class ModelProposer:
 
     name = "model"
 
-    def __init__(self, tools_dir, provider=None, timeout=MODEL_TIMEOUT, runner=None):
+    def __init__(self, tools_dir, provider=None, timeout=MODEL_TIMEOUT, runner=None, fallback=None):
         self.tools, self.provider, self.timeout = tools_dir, provider, timeout
         self.runner = runner or self._run
+        self.fallback = fallback  # a fallback.Fallback, made per run on the first call when None
 
     def _run(self, argv, timeout):
         try:
@@ -72,6 +73,33 @@ class ModelProposer:
             return 124
 
     def propose(self, folder, escalated):
+        """The role's answer from Claude; when Claude usage ran out (fallback.py), from DeepSeek, Claude tried again
+        every 30 minutes."""
+        from . import fallback as fb
+        role = "strategist" if escalated else "planner"
+        if self.fallback is None:
+            self.fallback = fb.Fallback(os.path.dirname(os.path.dirname(os.path.abspath(folder))))
+        f = self.fallback
+        if not f.claude_due():
+            return f.propose(folder, role, self.timeout)
+        got = self._claude(folder, escalated)
+        text = ""
+        try:
+            with open(got.pop("_output_file", "") or "", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()[-20000:]
+        except OSError:
+            pass
+        if f.exhausted(got.get("exit") or 0, text, timed_out=got.get("exit") == 124):
+            f.last_claude = f.clock()
+            f.switch("deepseek", "Claude usage ran out (the %s call failed: %s)" % (
+                role, "usage limit" if fb.LIMIT.search(text) else "%d failures in a row" % fb.FAILURES), role)
+            return f.propose(folder, role, self.timeout)
+        if f.provider == "deepseek" and got.get("exit") == 0:
+            f.switch("claude", "Claude answers again", role)
+        got["provider"] = "claude"
+        return got
+
+    def _claude(self, folder, escalated):
         role = "strategist" if escalated else "planner"
         argv = [sys.executable, os.path.join(self.tools, "strategist", "run.py"), "--role", role, "--run", folder,
                 "--prompt", os.path.join(folder, "prompt.md"), "--timeout", str(self.timeout)]
@@ -87,7 +115,8 @@ class ModelProposer:
         usage = entry.get("usage") or {}
         return {"patch": read_json(os.path.join(folder, "patch.json")), "seconds": round(secs, 1), "exit": code,
                 "role": role, "model": entry.get("resolved_model") or entry.get("model_alias"),
-                "tokens": tokens_of(usage), "usage": usage, "cost_usd": entry.get("cost_usd")}
+                "tokens": tokens_of(usage), "usage": usage, "cost_usd": entry.get("cost_usd"),
+                "_output_file": entry.get("output_file")}
 
 
 class AgentProposer:
@@ -155,6 +184,33 @@ class Updater:
         trial["summary"] = "default: " + "; ".join(p["summary"] for p in kept)
         return trial, candidate, result, dropped
 
+    def _retry_refused(self, folder, plan, patch, escalated, dear, done):
+        """None when the model's patch applies; else (why the retry did not run or "", the retry's answer or None,
+        the refusal): ONE immediate retry in the same update, its prompt carrying the refusal, counted in the
+        budget (the live stream of 11 Dec: answers refused for their format reached nothing)."""
+        if not patch.get("ops") or self.proposer.name != "model":
+            return None
+        try:
+            pt.apply(plan, patch, done=done)
+            return None
+        except pt.PatchError as exc:
+            why = str(exc)
+        allowed, skip = self.budget.allow(escalated, dear)
+        if not allowed:
+            return skip, None, why
+        path = os.path.join(folder, "prompt.md")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        if os.path.exists(os.path.join(folder, "patch.json")):
+            os.replace(os.path.join(folder, "patch.json"), os.path.join(folder, "patch.refused.json"))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text + "\nYour previous patch (patch.refused.json) was refused: %s\nWrite a corrected patch: "
+                    "the same decision in the exact op shapes above.\n" % why)
+        again = self.proposer.propose(folder, escalated)
+        self.budget.record(again.get("seconds"), again.get("tokens"), escalated, again.get("role"),
+                           ok=again.get("patch") is not None, critical=dear)
+        return "", again, why
+
     def run(self, triggers, snap, h, plan_state=None):
         t0 = self.clock()
         self.count += 1
@@ -166,7 +222,12 @@ class Updater:
         default = pt.merge([m["default"] for m in menus.values() if m.get("default")],
                            summary="default: " + "; ".join(m["default"]["summary"] for m in menus.values()
                                                            if m.get("default")))
-        packet = pk.build(plan, snap, h, triggers, menus, self.ledger, escalated)
+        try:
+            from .facts import game_dir as _game_dir
+            gdir = _game_dir(run=self.run_dir)
+        except Exception:  # the packet is built without the game's decision texts
+            gdir = None
+        packet = pk.build(plan, snap, h, triggers, menus, self.ledger, escalated, game_dir=gdir)
         # the owner's principles reach every planning packet, the packet's own domains first (J2c, 10 Dec 2026: 20
         # admitted principles in the lookback digest, none in any packet)
         from .lookback import store_for
@@ -187,10 +248,32 @@ class Updater:
                 if self.proposer.name == "model":
                     self.budget.record(got["seconds"], got.get("tokens"), escalated, got.get("role"),
                                        ok=got.get("patch") is not None, critical=dear)
-                info = {k: got.get(k) for k in ("role", "model", "seconds", "tokens", "usage", "cost_usd", "exit")
+                info = {k: got.get(k) for k in ("role", "provider", "model", "seconds", "tokens", "usage", "cost_usd", "exit", "note")
                         if got.get(k) is not None}
                 if isinstance(got.get("patch"), dict):
-                    proposals.append((self.proposer.name, got["patch"], info))
+                    retry = self._retry_refused(folder, plan, got["patch"], escalated, dear, done_set(snap, plan_state))
+                    if retry is not None:
+                        # the refused answer stays in the journal; the retry is the model's proposal
+                        refused, again, why = retry
+                        entry["proposals"].append(dict(info, proposer=self.proposer.name,
+                                                       summary=got["patch"].get("summary"),
+                                                       ops=len(got["patch"].get("ops") or []),
+                                                       result="refused: %s" % why))
+                        self.ledger.add(snap.get("day"), "update", "update-%d:%s" % (self.count, self.proposer.name),
+                                        "rejected", why)
+                        if again is not None and isinstance(again.get("patch"), dict):
+                            info = dict({k: again.get(k) for k in ("role", "provider", "model", "seconds", "tokens",
+                                                                    "usage", "cost_usd", "exit", "note") if again.get(k) is not None},
+                                        retry=1)
+                            proposals.append((self.proposer.name, again["patch"], info))
+                        elif again is not None:
+                            entry["proposals"].append({"proposer": self.proposer.name, "retry": 1,
+                                                       "result": "no patch"})
+                        else:
+                            entry["proposals"].append({"proposer": self.proposer.name, "retry": 1,
+                                                       "result": "skipped: " + refused})
+                    else:
+                        proposals.append((self.proposer.name, got["patch"], info))
                 else:
                     entry["proposals"].append(dict(info, proposer=self.proposer.name, result="no patch"))
             else:

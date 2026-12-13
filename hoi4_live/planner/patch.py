@@ -54,9 +54,65 @@ def is_strategy(key):
     return key in STRATEGY_KEYS or _root(key) in STRATEGY_KEYS
 
 
+KEY_ALIASES = ("key", "path", "target", "field", "list")
+OP_ALIASES = ("op", "action", "type", "kind")
+
+
+def normalize(patch):
+    """A copy of the patch with the obvious near-misses of an op's field names put right (the live stream of 11 Dec,
+    updates 82-83: `path` for `key`, `value` for add's `item`): an op name under action/type/kind; the key under
+    path/target/field/list ("/a/b" -> "a.b"); add's object, extend's and replace_tail's list, set's value and
+    remove's id under the neighbouring field names; null fields of an added object dropped. Anything else is left
+    for shape_errors to refuse."""
+    if not isinstance(patch, dict) or not isinstance(patch.get("ops"), list):
+        return patch
+    out = dict(patch, ops=[])
+    for op in patch["ops"]:
+        if not isinstance(op, dict):
+            out["ops"].append(op)
+            continue
+        op = dict(op)
+        if op.get("op") not in OPS:
+            name = next((op[a] for a in OP_ALIASES[1:] if op.get(a) in OPS), None)
+            if name:
+                op["op"] = name
+        if not isinstance(op.get("key"), str):
+            key = next((op[a] for a in KEY_ALIASES[1:] if isinstance(op.get(a), str) and op[a].strip("/ ")), None)
+            if key:
+                op["key"] = key.strip("/ ").replace("/", ".")
+        kind = op.get("op")
+        if kind == "add" and not isinstance(op.get("item"), dict):
+            if isinstance(op.get("value"), dict):
+                op["item"] = op["value"]
+            elif isinstance(op.get("items"), list) and len(op["items"]) == 1 and isinstance(op["items"][0], dict):
+                op["item"] = op["items"][0]
+        if kind == "add" and isinstance(op.get("item"), dict):
+            op["item"] = {k: v for k, v in op["item"].items() if v is not None}
+        if kind in ("extend", "replace_tail") and not isinstance(op.get("items"), list):
+            if isinstance(op.get("value"), list):
+                op["items"] = op["value"]
+            elif isinstance(op.get("item"), (dict, str)):
+                op["items"] = [op["item"]]
+        if kind == "set" and "value" not in op:
+            for a in ("item", "items"):
+                if a in op:
+                    op["value"] = op[a]
+                    break
+        if kind == "remove" and not op.get("id"):
+            v = op.get("value") if op.get("value") is not None else op.get("item")
+            if isinstance(v, str) and v:
+                op["id"] = v
+            elif isinstance(v, dict) and v.get("id"):
+                op["id"] = v["id"]
+        out["ops"].append(op)
+    return out
+
+
 def shape_errors(patch, allowed=None):
     """Why the patch's shape is refused ([] when it is fine). `allowed`: the top-level keys this kind of update
-    may change in place of DETAIL_KEYS and STRATEGY_KEYS (a continuous-planning stage, stage.py)."""
+    may change in place of DETAIL_KEYS and STRATEGY_KEYS (a continuous-planning stage, stage.py). Near-misses of
+    the field names are put right first (normalize)."""
+    patch = normalize(patch)
     if not isinstance(patch, dict) or not isinstance(patch.get("ops"), list):
         return ["a patch is an object with an ops list"]
     out = []
@@ -122,6 +178,7 @@ def _done(item, done):
 
 def apply(plan, patch, done=(), new_id=None, allowed=None):
     """A new plan with the patch's operations applied; raises PatchError with every reason it cannot."""
+    patch = normalize(patch)
     errors = shape_errors(patch, allowed)
     if errors:
         raise PatchError("; ".join(errors))

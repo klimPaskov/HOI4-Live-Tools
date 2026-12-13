@@ -158,8 +158,20 @@ def politics(plan, snap, facts, ledger):
     if options:
         default = {"summary": "politics: %d vacant slots added to politics_auto.order" % len(options),
                    "ops": [{"op": "set", "key": "politics_auto.order", "value": order + options}]}
-    return {"domain": "politics", "need": "a use for %s PP (gain %s/day)" % (snap.get("pp"), snap.get("pp_gain")),
-            "options": options, "default": default}
+    need = "a use for %s PP (gain %s/day)" % (snap.get("pp"), snap.get("pp_gain"))
+    from .packet import politics_view
+    view = politics_view(plan, snap)
+    if view["over_cap"]:
+        # every seat is covered by an entry, but the entries wait: the held entries (their failing `when`) and the
+        # seats that hold nothing are the options (stream 11 Dec, update 89: an empty menu, "no change")
+        need += ", over the cap of %s: idle power is lost value" % view["cap"]
+        options += [dict(e, option="held: its when does not hold now; change the when to a condition the state "
+                                   "can meet, or replace the idea, by value") for e in view["not_held"]]
+        options += [{"seat": x, "option": "empty seat: add an entry for it (politics_auto.order or politics)"}
+                    for x in view["empty_seats"]]
+    options += [dict(d, option="enabled decision with no plan entry: add a decision_rules entry (take now, take "
+                               "when, or never, by value)") for d in view["decisions_unplanned"]]
+    return {"domain": "politics", "need": need, "options": options, "default": default}
 
 
 def _variant(family, snap, facts):
