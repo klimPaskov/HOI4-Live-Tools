@@ -153,7 +153,7 @@ pub(super) fn queued(process: &dyn Process, key: &str, state: i32) -> Result<i64
     let mut attempt = 0;
     let observed = loop {
         match construction::target_snapshot::observe(process, key, state) {
-            Err(e) if e.code == "torn_read" && attempt < 8 => {
+            Err(e) if e.code == "torn_read" && attempt < 8 && !crate::image::on_image() => {
                 attempt += 1;
                 crate::phase::sleep(Duration::from_millis(10 * attempt));
             }

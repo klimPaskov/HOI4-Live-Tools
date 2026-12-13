@@ -251,6 +251,24 @@ def default_userdir():
     return None
 
 
+def installed_dlcs(game_dir):
+    """Display names of the DLCs installed with the game (its dlc folder), plus the integrated ones."""
+    names = []
+    base = os.path.join(game_dir, "dlc")
+    if os.path.isdir(base):
+        for d in sorted(os.listdir(base)):
+            folder = os.path.join(base, d)
+            if not os.path.isdir(folder):
+                continue
+            for f in sorted(os.listdir(folder)):
+                if f.endswith(".dlc"):
+                    with open(os.path.join(folder, f), encoding="utf-8-sig", errors="replace") as fh:
+                        m = re.search(r'^name\s*=\s*"([^"]+)"', fh.read(), re.M)
+                    if m:
+                        names.append(m.group(1))
+    return names + [n for n in integrated_dlcs(game_dir) if n not in names]
+
+
 def integrated_dlcs(game_dir):
     """Display names of DLCs shipped inside the base game (always active)."""
     names = []

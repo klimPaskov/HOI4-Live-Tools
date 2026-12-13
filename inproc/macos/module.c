@@ -25,6 +25,12 @@
 #include "../core/policy.h"
 #include "../core/mio.h"
 #include "../core/focus.h"
+#include "../core/gcmds.h" /* ---- command rows */
+#include "../core/testload.h" /* test-bed save load */
+#include "../core/oready.h" /* order readiness */
+#include "../core/capture.h"
+#include <sys/mman.h>
+#include <semaphore.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -1530,6 +1536,7 @@ static void focus_parts(job2_t *j, uint64_t focus, int valid) {
 /* the reason text of a refused focus: the key and the part, for the receipt's reason */
 static void focus_reason(job2_t *j) { focus_reason_text(j->fwhy, j->reason, sizeof j->reason); }
 
+#include "g_module.inc" /* command-row constructors: the GCTOR_* builders and their read-back */
 static void run_job2(void *ctx) {
     job2_t *j = (job2_t *)ctx;
     const stage2_common *c = &g_t.st2.common;
@@ -1886,6 +1893,8 @@ static void run_job2(void *ctx) {
                 /* no list: every handle still empty */
                 for (int k = 0; k < ct->spec->nf && ok; k++)
                     if (ct->spec->f[k].kind == FK_REF) ok = sq((uint64_t)(uintptr_t)cmd + ct->spec->f[k].off, &data) && data == nullref;
+            } else if (gcmd_is_ctor(ct->spec->ctor)) { /* command-row constructors: what the factory leaves (g_module.inc g_fresh) */
+                ok = g_fresh(ct, cmd);
             } else
                 ok = sq((uint64_t)(uintptr_t)cmd + ct->spec->f[0].off, &data) && data == 0 &&
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[0].count_off, &size, 4) && size == 0;
@@ -1954,8 +1963,18 @@ static void run_job2(void *ctx) {
                     pdx_array a = {(void **)(uintptr_t)j->obj, j->n, j->n}; /* the game's CPdxArray<T *> {data, capacity, size} */
                     ((ctor_array)(uintptr_t)ctor)(cmd, &a); break;
                 }
-                default: ok = 0;
+                default:
+                    if (!gcmd_is_ctor(ct->spec->ctor)) { ok = 0; break; }
+                    { /* command-row constructors: a refusal of the request is a refusal, not an unexplained one */
+                        int r = g_build(j, ct, cmd, obj, nullref);
+                        if (r < 0) {
+                            void **vt0 = *(void ***)cmd; ((delete_fn2)vt0[c->delete_slot / 8])(cmd);
+                            j->res[i] = R_INVALID; j->refused++; cmd = NULL;
+                        }
+                        ok = r > 0;
+                    }
                 }
+                if (!cmd) continue; /* command-row constructors: refused above, the object freed */
             } else ok = 0;
             if (ok && ct->spec->ctor == CTOR_ADDLINE) { /* tag = player, variant = this object's handle, no organisation, the flag */
                 int32_t tg = 0; uint64_t hv = 0, ho = 0; uint8_t top = 9;
@@ -2051,6 +2070,7 @@ static void run_job2(void *ctx) {
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[4].off, b, 2) && b[0] == 0 && b[1] == 1 &&
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[3].off, &st, 4) && st == j->hold_setting;
                 if (!ok) { j->res[i] = R_UNEXPECTED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the constructor built an unexpected payload"); break; }
+            } else if (ok && gcmd_is_ctor(ct->spec->ctor)) { /* command-row constructors: g_build checked the payload itself */
             } else if (ok && ct->spec->ctor >= CTOR_DIVS_THEATRE) { /* engineer 75: army structure */
                 int filtered = 0;
                 const char *bad = sq((uint64_t)(uintptr_t)cmd, &cvp) && cvp == ct->vtable + (uint64_t)g_slide
@@ -2199,16 +2219,19 @@ static const char *stage2_stage(const job2_t *j, int executed) {
     return IPC_STAGE_NAMES[s];
 }
 
-static int be_post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
-                    int64_t flag, long id, char *out, size_t n, int *unexplained) {
+/* c10 seat H: a stage-2 request in three parts, so a batch (post_many) can prepare many, run them all in ONE main-thread
+ * job (one frame: the game executes them together at its next command pump) and answer each: post2_prepare validates and
+ * builds the job (NULL: `out` holds the refusal), run_job2 posts on the main thread, post2_finish reads back and answers. */
+static job2_t *post2_prepare(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
+                             int64_t flag, long id, char *out, size_t n) {
     if (!g_policy.build_verified) { /* bridge c9: never reached through the channel's gate; kept so no caller can skip it */
         snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"", op);
-        return 0;
+        return NULL;
     }
     const cmd_type *ct = stage2_find(&g_t.st2, op);
-    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"stage\":\"none\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"stage\":\"none\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return NULL; }
     job2_t *j = (job2_t *)calloc(1, sizeof *j);
-    if (!j) return 0;
+    if (!j) return NULL;
     j->refs = 2; j->ct = ct; j->id = id; j->flag = flag;
     j->n = parse_list_u64(objs, j->obj, J2_MAX);
     int nv = vals && *vals ? parse_list_i64(vals, j->val, J2_VALS) : 0;
@@ -2269,7 +2292,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
         if (!why && tgl) nv = 1; /* the receiver stays in vals[0], the enemy in vals[1] */
         if (!why) { j->n = 1; j->obj[0] = 0; if (wants_divs && !lic) j->allow_free = 1; }
-        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return NULL; }
         nv = 0; /* consumed */
     } else if (j->n < 1) why = "objs: comma-separated hex addresses";
     else if (!strcmp(op, "production.add_factories")) {
@@ -2822,7 +2845,10 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
          * the rule below and every act with a value was refused ("this op takes no vals"); their rule is the row's own
          * value fields (core/cmd2.c cmd2_fields_args, the same function the offline gate test runs) */
         why = cmd2_fields_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
+        if (!why) gcmd_str_copy(ct->spec, nv, j->val, j->wgkey, sizeof j->wgkey); /* command rows: a G_STR row's name */
         if (!why && ct->spec->obj2 != OBJ2_NONE) { uint64_t o2[1]; if (parse_list_u64(obj2, o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0]; }
+    } else if (gcmd_is_ctor(ct->spec->ctor)) { /* command-row constructors: the GCTOR_* rows' own rule (core/gcmds.c gcmd_args) */
+        why = gcmd_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
     } else if (nv) why = "this op takes no vals";
     /* engineer 125 (live 126, S25 V1): the diplomatic division lists (send / recall volunteers, expeditionary force) are
      * checked in the diplomacy branch above (its own allow-list by constructor); this generic rule refused them */
@@ -2833,16 +2859,12 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         if (parse_list_u64(obj2 ? obj2 : "", o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0];
     }
     for (int a = 0; !why && strncmp(op, "holds.", 6) && strcmp(op, "construction.add") && strcmp(op, "training.add_lines") && a < j->n; a++) for (int b = a + 1; b < j->n; b++) if (j->obj[a] == j->obj[b]) why = "an object is listed twice (no duplicate orders)";
-    if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
-    long long t0 = mono_us();
-    j->done = dispatch_semaphore_create(0);
-    j->queued_us = t0; j->deadline_us = t0 + 1000000;
-    dispatch_async_f(dispatch_get_main_queue(), j, run_job2);
-    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
-        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
-        logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
-        return 0; /* the job keeps its reference; it expires by its deadline and posts nothing */
-    }
+    if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return NULL; }
+    return j;
+}
+
+static int post2_finish(job2_t *j, const char *op, long id, long long t0, char *out, size_t n, int *unexplained) {
+    const cmd_type *ct = j->ct;
     /* read-back the module can do itself: a line's factories (field proven by the game's own add-factories check) */
     int executed = 0, pending = 0; long long rb_us = -1;
     if (!strcmp(op, "production.add_factories") && j->posted) {
@@ -3190,6 +3212,22 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     return ok;
 }
 
+static int be_post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
+                    int64_t flag, long id, char *out, size_t n, int *unexplained) {
+    job2_t *j = post2_prepare(op, objs, vals, obj2, provs, divs, flag, id, out, n);
+    if (!j) return 0;
+    long long t0 = mono_us();
+    j->done = dispatch_semaphore_create(0);
+    j->queued_us = t0; j->deadline_us = t0 + 1000000;
+    dispatch_async_f(dispatch_get_main_queue(), j, run_job2);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
+        logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
+        return 0; /* the job keeps its reference; it expires by its deadline and posts nothing */
+    }
+    return post2_finish(j, op, id, t0, out, n, unexplained);
+}
+
 /* engineer 73: the order-tree read. A main-thread job (between frames: a consistent snapshot, nothing changes while it
  * reads), on an own group only: the group must round-trip through the game's COrdersGroup resolver and its owner must
  * be the player's tag (the same checks the order commands make). Then a pure read (core/orders.c). */
@@ -3377,6 +3415,11 @@ static void run_jobt(void *ctx) {
 static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n) {
     const cmd_type *ct = stage2_find(&g_t.st2, cmd);
     const typed_rb *rb = typed_find(&g_t.st2.typed, cmd);
+    if (!rb) rb = gcmd_find(cmd); /* command rows: the G_READ rows (core/gcmds.c) */
+    if (ct && ct->ok && gcmd_is_ctor(ct->spec->ctor)) /* ---- command rows */
+        return ct->spec->ctor == GCTOR_FLEET ? g_fleet_read(cmd, objs, out, n) :
+               ct->spec->ctor == GCTOR_AIR_DEPLOY ? (snprintf(out, n, "\"reason\":\"no typed read for air.deploy: read the air bases (a new wing at the base)\""), 0) :
+               g_tmpl_read(cmd, objs, out, n);
     if (!ct || !ct->ok || ct->spec->auth_kind != AUTH_HANDLE) { snprintf(out, n, "\"reason\":\"%s: no typed read-back on this build\"", cmd); return 0; }
     if (!rb || !rb->ok) { snprintf(out, n, "\"reason\":\"%s: its execution's store was not proven on this build\"", cmd); return 0; }
     jobt_t *j = (jobt_t *)calloc(1, sizeof *j);
@@ -3942,6 +3985,355 @@ static int be_diplomacy_actions(char *out, size_t n) {
 static int be_fronts(const char *group, char *out, size_t n) { return be_tree(group, out, n, 1); }
 static void be_log(const char *members) { logj("%s", members); }
 
+/* ---- c10 seat H: post_many. Every order prepared as one stage-2 post (post2_prepare: the same rules), then ONE
+ * main-thread job runs them all back to back (run_job2 each: the game's own check, then CSession::Post), so they enter
+ * the game's command queue in the same frame and execute at its next command pump; then each is read back and answered
+ * (post2_finish). A job the main thread did not reach in time posts nothing (its deadline) and is answered not_run. */
+typedef struct {
+    int refs; dispatch_semaphore_t done;
+    long long queued_us, deadline_us;
+    int n, requeues; job2_t **jobs;
+    char reason[160];
+} jobmany_t;
+static void jobmany_release(jobmany_t *m) { if (__atomic_sub_fetch(&m->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(m->done); free(m->jobs); free(m); } }
+
+static void run_jobmany(void *ctx) {
+    jobmany_t *m = (jobmany_t *)ctx;
+    long long now = mono_us();
+    int32_t fc = -1;
+    uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
+    int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
+    if (pc && sread((uint64_t)(uintptr_t)pc, &fc, 4) && fc != 0 && now + 3000 < m->deadline_us) {
+        m->requeues++; /* not a point where the UI could post: the next pump */
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_MSEC), dispatch_get_main_queue(), m, run_jobmany);
+        return;
+    }
+    /* each job checks everything again itself (and answers why it did not post) */
+    for (int k = 0; k < m->n; k++) if (m->jobs[k]) run_job2(m->jobs[k]);
+    dispatch_semaphore_signal(m->done);
+    jobmany_release(m);
+}
+
+static int be_post_many(int n, const ipc_order *orders, char *frags, size_t fragcap, int *oks, int *unexplained, long id,
+                        char *out, size_t outn) {
+    jobmany_t *m = (jobmany_t *)calloc(1, sizeof *m);
+    if (!m) return 0;
+    m->jobs = (job2_t **)calloc((size_t)n, sizeof *m->jobs);
+    if (!m->jobs) { free(m); return 0; }
+    long long t0 = mono_us();
+    int prepared = 0;
+    for (int k = 0; k < n; k++) {
+        const ipc_order *o = &orders[k];
+        job2_t *j = post2_prepare(o->op, o->objs, o->vals, o->obj2, o->provs, o->divs, o->flag, id, frags + (size_t)k * fragcap, fragcap);
+        if (!j) { oks[k] = 0; continue; }
+        j->done = dispatch_semaphore_create(0);
+        j->queued_us = t0; j->deadline_us = t0 + 1000000;
+        m->jobs[k] = j; prepared++;
+    }
+    m->n = n; m->refs = 2; m->done = dispatch_semaphore_create(0);
+    m->queued_us = t0; m->deadline_us = t0 + 1000000;
+    if (prepared) dispatch_async_f(dispatch_get_main_queue(), m, run_jobmany);
+    else { dispatch_semaphore_signal(m->done); m->refs = 1; }
+    int ran = !dispatch_semaphore_wait(m->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
+    long long main_us = mono_us() - t0;
+    int posted_whole = 0;
+    for (int k = 0; k < n; k++) {
+        job2_t *j = m->jobs[k];
+        if (!j) continue;
+        char *f = frags + (size_t)k * fragcap;
+        /* a job run_job2 put back to the next pump (the session was executing) may still finish: wait for it until 1.5 s
+         * after the start; its own deadline (1 s) is past by then, so a job answered not_run can never post later */
+        long long left_us = t0 + 1500000 - mono_us();
+        if (!ran || dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, (left_us > 0 ? left_us : 0) * NSEC_PER_USEC))) {
+            /* not run: the job keeps its references; its deadline stops it from posting later */
+            snprintf(f, fragcap, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the batch within 1.5 s\"", orders[k].op);
+            oks[k] = 0;
+            continue;
+        }
+        oks[k] = post2_finish(j, orders[k].op, id, t0, f, fragcap, &unexplained[k]);
+        posted_whole += oks[k];
+    }
+    snprintf(out, outn, "\"main_ms\":%.2f,\"requeues\":%d,\"prepared\":%d,\"posted_whole\":%d,\"total_ms\":%.2f",
+             main_us / 1000.0, m->requeues, prepared, posted_whole, (mono_us() - t0) / 1000.0);
+    logj("\"event\":\"post_many\",\"id\":%ld,\"orders\":%d,\"prepared\":%d,\"posted_whole\":%d,\"main_ms\":%.2f,\"ran\":%s", id, n, prepared,
+         posted_whole, main_us / 1000.0, ran ? "true" : "false");
+    jobmany_release(m);
+    return ran;
+}
+
+/* ---- c10 seat H: the coherent image capture (core/capture.h). The runtime creates a POSIX shared-memory segment
+ * (owner-only, named /hoi4c-<pid>-<hex>), writes the chunk list (chunk 0 = the game date, the hour stamp) and asks
+ * "capture" with the segment's name. ONE main-thread job, run only while the engine's forbid counter is 0 (the
+ * simulation is not running), copies every chunk into the segment and marks the ones that changed. Reads only; the
+ * only bytes written are in the runtime's own segment. Fast copy: a chunk inside a readable region of the process
+ * (checked once per region per capture with vm_region) is copied with memcpy, but only with HOI4_CAPTURE_MEMCPY=1:
+ * another game thread could unmap a region between the check and the copy, and a fault would end the game; the
+ * default reads every chunk with sread (vm_read_overwrite: a vanished page is an error, never a crash). */
+static struct { char name[40]; uint8_t *base; size_t size; } g_cap;
+static struct { uint64_t lo, hi; } g_cap_region;
+static int g_cap_memcpy = -1;
+
+static int cap_region_readable(uint64_t a, size_t n) {
+    if (a >= g_cap_region.lo && a + n <= g_cap_region.hi) return 1;
+    vm_address_t addr = (vm_address_t)a; vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = 0;
+    if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS)
+        return 0;
+    if (addr > a || !(info.protection & VM_PROT_READ)) return 0;
+    g_cap_region.lo = addr; g_cap_region.hi = addr + size;
+    return a + n <= g_cap_region.hi;
+}
+
+static int cap_read(uint64_t a, void *buf, size_t n) {
+    if (!plausible(a) || !plausible(a + n)) return 0;
+    if (g_cap_memcpy && cap_region_readable(a, n)) { memcpy(buf, (const void *)(uintptr_t)a, n); return 1; }
+    return sread(a, buf, n);
+}
+
+/* One capture into a mapped segment, on the main thread at a safe point (the caller checked the forbid count). */
+static const char *cap_do(uint8_t *base, size_t size, uint32_t *us) {
+    cap_header *h = (cap_header *)base;
+    const char *bad = cap_check(h, size);
+    if (bad) return bad;
+    const cap_chunk *c = (const cap_chunk *)(base + cap_chunks_off());
+    int32_t hb = 0, ha = 0;
+    if (h->nchunks == 0 || c[0].len < 4 || !cap_read(c[0].addr, &hb, 4)) return "chunk 0 (the hour stamp) unreadable";
+    static uint8_t scratch[1 << 20];
+    if (g_cap_memcpy < 0) { const char *e = getenv("HOI4_CAPTURE_MEMCPY"); g_cap_memcpy = e && !strcmp(e, "1"); }
+    g_cap_region.lo = g_cap_region.hi = 0; /* regions checked again every capture */
+    long long t0 = mono_us();
+    if (cap_copy(base, size, cap_read, scratch, sizeof scratch)) return "the copy refused the segment";
+    cap_read(c[0].addr, &ha, 4);
+    *us = (uint32_t)(mono_us() - t0);
+    h->hour_before = hb; h->hour_after = ha; h->capture_us = *us;
+    return NULL;
+}
+
+typedef struct {
+    int refs; dispatch_semaphore_t done;
+    long long queued_us, deadline_us;
+    int ok, requeues; int32_t forbid;
+    char reason[200];
+    uint32_t capture_us;
+} jobcap_t;
+static void jobcap_release(jobcap_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+
+static void run_jobc_capture(void *ctx) {
+    jobcap_t *j = (jobcap_t *)ctx;
+    long long now = mono_us();
+    if (killed()) { snprintf(j->reason, sizeof j->reason, "kill switch"); goto out; }
+    if (now > j->deadline_us) { snprintf(j->reason, sizeof j->reason, "expired before the main thread ran it"); goto out; }
+    {
+        uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
+        int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
+        int32_t fc = -1;
+        if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4)) { snprintf(j->reason, sizeof j->reason, "thread-forbid count unreadable"); goto out; }
+        j->forbid = fc;
+        if (fc != 0) {
+            if (now + 3000 < j->deadline_us) {
+                j->requeues++;
+                dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_MSEC), dispatch_get_main_queue(), j, run_jobc_capture);
+                return;
+            }
+            snprintf(j->reason, sizeof j->reason, "game-state access forbidden on the main thread until the deadline");
+            goto out;
+        }
+    }
+    {
+        const char *bad = cap_do(g_cap.base, g_cap.size, &j->capture_us);
+        if (bad) { snprintf(j->reason, sizeof j->reason, "%s", bad); goto out; }
+        j->ok = 1;
+    }
+out:
+    dispatch_semaphore_signal(j->done);
+    jobcap_release(j);
+}
+
+/* ---- c10 seat H: the producer and the event ring (CONTRACT v2 items 1 and 3). A main-queue timer (no hook: the main
+ * queue runs between frames) reads the date every `every_ms`; at a safe point (forbid count 0) a new game hour appends
+ * EV_HOUR (and EV_DAY at a new day) to the runtime's event ring, captures the runtime's segment when one is given
+ * (EV_CAPTURE: the image of this hour is ready) and posts the runtime's named semaphore, so the runtime sleeps until
+ * the game moved. Pause and speed changes are events too. Reads only; writes only the runtime's two segments. */
+typedef struct {
+    int on;
+    dispatch_source_t timer;
+    uint8_t *ring; size_t ring_size;
+    uint8_t *cap; size_t cap_size;
+    sem_t *wake;
+    int32_t last_hour; int last_paused, last_speed, primed;
+    uint64_t ticks, unsafe_ticks, captures, events; uint32_t cap_us_max; uint64_t cap_us_sum;
+    char why[120];
+} producer_t;
+static producer_t g_prod;
+
+static void prod_event(uint32_t kind, int32_t hour, uint64_t a, uint64_t b) {
+    if (g_prod.ring && ring_push(g_prod.ring, g_prod.ring_size, kind, hour, a, b)) g_prod.events++;
+}
+
+static void prod_tick(void *ctx) {
+    (void)ctx;
+    if (!g_prod.on) return;
+    if (killed()) { g_prod.on = 0; snprintf(g_prod.why, sizeof g_prod.why, "kill switch"); return; }
+    g_prod.ticks++;
+    uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
+    int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
+    int32_t fc = -1;
+    if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4) || fc != 0) { g_prod.unsafe_ticks++; return; }
+    reads_t r;
+    if (!do_reads(&r) || !r.has_date) return;
+    int woke = 0;
+    if (!g_prod.primed) { g_prod.primed = 1; g_prod.last_hour = r.date; g_prod.last_paused = r.paused; g_prod.last_speed = r.speed; return; }
+    if (r.paused != g_prod.last_paused) { prod_event(r.paused ? EV_PAUSED : EV_RESUMED, r.date, 0, 0); g_prod.last_paused = r.paused; woke = 1; }
+    if (r.speed != g_prod.last_speed) { prod_event(EV_SPEED, r.date, (uint64_t)r.speed, 0); g_prod.last_speed = r.speed; woke = 1; }
+    if (r.date != g_prod.last_hour) {
+        int32_t was = g_prod.last_hour;
+        g_prod.last_hour = r.date;
+        prod_event(EV_HOUR, r.date, (uint64_t)(int64_t)was, 0);
+        if (r.date / 24 != was / 24) prod_event(EV_DAY, r.date, (uint64_t)(r.date / 24), 0);
+        if (g_prod.cap) {
+            uint32_t us = 0;
+            const char *bad = cap_do(g_prod.cap, g_prod.cap_size, &us);
+            if (!bad) {
+                const cap_header *h = (const cap_header *)g_prod.cap;
+                g_prod.captures++; g_prod.cap_us_sum += us; if (us > g_prod.cap_us_max) g_prod.cap_us_max = us;
+                prod_event(EV_CAPTURE, r.date, h->generation, h->ndirty);
+            } else snprintf(g_prod.why, sizeof g_prod.why, "capture: %s", bad);
+        }
+        woke = 1;
+    }
+    if (woke && g_prod.wake) sem_post(g_prod.wake);
+}
+
+static void prod_cancelled(void *ctx) { dispatch_semaphore_signal((dispatch_semaphore_t)ctx); }
+
+static void prod_stop(void) {
+    g_prod.on = 0; /* a tick already queued returns at once */
+    if (g_prod.timer) {
+        dispatch_source_t t = g_prod.timer;
+        g_prod.timer = NULL;
+        dispatch_semaphore_t gone = dispatch_semaphore_create(0);
+        dispatch_set_context(t, gone);
+        dispatch_source_set_cancel_handler_f(t, prod_cancelled);
+        dispatch_source_cancel(t);
+        /* the handler runs on the main queue: wait for it, so no tick uses a mapping we unmap below */
+        if (dispatch_semaphore_wait(gone, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC))) {
+            /* the main thread did not get to it (a long frame, a load): keep the mappings (a small leak) rather
+             * than unmap what a late tick might still touch; the next produce maps new ones */
+            g_prod.ring = NULL; g_prod.cap = NULL; g_prod.wake = NULL;
+            logj("\"event\":\"produce_stop_late\"");
+            return;
+        }
+        dispatch_release(t);
+        dispatch_release(gone);
+    }
+    g_prod.on = 0;
+    if (g_prod.ring) { munmap(g_prod.ring, g_prod.ring_size); g_prod.ring = NULL; }
+    if (g_prod.cap) { munmap(g_prod.cap, g_prod.cap_size); g_prod.cap = NULL; }
+    if (g_prod.wake) { sem_close(g_prod.wake); g_prod.wake = NULL; }
+}
+
+/* map one of the runtime's owner-only segments named /<prefix>... */
+static uint8_t *map_own_segment(const char *name, const char *prefix, size_t *size) {
+    size_t len = strlen(name), pl = strlen(prefix);
+    int good = len > pl && len < 40 && !strncmp(name, prefix, pl);
+    for (size_t i = 1; good && i < len; i++) good = isalnum((unsigned char)name[i]) || name[i] == '-';
+    if (!good) return NULL;
+    int fd = shm_open(name, O_RDWR, 0);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || st.st_uid != getuid() || (st.st_mode & 077) || st.st_size < 32 || st.st_size > (off_t)256 << 20) {
+        if (fd >= 0) close(fd);
+        return NULL;
+    }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return NULL;
+    *size = (size_t)st.st_size;
+    return (uint8_t *)m;
+}
+
+static int be_produce(int on, const char *ring, const char *wake, const char *segment, int64_t every_ms, char *out, size_t n) {
+    prod_stop();
+    if (!on) { snprintf(out, n, "\"producing\":false"); return 1; }
+    memset(&g_prod, 0, sizeof g_prod);
+    g_prod.ring = map_own_segment(ring, "/hoi4e-", &g_prod.ring_size);
+    if (!g_prod.ring || ring_check((const ring_header *)g_prod.ring, g_prod.ring_size)) {
+        prod_stop(); snprintf(out, n, "\"reason\":\"ring: not the user's own owner-only /hoi4e- segment, or not a ring\""); return 0;
+    }
+    if (segment && *segment) {
+        g_prod.cap = map_own_segment(segment, "/hoi4c-", &g_prod.cap_size);
+        if (!g_prod.cap || cap_check((const cap_header *)g_prod.cap, g_prod.cap_size)) {
+            prod_stop(); snprintf(out, n, "\"reason\":\"segment: not the user's own owner-only /hoi4c- capture segment\""); return 0;
+        }
+    }
+    if (wake && *wake) {
+        if (strncmp(wake, "/hoi4w-", 7) || strlen(wake) > 30) { prod_stop(); snprintf(out, n, "\"reason\":\"wake: a semaphore named /hoi4w-...\""); return 0; }
+        g_prod.wake = sem_open(wake, 0);
+        if (g_prod.wake == SEM_FAILED) { g_prod.wake = NULL; prod_stop(); snprintf(out, n, "\"reason\":\"wake: the semaphore does not exist\""); return 0; }
+    }
+    if (every_ms < 2 || every_ms > 1000) every_ms = 5;
+    g_prod.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!g_prod.timer) { prod_stop(); snprintf(out, n, "\"reason\":\"no timer\""); return 0; }
+    dispatch_source_set_event_handler_f(g_prod.timer, prod_tick);
+    dispatch_source_set_timer(g_prod.timer, dispatch_time(DISPATCH_TIME_NOW, 0), (uint64_t)every_ms * NSEC_PER_MSEC, NSEC_PER_MSEC);
+    g_prod.on = 1;
+    dispatch_resume(g_prod.timer);
+    snprintf(out, n, "\"producing\":true,\"every_ms\":%lld,\"capture\":%s,\"wake\":%s", (long long)every_ms,
+             g_prod.cap ? "true" : "false", g_prod.wake ? "true" : "false");
+    logj("\"event\":\"produce\",\"on\":true,\"every_ms\":%lld,\"capture\":%s", (long long)every_ms, g_prod.cap ? "true" : "false");
+    return 1;
+}
+
+/* the producer's counters (hello-free diagnostics for the bed) */
+static int be_produce_stats(char *out, size_t n) {
+    snprintf(out, n, "\"producing\":%s,\"ticks\":%llu,\"unsafe_ticks\":%llu,\"captures\":%llu,\"events\":%llu,\"capture_us_max\":%u,"
+             "\"capture_us_mean\":%.1f,\"why\":\"%s\"", g_prod.on ? "true" : "false", (unsigned long long)g_prod.ticks,
+             (unsigned long long)g_prod.unsafe_ticks, (unsigned long long)g_prod.captures, (unsigned long long)g_prod.events,
+             g_prod.cap_us_max, g_prod.captures ? (double)g_prod.cap_us_sum / (double)g_prod.captures : 0.0, g_prod.why);
+    return 1;
+}
+
+static int be_capture(const char *name, char *out, size_t n) {
+    size_t len = strlen(name);
+    int good = len > 7 && len < sizeof g_cap.name && !strncmp(name, "/hoi4c-", 7);
+    for (size_t i = 1; good && i < len; i++) good = isalnum((unsigned char)name[i]) || name[i] == '-';
+    if (!good) { snprintf(out, n, "\"reason\":\"segment: a name /hoi4c-<letters, digits, dashes>\""); return 0; }
+    if (strcmp(g_cap.name, name)) {
+        if (g_cap.base) { munmap(g_cap.base, g_cap.size); g_cap.base = NULL; g_cap.name[0] = 0; }
+        int fd = shm_open(name, O_RDWR, 0);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) || st.st_uid != getuid() || (st.st_mode & 077) || st.st_size < (off_t)sizeof(cap_header)) {
+            if (fd >= 0) close(fd);
+            snprintf(out, n, "\"reason\":\"segment: not found, not the user's own, not owner-only or too small\""); return 0;
+        }
+        void *m = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (m == MAP_FAILED) { snprintf(out, n, "\"reason\":\"segment: mmap failed\""); return 0; }
+        g_cap.base = (uint8_t *)m; g_cap.size = (size_t)st.st_size; snprintf(g_cap.name, sizeof g_cap.name, "%s", name);
+    }
+    jobcap_t *j = (jobcap_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    j->queued_us = mono_us(); j->deadline_us = j->queued_us + 1000000;
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobc_capture);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the capture within 1.5 s\"");
+        jobcap_release(j); return 0;
+    }
+    cap_header *h = (cap_header *)g_cap.base;
+    int ok = j->ok;
+    if (ok)
+        snprintf(out, n, "\"generation\":%llu,\"nread\":%u,\"ndirty\":%u,\"nfailed\":%u,\"capture_us\":%u,\"hour_before\":%d,\"hour_after\":%d,\"bytes\":%llu,\"wait_us\":%lld,\"requeues\":%d,\"memcpy\":%s",
+                 (unsigned long long)h->generation, h->nread, h->ndirty, h->nfailed, h->capture_us, h->hour_before, h->hour_after,
+                 (unsigned long long)h->data_bytes, mono_us() - j->queued_us - j->capture_us, j->requeues, g_cap_memcpy ? "true" : "false");
+    else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"capture\",\"ok\":%s,\"us\":%u,\"requeues\":%d", ok ? "true" : "false", j->capture_us, j->requeues);
+    jobcap_release(j);
+    return ok;
+}
+
+#include "testload.inc" /* test-bed save load */
+#include "orderready.inc" /* order readiness */
+
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
     static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_surrender,
@@ -3951,7 +4343,12 @@ static void *ipc_thread(void *arg) {
         be_land_read,
         /* ---- seat T2 */
         be_navair_read,
-    };
+        /* ---- c10 seat H */
+        be_capture, be_post_many, be_produce, be_produce_stats,
+        /* ---- test-bed save load */
+        be_load_save,
+        /* ---- order readiness */
+        be_order_ready};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }
@@ -3972,6 +4369,13 @@ static void *worker(void *arg) {
         return NULL;
     }
     int resolved = caps_resolve(&g_im, t);
+    /* ---- test-bed save load */
+    testload_scan(&g_im, &g_load);
+    /* ---- order readiness */
+    oready_scan(&g_im, &g_oready);
+    logj("\"event\":\"order_ready_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.ok ? "true" : "false", g_oready.evidence);
+    logj("\"event\":\"order_caps_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.caps_ok ? "true" : "false", g_oready.cap_evidence);
+    logj("\"event\":\"load_save_scan\",\"ok\":%s,\"lock\":%s,\"evidence\":\"%s\"", g_load.ok ? "true" : "false", g_testbed_lock ? "true" : "false", g_load.evidence);
     long long t1 = now_ms();
     static char js[65536];
     logj("\"event\":\"capabilities\",\"resolved\":%d,\"of\":%d,\"scan_ms\":%lld,\"slide\":\"0x%llx\",\"table\":%s",
@@ -4005,6 +4409,7 @@ static void *worker(void *arg) {
     const char *sock = g_sock_env[0] ? g_sock_env : NULL, *optin = g_post_env[0] ? g_post_env : NULL;
     /* bridge c9: the build gate, the opt-in and the stage-1 capabilities decide posting, in that order (core/policy.c) */
     policy_init(&g_policy, t, g_im.uuid, optin);
+    { const char *fast = getenv("HOI4_INPROC_FAST"); if (fast && !strcmp(fast, "1")) policy_fast(&g_policy); }
     logj("\"event\":\"post_policy\",\"build_verified\":%s,\"build\":\"%s\",\"enabled\":%s,\"reason\":\"%s\",\"speed\":%s,\"production\":\"%s\",\"air\":\"%s\",\"min_interval_ms\":%ld,\"max_per_minute\":%d",
          g_policy.build_verified ? "true" : "false", g_policy.build, g_policy.post_enabled ? "true" : "false", g_policy.post_off_reason, g_policy.fam_on[0] ? "true" : "false",
          g_policy.fam_reason[1], g_policy.fam_reason[2], g_policy.min_interval_ms, g_policy.max_per_minute);
@@ -4085,6 +4490,8 @@ __attribute__((constructor)) static void inproc_load(void) {
     if (sp && strlen(sp) < sizeof g_sock_env) snprintf(g_sock_env, sizeof g_sock_env, "%s", sp);
     if (pp && strlen(pp) < sizeof g_post_env) snprintf(g_post_env, sizeof g_post_env, "%s", pp);
     unsetenv("HOI4_INPROC_SOCK"); unsetenv("HOI4_INPROC_POST");
+    /* ---- test-bed save load: the launcher's test-bed lock (the accelerated clock's variable; one read for both) */
+    { const char *tl = getenv("HOI4_INPROC_ACCEL"); g_testbed_lock = tl && !strcmp(tl, "1"); unsetenv("HOI4_INPROC_ACCEL"); }
     logj("\"event\":\"loaded\",\"module\":\"%s\",\"pid\":%d,\"exe\":\"%s\",\"post_opt_in\":%s,\"channel\":%s", MODULE_VERSION,
          (int)getpid(), exe, g_post_env[0] ? "true" : "false", g_sock_env[0] ? "true" : "false");
     if (killed()) { logj("\"event\":\"inert\",\"reason\":\"kill switch\""); return; }

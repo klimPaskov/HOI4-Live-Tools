@@ -622,8 +622,13 @@ class SupervisorTests(Folder):
         notes = s.handle("hoi4_overview", {})["body"]["supervisor_notes"]
         self.assertIn("invalid_plan", notes[0])
 
-    def test_the_run_ends_when_the_executor_reports_the_goal_reached(self):
+    def test_goals_met_is_an_event_the_run_goes_on_unpaused_and_the_planner_is_told(self):
+        """Owner, 13 Dec: after the goals the agent sets further goals itself and never pauses the game."""
         s = self.ready()
+        pushed = []
+        s.planner = mock.Mock()
+        s.planner.push_event = pushed.append
+        s.planner.stop_requested.return_value = None
         self.fake.handlers["hoi4_observe"] = lambda a: (False, {"seq": 3, "changes": [
             {"kind": "goal_reached", "detail": {"status": "reached"}}]})
         self.clock.now += supervisor.HEALTH_EVERY + 1
@@ -631,19 +636,17 @@ class SupervisorTests(Folder):
         observed = [a for n, a in self.fake.calls if n == "hoi4_observe"]
         # the whole feed is read (and kept in feed.jsonl), not only the kinds the supervisor acts on
         self.assertEqual(observed[1], {"since": 1, "limit": supervisor.FEED_PAGE})
-        self.assertTrue(s.finished.is_set())
-        self.assertEqual(s.end_reason, "goal_reached")
-
-    def test_the_goal_reached_keeps_the_run_going_when_ending_is_switched_off(self):
-        s = self.ready()
-        self.fake.handlers["hoi4_observe"] = lambda a: (False, {"seq": 3, "changes": [
-            {"kind": "goal_reached", "detail": {}}]})
-        self.clock.now += supervisor.HEALTH_EVERY + 1
-        with mock.patch.dict(os.environ, {"HOI4_LIVE_END": "off"}):
-            s.tick()
         self.assertFalse(s.finished.is_set())
+        self.assertIsNone(s.end_reason)
+        self.assertNotIn(("hoi4_time", {"paused": True}), self.fake.calls)
+        self.assertEqual([p["kind"] for p in pushed], ["goals_met"])
+        with open(os.path.join(self.run_dir, "decision_record.jsonl"), encoding="utf-8") as f:
+            rec = json.loads(f.readline())
+        self.assertEqual((rec["v"], rec["by"], rec["kind"]), (1, "campaign:goals", "ask"))
+        self.assertTrue(any("goals are met" in n for n in s.notes))
+        self.assertNotIn("goal_reached", supervisor.PAUSE_AT_END)
 
-    def test_the_watch_samples_each_minute_and_the_deadline_ends_the_run(self):
+    def test_the_watch_samples_each_minute_and_the_deadline_is_an_event(self):
         s = self.ready()
         plan = runs.read_json(os.path.join(self.run_dir, "plan.json"))
         plan["goal"] = {"predicates": ["capitulated:ETH"], "deadline": "1936.06.01"}
@@ -658,12 +661,14 @@ class SupervisorTests(Folder):
         self.assertEqual(line["date"], "1936.01.01.12")
         self.assertEqual(line["armies"], [{"army": "Army 1", "supply": 80.0, "org": 55.0, "divisions": 12}])
         self.assertIn(("hoi4_supply", {"summary": True}), self.fake.calls)
-        # the game date passes the deadline: the run ends with that reason
+        # the game date passes the deadline: an event (new goals asked), never an end or a pause
         self.fake.handlers["hoi4_overview"] = lambda a: (False, {"player": "ITA", "paused": False,
                                                                   "date": {"text": "1936.06.02.01"}})
         self.clock.now += supervisor.SAMPLE_EVERY + 1
         s.tick()
-        self.assertEqual(s.end_reason, "deadline")
+        self.assertIsNone(s.end_reason)
+        self.assertFalse(s.finished.is_set())
+        self.assertTrue(any("deadline passed unmet" in n for n in s.notes))
 
     def day_one(self):
         with open(os.path.join(ROOT, "tests", "fixtures", "day_one_ita.json"), encoding="utf-8") as f:

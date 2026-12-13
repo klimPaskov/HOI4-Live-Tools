@@ -169,9 +169,12 @@ class FeedTests(Base):
         self.clock.now += supervisor.HEALTH_EVERY + 1
         self.assertTrue(s.health(self.clock()))
         rows = [json.loads(line) for line in self.read("feed.jsonl").splitlines()]
-        self.assertEqual([r["seq"] for r in rows], [2, 3, 8, 9])
+        self.assertEqual([r["seq"] for r in rows if r.get("source") != "supervisor"], [2, 3, 8, 9])
+        # goals met is an event the supervisor adds to the feed for the stream, never an end
+        self.assertEqual([r["kind"] for r in rows if r.get("source") == "supervisor"], ["goals_met"])
         self.assertEqual(s.feed_seq, 9)
         self.assertIsNotNone(s.goal_reached)
+        self.assertFalse(s.finished.is_set())
 
     def test_production_is_sampled_for_the_report(self):
         s = self.ready()

@@ -186,6 +186,7 @@ pub fn autopilot_step(server: &Server, commands: &dyn crate::protocol::Commands)
                 "reason": body["reason"],
                 "actions": body["actions"],
                 "timing_ms": body["timing_ms"],
+                "reads": body["reads"],
                 "error": body["error"]["code"]})
         );
     }

@@ -74,6 +74,16 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         "the read tools with their default arguments, each through this rule",
     ),
     (
+        "hoi4_snapshot",
+        Class::Composite,
+        "the read tools of its sections, each through this rule, on one image",
+    ),
+    (
+        "hoi4_orders",
+        Class::Composite,
+        "the order tools of the batch, each through this rule and the FAIR guards",
+    ),
+    (
         "hoi4_observe",
         Class::Composite,
         "the watcher's own-country and map changes",

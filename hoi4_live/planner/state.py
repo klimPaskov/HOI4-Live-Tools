@@ -26,6 +26,7 @@ replay); `snapshot()` returns the compact state:
 Nothing is guessed: a value no read has given stays None.
 """
 
+import re
 import datetime
 
 EPOCH = datetime.date(1, 1, 1).toordinal()
@@ -64,6 +65,10 @@ FEED_TOOLS = ("hoi4_observe", "hoi4_wait_change")
 class StateBuilder:
     def __init__(self):
         self.player = None
+        self.country = None      # the country's name (a new government renames it: "German Reich" -> "Republic")
+        self.ideology = None     # the ruling ideology when a read gives it
+        self.government_changed = None   # the day of the last change of government
+        self.factories = None    # own civilian + military + naval factories (hoi4_economy)
         self.date = None
         self.day = None
         self.paused = None
@@ -86,6 +91,8 @@ class StateBuilder:
         self.shortages = {}
         self.fill_low = {}
         self.signals = {}
+        self.politics_report = None
+        self.decisions_unplanned = None
         self.phase = None
         self.lines = {}
         self._seen = set()
@@ -113,6 +120,7 @@ class StateBuilder:
             self.paused = body.get("paused")
         if body.get("player"):
             self.player = body["player"]
+        self._government(body.get("country"), body.get("ruling_ideology"))
         slots = body.get("research")
         if isinstance(slots, list):
             now = [s.get("researching") if isinstance(s, dict) else None for s in slots]
@@ -128,6 +136,34 @@ class StateBuilder:
             self.focuses_done.add(self.focus)
         if "focus" in body:
             self.focus = key
+
+    def _government(self, country, ideology):
+        """A change of the country's name or ruling ideology is a change of government (stream 2, 1941.09.21:
+        capitulation, "German Reich" became "German Republic", democratic): one government_changed event."""
+        changed = (country and self.country and country != self.country) or \
+            (ideology and self.ideology and ideology != self.ideology)
+        if changed:
+            self.government_changed = self.day
+            self._events.append({"kind": "government_changed", "day": self.day, "detail": {
+                "from": "%s (%s)" % (self.country, self.ideology or "?"),
+                "to": "%s (%s)" % (country or self.country, ideology or self.ideology or "?"),
+                "country": country or self.country, "ideology": ideology or self.ideology}})
+        if country:
+            self.country = country
+        if ideology:
+            self.ideology = ideology
+
+    def _state_snapshot(self, body, args):
+        """The runtime's one-read snapshot (hoi4_state_snapshot): its sections fed like the single reads."""
+        reads = body.get("reads") if isinstance(body.get("reads"), dict) else body
+        for name in ("overview", "economy", "production_lines", "war_stats", "armies"):
+            if isinstance(reads.get(name), dict):
+                self.feed("hoi4_" + name, reads[name])
+        intel = reads.get("intelligence") if isinstance(reads.get("intelligence"), dict) else {}
+        if intel.get("ruling_ideology"):
+            self._government(None, intel["ruling_ideology"])
+        if isinstance(reads.get("observe"), dict):
+            self._changes(reads["observe"])
 
     def _research(self, body, args):
         for tech in body.get("researched") or []:
@@ -164,6 +200,9 @@ class StateBuilder:
                     self.pp_gain = round(gain, 3)
             self._pp_sample = (self.day, pp)
             self.pp = round(pp, 1)
+        counts = body.get("factory_trigger_count")
+        if isinstance(counts, dict) and all(isinstance(counts.get(k), (int, float)) for k in ("civilian", "military")):
+            self.factories = int(counts["civilian"]) + int(counts["military"]) + int(counts.get("naval") or 0)
         if isinstance(body.get("civilian_factories_idle"), (int, float)):
             self.civ_idle = body["civilian_factories_idle"]
 
@@ -253,6 +292,16 @@ class StateBuilder:
             base = reason.split(":")[0]
             if base == "political_power_idle" and isinstance(evidence.get("political_power"), (int, float)):
                 self.pp = evidence["political_power"]
+            if reason == "alert:decisions_available":
+                # the executor names the enabled decisions with no plan entry only in its message (stream 11 Dec)
+                m = re.search(r"enabled, no plan entry[^:]*:\s*([^;]+)", str(detail.get("message") or ""))
+                if m:
+                    self.decisions_unplanned = [x.strip() for x in m.group(1).split(",") if x.strip()]
+            if base == "political_power_idle":
+                # the executor's politics report: offers, each seat's line (held, waiting, empty) and the picks
+                # not held with their failing condition (the planner's packet shows it: stream 11 Dec, update 89)
+                self.politics_report = {k: evidence.get(k) for k in ("offers", "order", "picks", "political_power",
+                                                                     "reserve") if k in evidence}
             if base == "stockpile_low" and evidence.get("equipment"):
                 self.shortages[evidence["equipment"]] = {"day": day, "days_of_cover": evidence.get("days_of_cover")}
             elif base == "equipment_fill_low":
@@ -274,7 +323,8 @@ class StateBuilder:
 
     def snapshot(self):
         return {
-            "player": self.player, "date": self.date, "day": self.day, "paused": self.paused,
+            "player": self.player, "country": self.country, "ideology": self.ideology,
+            "government_changed": self.government_changed, "factories_total": self.factories, "date": self.date, "day": self.day, "paused": self.paused,
             "slots": len(self.researching), "researching": list(self.researching),
             "research_done": sorted(self.research_done), "available_techs": dict(self.available_techs),
             "focus": self.focus, "focuses_done": sorted(self.focuses_done), "focus_states": dict(self.focus_states),
@@ -286,4 +336,5 @@ class StateBuilder:
             "centers": {str(k): list(v) for k, v in sorted(self.centers.items())},
             "armies": self.armies, "shortages": self.shortages, "fill_low": self.fill_low,
             "signals": dict(self.signals), "phase": self.phase, "lines": dict(self.lines),
+            "politics_report": self.politics_report, "decisions_unplanned": self.decisions_unplanned,
         }

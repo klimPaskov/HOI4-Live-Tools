@@ -4,11 +4,16 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
+from hoi4_live import platform
 from hoi4_live.observe import postmortem as P
+from hoi4_live.platform.filelock import file_gate
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location("postmortem_at_end", os.path.join(ROOT, "scripts", "postmortem_at_end.py"))
@@ -161,6 +166,75 @@ class AtEnd(unittest.TestCase):
             write(os.path.join(self.run, "closed.txt"), "x closed by endrun.sh: SIGTERM")
         end = AT_END.wait_for_end(self.run, 1, poll=10, grace=60, clock=lambda: t[0], sleep=sleep)
         self.assertEqual((end["cause"], t[0]), ("STOP", 10))
+
+
+class EveryOS(unittest.TestCase):
+    """What the Windows checks need: no OS-only module at import, a lock and a liveness check that work anywhere."""
+
+    # POSIX-only modules: hidden on a POSIX machine they stand in for Windows. Windows-only ones are not hidden,
+    # since Windows' own standard library needs them; the Windows checks import for real there.
+    HIDDEN = ("fcntl", "termios", "pwd", "grp", "resource")
+
+    def test_the_script_and_the_monitor_import_with_os_only_modules_hidden(self):
+        code = "\n".join([
+            "import importlib, importlib.util, os, pkgutil, sys",
+            "for m in %r: sys.modules[m] = None" % (self.HIDDEN,),
+            "sys.path.insert(0, %r)" % ROOT,
+            "import hoi4_live.observe as O",
+            "for i in pkgutil.iter_modules(O.__path__): importlib.import_module('hoi4_live.observe.' + i.name)",
+            "for rel in ('scripts/postmortem_at_end.py', 'scripts/observe/observe.py'):",
+            "    spec = importlib.util.spec_from_file_location('m' + str(len(rel)), os.path.join(%r, rel))" % ROOT,
+            "    spec.loader.exec_module(importlib.util.module_from_spec(spec))",
+            "print('ok')",
+        ])
+        r = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=120)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr[-2000:])
+
+    def test_no_lock_module_is_imported_at_module_level(self):
+        """The standard library may load fcntl or msvcrt itself; the script and the helper import them only inside
+        the function that locks."""
+        import ast
+        for rel in (("scripts", "postmortem_at_end.py"), ("hoi4_live", "platform", "filelock.py")):
+            with open(os.path.join(ROOT, *rel), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            top, todo = [], list(tree.body)
+            while todo:
+                node = todo.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if isinstance(node, ast.Import):
+                    top += [n.name for n in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    top.append(node.module or "")
+                todo += list(ast.iter_child_nodes(node))
+            self.assertEqual([m for m in top if m.split(".")[0] in ("fcntl", "msvcrt")], [], "/".join(rel))
+
+    def test_a_second_writer_is_kept_out_by_the_lock(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = os.path.join(tmp, "bed")
+        write(os.path.join(run, "identity.json"), {"game": {"pid": DEAD_PID}})
+        write(os.path.join(run, "closed.txt"), "x closed by endrun.sh: SIGTERM")
+        out = run + ".postmortem"
+        with file_gate(out + ".lock", timeout=0):
+            self.assertEqual(AT_END.main([run]), 0)
+            self.assertFalse(os.path.exists(os.path.join(out, "END.json")))
+        self.assertEqual(AT_END.main([run]), 0)
+        self.assertTrue(os.path.exists(os.path.join(out, "END.json")))
+
+    def test_liveness_asks_the_platform_layer_and_never_signals(self):
+        asked = []
+
+        class Fake:
+            def pid_alive(self, pid):
+                asked.append(pid)
+                return pid == 42
+        platform.set_backend(Fake())
+        self.addCleanup(platform.set_backend, None)
+        with mock.patch("os.kill", side_effect=AssertionError("os.kill ends the process on Windows")):
+            self.assertEqual((P._pid_alive(42), P._pid_alive("7"), P._pid_alive(None)), (True, False, False))
+        self.assertEqual(asked, [42, 7])
 
 
 if __name__ == "__main__":

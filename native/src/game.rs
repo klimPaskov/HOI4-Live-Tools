@@ -196,6 +196,37 @@ pub struct ClockContext {
     pub speed: u8,
 }
 
+/// The raw game date (one unit per game hour) in a few hops: the image's hour stamp (crate::image).
+/// No ownership bracket of its own (the capture checks ownership once).
+pub fn date_raw(process: &dyn Process) -> Result<i32> {
+    let r = Reader::new(process);
+    let base = process.image_base();
+    let l = layout(&r);
+    let [gs, _, _] = roots(&r, base)?;
+    if r.u64(gs)? != base + l.gs_vtable {
+        return Err(Error::new(
+            "campaign_unavailable",
+            "Current in-game context required",
+        ));
+    }
+    r.i32(gs + l.date)
+}
+
+/// The address of the game date (the hour stamp a module capture copies first; c10 seat H).
+pub fn date_addr(process: &dyn Process) -> Result<u64> {
+    let r = Reader::new(process);
+    let base = process.image_base();
+    let l = layout(&r);
+    let [gs, _, _] = roots(&r, base)?;
+    if r.u64(gs)? != base + l.gs_vtable {
+        return Err(Error::new(
+            "campaign_unavailable",
+            "Current in-game context required",
+        ));
+    }
+    Ok(gs + l.date)
+}
+
 pub fn clock_context(process: &dyn Process) -> Result<ClockContext> {
     process.begin_snapshot()?;
     let r = Reader::new(process);

@@ -462,11 +462,11 @@ pub(super) fn fleets_tool(process: &dyn Process, args: &Map<String, Value>) -> R
     let dir = super::mgmt::game_dir(process).ok();
     let rules = dir
         .as_ref()
-        .and_then(|d| std::fs::read_to_string(d.join("map/adjacency_rules.txt")).ok())
+        .and_then(|d| crate::image::game_file(&d.join("map/adjacency_rules.txt")))
         .map(|t| super::straits::parse_rules(&t));
     let csv = dir
         .as_ref()
-        .and_then(|d| std::fs::read_to_string(d.join("map/adjacencies.csv")).ok())
+        .and_then(|d| crate::image::game_file(&d.join("map/adjacencies.csv")))
         .unwrap_or_default();
     let (found, hqs, regions, straits) = super::ui::read(process, |r, image| {
         let (country, _) = economy::own_production(r, image)?;
@@ -492,7 +492,7 @@ pub(super) fn fleets_tool(process: &dyn Process, args: &Map<String, Value>) -> R
     }
     let defines = super::mgmt::game_dir(process)
         .ok()
-        .and_then(|dir| std::fs::read_to_string(dir.join("common/defines/00_defines.lua")).ok());
+        .and_then(|dir| crate::image::game_file(&dir.join("common/defines/00_defines.lua")));
     let threshold = defines
         .as_deref()
         .and_then(super::navaldom::controlled_threshold);

@@ -45,19 +45,25 @@ from hoi4facts import schema_check  # noqa: E402
 
 SCHEMA_PATH = os.path.join(ROOT, "skills", "hoi4-campaign-playbook", "plan.schema.json")
 PLAN_RUN = os.path.join(ROOT, "native", "src", "plan_run.rs")
-# The runner's child modules read plan keys too (plan_manage.rs: continuous management;
-# plan_military.rs: army groups, navy, invasions, casualty and air superiority rules;
-# plan_predicate.rs: the predicate evaluator; plan_affairs.rs: designs, diplomacy, faction, trade,
-# MIOs, intelligence, research bonuses; plan_war.rs: the war-step rules; plan_strike.rs: objective strikes; plan_seams.rs: steps written
-# ahead of their tools). Missing files are skipped.
-EXECUTOR_SOURCES = [PLAN_RUN] + [os.path.join(ROOT, "native", "src", name)
-                                 for name in ("plan_manage.rs", "plan_military.rs", "plan_predicate.rs",
-                                              "plan_affairs.rs", "plan_war.rs", "plan_route.rs",
-                                              "plan_seams.rs", "plan_encircle.rs", "plan_strike.rs", "plan_operation.rs",
-                                              "plan_ship.rs", "plan_speed.rs", "plan_omissions.rs",
-                                              "plan_divisions.rs", "plan_logistics.rs", "plan_air.rs",
-                                              "plan_airborne.rs", "plan_volunteers.rs", "plan_air_volunteers.rs",
-                                              "plan_stage.rs", "plan_oblige.rs")]
+# The runner's child modules read plan keys too: every native/src/plan_*.rs the build compiles
+# outside tests, found by name (never a hand-kept list: a moved step function must stay in view).
+# A file is test-only when its name ends in _tests.rs or a `#[cfg(test)]` line declares its module.
+def _executor_sources():
+    src = os.path.join(ROOT, "native", "src")
+    names = sorted(n for n in os.listdir(src) if n.startswith("plan_") and n.endswith(".rs")) \
+        if os.path.isdir(src) else []
+    test_only = set()
+    for n in names:
+        lines = open(os.path.join(src, n), encoding="utf-8").read().splitlines()
+        for k, line in enumerate(lines):
+            m = re.match(r'\s*#\[path = "([^"]+)"\]', line)
+            if m and any(x.strip() == "#[cfg(test)]" for x in lines[max(0, k - 2):k]):
+                test_only.add(os.path.basename(m.group(1)))
+    keep = [n for n in names if n != "plan_run.rs" and not n.endswith("_tests.rs") and n not in test_only]
+    return [PLAN_RUN] + [os.path.join(src, n) for n in keep]
+
+
+EXECUTOR_SOURCES = _executor_sources()
 # Sources searched for a key's name when no read pattern finds it (helpers with their own variables).
 LITERAL_SOURCES = EXECUTOR_SOURCES + [os.path.join(ROOT, "native", "src", name)
                                       for name in ("plan_formations.rs", "alarms.rs", "watch.rs",
@@ -73,7 +79,8 @@ TOOL_SOURCES = [os.path.join(ROOT, "scripts", *parts) for parts in (
     ("validate_plan.py",))] + [os.path.join(ROOT, "hoi4_live", "play", "reconcile.py")]
 # The rolling planner: what reads a planner key.
 PLANNER_SOURCES = [os.path.join(ROOT, "hoi4_live", "planner", name) for name in (
-    "targets.py", "triggers.py", "horizon.py", "patch.py", "packet.py", "menus.py")]
+    "targets.py", "triggers.py", "horizon.py", "patch.py", "packet.py", "menus.py", "adapt.py", "assumptions.py",
+    "directives.py")]
 OWNERS = ("executor", "player", "lint", "planner", "text")
 TEXT_KEYS = ("why", "note")
 # Definitions whose inner keys are grammar, not plan keys of their own (the predicate tree, a date).
@@ -133,6 +140,10 @@ NESTED_VARS = {
 LANDING = {}
 # Fields the executor still reads that the schema deliberately leaves out.
 KNOWN_GAPS = {
+    "_formations": "written by the executor into the plan it runs (formations tasks and nearest armies), "
+                   "never authored; an underscore key is the runtime's own",
+    "_formations.nearest": "see _formations",
+    "_formations.tasks": "see _formations",
     "doctrines[].doctrine": "old {doctrine, track} entry, still read for one release; plans use the new "
                             "shape {id, folder, grand_doctrine?, track?, subdoctrine?, xp}",
     "templates[].regimental": "alias of regimental_support the templates step also skips; plans write "
@@ -143,7 +154,9 @@ KNOWN_GAPS = {
 def _code(path):
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    text = text.split("#[cfg(test)]", 1)[0]
+    # the tests module ends the code; a single #[cfg(test)] item (a test-only helper) does not (827a82e9 put one at
+    # plan_manage.rs:1272 and the rest of the file, training_step included, fell out of the scan)
+    text = re.split(r"#\[cfg\(test\)\]\s*\n\s*mod \w+", text, 1)[0]
     return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
 
 

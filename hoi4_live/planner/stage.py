@@ -282,6 +282,13 @@ def lookback_lines(run, tag, facts):
                 war, r.get("date"), r.get("value"), r.get("trend"), comp or "no component read",
                 "; not read: " + ", ".join(r.get("missing") or []) if r.get("missing") else ""))
     out += series_lines(run)
+    try:
+        from . import knowledge as kn
+        out += kn.lines({"date": (facts or {}).get("date"), "state": {"player": tag, "wars": sorted(vals)},
+                         "triggers": [{"kind": "stage", "class": "strategy"}], "menus": {}},
+                        {"run_dir": run, "player": tag, "wars": sorted(vals)})
+    except Exception as exc:  # the packet goes out without the knowledge part
+        print("stage: knowledge not read: %r" % exc, file=sys.stderr)
     if not tag:
         return out
     try:
@@ -528,7 +535,10 @@ class StageProposer(ModelProposer):
             argv += ["--provider", self.provider]
         return argv
 
-    def propose(self, folder, escalated):
+    def _claude(self, folder, escalated):
+        """The strategist through the launcher; ModelProposer.propose wraps it with the usage fallback (stream 2:
+        the stage writer called Claude only, so after the usage ran out every stage request ended "no patch.json"
+        or "unanswered" from 1940.10 to the end)."""
         t0 = time.time()
         code = self.runner(self.argv(folder), self.timeout)
         secs = time.time() - t0
@@ -536,7 +546,11 @@ class StageProposer(ModelProposer):
         entry = (manifest.get("roles") or {}).get("strategist") or {}
         return {"patch": read_json(os.path.join(folder, "patch.json")), "seconds": round(secs, 1), "exit": code,
                 "role": "strategist", "model": entry.get("resolved_model") or entry.get("model_alias"),
-                "effort": entry.get("effort_applied"), "cost_usd": entry.get("cost_usd")}
+                "effort": entry.get("effort_applied"), "cost_usd": entry.get("cost_usd"),
+                "_output_file": entry.get("output_file")}
+
+    def propose(self, folder, escalated):
+        return super().propose(folder, True)
 
 
 WRITER_FILE = "writer.json"  # the runtime's readiness check (native/src/plan_stage.rs WRITER_FILE) reads its age
