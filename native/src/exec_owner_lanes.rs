@@ -899,8 +899,11 @@ pub struct TrainingLane {
     /// hoi4_template_get (hour, body): per template its fielded divisions, training days,
     /// manpower and equipment need
     details: Option<(GameHour, Value)>,
-    /// template -> hour the game refused it (it rests two days)
-    held: HashMap<String, GameHour>,
+    /// template -> signature of the template reads it was refused at (held until they change)
+    held: HashMap<String, u64>,
+    /// an event window refused the last order (events_open): no order until an events read shows
+    /// none open
+    events_block: bool,
     /// order id -> template
     sent: HashMap<String, String>,
     /// the hour a train order went out (the templates are read again before the next)
@@ -1029,7 +1032,8 @@ pub struct TrainingNeed {
 
 /// The lines of `template` (its hoi4_template_get row) to open now. `stock`: hoi4_stockpile rows;
 /// `manpower`: the country's available manpower; `fielded`, `queued`: all own divisions and lines;
-/// `queued_here`: the template's queued lines; `wanted`: a plan row's own queue gap, if any.
+/// `queued_draw`: what every queued line of every template still draws per equipment archetype
+/// (they share the stock); `wanted`: a plan row's own queue gap, if any.
 #[allow(clippy::too_many_arguments)]
 pub fn training_need(
     plan: &Value,
@@ -1038,7 +1042,7 @@ pub fn training_need(
     manpower: Option<f64>,
     fielded: u64,
     queued: u64,
-    queued_here: u64,
+    queued_draw: &HashMap<String, f64>,
     wanted: Option<u64>,
     now: GameHour,
 ) -> TrainingNeed {
@@ -1094,16 +1098,20 @@ pub fn training_need(
             .or_else(|| row["stockpile"].as_f64())
             .unwrap_or(0.0);
         let made = row["produced_per_day"].as_f64().unwrap_or(0.0).max(0.0);
-        let avail = cover + made * horizon - per * queued_here as f64;
+        let drawn = queued_draw.get(archetype.as_str()).copied().unwrap_or(0.0);
+        let avail = cover + made * horizon - drawn;
         let n = (avail / per).floor().max(0.0) as u64;
         if equip.as_ref().is_none_or(|(m, _)| n < *m) {
             let short = row["fielded_short"].as_f64().unwrap_or(0.0);
+            // the stock after the shortfall already counts the reinforcement first: the fielded
+            // divisions take what they lack before a new line draws anything
             let reinforce = if short > 0.0 {
-                format!(", the fielded divisions lacking {short:.0} come first (reinforcing them is worth more than a new division)")
+                format!("the fielded divisions' shortfall of {short:.0} is made good first ({cover:.0} left in stock after it)")
             } else {
-                String::new()
+                format!("{cover:.0} in stock")
             };
-            equip = Some((n, format!("{archetype} equips {n}: {cover:.0} in stock after the shortfall + {made:.1} a day over {horizon:.0} days, {per:.0} a division{reinforce}")));
+            let queued_part = if drawn > 0.0 { format!(", less {drawn:.0} the queued lines still draw") } else { String::new() };
+            equip = Some((n, format!("{archetype} equips {n}: {reinforce}, + {made:.1} a day over {horizon:.0} days{queued_part}, {per:.0} a division")));
         }
     }
     let by_men = match (manpower, totals["manpower"].as_f64().filter(|m| *m > 0.0)) {
@@ -1157,6 +1165,24 @@ impl TrainingLane {
                 .filter_map(|r| r["queued_lines"].as_u64())
                 .sum()
         })
+    }
+    /// What the queued lines of every template still draw per equipment archetype (their lines x
+    /// each division's need: the game equips a line as it trains).
+    fn queued_draw(&self) -> HashMap<String, f64> {
+        let mut out: HashMap<String, f64> = HashMap::new();
+        let Some((_, t)) = self.templates.as_ref() else {
+            return out;
+        };
+        for r in t["templates"].as_array().into_iter().flatten() {
+            let lines = r["queued_lines"].as_f64().unwrap_or(0.0);
+            let Some(name) = r["template"].as_str().filter(|_| lines > 0.0) else {
+                continue;
+            };
+            for (k, per) in self.detail(name).and_then(|d| d["totals"]["equipment_need"].as_object()).into_iter().flatten() {
+                *out.entry(k.clone()).or_insert(0.0) += lines * per.as_f64().unwrap_or(0.0);
+            }
+        }
+        out
     }
     fn detail(&self, template: &str) -> Option<&Value> {
         let (_, d) = self.details.as_ref()?;
@@ -1229,7 +1255,7 @@ impl TrainingLane {
             manpower,
             self.fielded_all(),
             self.queued_all(),
-            self.queued(template).unwrap_or(0),
+            &self.queued_draw(),
             wanted,
             pic.hour,
         ))
@@ -1259,6 +1285,9 @@ impl Lane for TrainingLane {
         if Self::stale(&self.details, pic.hour, None) {
             out.push((DETAILS_READ.to_string(), json!({})));
         }
+        if self.events_block {
+            out.push((EVENTS_READ.to_string(), json!({})));
+        }
         out
     }
     fn decide(
@@ -1282,17 +1311,37 @@ impl Lane for TrainingLane {
         if let Some(b) = pic.extra(DETAILS_READ, &json!({})) {
             self.details = Some((h, b.clone()));
         }
+        let reads_sig = |l: &Self| {
+            owners::signature(&(
+                l.templates.as_ref().map(|(_, b)| b.to_string()),
+                l.details.as_ref().map(|(_, b)| b.to_string()),
+            ))
+        };
         for o in outcomes {
-            if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) = (&o.result, self.sent.get(&o.id)) {
-                self.held.insert(t.clone(), h);
-                d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
-                    "why": format!("the game did not take it ({why}): rests two days")}));
+            if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) = (&o.result, self.sent.get(&o.id).cloned()) {
+                if why == "events_open" {
+                    // the template is not at fault: an event window stands; wait for it to close
+                    self.events_block = true;
+                    d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
+                        "why": "an event window refused the order (events_open): no train order until the events read shows none open"}));
+                } else {
+                    let sig = reads_sig(self);
+                    self.held.insert(t.clone(), sig);
+                    d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
+                        "why": format!("the game did not take it ({why}): held until the template reads change")}));
+                }
             }
             if !matches!(o.result, Result_::Pending) && o.id.starts_with("train:") {
                 self.waiting = None;
             }
         }
-        self.held.retain(|_, at| h - *at < 2 * DAY);
+        if let Some(e) = pic.extra(EVENTS_READ, &json!({})) {
+            if e["events"].as_array().is_none_or(|a| a.is_empty()) {
+                self.events_block = false;
+            }
+        }
+        let now_sig = reads_sig(self);
+        self.held.retain(|_, sig| *sig == now_sig);
         if self.waiting.is_some_and(|w| h - w >= DAY) {
             self.waiting = None;
         }
@@ -1312,6 +1361,10 @@ impl Lane for TrainingLane {
             }
         }
         if !alert_up(pic, TRAIN_ALERT) || self.waiting.is_some() {
+            return d;
+        }
+        if self.events_block {
+            self.quiet(&mut d, h, "nothing trains while an event window stands (the last order was refused events_open)".into());
             return d;
         }
         if self.templates.is_none() || self.details.is_none() {
@@ -1348,7 +1401,7 @@ impl Lane for TrainingLane {
                     }
                 }
                 if self.held.contains_key(&template) {
-                    why_not.push(format!("{template}: rests after a refusal"));
+                    why_not.push(format!("{template}: held after a refusal until the template reads change"));
                     continue;
                 }
                 let prior = before.entry(template.clone()).or_insert(0);
@@ -1430,10 +1483,12 @@ impl Lane for TrainingLane {
             self.quiet(&mut d, h, format!("nothing trains: {}", shown.join("; ")));
             return d;
         };
-        let mut args = json!({"template": template, "count": count});
-        if let Some(id) = deploy {
-            args["deploy_state_id"] = json!(id);
-        }
+        // the train tool needs a location (a queue without one never deploys)
+        let Some(deploy) = deploy else {
+            self.quiet(&mut d, h, format!("{template}: {count} lines wanted, no deploy state (no plan row names one, the wars read gives no capital or front state)"));
+            return d;
+        };
+        let args = json!({"template": template, "count": count, "deploy_state_id": deploy});
         let id = format!("train:{template}");
         let mut o = Order::new("training", id.clone(), "hoi4_train", args);
         o.objects = vec![format!("training:{template}")];
@@ -1837,7 +1892,18 @@ impl Lane for DecisionsLane {
                     continue;
                 }
                 let Some((value, terms, _)) = crate::pick_value::value(&r["effects"], &ctx, plan) else {
-                    why_not.push(format!("{key}: nothing in its effects is valued"));
+                    // not worthless: unpriced, with the effect names the value function lacks
+                    let mut names: Vec<String> = Vec::new();
+                    fn walk(v: &Value, at: &str, out: &mut Vec<String>) {
+                        if let Some(m) = v.as_object() {
+                            for (k, x) in m {
+                                let path = if at.is_empty() { k.clone() } else { format!("{at}.{k}") };
+                                if x.is_object() { walk(x, &path, out) } else { out.push(path) }
+                            }
+                        }
+                    }
+                    walk(&r["effects"], "", &mut names);
+                    why_not.push(format!("{key}: unpriced (effects {})", if names.is_empty() { "not read".to_string() } else { names.iter().take(6).cloned().collect::<Vec<_>>().join(", ") }));
                     continue;
                 };
                 if value <= 0.0 {

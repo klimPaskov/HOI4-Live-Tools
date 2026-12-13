@@ -454,16 +454,16 @@ fn training_opens_no_line_the_equipment_cannot_fill_and_names_it() {
     let plan = json!({"_targets": [goal(80, "1939.9.1")]});
     let stock = vec![json!({"archetype": "infantry_equipment", "stockpile": 1000.0,
         "fielded_short": 700.0, "cover_after_shortfall": 300.0, "produced_per_day": 2.0})];
-    let n = training_need(&plan, &inf(90.0), &stock, Some(1e6), 40, 0, 0, None, now);
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e6), 40, 0, &HashMap::new(), None, now);
     // 300 + 2 a day over 243 days = 786 < 1000 a division
     assert_eq!(n.lines, 0, "{}", n.why);
-    assert!(n.why.contains("infantry_equipment equips 0") && n.why.contains("reinforcing"), "{}", n.why);
+    assert!(n.why.contains("infantry_equipment equips 0") && n.why.contains("made good first"), "{}", n.why);
     // with the lines making 10 a day the same date equips 2
     let stock = vec![json!({"archetype": "infantry_equipment", "cover_after_shortfall": 300.0, "produced_per_day": 10.0})];
-    let n = training_need(&plan, &inf(90.0), &stock, Some(1e6), 40, 0, 0, None, now);
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e6), 40, 0, &HashMap::new(), None, now);
     assert_eq!(n.lines, 2, "{}", n.why);
     // manpower binds below the equipment
-    let n = training_need(&plan, &inf(90.0), &stock, Some(15000.0), 40, 0, 0, None, now);
+    let n = training_need(&plan, &inf(90.0), &stock, Some(15000.0), 40, 0, &HashMap::new(), None, now);
     assert_eq!(n.lines, 1, "{}", n.why);
     assert!(n.why.contains("manpower"), "{}", n.why);
 }
@@ -476,20 +476,20 @@ fn training_takes_the_first_theatre_a_division_started_now_can_reach() {
     let stock = vec![json!({"archetype": "infantry_equipment", "cover_after_shortfall": 100000.0, "produced_per_day": 0.0})];
     // only a theatre 10 days away, training takes 90 days
     let plan = json!({"_targets": [goal(80, "1939.1.11")]});
-    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 40, 0, 0, None, now);
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 40, 0, &HashMap::new(), None, now);
     assert_eq!(n.lines, 0, "{}", n.why);
     assert!(n.why.contains("date binds"), "{}", n.why);
     // a later theatre is reachable: the gap to its goal decides (95 - 40 fielded - 5 queued)
     let plan = json!({"_targets": [goal(80, "1939.1.11"), goal(95, "1939.9.1")]});
-    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 40, 5, 0, None, now);
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 40, 5, &HashMap::new(), None, now);
     assert_eq!(n.lines, 24, "the train order's bound below the gap of 50: {}", n.why);
     let plan = json!({"_targets": [goal(50, "1939.1.11"), goal(60, "1939.9.1")]});
-    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 40, 5, 0, None, now);
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 40, 5, &HashMap::new(), None, now);
     assert_eq!(n.lines, 15, "{}", n.why);
     assert!(n.why.contains("date binds the 50-division goal") && n.why.contains("the gap of 15"), "{}", n.why);
     // past every date the largest goal stays a goal, not a gate: the spare equipment trains
     let later = crate::plan_predicate::date_hour("1940.1.1").unwrap();
-    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 70, 0, 0, None, later);
+    let n = training_need(&plan, &inf(90.0), &stock, Some(1e7), 70, 0, &HashMap::new(), None, later);
     assert_eq!(n.lines, 24, "{}", n.why);
     assert!(n.why.contains("only the spare equipment trains"), "{}", n.why);
 }
@@ -733,4 +733,74 @@ fn the_battery_plans_train_and_decide_within_three_days_of_a_1936_start() {
         assert!(!decided.is_empty() || (said.contains("power") && said.contains("400")), "{path}: {text}");
         assert!(decided.len() <= 1, "{path}: a decision is taken once while the game disables it: {decided:?}");
     }
+}
+
+/// Live 1939 start: names with spaces or umlauts in an order id made the request id invalid
+/// (two train orders refused invalid_arguments); the core's request id keeps valid ids and makes
+/// the others valid and distinct.
+#[test]
+fn order_ids_with_shown_names_make_valid_distinct_request_ids() {
+    let ok = |id: &str| id.len() <= 96 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b));
+    assert_eq!(crate::exec_core::request_id("r:7:train:SS-Regiment"), "r:7:train:SS-Regiment");
+    let a = crate::exec_core::request_id("r:7:train:Leichte Division");
+    let b = crate::exec_core::request_id("r:7:train:Leichte_Division");
+    let c = crate::exec_core::request_id(&format!("r:7:train:Fallschirmjäger-Division (mot.){}", "x".repeat(120)));
+    assert!(ok(&a) && ok(&b) && ok(&c), "{a} {b} {c}");
+    assert_ne!(a, b);
+}
+
+/// The training lane on the live shape: an events_open refusal holds every order until the events
+/// read shows none open (the template is not held: no next template tried meanwhile); another
+/// refusal holds that template until the template reads change; the equipment the queued lines
+/// of every template still draw is counted once for all of them.
+#[test]
+fn training_waits_for_an_event_window_and_counts_every_queued_line() {
+    let plan = json!({"executor": {"core": true},
+        "_targets": [{"kind": "force.land", "need": {"attack_divisions": {"est": 200}}, "expect": "1940.6.1", "weight": 0.2}]});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h0 = crate::plan_predicate::date_hour("1939.8.14").unwrap();
+    let templates = |inf: u64| json!({"templates": [{"template": "Inf A", "queued_lines": inf}, {"template": "Inf B", "queued_lines": 0}]});
+    let details = json!({"templates": [
+        {"template": "Inf A", "divisions_using_template": 50, "totals": {"training_days": 90.0, "manpower": 1000.0, "equipment_need": {"infantry_equipment": 1000.0}}},
+        {"template": "Inf B", "divisions_using_template": 10, "totals": {"training_days": 90.0, "manpower": 1000.0, "equipment_need": {"infantry_equipment": 1000.0}}}]});
+    let pic = |h: GameHour, inf: u64, events: Option<Value>| {
+        let mut extra = vec![("hoi4_division_templates", templates(inf)), ("hoi4_template_get", details.clone())];
+        if let Some(e) = events {
+            extra.push(("hoi4_events", e));
+        }
+        let mut p = pic_of(h, &["no_divisions_in_training"], &extra);
+        for (k, body) in [("wars", json!({"borders": [], "capital_land": {"capital_state": 9}})),("stockpile", json!({"equipment": [{"archetype": "infantry_equipment", "stockpile": 0.0,
+            "fielded_short": 8000.0, "cover_after_shortfall": -8000.0, "produced_per_day": 100.0}]})),
+            ("country", json!({"fields": {"manpower": {"value": 1e7}}}))] {
+            p.sections.insert(k.into(), crate::exec_core::Section { counter: h as u64, body: std::sync::Arc::new(body), hour: h, error: None });
+        }
+        p
+    };
+    let mut lane = TrainingLane::default();
+    let d = lane.decide(&pic(h0, 0, None), &mem, &plan, &[], &[]);
+    let o = d.orders.iter().find(|o| o.tool == "hoi4_train").expect("a line");
+    // -8000 after the shortfall + 100 a day over 291 days: 21 lines, bound by the equipment
+    assert_eq!(o.args["template"], json!("Inf A"));
+    let why = d.records.iter().find(|r| r["kind"] == "choose").unwrap()["why"].as_str().unwrap().to_string();
+    assert!(why.contains("shortfall of 8000 is made good first"), "{why}");
+    let id = o.id.clone();
+    let refused = |r: &str| Outcome { id: id.clone(), lane: "training", tool: "hoi4_train".into(), hour: h0 + 1, result: Result_::Refused(r.into()) };
+    let d = lane.decide(&pic(h0 + 1, 0, None), &mem, &plan, &[refused("events_open")], &[]);
+    assert!(d.orders.is_empty(), "no next template while the event stands");
+    assert_eq!(lane.extra_reads(&pic(h0 + 2, 0, None), &mem).iter().filter(|(t, _)| t == "hoi4_events").count(), 1);
+    let d = lane.decide(&pic(h0 + 2, 0, Some(json!({"events": [{"event": "x.1"}]}))), &mem, &plan, &[], &[]);
+    assert!(d.orders.is_empty());
+    let d = lane.decide(&pic(h0 + 3, 0, Some(json!({"events": []}))), &mem, &plan, &[], &[]);
+    let o = d.orders.iter().find(|o| o.tool == "hoi4_train").expect("again once the window closed");
+    assert_eq!(o.args["template"], json!("Inf A"), "the same template: it was not at fault");
+    // another refusal holds the template while the reads stand
+    let id = o.id.clone();
+    let d = lane.decide(&pic(h0 + 4, 0, None), &mem, &plan,
+        &[Outcome { id, lane: "training", tool: "hoi4_train".into(), hour: h0 + 4, result: Result_::Refused("invalid_arguments".into()) }], &[]);
+    assert!(d.orders.iter().all(|o| o.args["template"] != json!("Inf A")), "held");
+    // 16 lines queued draw 16000: what is left equips 5 more
+    let mut lane = TrainingLane::default();
+    let d = lane.decide(&pic(h0, 16, None), &mem, &plan, &[], &[]);
+    let o = d.orders.iter().find(|o| o.tool == "hoi4_train").expect("a line");
+    assert_eq!(o.args["count"], json!(5), "{:?}", d.records);
 }

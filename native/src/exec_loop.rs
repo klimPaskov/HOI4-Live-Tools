@@ -1055,7 +1055,7 @@ impl Core {
             let mut args = o.args.clone();
             if let Some(m) = args.as_object_mut() {
                 m.insert("lease_token".into(), json!(lease));
-                m.insert("request_id".into(), json!(format!("{rid}:{}", o.id)));
+                m.insert("request_id".into(), json!(crate::exec_core::request_id(&format!("{rid}:{}", o.id))));
             }
             let answer = tools.call(&o.tool, &args);
             let r = self.receipt_of(&o, answer);
@@ -1226,7 +1226,7 @@ impl Core {
         let mut args = o.args.clone();
         if let Some(m) = args.as_object_mut() {
             m.insert("lease_token".into(), json!(lease));
-            m.insert("request_id".into(), json!(format!("{}:{hour}:{}", self.run, o.id)));
+            m.insert("request_id".into(), json!(crate::exec_core::request_id(&format!("{}:{hour}:{}", self.run, o.id))));
         }
         args
     }
