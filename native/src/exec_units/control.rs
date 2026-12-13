@@ -1,7 +1,7 @@
 //! PIECE 3: UNIT CONTROL, every game hour, every division.
 //!
 //! Battle plans stay the frame the game executes (one front per army group, executed plans
-//! carry the war: owner, 19 Nov). Most divisions therefore have the intent `Follow`: nothing is
+//! carry the war). Most divisions therefore have the intent `Follow`: nothing is
 //! sent. The controller adds what a strong player does by hand around the plan:
 //! - pulls a division out of a battle it is losing when its organisation or strength is about to
 //!   break, and only when the segment keeps half its need or a fresh division relieves it;
@@ -175,7 +175,7 @@ impl Ledger {
         match self.sent.get(key) {
             None => true,
             Some(s) => match &s.state {
-                // pending until the core reports a terminal outcome (REQUESTS-TO-C item 7)
+                // pending until the core reports a terminal outcome (every order gets one)
                 SentState::Pending => false,
                 SentState::Applied => s.cause != cause || hour - s.hour >= settle,
                 SentState::Refused(_) => s.cause != cause,
@@ -508,7 +508,7 @@ pub fn control_with(
                     format!("province:{to}"),
                 ),
                 Intent::Rail { to } => (
-                    // strategic redeployment has no typed tool yet (NEEDS-FROM-BRIDGE): a move
+                    // strategic redeployment has no typed tool yet: a move
                     "hoi4_army_move",
                     json!({"army": army, "divisions": chunk, "province_id": to, "hold": true}),
                     "rail",
@@ -850,7 +850,7 @@ mod tests {
 
     #[test]
     fn a_guard_marching_for_days_is_one_order_and_blocks_nobody() {
-        // H3 of 10 Dec: a guard's held moves ate the war step's one order per tick
+        // a held guard move must not take the turn of another order (one order per tick did)
         let r = setup(breaking_world());
         let guard = r.w.divs[5].id.clone();
         let mut ops = OpIntents::new();

@@ -1,5 +1,5 @@
 //! Is an operation working? One assessment per operation per game day, from what a player sees.
-//! It absorbs three built signals that never changed an order (CONNECT-QUEUE row 6):
+//! It absorbs three built signals that never changed an order:
 //! - the operational judge (plan_judge.rs, D5): progress against the plan's schedule, "failing past
 //!   the point of no return" (the lag behind the schedule exceeds the time left) at two checks
 //!   running aborts by rule; its module is private to plan_run, so the rule is restated here, same

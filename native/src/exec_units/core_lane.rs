@@ -11,9 +11,10 @@
 //! - the lane's orders -> core orders (objects, cause, value, the sections they rest on); its
 //!   records -> the decision record; its coverage rows -> memory (`units:coverage:<TAG>`), mirrored
 //!   by the run into the declaration rule's input;
-//! - the enemy reader (exec_enemy, seat E) runs here once per picture when nothing else put its
+//! - the enemy reader (exec_enemy) runs here once per picture when nothing else put its
 //!   estimate in the picture: its expected and worst force per segment and coast are read, never
-//!   its attack probability (coordinator 10, 13 Dec: uncalibrated, `p_trusted` false).
+//!   its attack probability (uncalibrated while `p_trusted` is false: it did not rank outcomes on
+//!   the replay).
 
 use serde_json::Value;
 

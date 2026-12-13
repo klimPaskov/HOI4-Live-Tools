@@ -1,9 +1,9 @@
 //! Replays from recorded runs.
-//! - Stream 2 (run c9q-S1936), fault table row 1: the Poland declaration of 1940.06.19 went out
+//! - A recorded 1936 Germany run: the Poland declaration of 1940.06.19 went out
 //!   with no own division on the border with France, Poland's guarantor; France then held the
 //!   border with 19 divisions against 0. The fixture is that run's own state at 1940.06.15.09
 //!   (four days before) and 1940.06.22.03 (three days after), trimmed (fixtures/
-//!   s2_declaration_1940.json). The coverage the declaration rule reads must say "not held".
+//!   declaration_1940.json). The coverage the declaration rule reads must say "not held".
 //! - native/tests/replay/1940.08.02.05: recorded hoi4_armies / hoi4_wars / hoi4_battles /
 //!   hoi4_province_graph bodies: the whole hour runs from real bodies.
 
@@ -17,7 +17,7 @@ use super::odds::GroundRules;
 use super::world::{TemplateBook, World};
 
 fn moment(name: &str) -> Picture {
-    let f: Value = serde_json::from_str(include_str!("fixtures/s2_declaration_1940.json")).unwrap();
+    let f: Value = serde_json::from_str(include_str!("fixtures/declaration_1940.json")).unwrap();
     let m = &f["moments"][name];
     Picture::from_bodies(
         1,
@@ -37,7 +37,7 @@ fn front(p: &Picture) -> (World, FrontModel) {
 }
 
 #[test]
-fn stream2_row1_the_poland_declaration_finds_the_french_border_empty() {
+fn the_poland_declaration_finds_the_french_border_empty() {
     let (w, m) = front(&moment("1940.06.15.09"));
     assert_eq!(w.player.as_deref(), Some("GER"));
     assert!(w.divs.len() > 150);
@@ -53,7 +53,7 @@ fn stream2_row1_the_poland_declaration_finds_the_french_border_empty() {
 }
 
 #[test]
-fn stream2_row1_after_the_declaration_the_allocation_sends_force_west() {
+fn after_the_declaration_the_allocation_sends_force_west() {
     let p = moment("1940.06.22.03");
     let (w, m) = front(&p);
     let fra: Vec<_> = m.segments.iter().filter(|s| s.tag == "FRA").collect();
@@ -66,7 +66,7 @@ fn stream2_row1_after_the_declaration_the_allocation_sends_force_west() {
     // the hour as the lane runs it: the French segments are manned or the reason is named
     let mut lane = UnitsLane::default();
     let r = lane.decide(&p, &json!({}), &[]);
-    eprintln!("[replay s2 1940.06.22.03] {}", r.json);
+    eprintln!("[replay declaration 1940.06.22.03] {}", r.json);
     assert!(r.json["segments"].as_u64().unwrap() >= fra.len() as u64);
 }
 

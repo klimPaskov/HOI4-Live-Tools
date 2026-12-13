@@ -12,7 +12,7 @@
 //! defence ([`super::odds`]), the divisions needed to hold it at the stated confidence, and the
 //! value of attacking it (victory points and ground across, per expected day).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{json, Value};
 
@@ -59,7 +59,7 @@ pub struct FrontParams {
     /// front is walked into without a battle (game fact), so every contact province needs one
     pub per_province: f64,
     /// contact provinces assumed when the map read has no provinces for the pair: the mean of
-    /// state contacts measured from the map files (seat S: 8 provinces over ~3-4 states)
+    /// state contacts measured from the map files (about 8 provinces over 3-4 states)
     pub frontage_default: f64,
     /// an unseen enemy division counts as this many line infantry (1: as strong as ours)
     pub enemy_class: f64,
@@ -308,7 +308,7 @@ impl FrontModel {
             // with no reserve, the worst case
             let expected: f64 = match w.seg_threat.get(&key_here) {
                 Some(&(exp, worst, horizon)) => {
-                    let reserve_h = w.reserve_state.and_then(|r| state_hops(w, r, o)).map(|h| h as f64 * w.hop_hours);
+                    let reserve_h = w.reserve_state.and_then(|r| w.reserve_hours(r, o));
                     match reserve_h {
                         Some(t) if t < horizon as f64 => exp,
                         _ => worst,
@@ -518,33 +518,6 @@ impl FrontModel {
     }
 }
 
-/// States between two states over the adjacency (BFS, bounded).
-pub fn state_hops(w: &World, from: StateId, to: StateId) -> Option<u32> {
-    if from == to {
-        return Some(0);
-    }
-    let mut seen: HashSet<StateId> = HashSet::from([from]);
-    let mut frontier = vec![from];
-    for d in 1..=32u32 {
-        let mut next = Vec::new();
-        for s in frontier {
-            for n in w.adj.get(&s).into_iter().flatten() {
-                if *n == to {
-                    return Some(d);
-                }
-                if w.is_own(*n) && seen.insert(*n) {
-                    next.push(*n);
-                }
-            }
-        }
-        if next.is_empty() {
-            return None;
-        }
-        frontier = next;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,7 +587,6 @@ mod tests {
         w4.reserve_state = Some(2);
         w4.adj.entry(2).or_default().insert(1);
         w4.adj.entry(1).or_default().insert(2);
-        w4.hop_hours = 36.0;
         let m5 = model(&w4);
         let s5 = &m5.segments[m5.by_key["1:E"]];
         assert!(s5.enemy < Some(40.0) && s5.enemy >= Some(10.0), "{:?}", s5.enemy);

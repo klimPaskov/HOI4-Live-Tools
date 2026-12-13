@@ -56,14 +56,14 @@ impl Game {
 }
 
 fn fixture(name: &str) -> (Value, Value) {
-    let f: Value = serde_json::from_str(include_str!("fixtures/s2_declaration_1940.json")).unwrap();
+    let f: Value = serde_json::from_str(include_str!("fixtures/declaration_1940.json")).unwrap();
     let m = f["moments"][name].clone();
     let sections = json!({"clock": {"player": m["player"], "speed": 5, "paused": false},
         "armies": m["armies"], "wars": m["wars"]});
     (sections, m["supply"].clone())
 }
 
-/// Stream 2, 1940.06.15.09: four days before the Poland declaration, the French border (Poland's
+/// A recorded 1936 Germany run at 1940.06.15.09: four days before the Poland declaration, the French border (Poland's
 /// guarantor) empty. The refused declaration wrote intent:guard:FRA. Through the core: the units
 /// lane owns the guard (the core's stop-gap sends nothing), publishes the French border as not
 /// held (the declaration rule's input: units:coverage:FRA, mirrored to units:missing:FRA), and

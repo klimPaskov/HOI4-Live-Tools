@@ -1,5 +1,5 @@
 //! The typed view of one picture: armies, divisions, states, borders, battles and map facts, read
-//! once per game hour from the section bodies (CONTRACT section 1: each body is exactly the named
+//! once per game hour from the section bodies (each body is exactly the named
 //! read tool's answer) and the declared extra reads. Every field the game did not give stays
 //! `None` or is marked unread; nothing is guessed silently.
 //!
@@ -142,6 +142,8 @@ pub struct Prov {
     /// the terrain's attack modifier for an attacker into it, when the read gives it
     pub attack_mod: Option<f64>,
     pub width: Option<f64>,
+    /// the terrain's movement cost (province graph `movement_cost`), when read
+    pub movement_cost: Option<f64>,
 }
 
 /// Template facts: fast or not, and combat stats relative to a line infantry division, from
@@ -156,6 +158,8 @@ pub struct TemplateFacts {
     pub width: f64,
     pub paratroopers: bool,
     pub marines: bool,
+    /// march speed [km/h] (the template's maximum_speed, from the sim or plan rows), when known
+    pub speed: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -176,6 +180,7 @@ impl TemplateBook {
                 width: 20.0,
                 paratroopers: false,
                 marines: false,
+                speed: None,
             })
     }
 
@@ -195,6 +200,7 @@ impl TemplateBook {
                         width: v["width"].as_f64().unwrap_or(20.0),
                         paratroopers: v["paratroopers"].as_bool().unwrap_or(false),
                         marines: v["marines"].as_bool().unwrap_or(false),
+                        speed: v["speed"].as_f64().or(v["maximum_speed"].as_f64()).filter(|x| *x > 0.0),
                     },
                 );
             }
@@ -244,23 +250,25 @@ pub struct World {
     pub air_share: HashMap<StateId, f64>,
     /// what was not read this hour (section or extra name -> reason)
     pub unread: BTreeMap<String, String>,
-    /// expected enemy divisions per enemy state from the enemy reader (seat E, c10/enemy/API.md):
+    /// expected enemy divisions per enemy state from the enemy reader (exec_enemy):
     /// what the enemy is expected to bring in the next days, from what a player can see. Read
     /// from the extra `enemy_estimate {}` (rows {state_id, expected_divisions}) or the plan's
     /// `units.threat`; absent = only what is seen now.
     pub threat: HashMap<StateId, f64>,
     /// per segment key ("<own_state>:<tag>") the enemy reader's (expected, worst, horizon hours)
-    /// (c10/enemy/API.md); its attack probability is not read (coordinator 10, 13 Dec: it does not
-    /// rank outcomes on the replay)
+    /// (exec_enemy); its attack probability is not read (uncalibrated: it did not rank outcomes on
+    /// the replay)
     pub seg_threat: HashMap<String, (f64, f64, i64)>,
     /// where the reserve stands (the last allocation's reserve segment's own state)
     pub reserve_state: Option<StateId>,
-    /// hours a division needs to cross one state: a stated modelling choice (about three provinces
-    /// of some 50 km at infantry march speed), plan `units.hop_hours`
-    pub hop_hours: f64,
-    /// own coastal states the enemy reader expects landings on (p_attack, expected)
+    /// what the reserve is to march: its speed, kind, and whether strategic redeployment is offered
+    pub mover: super::march::Mover,
+    pub march: super::march::MarchParams,
+    /// state centres in map pixels (`hoi4_states` rows x, z) and infrastructure levels
+    pub state_centre: HashMap<StateId, (f64, f64)>,
+    pub state_infra: HashMap<StateId, f64>,
     /// per own coastal state the enemy reader's (expected, worst, horizon hours) of a landing;
-    /// its attack probability is not read (coordinator 10, 13 Dec)
+    /// its attack probability is not read (uncalibrated)
     pub coast_threat: BTreeMap<StateId, (f64, f64, i64)>,
 }
 
@@ -398,7 +406,10 @@ impl World {
                 }
             }
         }
-        w.hop_hours = plan["units"]["hop_hours"].as_f64().filter(|x| *x > 0.0).unwrap_or(36.0);
+        w.march = super::march::MarchParams::from_plan(plan);
+        for b in pic.extra_of("hoi4_states") {
+            w.read_states(b);
+        }
         if let Some(m) = plan["units"]["threat"].as_object() {
             for (k, v) in m {
                 if let (Ok(s), Some(x)) = (k.parse::<u32>(), v.as_f64()) {
@@ -696,6 +707,25 @@ impl World {
         }
     }
 
+    /// State rows of `hoi4_states` (a country query): centre (x, z) and infrastructure level.
+    pub fn read_states(&mut self, b: &Value) {
+        let rows = b["states"].as_array().or_else(|| b["rows"].as_array()).or_else(|| b.as_array());
+        for r in rows.into_iter().flatten() {
+            let Some(s) = u32_of(&r["state_id"]).or_else(|| u32_of(&r["id"])) else { continue };
+            if let (Some(x), Some(z)) = (r["x"].as_f64(), r["z"].as_f64()) {
+                self.state_centre.insert(s, (x, z));
+            }
+            if let Some(i) = r["buildings"]["infrastructure"].as_f64().or_else(|| r["infrastructure"].as_f64()) {
+                self.state_infra.insert(s, i);
+            }
+        }
+    }
+
+    /// Hours for the reserve at `from` to reach `to` (computed march; see march.rs).
+    pub fn reserve_hours(&self, from: StateId, to: StateId) -> Option<f64> {
+        super::march::hours(self, &self.march, &self.mover, from, to)
+    }
+
     fn read_graph(&mut self, g: &Value) {
         for p in g["provinces"].as_array().into_iter().flatten() {
             let Some(id) = u32_of(&p["province"]) else { continue };
@@ -727,6 +757,7 @@ impl World {
                     coastal: p["coastal"].as_bool().unwrap_or(false),
                     forts,
                     attack_mod: p["attack_modifier"].as_f64(),
+                    movement_cost: p["movement_cost"].as_f64(),
                     width: p["combat_width"].as_f64(),
                 },
             );
@@ -803,7 +834,7 @@ impl World {
         self.divs[div].army.as_ref().and_then(|a| self.army_index.get(a)).map(|i| &self.armies[*i])
     }
 
-    /// Summary for logs and the stream feed.
+    /// Summary for logs and the live feed.
     pub fn summary(&self) -> Value {
         json!({"divisions": self.divs.len(), "armies": self.armies.len(), "groups": self.groups.len(),
                "enemies": self.enemies, "borders": self.borders.len(), "battles": self.battles.len(),

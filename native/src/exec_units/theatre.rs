@@ -281,10 +281,7 @@ pub fn port_guards(w: &World, m: &FrontModel, reserve: &[String], plan: &Value) 
         // estimate's horizon (the same rule as the land segments)
         for (s, &(exp, worst, horizon)) in &w.coast_threat {
             let here = w.divs.iter().filter(|d| d.state == Some(*s)).count() as f64;
-            let reserve_h = w
-                .reserve_state
-                .and_then(|r| super::front::state_hops(w, r, *s))
-                .map(|h| h as f64 * w.hop_hours);
+            let reserve_h = w.reserve_state.and_then(|r| w.reserve_hours(r, *s));
             let force = match reserve_h {
                 Some(t) if t < horizon as f64 => exp,
                 _ => worst,
@@ -322,7 +319,7 @@ pub fn port_guards(w: &World, m: &FrontModel, reserve: &[String], plan: &Value) 
     out
 }
 
-/// What `hoi4_front_plan {enemy}` answers that the unit layer uses (CONNECT-QUEUE row 1). Its hold
+/// What `hoi4_front_plan {enemy}` answers that the unit layer uses (a built read no layer called before). Its hold
 /// need is NOT used: it is a state-level heuristic without rivers, forts, air or weather, on vanilla
 /// files only (its own module doc); the front model's need replaces it. Its ranked attack routes
 /// and second lines are used: routes give a computed operation its objectives in order, second
@@ -362,7 +359,7 @@ impl FrontPlanRead {
     }
 }
 
-/// Fallback lines (CONNECT-QUEUE row 13, `hoi4_army_fallback`, never called): an army holding an
+/// Fallback lines (`hoi4_army_fallback`, built and never called before): an army holding an
 /// at-war segment that is not held (thin or empty against its need, or the defence odds under the
 /// hold confidence) gets one fallback line behind it, drawn once: through the front plan's second
 /// line for that enemy, else through its own states one step back from the border (adjacent to the

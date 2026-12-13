@@ -7,7 +7,7 @@
 //!     rows; 1 when unknown), s strength share, o organisation share, u supply share. The org
 //!     term keeps a quarter for a division at 0 organisation because it still holds width; the
 //!     supply term halves an unsupplied division (attrition, no reinforcement, org regain off).
-//!     Both are modelling choices, named here, to be fitted by seat M against hoi4_sim.
+//!     Both are modelling choices, named here, to be fitted against hoi4_sim.
 //!   - engaged divisions per side are capped by the battle width over the segment's frontage
 //!     (`width_per_province / division width` per contact province), the strongest first.
 //!   - attack multiplier  m = (1 + terrain) × (1 + river) × (1 + fort_penalty × forts)

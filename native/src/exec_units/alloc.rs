@@ -566,7 +566,7 @@ pub fn structure(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<Stri
         }
     }
     for a in chunk {
-        plan.kept.push((a, "alone without a group: needs an existing-army-into-group order (NEEDS-FROM-BRIDGE)".into()));
+        plan.kept.push((a, "alone without a group: needs an existing-army-into-group order (no typed tool yet)".into()));
     }
     plan
 }
@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn structure_converges_without_churn() {
-        // the stream-2 shape: one army far over its limit, many small armies, most ungrouped
+        // a recorded shape: one army far over its limit, many small armies, most ungrouped
         let mut w = World::default();
         army("Big", 46, Some("G0"), &mut w, 1);
         for k in 0..9 {
