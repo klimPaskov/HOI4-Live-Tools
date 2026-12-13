@@ -5226,15 +5226,22 @@ fn lanes_turns(
     let mut lines: Vec<String> = Vec::new();
     let mut longest_input = Duration::ZERO;
     let before_picks = input_calls();
+    let picks_at = Wall::now();
     picks_first(state, tools, plan, lease, now, &mut lines)?;
-    // a pick that took the input takes the tick (one input order a tick, as every lane's turn);
-    // a pick by command leaves the tick to the other lanes
-    if !lines.is_empty() && input_calls() != before_picks {
+    // `scheduler.many_lanes: false` keeps one acting lane a tick, a pick included
+    if !lines.is_empty() && !many {
         let first = lines.remove(0);
         state.sched.more = lines;
         return Ok(Tick::Acted(first));
     }
-    if many && plan["scheduler"]["due_first"] != json!(false) {
+    // a pick that took the input is the tick's input order, as a round's would be: the rounds
+    // are skipped, the sweeps still follow (by command, and the input sweep within the yield);
+    // a pick by command leaves the tick to the other lanes
+    let picked_input = !lines.is_empty() && input_calls() != before_picks;
+    if picked_input {
+        longest_input = picks_at.elapsed();
+    }
+    if many && !picked_input && plan["scheduler"]["due_first"] != json!(false) {
         due_eval(state, tools, plan, now);
         let round = Wall::now();
         let before = input_calls();
@@ -5245,7 +5252,7 @@ fn lanes_turns(
             longest_input = round.elapsed();
         }
     }
-    for _ in 0..most.max(1) {
+    for _ in 0..if picked_input { 0 } else { most.max(1) } {
         let before = input_calls();
         let round = Wall::now();
         match lanes_tick(state, tools, plan, lease, now)? {
@@ -5341,8 +5348,18 @@ fn picks_first(
     // at war, or while an operation acts, the war's own orders go first (their timing decides
     // battles; a lost state's first order is due in the first tick): the picks then come through
     // the sweep and the war's research rule
+    // (`op_acting` is only set inside an operation's own call: at the head of a tick an
+    // executing operation is read from its memory, as the war's lead reads it)
+    // a declaration due or near takes the tick's input (its orders go on the date), so the picks
+    // then come by command through the sweep, as every lane's
+    let war_first = plan["war"].is_object() && plan["war"]["enabled"] != json!(false);
     if state.war_active
         || state.op_acting
+        || plan_operation::executing_any(state)
+        || (war_first && plan_affairs::dated_due(state, plan, now))
+        || (war_first
+            && plan_operation::awaiting_war(state)
+            && plan_affairs::declaration_near(state, tools, plan, now, AIR_DECLARE_AHEAD))
         || tools
             .call("hoi4_wars", &json!({}))
             .ok()
@@ -34454,10 +34471,12 @@ mod tests {
         // all ten free military factories in the first turn, before any other pass lane acted
         // (the free research slot and the focus go ahead of the pass every tick)
         assert_eq!(*tools.requested.borrow(), 12);
+        // the picks (research, focus, politics) go first in every peace tick (827a82e9, 97146668)
         let fast = [
             "hoi4_production_set",
             "hoi4_research_start",
             "hoi4_focus_start",
+            "hoi4_politics_choose",
         ];
         let first_other = tools
             .calls
