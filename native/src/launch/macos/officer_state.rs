@@ -124,6 +124,17 @@ pub(super) fn catalog(tags: &[Entry], ideas: &[Entry]) -> Vec<Category> {
 
 /// The answer (pure): per category the taken spirit(s) among the active ideas and every spirit offered.
 pub(super) fn assemble(cats: &[Category], active: Option<&[String]>, xp: Option<[f64; 3]>) -> Value {
+    assemble_named(cats, active, xp, &HashMap::new())
+}
+
+/// As `assemble`, each offered spirit with the name the spirit window shows (`names`: key -> display name from the
+/// install's localisation; null when the localisation has none).
+pub(super) fn assemble_named(
+    cats: &[Category],
+    active: Option<&[String]>,
+    xp: Option<[f64; 3]>,
+    names: &HashMap<String, String>,
+) -> Value {
     let rows: Vec<Value> = cats
         .iter()
         .map(|c| {
@@ -135,7 +146,7 @@ pub(super) fn assemble(cats: &[Category], active: Option<&[String]>, xp: Option<
                     .collect()
             });
             json!({"slot": c.key, "branch": c.branch, "taken": taken,
-                "offered": c.spirits.iter().map(|s| json!({"spirit": s.key, "cost": s.cost.or(c.cost),
+                "offered": c.spirits.iter().map(|s| json!({"spirit": s.key, "name": names.get(&s.key), "cost": s.cost.or(c.cost),
                     "modifiers": s.modifiers.iter().map(|(k, v)| (k.clone(), json!(mgmt::round(*v, 4)))).collect::<Map<String, Value>>(),
                     "conditional": s.conditional})).collect::<Vec<_>>()})
         })
@@ -163,9 +174,15 @@ pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<V
             &crate::script::parse_dir(&d.join("common/ideas")),
         )
     });
+    // the names the spirit window shows (hoi4_officer_corps picks by either), read once per install
+    let names = crate::script::cached(&dir, "officer_spirit_names", |d| {
+        let keys: std::collections::HashSet<String> =
+            cats.iter().flat_map(|c| c.spirits.iter().map(|s| s.key.clone())).collect();
+        super::loc::table(d, &keys)
+    });
     let active = economy_detail::active_ideas(process);
     let xp = super::ui::read(process, |r, image| Ok(doctrines::snapshot(r, image)?.xp));
-    let mut out = assemble(&cats, active.as_ref().ok().map(Vec::as_slice), xp.as_ref().ok().copied());
+    let mut out = assemble_named(&cats, active.as_ref().ok().map(Vec::as_slice), xp.as_ref().ok().copied(), &names);
     if let Err(e) = &active {
         out["taken_reason"] = json!(format!("{}: {}", e.code, e.message));
     }
@@ -177,7 +194,7 @@ pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<V
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name": TOOL, "description": "Read-only, no window, no input, no lease: the officer corps spirits as values. experience (army, navy, air); slots: per spirit slot of the running install (idea_tags type army_spirit / navy_spirit / air_spirit) the branch, the taken spirit keys (the country's active ideas in that slot; null when unreadable) and every offered spirit with its key (the one hoi4_officer_corps picks by), its script cost and its modifiers flattened from its script (modifier keys bare, other blocks as block.key); conditional marks a spirit with an available/visible trigger, which is not evaluated. Cost modifiers of the country are not applied.",
+    json!({"name": TOOL, "description": "Read-only, no window, no input, no lease: the officer corps spirits as values. experience (army, navy, air); slots: per spirit slot of the running install (idea_tags type army_spirit / navy_spirit / air_spirit) the branch, the taken spirit keys (the country's active ideas in that slot; null when unreadable) and every offered spirit with its key and the name its window shows (hoi4_officer_corps picks by either), its script cost and its modifiers flattened from its script (modifier keys bare, other blocks as block.key); conditional marks a spirit with an available/visible trigger, which is not evaluated. Cost modifiers of the country are not applied.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}})
 }
 
@@ -211,6 +228,10 @@ mod tests {
         assert_eq!(v["slots"][0]["offered"][1]["cost"], json!(20.0));
         assert_eq!(v["slots"][1]["offered"][0]["cost"], json!(10.0));
         assert_eq!(v["slots"][1]["taken"], json!([]));
+        let names: HashMap<String, String> = [("best".to_string(), "Best Officers".to_string())].into_iter().collect();
+        let v = assemble_named(&cats, None, None, &names);
+        assert_eq!(v["slots"][0]["offered"][1]["name"], json!("Best Officers"));
+        assert_eq!(v["slots"][0]["offered"][0]["name"], Value::Null);
         let unread = assemble(&cats, None, None);
         assert_eq!(unread["slots"][0]["taken"], Value::Null);
         assert_eq!(unread["experience"], Value::Null);

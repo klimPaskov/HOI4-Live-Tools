@@ -21,10 +21,10 @@ const DAY: GameHour = 24;
 /// family (the factories, production, balance and stockpile lanes) also opens lines, answers
 /// shortages and keeps the train line, which the core lane does not yet; owning the pool there
 /// made two writers.
-pub const CORE_POOLS: [&str; 4] = ["research", "construction", "training", "decisions"];
+pub const CORE_POOLS: [&str; 5] = ["research", "construction", "training", "decisions", "officer_corps"];
 
 /// Every pool with a core lane, owned or not (the writers row names each one's writer).
-pub const POOLS: [&str; 5] = ["research", "construction", "factories", "training", "decisions"];
+pub const POOLS: [&str; 6] = ["research", "construction", "factories", "training", "decisions", "officer_corps"];
 
 /// Whether the old tick lane `name` is off because a core lane owns its pool. Construction is
 /// owned while the plan has no construction rows and no build order (the core lane builds what
@@ -148,6 +148,7 @@ pub fn lanes() -> Vec<Box<dyn Lane>> {
         Box::new(FactoriesLane::default()),
         Box::new(TrainingLane::default()),
         Box::new(DecisionsLane::default()),
+        Box::new(OfficerCorpsLane::default()),
     ]
 }
 
@@ -1803,6 +1804,312 @@ impl Lane for DecisionsLane {
         d.records.push(json!({"kind": "choose", "by": "pool:decisions",
             "chose": {"id": key, "order": "hoi4_decision_take", "target": target}, "why": why}));
         d.orders.push(o);
+        d
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Officer corps
+
+/// Officer corps spirits, on the game's modify_officer_corps alert: every empty spirit slot of a
+/// branch is filled from the spirits its category offers (hoi4_officer_corps_state: a pure read,
+/// spirits per slot with the modifiers and prices of their scripts). The plan's `officer_corps`
+/// rows rank first (a date in a row's `when` is kept only with `when_strict`; other terms are the
+/// plan's preferred moment, a prior the core does not read); else each spirit is valued by its
+/// modifiers (owners::modifier_points, `value.doctrine_weights`) times the stake of the targets
+/// the branch's experience serves, per experience point. The best of a branch is taken when the
+/// experience above the reserve the tick holds (`xp:reserve`) pays for it, else the branch saves
+/// for it. One order per branch at a time (the spend changes the experience). A refused spirit is
+/// held until what refused it changed: the experience grew (too little experience), else the
+/// spirits taken or the slot's offer changed.
+#[derive(Default)]
+pub struct OfficerCorpsLane {
+    /// the read (hour, body)
+    read: Option<(GameHour, Value)>,
+    /// an outcome came since the last read (the next one is due at once)
+    stale: bool,
+    /// spirit -> (refusal code, what frees it)
+    held: HashMap<String, (String, SpiritHold)>,
+    /// order id -> (spirit, branch, experience at sending)
+    sent: HashMap<String, (String, String, f64)>,
+    /// branch -> hour of the order out
+    waiting: HashMap<String, GameHour>,
+    alert_since: Option<GameHour>,
+    told: Option<GameHour>,
+    gate: Gate,
+    watch: IdleWatch,
+    /// branch -> hour its saving was last said
+    saving_told: HashMap<String, GameHour>,
+}
+
+/// What frees a refused spirit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SpiritHold {
+    /// too little experience: the branch's experience at the refusal (more frees it)
+    Experience(f64),
+    /// any other refusal: the signature of the spirits taken and its slot's offer
+    Facts(u64),
+}
+
+const OFFICER_READ: &str = "hoi4_officer_corps_state";
+const OFFICER_ALERT: &str = "modify_officer_corps";
+
+/// A spirit name or key as compared with a plan row (case, spaces and punctuation ignored).
+fn spirit_norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The doctrine folder whose targets a branch's experience serves.
+fn branch_folder(branch: &str) -> &'static str {
+    match branch {
+        "navy" => "naval",
+        "air" => "air",
+        _ => "land",
+    }
+}
+
+impl OfficerCorpsLane {
+    fn quiet(&mut self, d: &mut Decision, hour: GameHour, why: String) {
+        if self.told.is_none_or(|t| hour - t >= DAY) {
+            self.told = Some(hour);
+            d.records.push(json!({"kind": "hold", "by": "pool:officer_corps",
+                "chose": {"id": "officer_corps"}, "why": why}));
+        }
+    }
+    /// What a non-experience refusal of `spirit` rests on: every slot's taken spirits and the
+    /// offer of its own slot.
+    fn sig(read: &Value, spirit: &str) -> u64 {
+        let taken: Vec<String> = read["slots"].as_array().into_iter().flatten().map(|s| s["taken"].to_string()).collect();
+        let offer: Vec<String> = read["slots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["offered"].as_array().is_some_and(|o| o.iter().any(|x| x["spirit"] == json!(spirit))))
+            .map(|s| s["offered"].to_string())
+            .collect();
+        owners::signature(&(taken, offer))
+    }
+    fn xp(read: &Value, branch: &str) -> Option<f64> {
+        read["experience"][branch].as_f64()
+    }
+}
+
+impl Lane for OfficerCorpsLane {
+    fn name(&self) -> &'static str {
+        "officer_corps"
+    }
+    fn sections(&self) -> &[&'static str] {
+        &["alerts"]
+    }
+    fn due(&self, pic: &Picture, _mem: &dyn Memory) -> bool {
+        self.gate.asking(pic.hour)
+            || (self.gate.owns() && (alert_up(pic, OFFICER_ALERT) || !self.waiting.is_empty()))
+    }
+    fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
+        let alert = alert_up(pic, OFFICER_ALERT);
+        if self.gate.owns()
+            && alert
+            && (self.stale
+                || self.read.as_ref().is_none_or(|(at, _)| {
+                    pic.hour - *at >= DAY || self.alert_since.is_some_and(|s| s > *at)
+                }))
+        {
+            vec![(OFFICER_READ.to_string(), json!({}))]
+        } else {
+            Vec::new()
+        }
+    }
+    fn decide(
+        &mut self,
+        pic: &Picture,
+        mem: &dyn Memory,
+        plan: &Value,
+        outcomes: &[Outcome],
+        _broken: &[crate::exec_core::Assumption],
+    ) -> Decision {
+        let mut d = Decision::default();
+        if !self.gate.set(plan, "officer_corps", pic.hour) {
+            return d;
+        }
+        let h = pic.hour;
+        let alert = alert_up(pic, OFFICER_ALERT);
+        if alert {
+            self.alert_since.get_or_insert(h);
+        } else {
+            self.alert_since = None;
+        }
+        d.records.extend(self.watch.see(pic, OFFICER_ALERT, "officer_corps", true));
+        if let Some(b) = pic.extra(OFFICER_READ, &json!({})) {
+            self.read = Some((h, b.clone()));
+            self.stale = false;
+        }
+        for o in outcomes {
+            let Some((spirit, branch, xp_at)) = self.sent.get(&o.id).cloned() else {
+                continue;
+            };
+            match &o.result {
+                Result_::Pending => continue,
+                Result_::Refused(code) | Result_::Diverged(code) => {
+                    let hold = if code == "insufficient_experience" {
+                        SpiritHold::Experience(xp_at)
+                    } else {
+                        SpiritHold::Facts(self.read.as_ref().map_or(0, |(_, r)| Self::sig(r, &spirit)))
+                    };
+                    d.records.push(json!({"kind": "hold", "by": "pool:officer_corps", "chose": {"id": spirit},
+                        "why": format!("the game did not take it ({code}): held until {}", if code == "insufficient_experience" {
+                            "the experience grows"
+                        } else {
+                            "the spirits taken or its slot's offer change"
+                        })}));
+                    self.held.insert(spirit.clone(), (code.clone(), hold));
+                }
+                Result_::Applied | Result_::Deferred(_) => {}
+            }
+            self.waiting.remove(&branch);
+            self.sent.remove(&o.id);
+            self.stale = true;
+        }
+        self.waiting.retain(|_, at| h - *at < DAY);
+        // after an outcome the experience and the slots changed: decide on the next read only
+        if !alert || self.stale {
+            return d;
+        }
+        let Some((_, read)) = self.read.clone() else {
+            return d;
+        };
+        // a hold ends when the fact it rests on changed
+        let mut freed = Vec::new();
+        self.held.retain(|spirit, (code, hold)| {
+            let why = match *hold {
+                SpiritHold::Experience(was) => {
+                    let branch = read["slots"].as_array().into_iter().flatten()
+                        .find(|s| s["offered"].as_array().is_some_and(|o| o.iter().any(|x| x["spirit"] == json!(spirit))))
+                        .and_then(|s| s["branch"].as_str())
+                        .unwrap_or("army");
+                    Self::xp(&read, branch)
+                        .filter(|xp| *xp > was + 1e-6)
+                        .map(|xp| format!("the {branch} experience grew from {was:.1} to {xp:.1} since the refusal"))
+                }
+                SpiritHold::Facts(sig) => (Self::sig(&read, spirit) != sig)
+                    .then(|| format!("the spirits taken or its slot's offer changed since the refusal ({code})")),
+            };
+            match why {
+                Some(why) => {
+                    freed.push(json!({"kind": "release", "by": "pool:officer_corps", "chose": {"id": spirit}, "why": why}));
+                    false
+                }
+                None => true,
+            }
+        });
+        d.records.extend(freed);
+        if read["slots"].as_array().is_none_or(|a| a.iter().all(|s| s["taken"].is_null())) {
+            self.quiet(&mut d, h, "the officer corps read shows no slot or no taken spirits (unreadable): nothing is picked blind".into());
+            return d;
+        }
+        let rows: Vec<&Value> = plan["officer_corps"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+        let weights = plan["value"]["doctrine_weights"].as_object();
+        let reserve_of = |branch: &str| {
+            mem.get("xp:reserve")
+                .and_then(|r| r[branch].as_f64())
+                .or_else(|| plan["manage"]["xp_reserve"][branch].as_f64())
+                .unwrap_or(0.0)
+        };
+        let mut why_not: Vec<String> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        // (branch) -> best (rank, score, spirit, slot arg, category, cost, why)
+        let mut best: std::collections::BTreeMap<String, (u8, f64, String, String, String, f64, String)> = Default::default();
+        for slot in read["slots"].as_array().into_iter().flatten() {
+            let branch = slot["branch"].as_str().unwrap_or("army").to_string();
+            let category = slot["slot"].as_str().unwrap_or("").to_string();
+            // the window's slot index: the category's place among its branch's (the order of
+            // common/idea_tags, as the view draws them)
+            let k = {
+                let n = index.entry(branch.clone()).or_insert(0);
+                *n += 1;
+                *n - 1
+            };
+            if slot["taken"].as_array().is_none_or(|t| !t.is_empty()) {
+                continue;
+            }
+            let stake: f64 = owners::targets(plan)
+                .iter()
+                .filter(|t| owners::folder_serves(branch_folder(&branch), &t.kind))
+                .map(|t| t.weight * owners::urgency(t, h))
+                .sum();
+            for o in slot["offered"].as_array().into_iter().flatten() {
+                let key = o["spirit"].as_str().unwrap_or("");
+                if key.is_empty() || self.held.contains_key(key) {
+                    continue;
+                }
+                let cost = o["cost"].as_f64().unwrap_or(f64::INFINITY);
+                let name = o["name"].as_str().unwrap_or("");
+                let row = rows.iter().position(|r| {
+                    r["spirit"].as_str().is_some_and(|w| {
+                        let w = spirit_norm(w);
+                        w == spirit_norm(key) || (!name.is_empty() && w == spirit_norm(name))
+                    }) && (r["when_strict"] != json!(true) || when_date_holds(&r["when"], h) == Some(true))
+                });
+                let slot_arg = row
+                    .and_then(|i| rows[i]["slot"].as_str())
+                    .filter(|s| s.starts_with(&format!("{branch}:")))
+                    .map_or_else(|| format!("{branch}:{k}"), str::to_string);
+                let (rank, score, why) = match row {
+                    Some(i) => (3u8, -(i as f64), "the plan's officer corps row".to_string()),
+                    None => {
+                        let m = o["modifiers"].as_object();
+                        let points = m.map_or(0.0, |m| owners::modifier_points(m, weights));
+                        if points <= 0.0 || !cost.is_finite() {
+                            why_not.push(format!("{key}: nothing in its script is valued ({points:+.3})"));
+                            continue;
+                        }
+                        let value = if stake > 0.0 { stake * points } else { points };
+                        (1, value / cost.max(1.0), format!(
+                            "by value: {points:.3} modifier points{} for {cost:.0} {branch} experience ({})",
+                            if stake > 0.0 { format!(" x stake {stake:.3} of the targets the {branch} experience serves") } else { String::new() },
+                            owners::DOCTRINE_SCALE))
+                    }
+                };
+                let better = best.get(&branch).is_none_or(|b| (rank, score) > (b.0, b.1));
+                if better {
+                    best.insert(branch.clone(), (rank, score, key.to_string(), slot_arg, category.clone(), cost, why));
+                }
+            }
+        }
+        for (branch, (rank, score, spirit, slot_arg, category, cost, why)) in best {
+            if self.waiting.contains_key(&branch) {
+                continue;
+            }
+            let xp = Self::xp(&read, &branch).unwrap_or(0.0);
+            let reserve = reserve_of(&branch);
+            if xp - reserve + 1e-6 < cost {
+                let line = format!("{branch}: saves for {spirit} ({why}): costs {cost:.0}, {xp:.1} held, {reserve:.0} kept back");
+                // a saving branch is said once a game day, each branch on its own
+                if self.saving_told.get(&branch).is_none_or(|t| h - *t >= DAY) {
+                    self.saving_told.insert(branch.clone(), h);
+                    d.records.push(json!({"kind": "hold", "by": "pool:officer_corps", "chose": {"id": spirit}, "why": line.clone()}));
+                }
+                why_not.push(line);
+                continue;
+            }
+            let id = format!("officer:{slot_arg}:{spirit}");
+            let mut o = Order::new("officer_corps", id.clone(), "hoi4_officer_corps", json!({"slot": slot_arg, "spirit": spirit}));
+            o.objects = vec![format!("slot:officer:{category}")];
+            o.cause = format!("{}:{spirit}", Self::sig(&read, &spirit));
+            o.value = score;
+            o.facts = vec!["alerts".into()];
+            o.max_age = DAY;
+            self.sent.insert(id, (spirit.clone(), branch.clone(), xp));
+            self.waiting.insert(branch.clone(), h);
+            d.records.push(json!({"kind": "choose", "by": "pool:officer_corps",
+                "chose": {"id": spirit, "objects": [format!("slot:officer:{category}")], "order": "hoi4_officer_corps",
+                          "rank": rank, "value": score},
+                "why": format!("{why}; {xp:.1} {branch} experience, {reserve:.0} kept back")}));
+            d.orders.push(o);
+        }
+        if d.orders.is_empty() && self.waiting.is_empty() {
+            let shown: Vec<String> = why_not.iter().take(6).cloned().collect();
+            self.quiet(&mut d, h, format!("no spirit picked: {}", if shown.is_empty() { "no empty slot offers a spirit not held".to_string() } else { shown.join("; ") }));
+        }
         d
     }
 }

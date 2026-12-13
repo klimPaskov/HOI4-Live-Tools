@@ -17756,6 +17756,17 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
     // decisions lane spends only what is above it (read before the core's lock is taken)
     let now = state.clock;
     let (reserve, _) = plan_manage::politics_reserve(state, tools, plan, now);
+    // the experience the tick's own spends hold back (templates, designs, its own rows): the
+    // core's experience lane spends only what is above it
+    let xp_reserve = if crate::exec_owner_lanes::owned_by_core(plan, "officer_corps") {
+        let mut r = serde_json::Map::new();
+        for pool in ["army", "navy", "air"] {
+            r.insert(pool.into(), json!(plan_xp::core_reserve(state, tools, plan, pool, now)));
+        }
+        Some(Value::Object(r))
+    } else {
+        None
+    };
     let queued = {
         let mut map = cores().lock().unwrap_or_else(|e| e.into_inner());
         let c = map
@@ -17763,6 +17774,9 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
             .or_insert_with(|| new_core(plan_path));
         c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
         c.mem.insert("politics:reserve".into(), json!({"pp": reserve}));
+        if let Some(r) = &xp_reserve {
+            c.mem.insert("xp:reserve".into(), r.clone());
+        }
         for (k, v) in &guards {
             c.mem.entry(k.clone()).or_insert(json!(v));
         }

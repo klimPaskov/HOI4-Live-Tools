@@ -1223,13 +1223,20 @@ pub(super) fn officer_call(
                         "title": spirits.0, "spirits": spirits.1, "verification": "gui_only"}),
                     );
                 };
-                let entry = spirits
-                    .1
-                    .iter()
-                    .find(|e| {
-                        e["name"]
-                            .as_str()
-                            .is_some_and(|n| n.trim().eq_ignore_ascii_case(want))
+                // the spirit by its shown name, else by its script key (hoi4_officer_corps_state lists
+                // keys): the key's display name from the install's localisation
+                let by_name = |name: &str| {
+                    spirits.1.iter().find(|e| {
+                        e["name"].as_str().is_some_and(|n| {
+                            n.trim().eq_ignore_ascii_case(name.trim()) || loc::same(n, name)
+                        })
+                    })
+                };
+                let entry = by_name(want)
+                    .or_else(|| {
+                        let dir = mgmt::game_dir(process).ok()?;
+                        let shown = loc::lookup(&dir, &[want.as_str()]).remove(want.as_str())?;
+                        by_name(&shown)
                     })
                     .cloned()
                     .ok_or_else(|| {

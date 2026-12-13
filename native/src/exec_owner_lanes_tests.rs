@@ -26,6 +26,8 @@ struct Game {
     lines: RefCell<u64>,
     /// decisions taken
     decided: RefCell<Vec<String>>,
+    /// officer corps spirits taken
+    spirits: RefCell<Vec<String>>,
 }
 
 const NOT_TAKEN: [&str; 4] = ["t_big_a", "t_big_b", "t_big_c", "t_big_d"];
@@ -44,6 +46,7 @@ impl Game {
             calls: RefCell::new(HashMap::new()),
             lines: RefCell::new(0),
             decided: RefCell::new(Vec::new()),
+            spirits: RefCell::new(Vec::new()),
         }
     }
     fn idle_civ(&self) -> i64 {
@@ -62,6 +65,9 @@ impl Game {
         }
         if !self.decided.borrow().iter().any(|t| t == "d_good") {
             a.push(json!({"alert": "decisions_available"}));
+        }
+        if self.spirits.borrow().len() < 2 {
+            a.push(json!({"alert": "modify_officer_corps"}));
         }
         json!({"alerts": a})
     }
@@ -112,7 +118,7 @@ impl Tools for Game {
                 let mut results = Vec::new();
                 for o in args["orders"].as_array().into_iter().flatten() {
                     // a tool with no in-process route goes alone (the listing opens a panel)
-                    if o["tool"] == "hoi4_decisions_list" {
+                    if o["tool"] == "hoi4_decisions_list" || o["tool"] == "hoi4_officer_corps" {
                         results.push(json!({"id": o["id"], "tool": o["tool"], "result": "refused", "code": "ui_route_only"}));
                         continue;
                     }
@@ -174,6 +180,31 @@ impl Tools for Game {
                     row("d_rule", 10.0, json!({})),
                     row("d_dear", 500.0, json!({"once": {"building:industrial_complex": 9.0}})),
                     row("d_good", 50.0, json!({"once": {"building:industrial_complex": 2.0}}))]}))
+            }
+            // the officer corps read as the live server answers it (officer_state::assemble_named)
+            "hoi4_officer_corps_state" => {
+                let taken = self.spirits.borrow();
+                let slot = |key: &str, branch: &str, offered: Value| {
+                    let keys: Vec<String> = offered.as_array().unwrap().iter().map(|o| o["spirit"].as_str().unwrap().to_string()).collect();
+                    json!({"slot": key, "branch": branch, "offered": offered,
+                        "taken": taken.iter().filter(|t| keys.contains(t)).collect::<Vec<_>>()})
+                };
+                let sp = |k: &str, name: &str, cost: f64, m: Value| json!({"spirit": k, "name": name, "cost": cost,
+                    "modifiers": m, "conditional": false});
+                Ok(json!({"experience": {"army": 60.0 - 50.0 * taken.len() as f64, "navy": 0.0, "air": 10.0},
+                    "slots": [
+                        slot("academy_spirit", "army", json!([sp("a_loyal", "Political Loyalty", 20.0, json!({"stability_factor": 0.01})),
+                            sp("a_custom", "Custom", 20.0, json!({}))])),
+                        slot("army_spirit", "army", json!([sp("s_cheap", "Cheap", 35.0, json!({"army_org": 0.02}))])),
+                        slot("division_command_spirit", "army", json!([sp("d_big", "Big", 50.0, json!({"army_attack_factor": 0.05, "land_reinforce_rate": 0.02}))])),
+                        slot("air_force_academy_spirit", "air", json!([sp("air_one", "Air One", 50.0, json!({"air_ace_generation_chance_factor": 0.5}))]))]}))
+            }
+            // the pick (the window route: the slow path runs it with the lease)
+            "hoi4_officer_corps" => {
+                assert!(args["lease_token"].is_string(), "{args}");
+                let k = args["spirit"].as_str().unwrap_or("").to_string();
+                self.spirits.borrow_mut().push(k);
+                Ok(json!({"status": "Verified", "slot": args["slot"]}))
             }
             "hoi4_division_templates" => Ok(json!({"templates": [
                 {"template": "Tank", "queued_lines": 0}, {"template": "Inf", "queued_lines": *self.lines.borrow()}]})),
@@ -284,7 +315,15 @@ fn full_plan() -> Value {
 #[test]
 fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
     let core_lanes: Vec<&str> = std::iter::once("units").chain(lanes().iter().map(|l| l.name())).collect();
-    for (label, plan) in [("full", full_plan()), ("skeleton", skeleton())] {
+    let mut plans = vec![("full".to_string(), full_plan()), ("skeleton".to_string(), skeleton())];
+    // the battery's own plans (the core on, as its core arm sets): OWNERS_PLANS=path:path
+    for path in std::env::var("OWNERS_PLANS").unwrap_or_default().split(':').filter(|p| !p.is_empty()) {
+        let mut p: Value = serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect(path);
+        p["executor"]["core"] = json!(true);
+        plans.push((path.to_string(), p));
+    }
+    for (label, plan) in plans {
+        let label = label.as_str();
         let rows = crate::plan_run::pool_writer_rows(&plan, &core_lanes);
         eprintln!("[owners] {label}: {}", rows[0]);
         assert_eq!(rows.len(), 1, "{label}: fault rows {rows:?}");
@@ -330,6 +369,17 @@ fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
             assert!(g.calls("hoi4_economy") <= 2, "{label}: {} economy reads", g.calls("hoi4_economy"));
         }
         assert!(!g.sent.borrow().iter().any(|o| o["tool"] == "hoi4_production_set"), "{label}");
+        // officer corps: one spirit on the first day, from the read alone (no window read); the
+        // army's best value per experience (d_big, the command slot: index 2) unless a plan row
+        // names an offered spirit (Political Loyalty in the Saturday plan: army:0); the air
+        // academy saves (10 of 50 air experience)
+        assert_eq!(g.calls("hoi4_officer_corps_state") >= 1, true, "{label}");
+        let picked = g.spirits.borrow().clone();
+        let names_loyalty = plan["officer_corps"].as_array().is_some_and(|r| r.iter().any(|x| x["spirit"] == "Political Loyalty"));
+        assert_eq!(picked, vec![if names_loyalty { "a_loyal" } else { "d_big" }.to_string()], "{label}");
+        if !matches!(label, "full" | "skeleton") {
+            continue;
+        }
         // training: the plan's row where it has one, else by need (the most fielded template, as
         // many lines as its equipment allows: 1500 after the shortfall + 10 a day over its 90
         // training days, 1000 a division), deployed toward the danger or the capital
@@ -540,4 +590,65 @@ fn decisions_are_held_by_what_refused_them_and_offered_again_when_it_changes() {
     let hold = DecisionHold::Refused { code: "insufficient_political_power".into(), at: 0, rows: 0, pp: 10.0, cost: Some(50.0), events: None };
     assert!(hold.released(other, &json!({}), 1, Some(49.0), None).is_none());
     assert!(hold.released(other, &json!({}), 1, Some(50.0), None).is_some());
+}
+
+/// The officer corps read as the live server answers it: two army slots empty (academy, command),
+/// one air slot; experience army 60, air 10.
+fn officer_read(army_xp: f64) -> Value {
+    let sp = |k: &str, name: &str, cost: f64, m: Value| json!({"spirit": k, "name": name, "cost": cost, "modifiers": m, "conditional": false});
+    json!({"experience": {"army": army_xp, "navy": 0.0, "air": 10.0}, "slots": [
+        {"slot": "academy_spirit", "branch": "army", "taken": [], "offered": [
+            sp("a_loyal", "Political Loyalty", 20.0, json!({"stability_factor": 0.01})), sp("a_custom", "Custom", 20.0, json!({}))]},
+        {"slot": "army_spirit", "branch": "army", "taken": ["s_old"], "offered": [sp("s_old", "Old", 35.0, json!({"x": 1.0}))]},
+        {"slot": "division_command_spirit", "branch": "army", "taken": [], "offered": [
+            sp("d_big", "Big", 50.0, json!({"army_attack_factor": 0.05, "land_reinforce_rate": 0.02}))]},
+        {"slot": "air_force_academy_spirit", "branch": "air", "taken": [], "offered": [
+            sp("air_one", "Air One", 50.0, json!({"air_ace_generation_chance_factor": 0.5}))]}]})
+}
+
+/// Officer corps by value: the best spirit per experience point of each branch is ordered in its
+/// window slot (the category's place in the branch); a spirit with nothing valued is never
+/// taken; the reserve the tick holds is kept back (the branch then saves for its best); a plan
+/// row (by the name the window shows) ranks first; too little experience holds the spirit until
+/// the experience grows.
+#[test]
+fn officer_corps_spends_experience_on_spirits_by_value() {
+    let plan = json!({"executor": {"core": true}});
+    let a = ["modify_officer_corps"];
+    let h0 = crate::plan_predicate::date_hour("1937.3.1").unwrap();
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let mut lane = OfficerCorpsLane::default();
+    let d = lane.decide(&pic_of(h0, &a, &[("hoi4_officer_corps_state", officer_read(60.0))]), &mem, &plan, &[], &[]);
+    let orders: Vec<Value> = d.orders.iter().map(|o| json!({"tool": o.tool, "args": o.args})).collect();
+    assert_eq!(orders, vec![json!({"tool": "hoi4_officer_corps", "args": {"slot": "army:2", "spirit": "d_big"}})], "{:?}", d.records);
+    assert!(d.records.iter().any(|r| r["why"].as_str().unwrap_or("").contains("air: saves for air_one")), "{:?}", d.records);
+    let id = d.orders[0].id.clone();
+    // too little experience after all: held, not re-sent on the same experience
+    let d = lane.decide(&pic_of(h0 + 1, &a, &[("hoi4_officer_corps_state", officer_read(60.0))]), &mem, &plan,
+        &[Outcome { id, lane: "officer_corps", tool: "hoi4_officer_corps".into(), hour: h0 + 1, result: Result_::Refused("insufficient_experience".into()) }], &[]);
+    assert!(d.orders.is_empty(), "an outcome waits for the next read");
+    assert_eq!(lane.extra_reads(&pic_of(h0 + 2, &a, &[]), &mem).len(), 1, "the read is due at once after an outcome");
+    let d = lane.decide(&pic_of(h0 + 2, &a, &[("hoi4_officer_corps_state", officer_read(60.0))]), &mem, &plan, &[], &[]);
+    let sent: Vec<&Value> = d.orders.iter().map(|o| &o.args["spirit"]).collect();
+    assert_eq!(sent, vec![&json!("a_loyal")], "the next best while d_big is held: {:?}", d.records);
+    // more experience frees it
+    let mut lane = OfficerCorpsLane::default();
+    lane.held.insert("d_big".into(), ("insufficient_experience".into(), SpiritHold::Experience(60.0)));
+    let d = lane.decide(&pic_of(h0, &a, &[("hoi4_officer_corps_state", officer_read(61.0))]), &mem, &plan, &[], &[]);
+    assert_eq!(d.orders[0].args["spirit"], json!("d_big"), "{:?}", d.records);
+    // the tick's reserve is kept back: 60 - 30 pays no 50, so the army saves for its best
+    let mut lane = OfficerCorpsLane::default();
+    let mut held = mem.clone();
+    held.insert("xp:reserve".into(), json!({"army": 30.0, "navy": 0.0, "air": 0.0}));
+    let d = lane.decide(&pic_of(h0, &a, &[("hoi4_officer_corps_state", officer_read(60.0))]), &held, &plan, &[], &[]);
+    assert!(d.orders.is_empty(), "{:?}", d.orders.iter().map(|o| &o.args).collect::<Vec<_>>());
+    // a plan row by its shown name ranks first, in the row's slot
+    let mut lane = OfficerCorpsLane::default();
+    let plan = json!({"executor": {"core": true}, "officer_corps": [{"slot": "army:0", "spirit": "Political Loyalty",
+        "when": {"all": ["focus_completed:x", "xp:army >= 20"]}}]});
+    let d = lane.decide(&pic_of(h0, &a, &[("hoi4_officer_corps_state", officer_read(60.0))]), &mem, &plan, &[], &[]);
+    assert_eq!(d.orders[0].args, json!({"slot": "army:0", "spirit": "a_loyal"}), "{:?}", d.records);
+    // without the alert nothing is read or decided
+    let lane = OfficerCorpsLane::default();
+    assert!(lane.extra_reads(&pic_of(h0, &[], &[]), &mem).is_empty());
 }
