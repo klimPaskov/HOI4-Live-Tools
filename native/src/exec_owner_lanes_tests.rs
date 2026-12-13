@@ -6,6 +6,27 @@ use crate::exec_loop::Core;
 use crate::plan_run::Tools;
 use std::cell::RefCell;
 
+/// The battery's two plans (a full campaign plan and a targets-only skeleton) with the core on, as
+/// its core arm runs them: the fixtures (scripts/refresh_owner_plan_fixtures.py keeps them in step
+/// with the battery's files), plus any plan file OWNERS_PLANS names (path:path), which must exist.
+fn battery_plans() -> Vec<(String, Value)> {
+    let mut out: Vec<(String, Value)> = [
+        ("fixture:plan_full", include_str!("owner_fixtures/plan_full.json")),
+        ("fixture:plan_skeleton", include_str!("owner_fixtures/plan_skeleton.json")),
+    ]
+    .into_iter()
+    .map(|(n, text)| (n.to_string(), serde_json::from_str::<Value>(text).expect(n)))
+    .collect();
+    for path in std::env::var("OWNERS_PLANS").unwrap_or_default().split(':').filter(|p| !p.is_empty()) {
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("OWNERS_PLANS names {path}: {e}"));
+        out.push((path.to_string(), serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))));
+    }
+    for (_, p) in out.iter_mut() {
+        p["executor"]["core"] = json!(true);
+    }
+    out
+}
+
 /// A game: research slots that take what the tree takes; a batch endpoint (`hoi4_orders`).
 struct Game {
     hour: RefCell<GameHour>,
@@ -316,12 +337,7 @@ fn full_plan() -> Value {
 fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
     let core_lanes: Vec<&str> = std::iter::once("units").chain(lanes().iter().map(|l| l.name())).collect();
     let mut plans = vec![("full".to_string(), full_plan()), ("skeleton".to_string(), skeleton())];
-    // the battery's own plans (the core on, as its core arm sets): OWNERS_PLANS=path:path
-    for path in std::env::var("OWNERS_PLANS").unwrap_or_default().split(':').filter(|p| !p.is_empty()) {
-        let mut p: Value = serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect(path);
-        p["executor"]["core"] = json!(true);
-        plans.push((path.to_string(), p));
-    }
+    plans.extend(battery_plans());
     for (label, plan) in plans {
         let label = label.as_str();
         let rows = crate::plan_run::pool_writer_rows(&plan, &core_lanes);
@@ -697,14 +713,8 @@ fn the_battery_plans_train_and_decide_within_three_days_of_a_1936_start() {
             }
         }
     }
-    let paths = std::env::var("OWNERS_PLANS").unwrap_or_default();
-    if paths.is_empty() {
-        eprintln!("OWNERS_PLANS unset: the battery plan replay is skipped");
-        return;
-    }
-    for path in paths.split(':').filter(|p| !p.is_empty()) {
-        let mut plan: Value = serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect(path);
-        plan["executor"]["core"] = json!(true);
+    for (path, plan) in battery_plans() {
+        let path = path.as_str();
         let start = crate::plan_predicate::date_hour("1936.1.1").unwrap();
         let g = Start(Game::new(start, false));
         let dir = std::env::temp_dir().join(format!("owners-1936-{}-{}", std::process::id(), path.len()));
