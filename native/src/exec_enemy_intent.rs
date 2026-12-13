@@ -568,7 +568,7 @@ pub struct JoinAnswer {
 /// whose AI script protects it, and who joined with it in earlier runs.
 pub fn joins_if_declared(v: &View, p: &Params, l: &Learner, target: &str) -> JoinAnswer {
     let mut m: BTreeMap<Tag, JoinRisk> = BTreeMap::new();
-    let mut put = |m: &mut BTreeMap<Tag, JoinRisk>, t: &str, p: f64, why: String| {
+    let put = |m: &mut BTreeMap<Tag, JoinRisk>, t: &str, p: f64, why: String| {
         if t == v.player || t == target || t.is_empty() {
             return;
         }

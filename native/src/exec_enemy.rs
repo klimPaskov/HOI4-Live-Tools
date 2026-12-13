@@ -440,7 +440,7 @@ impl View {
                     .unwrap_or(0.0),
             });
         }
-        let mut seen_rows = |row: &Value, v: &mut View| {
+        let seen_rows = |row: &Value, v: &mut View| {
             let Some(id) = sid(&row["state_id"]) else { return };
             if let Some(n) = row["enemy_divisions"].as_f64() {
                 v.observed.insert(id);
@@ -1106,9 +1106,9 @@ pub fn segments(v: &View, m: &Memory, p: &Params, forces: &[EnemyForce]) -> Vec<
         groups.entry((*o, tag.clone())).or_default().insert(*t);
     }
     // enemy divisions standing in an own state count on every segment of that state
-    let mut per_tag: BTreeMap<&Tag, usize> = BTreeMap::new();
+    let mut per_tag: BTreeMap<Tag, usize> = BTreeMap::new();
     for (_, t) in groups.keys() {
-        *per_tag.entry(t).or_insert(0) += 1;
+        *per_tag.entry(t.clone()).or_insert(0) += 1;
     }
     let fmap: BTreeMap<&Tag, &EnemyForce> = forces.iter().map(|f| (&f.tag, f)).collect();
     let mut out = Vec::new();
