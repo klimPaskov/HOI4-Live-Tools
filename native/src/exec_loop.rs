@@ -53,6 +53,10 @@ pub struct HourReport {
     pub hour: GameHour,
     /// game hours since the previous picture (more than 1: hours went by unseen)
     pub advanced: GameHour,
+    /// game hours that went by with no core turn (advanced - 1 after the first picture)
+    pub hours_missed: GameHour,
+    /// orders with no in-process route queued for the slow path (the input's owner)
+    pub queued: usize,
     pub picture_ms: f64,
     pub decide_ms: f64,
     pub send_ms: f64,
@@ -74,7 +78,7 @@ pub struct HourReport {
 
 impl HourReport {
     pub fn json(&self) -> Value {
-        json!({"hour": self.hour, "advanced": self.advanced,
+        json!({"hour": self.hour, "advanced": self.advanced, "hours_missed": self.hours_missed, "queued": self.queued,
             "ms": {"picture": self.picture_ms, "decide": self.decide_ms, "send": self.send_ms, "total": self.total_ms},
             "lanes": self.lanes_run, "sent": self.sent, "alone": self.alone, "unreceipted": self.unreceipted,
             "refused": self.refused, "deferred": self.deferred,
@@ -293,6 +297,40 @@ impl HourSignal for PollSignal {
     }
 }
 
+/// The core on its own thread beside the old tick (CONTRACT "the core owns the loop"): woken by
+/// the hour signal, it takes the lock only for its own hour. `key` names the core in the map (a
+/// turn with none registered yet does nothing). Returns the hours it ran.
+pub fn run_beside(
+    cores: &std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Core>>,
+    key: &std::path::Path,
+    tools: &(dyn Tools + Sync),
+    plan: &(dyn Fn() -> Option<Value> + Sync),
+    lease: &str,
+    signal: &dyn HourSignal,
+    stop: &std::sync::atomic::AtomicBool,
+) -> usize {
+    let mut hours = 0;
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = signal.wait(std::time::Duration::from_millis(100));
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let Some(plan) = plan() else { continue };
+        let mut guard = cores.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(c) = guard.get_mut(key) else { continue };
+        c.beside = true;
+        match c.hour(tools, &plan, lease) {
+            Ok(Some(rep)) => {
+                hours += 1;
+                eprintln!("[core] {}", rep.json());
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("[core] {}", json!({"error": e.code, "message": e.message})),
+        }
+    }
+    hours
+}
+
 /// Runs the loop until `stop` says so: each signal (or poll) one `Core::hour`. Returns the reports.
 pub fn run_hours(
     core: &mut Core,
@@ -314,11 +352,24 @@ pub fn run_hours(
     Ok(out)
 }
 
+/// A verdict row of the snapshot's `orders` section as an outcome (None: still pending).
+fn verdict(v: &Value) -> Option<Result_> {
+    let code = v["code"].as_str().unwrap_or("").to_string();
+    match v["result"].as_str() {
+        Some("applied") => Some(Result_::Applied),
+        Some("refused") => Some(Result_::Refused(code)),
+        Some("diverged") => Some(Result_::Diverged(code)),
+        Some("never_ran") => Some(Result_::Diverged("never_ran".into())),
+        _ => None,
+    }
+}
+
 /// What one send gave back: receipts, how many went alone, and the orders without a receipt.
 #[derive(Default)]
 struct SendReport {
     receipts: usize,
     alone: usize,
+    queued: usize,
     missing: Vec<(String, String)>,
 }
 
@@ -340,6 +391,12 @@ pub struct Core {
     pub support: Support,
     /// the server answered `hoi4_orders` (None: not tried yet)
     batch: Option<bool>,
+    /// on its own thread beside the old tick: orders with no in-process route are queued for the
+    /// slow path instead of sent alone (they need the input, which the slow path owns)
+    pub beside: bool,
+    ui_queue: Vec<(Order, GameHour)>,
+    /// orders judged from same-hour pictures since the last hour's report
+    judged_between: usize,
 }
 
 impl Core {
@@ -359,6 +416,9 @@ impl Core {
             speed: SpeedPolicy::default(),
             support: Support::default(),
             batch: None,
+            beside: false,
+            ui_queue: Vec::new(),
+            judged_between: 0,
         }
     }
 
@@ -398,6 +458,10 @@ impl Core {
         let began = Instant::now();
         let mut pic = self.builder.build(tools, &self.sections(), &[])?;
         if pic.hour == 0 || self.last_hour == Some(pic.hour) {
+            // the server hands each verdict over once: a picture of the same hour still carries
+            // them (a poll between hours took them and they were lost)
+            let n = self.judge(&pic, false).0;
+            self.judged_between += n;
             return Ok(None);
         }
         let mut rep = HourReport {
@@ -405,6 +469,7 @@ impl Core {
             advanced: self.last_hour.map_or(1, |h| pic.hour.saturating_sub(h)),
             ..Default::default()
         };
+        rep.hours_missed = (rep.advanced - 1).max(0);
         let (speed, paused) = clock_speed(&pic);
         self.speed
             .observe(pic.hour, speed, paused, self.last_loop_ms, began);
@@ -433,8 +498,8 @@ impl Core {
             }
         }
         rep.picture_ms = began.elapsed().as_secs_f64() * 1000.0;
-        let (judged, unanswered) = self.judge(&pic);
-        rep.judged = judged;
+        let (judged, unanswered) = self.judge(&pic, true);
+        rep.judged = judged + std::mem::take(&mut self.judged_between);
         for (tool, id, since) in unanswered {
             // an order that went out and in two newer pictures had neither a verdict nor a sign in
             // the picture: nothing reached the game, or nothing reports it
@@ -549,6 +614,7 @@ impl Core {
             let s = self.send(tools, lease, pic.hour, orders)?;
             rep.sent = s.receipts;
             rep.alone = s.alone;
+            rep.queued = s.queued;
             rep.unreceipted = s.missing.len();
             for (tool, id) in s.missing {
                 self.mem.insert(format!("fault:no_receipt:{tool}"), json!({"order": id, "hour": pic.hour}));
@@ -581,7 +647,7 @@ impl Core {
     /// snapshot's `orders` section: applied, refused, diverged, never_ran), then the order's
     /// expected effect, then `never_seen` after [`UNSEEN_PICTURES`] newer pictures. Returns how
     /// many got a terminal outcome, and the orders that ended with neither a verdict nor a sign.
-    fn judge(&mut self, pic: &Picture) -> (usize, Vec<(String, String, GameHour)>) {
+    fn judge(&mut self, pic: &Picture, new_hour: bool) -> (usize, Vec<(String, String, GameHour)>) {
         let verdicts: BTreeMap<String, Value> = pic
             .get("orders")
             .map(|b| b["verdicts"].as_array().cloned().unwrap_or_default())
@@ -593,6 +659,16 @@ impl Core {
         let mut n = 0;
         let mut unanswered = Vec::new();
         for mut s in std::mem::take(&mut self.pending) {
+            if !new_hour {
+                // between hours only the verdicts count (no picture of a new hour was seen)
+                if let Some(r) = verdicts.get(&s.order.id).and_then(verdict) {
+                    self.outcome(&s.order, pic.hour, r);
+                    n += 1;
+                } else {
+                    keep.push(s);
+                }
+                continue;
+            }
             s.pictures += 1;
             if let Some(v) = verdicts.get(&s.order.id) {
                 let code = v["code"].as_str().unwrap_or("").to_string();
@@ -777,6 +853,11 @@ impl Core {
         } else {
             alone = orders;
         }
+        if self.beside {
+            rep.queued = alone.len();
+            self.ui_queue.extend(alone.into_iter().map(|o| (o, hour)));
+            return Ok(rep);
+        }
         for o in alone {
             let mut args = o.args.clone();
             if let Some(m) = args.as_object_mut() {
@@ -838,6 +919,41 @@ impl Core {
     /// Orders still waiting for the picture to show them.
     pub fn pending(&self) -> usize {
         self.pending.len()
+    }
+
+    /// The orders queued for the slow path (taken out: the caller runs them without the lock).
+    pub fn take_ui_queue(&mut self) -> Vec<(Order, GameHour)> {
+        std::mem::take(&mut self.ui_queue)
+    }
+
+    /// The slow path ran a queued order: its tool's answer becomes its receipt and outcome.
+    pub fn ui_ran(&mut self, o: Order, hour: GameHour, answer: Result<Value>) {
+        let r = match answer {
+            Ok(v) => {
+                let status = v["status"]
+                    .as_str()
+                    .or_else(|| v["receipt"]["status"].as_str())
+                    .unwrap_or("");
+                json!({"result": match status {
+                    "Diverged" => "diverged",
+                    "NotApplied" => "refused",
+                    "Verified" | "Applied" => "applied",
+                    _ => "pending",
+                }, "code": v["code"]})
+            }
+            Err(e) => json!({"result": "refused", "code": e.code}),
+        };
+        self.take_result(o, hour, &r, false);
+    }
+
+    /// The tool arguments a queued order is run with (lease and request id added).
+    pub fn ui_args(&self, o: &Order, hour: GameHour, lease: &str) -> Value {
+        let mut args = o.args.clone();
+        if let Some(m) = args.as_object_mut() {
+            m.insert("lease_token".into(), json!(lease));
+            m.insert("request_id".into(), json!(format!("{}:{hour}:{}", self.run, o.id)));
+        }
+        args
     }
 }
 
