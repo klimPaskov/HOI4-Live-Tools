@@ -383,20 +383,33 @@ impl UnitsLane {
         ops::from_plan(plan, &mut self.mem.ops, hour);
         if plan["units"]["propose_operations"].as_bool() != Some(false) {
             if let Some(mut op) = ops::propose(&w, &m, &self.mem.ops, hour) {
-                // the front plan's best route from this front gives the objectives in order
-                let from = op.axes[0].from_states.clone();
+                // the front plan's best route from each axis's front gives its objectives in order
                 if let Some(routes) = self.mem.front_plan.routes.get(&op.enemies[0]) {
-                    let best = routes
-                        .iter()
-                        .filter(|(r, _)| r.first().is_some_and(|e| from.iter().any(|f| w.adj.get(f).is_some_and(|n| n.contains(e)))))
-                        .max_by(|a, b| a.1.total_cmp(&b.1));
-                    if let Some((route, score)) = best {
-                        op.axes[0].objectives = route.clone();
-                        op.source = format!("{}; objectives: hoi4_front_plan route (score {score:.1})", op.source);
+                    for axis in op.axes.iter_mut() {
+                        let from = axis.from_states.clone();
+                        let best = routes
+                            .iter()
+                            .filter(|(r, _)| r.first().is_some_and(|e| from.iter().any(|f| w.adj.get(f).is_some_and(|n| n.contains(e)))))
+                            .max_by(|a, b| a.1.total_cmp(&b.1));
+                        if let Some((route, _)) = best {
+                            axis.objectives = route.clone();
+                        }
                     }
+                    op.source = format!("{}; objectives: hoi4_front_plan routes", op.source);
                 }
                 if !self.mem.ops.iter().any(|o| o.id == op.id) {
+                    rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "start",
+                        "reason": op.source, "value": {"axes": op.axes.len(), "armies": op.armies()}}));
                     self.mem.ops.push(op);
+                }
+            }
+            // armies that came onto a fought border since join its computed operation
+            for k in 0..self.mem.ops.len() {
+                let taken: BTreeSet<String> = self.mem.ops.iter().enumerate().filter(|(j, o)| *j != k && o.owns()).flat_map(|(_, o)| o.armies()).collect();
+                let added = ops::enlist(&mut self.mem.ops[k], &w, &m, &taken);
+                if !added.is_empty() {
+                    rep.records.push(json!({"kind": "operation", "operation": self.mem.ops[k].id, "hour": hour, "chosen": "enlist",
+                        "reason": "armies on the enemy's border not yet in an operation", "value": added}));
                 }
             }
         }
@@ -516,8 +529,15 @@ impl UnitsLane {
                         json!({"armies": armies}),
                         format!("army:{}|group", armies.join("+")),
                     ),
+                    StructOrder::Join { armies, group } => (
+                        "hoi4_army_group_create",
+                        json!({"armies": armies, "group": group}),
+                        format!("army:{}|join|{group}", armies.join("+")),
+                    ),
                 };
-                if self.mem.ledger.sent.get(&key).is_some_and(|s| s.state != control::SentState::Applied || hour - s.hour < 7 * DAY) {
+                // the ledger's rule: pending never again; applied after a game week or on a new
+                // cause; a never-run order again after a day; another refusal on a new cause
+                if !self.mem.ledger.may_send(&key, &why, hour, 7 * DAY) {
                     continue;
                 }
                 let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
@@ -544,6 +564,19 @@ impl UnitsLane {
                 });
             }
         }
+        // the operations' lines: a front on the enemy's border, then the offensive line into the
+        // objective (the plan is executed by the control step once the lines stand); an army the
+        // structure reshapes this hour (merged, spilling over its limit) gets its line next hour
+        let reshaped: BTreeSet<String> = rep
+            .orders
+            .iter()
+            .filter(|o| o.tool == "hoi4_army_merge" || o.tool == "hoi4_army_detach")
+            .flat_map(|o| ["army", "source", "target", "into"].map(|k| o.args[k].as_str().map(str::to_string)))
+            .flatten()
+            .collect();
+        let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &reshaped);
+        rep.orders.extend(lo);
+        rep.records.extend(lr);
         // sea operations: draw in Prepare, launch at the attack, then build up
         for op in self.mem.ops.iter().filter(|o| o.kind == Kind::Sea && o.owns()) {
             let Some(sea) = self.mem.sea.get_mut(&op.id) else { continue };

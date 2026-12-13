@@ -32,6 +32,9 @@ pub struct UnitsCoreLane {
     enemy_off: bool,
     /// the last hour's report (stage times, counts) for tests and the hour row
     pub last: Option<Value>,
+    /// the hour the lane last decided and the guard set it decided with (`due`)
+    decided: Option<i64>,
+    guards_seen: std::collections::BTreeSet<String>,
 }
 
 /// The core's picture as the lane reads it (bodies are shared, nothing is copied).
@@ -139,8 +142,21 @@ impl exec_core::Lane for UnitsCoreLane {
     }
 
     /// Every hour: units are controlled every game hour, not only when a section changed.
-    fn due(&self, _pic: &exec_core::Picture, _mem: &dyn Memory) -> bool {
-        true
+    /// Only on what changed (the hour budget): a section of its own changed, a verdict came in,
+    /// the guard rows changed, an order of its own still waits, or a game day passed since the
+    /// last decision (the daily reads and the operations' clocks).
+    fn due(&self, pic: &exec_core::Picture, mem: &dyn Memory) -> bool {
+        let Some(last) = self.decided else { return true };
+        if pic.hour - last >= 24 || !self.inner.mem.ledger.sent.values().all(|s| s.state != super::control::SentState::Pending) {
+            return true;
+        }
+        if SECTIONS.iter().any(|s| *s != "clock" && pic.changed.contains(*s)) {
+            return true;
+        }
+        if pic.get("orders").is_some_and(|b| b["verdicts"].as_array().is_some_and(|v| !v.is_empty())) {
+            return true;
+        }
+        guards(mem, &guard_keys(pic, &Value::Null)) != self.guards_seen
     }
 
     fn decide(
@@ -151,8 +167,18 @@ impl exec_core::Lane for UnitsCoreLane {
         outcomes: &[exec_core::Outcome],
         _broken: &[Assumption],
     ) -> Decision {
-        // the guard rows the tick wrote (the core's memory has no key listing: the plan's
-        // possible targets and every neighbour the wars read names are asked for)
+        let keys = guard_keys(pic, plan);
+        let g = guards(mem, &keys);
+        self.decided = Some(pic.hour);
+        self.guards_seen = guards(mem, &guard_keys(pic, &Value::Null));
+        self.decide_with(pic, g, plan, outcomes)
+    }
+}
+
+/// The guard rows the tick may have written (the core's memory has no key listing: the plan's
+/// possible targets and every neighbour the wars read names are asked for).
+fn guard_keys(pic: &exec_core::Picture, plan: &Value) -> Vec<String> {
+    {
         let mut keys: Vec<String> = Vec::new();
         if let Some(w) = pic.get("wars") {
             for b in w["borders"].as_array().into_iter().flatten() {
@@ -169,7 +195,6 @@ impl exec_core::Lane for UnitsCoreLane {
         for t in plan["war"]["enemies"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             keys.push(format!("intent:guard:{t}"));
         }
-        let g = guards(mem, &keys);
-        self.decide_with(pic, g, plan, outcomes)
+        keys
     }
 }
