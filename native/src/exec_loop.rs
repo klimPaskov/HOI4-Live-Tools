@@ -1057,21 +1057,8 @@ impl Core {
                 m.insert("lease_token".into(), json!(lease));
                 m.insert("request_id".into(), json!(format!("{rid}:{}", o.id)));
             }
-            let r = match tools.call(&o.tool, &args) {
-                Ok(v) => {
-                    let status = v["status"]
-                        .as_str()
-                        .or_else(|| v["receipt"]["status"].as_str())
-                        .unwrap_or("");
-                    json!({"result": match status {
-                        "Diverged" => "diverged",
-                        "NotApplied" => "refused",
-                        "Verified" | "Applied" => "applied",
-                        _ => "pending",
-                    }, "code": v["code"]})
-                }
-                Err(e) => json!({"result": "refused", "code": e.code}),
-            };
+            let answer = tools.call(&o.tool, &args);
+            let r = self.receipt_of(&o, answer);
             rep.receipts += 1;
             rep.alone += 1;
             if matches!(r["result"].as_str(), Some("refused") | Some("diverged")) {
@@ -1205,7 +1192,19 @@ impl Core {
 
     /// The slow path ran a queued order: its tool's answer becomes its receipt and outcome.
     pub fn ui_ran(&mut self, o: Order, hour: GameHour, answer: Result<Value>) {
-        let r = match answer {
+        let r = self.receipt_of(&o, answer);
+        let _ = self.take_result(o, hour, &r, false);
+    }
+
+    /// The receipt of an order its own tool ran. A read that only the slow path can make (an
+    /// order whose id starts `read:`, e.g. a listing that opens a panel) keeps its answer in the
+    /// core's memory as `answer:<id>` for its lane, and counts as applied.
+    fn receipt_of(&mut self, o: &Order, answer: Result<Value>) -> Value {
+        match answer {
+            Ok(v) if o.id.starts_with("read:") => {
+                self.mem.insert(format!("answer:{}", o.id), v);
+                json!({"result": "applied", "code": null})
+            }
             Ok(v) => {
                 let status = v["status"]
                     .as_str()
@@ -1219,8 +1218,7 @@ impl Core {
                 }, "code": v["code"]})
             }
             Err(e) => json!({"result": "refused", "code": e.code}),
-        };
-        let _ = self.take_result(o, hour, &r, false);
+        }
     }
 
     /// The tool arguments a queued order is run with (lease and request id added).
