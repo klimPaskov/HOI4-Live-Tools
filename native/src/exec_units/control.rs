@@ -37,6 +37,19 @@ pub const NEVER_RAN: &str = "never_ran";
 /// The core's own rules (exec_rules): a refusal by one of them is the gate's, not the game's.
 pub const CORE_RULES: &[&str] = &["unchanged_cause", "stale_fact", "undo_pair", "batch_budget"];
 
+/// How often a game day one order the core or the route did not deliver is decided again.
+pub const RETRIES_A_DAY: u32 = 3;
+
+/// Whether an answer came from the game itself (its refusal, a verified not-applied or diverged
+/// with the game's reason, the game's own "cannot here") or names a route that cannot carry the
+/// form (the form ladders count those): such an answer holds the order for an unchanged cause.
+pub fn from_game(c: &str) -> bool {
+    let head = c.split([':', ' ']).next().unwrap_or(c);
+    head.starts_with("action_") || head.starts_with("objective_") || head.starts_with("army_") || head.starts_with("group_")
+        || head.contains("not_applied") || head.contains("channel") || head.contains("route") || head.starts_with("ai_would")
+        || matches!(head, "over_cap" | "not_allowed" | "invalid" | "unknown_division" | "no_order" | "already_attached" | "diverged")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Intent {
     /// on its army's plan: nothing to send
@@ -172,6 +185,11 @@ pub struct Sent {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ledger {
     pub sent: BTreeMap<String, Sent>,
+    /// orders the core or the route dropped (no answer from the game), retried from the next
+    /// picture: key -> (game day, retries that day)
+    pub retried: BTreeMap<String, (GameHour, u32)>,
+    /// rows of those retries, drained into the lane's records each hour
+    pub retry_rows: Vec<Value>,
     /// divisions withdrawn to recover (division id -> hour)
     pub recovering: BTreeMap<String, GameHour>,
     /// army -> executing as last ordered (band memory)
@@ -261,6 +279,8 @@ impl Ledger {
                 // it, it goes again the next hour (live beds: the war's group front refused
                 // input_busy once, never re-sent; then the core's same-cause rule held it four months)
                 SentState::Refused(c) if crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => hour > s.hour,
+                // not delivered past the day's bound: again a game day later
+                SentState::Refused(c) if c.starts_with("undelivered:") => s.cause != cause || hour - s.hour >= 24,
                 SentState::Refused(_) => s.cause != cause,
             },
         }
@@ -393,6 +413,15 @@ impl Ledger {
     }
 
     /// Fold this lane's outcomes in.
+    ///
+    /// ONLY THE GAME'S ANSWER HOLDS AN ORDER FOR AN UNCHANGED CAUSE (a live bed: a group create
+    /// the core dropped as decided too long before its post came back Diverged, was kept as a
+    /// refusal, and the same cause held it for 16 game days; the war went without a group): an
+    /// answer from the game (a refusal or a verified not-applied with the game's reason, a route
+    /// that cannot carry the form) is kept as it is; anything the core or the route dropped,
+    /// deferred, superseded or could not deliver takes the row off and the order is decided again
+    /// on the next picture, at most RETRIES_A_DAY times a game day per order (then it stands
+    /// refused for a game day), one row each.
     pub fn absorb(&mut self, outcomes: &[Outcome]) {
         // an order that was not sent leaves no row: it may go again next hour
         // nor does one the core's stale-fact rule held back (the picture was old, not the order
@@ -403,8 +432,9 @@ impl Ledger {
             .map(|o| o.id.as_str())
             .collect();
         self.sent.retain(|_, s| !deferred.contains(&s.order_id.as_str()));
+        let mut retry: Vec<(String, String)> = Vec::new();
         for o in outcomes.iter().filter(|o| !deferred.contains(&o.id.as_str())) {
-            for s in self.sent.values_mut() {
+            for (k, s) in self.sent.iter_mut() {
                 if s.order_id == o.id {
                     s.state = match &o.result {
                         OutcomeResult::Applied => SentState::Applied,
@@ -418,15 +448,38 @@ impl Ledger {
                         // later picture judges it (may_send_judged_by_world: again only after a
                         // game day without the effect)
                         OutcomeResult::Refused(c) if c == "inproc_refused" || c == "not_seen" || c == "posted_not_seen" => SentState::Pending,
-                        OutcomeResult::Refused(c) => SentState::Refused(c.clone()),
                         // the core saw no sign of it in two pictures: treated as taken; the settle
                         // time decides whether it may go again while the division still differs
                         OutcomeResult::Diverged(c) if c.starts_with("never_seen") => SentState::Applied,
                         OutcomeResult::Diverged(c) if c.starts_with("never_ran") => SentState::Refused(NEVER_RAN.into()),
-                        OutcomeResult::Diverged(c) => SentState::Refused(format!("diverged:{c}")),
+                        // the game's answer, or a route that cannot carry the form: held as it is
+                        OutcomeResult::Refused(c) if from_game(c) || crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => SentState::Refused(c.clone()),
+                        OutcomeResult::Diverged(c) if from_game(c) => SentState::Refused(format!("diverged:{c}")),
+                        // dropped, superseded or not delivered by the core or the route: decided again
+                        OutcomeResult::Diverged(c) | OutcomeResult::Refused(c) => {
+                            retry.push((k.clone(), c.clone()));
+                            SentState::Refused(format!("undelivered:{c}"))
+                        }
                         OutcomeResult::Deferred(_) => SentState::Pending,
                     };
                 }
+            }
+        }
+        for (k, c) in retry {
+            let Some(s) = self.sent.get(&k) else { continue };
+            let day = s.hour.div_euclid(24);
+            let e = self.retried.entry(k.clone()).or_insert((day, 0));
+            if e.0 != day {
+                *e = (day, 0);
+            }
+            e.1 += 1;
+            let again = e.1 <= RETRIES_A_DAY;
+            self.retry_rows.push(serde_json::json!({"kind": "order_retried", "key": k, "order_id": s.order_id, "sent_hour": s.hour, "answer": c,
+                "retries_today": e.1, "chosen": if again { "again" } else { "held" },
+                "reason": if again { "no answer from the game (dropped, superseded or not delivered by the core or the route): decided again on the next picture" }
+                    else { "not delivered more than the day's bound: stands refused until a game day passes or its cause changes" }}));
+            if again {
+                self.sent.remove(&k);
             }
         }
     }

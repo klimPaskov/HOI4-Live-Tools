@@ -449,6 +449,7 @@ impl UnitsLane {
         let hour = pic.hour;
         self.reads_made(pic);
         self.mem.ledger.absorb(outcomes);
+        rep.records.extend(std::mem::take(&mut self.mem.ledger.retry_rows));
         let mut w = World::from_picture(pic, &self.book, plan);
         // the reserve's place (the last allocation's) decides whether the enemy's worst case counts
         w.reserve_state = self
@@ -1051,6 +1052,80 @@ impl UnitsLane {
                     keep
                 });
             }
+            // STRUCTURE IS FROZEN ONCE THE WAR RUNS (a live war bed: 21 detaches, merges and group
+            // joins in the war's first two weeks against none in the winning runs; each resets the
+            // planning of the divisions it moves and stops an executing attack): at war an order
+            // that moves divisions of an army on a plan (a front in the read, or executing) goes
+            // only when what it gains is worth more than what it resets, both in divisions: the
+            // reset is each moved division's planning against the cap in use, plus one for each
+            // taken out of an executing attack; the gain is the divisions it brings to a border at
+            // war short of its need; a group order that brings divisions under a group plan
+            // where none stands for them (and the cover detach that lets that group form) always
+            // goes: without the group no front or offensive carries them. The lane has no gain to set against a reset for a
+            // remnant, an army over its limit or a join into a group whose plan stands (gain 0,
+            // never above a reset, even one of 0 planning: the line is redrawn all the same):
+            // those wait for the plan to end. One row per
+            // order and game day says which and the comparison.
+            if at_war_now {
+                let fig = self.mem.planning.clone().unwrap_or_default();
+                let cap = plan["units"]["planning_cap"].as_f64().filter(|c| *c > 0.0).unwrap_or(fig.max);
+                let army = |n: &str| w.army_index.get(n).map(|i| &w.armies[*i]);
+                let on_plan = |a: &super::world::Army| a.executing || a.orders.iter().any(|o| o.kind == "front")
+                    || a.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front")));
+                let reset = |n: &str, k: usize| -> f64 {
+                    army(n).filter(|a| on_plan(a)).map_or(0.0, |a| k as f64 * ((a.planning / cap).min(1.0) + if a.executing { 1.0 } else { 0.0 }))
+                };
+                // divisions a war border is short of its need where the army stands
+                let short_at = |n: &str| -> usize {
+                    let Some(a) = army(n) else { return 0 };
+                    m.segments.iter().filter(|g| g.relation == super::front::Relation::War && a.states.contains_key(&g.own_state)).map(|g| g.need.saturating_sub(g.own.len())).sum()
+                };
+                let day = hour.div_euclid(DAY);
+                let mut rows: Vec<Value> = Vec::new();
+                sp.orders.retain(|(o, why)| {
+                    let planned = |n: &str| army(n).is_some_and(on_plan);
+                    let (moved, from, cost, gain, on): (usize, String, f64, f64, bool) = match o {
+                        StructOrder::Merge { from, into } => {
+                            let k = army(from).map_or(0, |a| a.divs.len());
+                            (k, from.clone(), reset(from, k), k.min(short_at(into)) as f64, planned(from))
+                        }
+                        StructOrder::Detach { from, into, divisions } => {
+                            let k = divisions.len();
+                            // (no `into`: a new army of the divisions where they stand)
+                            let to = if into.is_empty() { from } else { into };
+                            // (a cover leaving an army in no group plan: the step that lets the
+                            // operation's group form, its divisions under a plan where none stands)
+                            let forming = into.is_empty() && !gp.iter().any(|p| p.armies.contains(from.as_str()));
+                            let gain = if forming { f64::INFINITY } else if into.is_empty() { 0.0 } else { k.min(short_at(to)) as f64 };
+                            (k, from.clone(), reset(from, k), gain, planned(from))
+                        }
+                        // a group of its own, or a join into a group no plan stands on, brings its
+                        // divisions under a group plan (the group is part of the operation); a join
+                        // into a group whose plan stands gains nothing the army's own attack lacks
+                        StructOrder::Group { armies } | StructOrder::Join { armies, .. } => {
+                            let k: usize = armies.iter().filter_map(|n| army(n)).map(|a| a.divs.len()).sum();
+                            let into_plan = matches!(o, StructOrder::Join { group, .. } if gp.iter().any(|p| &p.group == group));
+                            // (no group plan stands for these divisions: the group is the
+                            // operation's plan itself, worth more than any reset, since without it
+                            // no front or offensive carries them; the bed of a war read from its
+                            // first hour formed no group at all when the join was weighed by
+                            // its divisions against their running attacks)
+                            let gain = if into_plan { 0.0 } else { f64::INFINITY };
+                            (k, armies.join("+"), armies.iter().map(|n| reset(n, army(n).map_or(0, |a| a.divs.len()))).sum(), gain, armies.iter().any(|n| planned(n)))
+                        }
+                    };
+                    // (an army on no plan reshapes freely; one on a plan only for a gain above its reset)
+                    let send = !on || gain > cost;
+                    if on && self.mem.stretch_rows.insert(format!("structure_at_war|{from}|{why}|{day}")) {
+                        rows.push(json!({"kind": "structure_at_war", "hour": hour, "chosen": if send { "send" } else { "hold" }, "army": from, "divisions": moved,
+                            "resets": (cost * 10.0).round() / 10.0, "gains": if gain.is_finite() { json!(gain) } else { json!("the group plan") }, "planning_cap": cap, "order": why,
+                            "reason": if send { "at war: the divisions it brings to a border short of its need are worth more than the planning and attack it resets" }
+                                else { "at war: the order gains no more than the planning and attack it resets on an army on a plan; it waits for the plan to end" }}));
+                    }
+                    send
+                });
+                rep.records.extend(rows);
+            }
             // THE GROUP HAS PRIORITY OVER RESHAPING (a live bed: the group held "to the next pass"
             // 94 times because some army was reshaped in every pass; no group ever formed): a pass
             // that forms a group forms it from the armies as they stand and sends no merge or
@@ -1130,6 +1205,21 @@ impl UnitsLane {
                         format!("army:{}|join|{group}", armies.join("+")),
                     ),
                 };
+                // A STRUCTURE ORDER THE READ DOES NOT SHOW IS DECIDED AGAIN FROM THE READ (a live
+                // war bed: the group create answered not applied, then dropped stale before its
+                // post; the same cause stood refused and the group was never ordered again in 18
+                // game days, the war fought with no group front and no offensive): the structure
+                // step orders only what the read still lacks, so a row of the same order a game
+                // day old, refused, or applied before the war (at war an applied reshaping waits
+                // for its plan: a read that lags it must not reset a running attack twice), did
+                // not take effect: it goes again now
+                if self.mem.ledger.sent.get(&key).is_some_and(|s| hour - s.hour >= DAY
+                    && (matches!(s.state, control::SentState::Refused(_)) || (s.state == control::SentState::Applied && !at_war_now))) {
+                    rep.records.push(json!({"kind": "structure_again", "hour": hour, "order": tool, "args": args, "reason": why,
+                        "sent": self.mem.ledger.sent.get(&key).map(|s| s.hour),
+                        "why": "decided a game day or more ago and the read still lacks it: decided again from the read as it is"}));
+                    self.mem.ledger.sent.remove(&key);
+                }
                 // the ledger's rule: pending never again; applied after a game week or on a new
                 // cause; a never-run order again after a day; another refusal on a new cause
                 if !self.mem.ledger.may_send(&key, &why, hour, 7 * DAY) {

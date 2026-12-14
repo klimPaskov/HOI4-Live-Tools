@@ -855,7 +855,15 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         let own_fronts = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).any(|a| a.orders.iter().any(|o| o.kind == "front"));
         // (a group front in the read after our own group front was sent is that root)
         let ours = ledger.sent.get(&format!("{gobj}|front")).is_some_and(|s| !matches!(s.state, SentState::Refused(_)));
-        let front = root_read_back || (group_front(w, p) && (ours || !own_fronts));
+        // A ROOT THAT ATTACKS IS NEVER REDRAWN (a live war bed: the group's root executed its
+        // offensive with 31 divisions from the declaring hour; on the second day an army with a
+        // front of its own joined the group, our first front's answer had been judged unseen, so
+        // the read no longer counted as our root and a new group front went: two new roots with
+        // 16 divisions, no offensive and no execute for the rest of the war): a group front in
+        // the read that executes or carries an offensive stands, whoever drew it
+        let attacking_root = w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter())
+            .any(|o| o.kind == "front" && o.divisions > 0 && (o.executing || o.children.iter().any(|c| c.kind == "offensive")));
+        let front = root_read_back || attacking_root || (group_front(w, p) && (ours || !own_fronts));
         let off = group_offensive(w, p);
         let executing = group_executing(w, p);
         // AN OFFENSIVE OF THE GROUP INTO ANOTHER ENEMY IS REMOVED (two live beds: the group's
