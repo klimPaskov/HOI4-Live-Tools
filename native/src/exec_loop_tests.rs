@@ -217,9 +217,10 @@ fn s1936_a_guard_intent_fronts_the_nearest_army_and_faults_past_its_limit() {
             {"tool": "hoi4_army_plan", "args": {"army": "1. Armee", "execute": true}}]}]});
     let s = server(vec![("hoi4_front_plan", fp)]);
     let mut core = Core::new("t", None);
+    // the game at the plan's ceiling (game speed 4): no clock write in this scenario
     core.mem.insert("intent:guard:FRA".into(), json!(1000));
     s.at(1000, 3, json!({"armies": {"armies": []}}));
-    let rep = core.hour(&s, &json!({}), "L").unwrap().unwrap();
+    let rep = core.hour(&s, &json!({"speed": {"max": 4}}), "L").unwrap().unwrap();
     let sent = s.sent("hoi4_army_front");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["args"]["army"], "1. Armee");
@@ -227,7 +228,7 @@ fn s1936_a_guard_intent_fronts_the_nearest_army_and_faults_past_its_limit() {
     assert!(rep.faults.is_empty());
     let limit = guard_limit(Some(1));
     s.at(1000 + limit + 1, 3, json!({"armies": {"armies": []}}));
-    let rep = core.hour(&s, &json!({}), "L").unwrap().unwrap();
+    let rep = core.hour(&s, &json!({"speed": {"max": 4}}), "L").unwrap().unwrap();
     assert_eq!(rep.faults, vec!["guard_unanswered:FRA".to_string()]);
     assert!(core.mem.contains_key("fault:guard_unanswered:FRA"));
 }
@@ -428,6 +429,120 @@ fn beside_run(settle_ms: u64) {
     } else {
         assert!(game.batches.load(Ordering::Relaxed) >= 2, "the poster ran the batches");
     }
+}
+
+/// The clock tool as the live server runs it: the core's exact arguments go through the server's
+/// own argument code (`launch::macos::clock_request`) and the lease authority; the controller is
+/// busy for the first `busy` calls (`input_busy`, as another input action holds it).
+#[cfg(target_os = "macos")]
+struct RealClock {
+    inner: Server,
+    authority: crate::input_lease::InputAuthority,
+    epoch: crate::actions::Epoch,
+    busy: std::cell::Cell<u32>,
+    speed: std::cell::Cell<u8>,
+    writes: RefCell<Vec<Value>>,
+}
+
+#[cfg(target_os = "macos")]
+impl Tools for RealClock {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if name == "hoi4_time" && (args.get("speed").is_some() || args.get("paused").is_some()) {
+            self.writes.borrow_mut().push(args.clone());
+            let (_, token, steps) = crate::launch::macos::clock_request(args.as_object().unwrap())?;
+            self.authority.authorize(token, &self.epoch)?;
+            if self.busy.get() > 0 {
+                self.busy.set(self.busy.get() - 1);
+                return Err(Error::new("input_busy", "Shared controller is in use"));
+            }
+            for (_, a) in &steps {
+                if let crate::actions::Action::SetSpeed(v) = a {
+                    self.speed.set(*v);
+                }
+            }
+            return Ok(json!({"receipt": {"status": "Verified", "detail": {"speed": self.speed.get()}}}));
+        }
+        if name == "hoi4_snapshot" {
+            let (h, _, secs) = self.inner.hours.borrow().front().cloned().expect("an hour");
+            self.inner.at(h, self.speed.get(), secs);
+        }
+        self.inner.call(name, args)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn real_clock(busy: u32) -> (RealClock, String) {
+    let epoch = crate::actions::Epoch {
+        game: crate::platform::Identity { pid: 123, start_ticks: "5".into(), exe: "/fixture".into(), uid: 1000 },
+        campaign: "fixture-generation".into(),
+        player: "GER".into(),
+    };
+    let mut authority = crate::input_lease::InputAuthority::new("core".into(), epoch.clone()).unwrap();
+    let token = "a".repeat(32);
+    authority.acquire("core", token.clone(), 300, &epoch).unwrap();
+    let c = RealClock { inner: server(vec![]), authority, epoch, busy: std::cell::Cell::new(busy),
+        speed: std::cell::Cell::new(0), writes: RefCell::new(Vec::new()) };
+    (c, token)
+}
+
+/// THE CORE'S CLOCK WRITE THROUGH THE REAL TOOL PATH (a live war bed: seven writes, none taken:
+/// one input_busy, six "lease_token must be a string", then silence while the game ran at speed 1
+/// all bed). The exact arguments pass the server's argument code and the lease; a busy controller
+/// is waited for and asked again; a write not read back is asked again every hour with a fault
+/// each hour; the game read at the slowest speed is raised to the top.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_core_clock_write_passes_the_real_argument_and_lease_code_and_retries_until_read_back() {
+    // the arguments the core builds, through the server's own code
+    let args = speed_args(&json!({"speed": 4}), "run", 7, &"a".repeat(32));
+    let (id, _, steps) = crate::launch::macos::clock_request(args.as_object().unwrap()).unwrap();
+    assert_eq!(id, "run:speed:7");
+    assert_eq!(steps.len(), 1);
+    // the live miss: no lease token is refused by the same code
+    let e = crate::launch::macos::clock_request(json!({"speed": 4, "request_id": "x"}).as_object().unwrap()).unwrap_err();
+    assert_eq!(e.message, "lease_token must be a string");
+    // a busy controller for two calls: the write waits and is taken in the same hour
+    let (c, lease) = real_clock(2);
+    let mut core = Core::new("run", None);
+    let plan = json!({});
+    c.inner.at(100, 0, json!({}));
+    let rep = core.hour(&c, &plan, &lease).unwrap().expect("an hour");
+    assert_eq!(rep.speed_verdict.as_ref().map(|v| v["ok"].clone()), Some(json!(true)), "{:?}", rep.speed_verdict);
+    assert_eq!(c.writes.borrow().len(), 3, "two busy answers, then taken");
+    assert_eq!(c.speed.get(), 4);
+    // busy longer than the hour's wait: refused this hour, asked again EVERY hour with a fault
+    let (c, lease) = real_clock(1000);
+    let mut core = Core::new("run", None);
+    for h in 0..3 {
+        c.inner.at(200 + h, 0, json!({}));
+        let rep = core.hour(&c, &plan, &lease).unwrap().expect("an hour");
+        assert_eq!(rep.speed_verdict.as_ref().map(|v| v["code"].clone()), Some(json!("input_busy")), "hour {h}");
+        assert!(rep.faults.iter().any(|f| f.starts_with("speed_unwritten")), "hour {h}: {:?}", rep.faults);
+    }
+    // the controller frees: the next hour's write is taken and the fault ends
+    c.busy.set(0);
+    c.inner.at(203, 0, json!({}));
+    let rep = core.hour(&c, &plan, &lease).unwrap().expect("an hour");
+    assert_eq!(rep.speed_verdict.as_ref().map(|v| v["ok"].clone()), Some(json!(true)));
+    assert!(!rep.faults.iter().any(|f| f.starts_with("speed_unwritten")), "{:?}", rep.faults);
+    c.inner.at(204, 4, json!({}));
+    let rep = core.hour(&c, &plan, &lease).unwrap().expect("an hour");
+    assert!(rep.speed_verdict.is_none(), "at the top: nothing written");
+}
+
+/// The core's cycle is its own work per hour, never the wall between rows: at the slowest speed
+/// the game's hour is long, and reading it as the core's cycle held the game slow for good.
+#[test]
+fn the_cycle_is_the_cores_work_not_the_game_hour() {
+    let s = server(vec![]);
+    let mut core = Core::new("run", None);
+    let plan = json!({});
+    for h in 0..4 {
+        s.at(300 + h, 4, json!({}));
+        core.hour(&s, &plan, "L").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+    assert!(core.speed.cycle_ms < 100.0, "the sleeps between hours are the game's, not the core's: {}", core.speed.cycle_ms);
 }
 
 /// Live war start: the run call ended while the poster still held a slow post; its answer went to

@@ -294,6 +294,43 @@ impl SpeedPolicy {
     }
 }
 
+/// The exact arguments of the core's clock write: the target, a request id unique to the run and
+/// hour, and the run's lease token (the tool refuses a write without one).
+pub fn speed_args(target: &Value, run: &str, hour: GameHour, lease: &str) -> Value {
+    let mut args = target.clone();
+    args["request_id"] = json!(format!("{run}:speed:{hour}"));
+    args["lease_token"] = json!(lease);
+    args
+}
+
+/// The clock write: while another input action holds the shared controller (`input_busy`) the
+/// writer waits for it, up to two seconds within the hour, and the hour after asks again.
+pub fn write_clock(tools: &dyn Tools, args: &Value) -> Result<Value> {
+    let mut tries = 0;
+    loop {
+        match tools.call("hoi4_time", args) {
+            Err(e) if e.code == "input_busy" && tries < 8 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Whether the clock tool's answer reads the target back: its receipt (both receipts for a
+/// speed-and-pause write) Verified, or a plain read showing the target.
+pub fn clock_read_back(a: &Value, want: Option<u8>) -> bool {
+    let verified = |r: &Value| r["status"] == "Verified";
+    if a.get("receipt").is_some() {
+        return verified(&a["receipt"]) && a.get("speed_receipt").is_none_or(verified);
+    }
+    match want {
+        Some(w) => a["speed"].as_u64() == Some(u64::from(w)),
+        None => a["paused"] == json!(false),
+    }
+}
+
 /// Method -> the capabilities it needs (methods declare their support). A method
 /// is offered only when every capability it needs is proven in a battery bed; with no table read
 /// every method is offered and the record says so.
@@ -619,7 +656,10 @@ pub struct Core {
     same_hour: (usize, f64),
     probes: (usize, f64),
     pub lock_wait_ms: f64,
-    prev_began: Option<Instant>,
+    /// the wall the last hour's clock write took (left out of the core's work per hour)
+    last_speed_write_ms: f64,
+    /// a clock write not read back yet: asked again every hour until it is (target, failures)
+    speed_unwritten: Option<(Value, u32)>,
     /// the game's refusals at the post (tool, code, hour)
     refusals: Vec<Value>,
     /// verdict records of the judging (written with the hour's records)
@@ -655,7 +695,8 @@ impl Core {
             same_hour: (0, 0.0),
             probes: (0, 0.0),
             lock_wait_ms: 0.0,
-            prev_began: None,
+            last_speed_write_ms: 0.0,
+            speed_unwritten: None,
             refusals: Vec::new(),
             judge_records: Vec::new(),
         }
@@ -855,7 +896,6 @@ impl Core {
         rep.refused = refused.len();
 
         // speed: an order like any other, from the core (the one writer; see SpeedPolicy::want)
-        let orders = orders;
         // the pressure reads the same counter the row prints (missed_with_work): hours missed
         // while orders waited (live R39: 2,147 such hours and the writer said "nothing waits",
         // its war test read a section shape the picture does not have)
@@ -864,12 +904,15 @@ impl Core {
         if waiting == 0 && self.ui_queue.iter().all(|(o, _)| o.tool == "hoi4_time") {
             self.speed.clear();
         }
-        // the measured wall time of one core cycle (row to row), smoothed
-        if let Some(prev) = self.prev_began {
-            let c = began.duration_since(prev).as_secs_f64() * 1000.0;
+        // THE CORE'S OWN WORK PER GAME HOUR, smoothed: the last hour's row less its clock write,
+        // plus the same-hour pictures and probes since. Never the wall between rows: at a slow
+        // speed that is the game's own hour (a live war bed at speed 1: a 2 s game hour read as
+        // a 2-3 s cycle, no speed "fitted" it, and the writer kept speed 1 for the whole bed)
+        if self.last_hour.is_some() {
+            let c = (self.last_loop_ms - self.last_speed_write_ms).max(0.0) + self.same_hour.1 + self.probes.1;
             self.speed.cycle_ms = if self.speed.cycle_ms > 0.0 { 0.7 * self.speed.cycle_ms + 0.3 * c } else { c };
         }
-        self.prev_began = Some(began);
+        self.last_speed_write_ms = 0.0;
         // an order with ONLY an input route is work that does not fit the top speed: the writer
         // steps down while it waits for the slow path and back once it ran
         let input_only: Vec<&str> = self.ui_queue.iter().map(|(o, _)| o.tool.as_str()).filter(|t| *t != "hoi4_time").collect();
@@ -888,29 +931,36 @@ impl Core {
         // the plan's ceiling (speed.max, the game's 1..5; a test bed's or a host's wish): the
         // writer never asks above it
         self.speed.max = plan["speed"]["max"].as_u64().map_or(4, |m| (m.clamp(1, 5) - 1) as u8);
-        if let Some(mut args) = self.speed.want(pic.hour, speed, paused, pressure, hold, Instant::now()) {
-            let want = args["speed"].as_u64().map(|v| v as u8);
-            // the clock is written now, by the core itself, and read back from the answer (live
-            // R39 at speed 3: the step-down went into the batch, was refused ui_route_only, queued
-            // for the slow path and never written)
-            args["request_id"] = json!(format!("{}:speed:{}", self.run, pic.hour));
+        let wanted = self.speed.want(pic.hour, speed, paused, pressure, hold, Instant::now());
+        // a write not read back is asked again every hour until the game shows it
+        let retry = self.speed_unwritten.as_ref().map(|(a, _)| a.clone()).filter(|a| match a["speed"].as_u64() {
+            Some(w) => speed.map(u64::from) != Some(w) || paused,
+            None => paused,
+        });
+        if wanted.is_none() && retry.is_none() {
+            self.speed_unwritten = None;
+        }
+        if let Some(target) = wanted.or(retry) {
+            let want = target["speed"].as_u64().map(|v| v as u8);
+            // the clock is written now, by the core itself, under the run's lease like every other
+            // core order, and read back from the tool's receipt
+            let args = speed_args(&target, &self.run, pic.hour, lease);
             let t = Instant::now();
-            let answer = tools.call("hoi4_time", &args);
+            let answer = write_clock(tools, &args);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
+            self.last_speed_write_ms = ms;
             let verdict = match &answer {
-                Ok(a) => {
-                    let read = a["speed"].as_u64().or(a["after"]["speed"].as_u64());
-                    let ok = match want {
-                        Some(w) => read == Some(u64::from(w)) || a["verified"] == json!(true) || a["status"] == "Verified",
-                        None => a["paused"] == json!(false) || a["after"]["paused"] == json!(false) || a["verified"] == json!(true),
-                    };
-                    json!({"ok": ok, "read_back": read, "ms": ms})
-                }
+                Ok(a) => json!({"ok": clock_read_back(a, want), "read_back": a["receipt"]["detail"].clone(), "ms": ms}),
                 Err(e) => json!({"ok": false, "code": e.code, "message": e.message, "ms": ms}),
             };
-            if verdict["ok"] != json!(true) {
-                // not taken: asked again at the next hour, not after the usual wait
+            if verdict["ok"] == json!(true) {
+                self.speed_unwritten = None;
+            } else {
+                // not taken: asked again at the next hour, and every hour until read back
                 self.speed.forget_ask();
+                let n = self.speed_unwritten.as_ref().map_or(0, |(_, n)| *n) + 1;
+                self.speed_unwritten = Some((target.clone(), n));
+                rep.faults.push(format!("speed_unwritten:{}:{}x:{}", target, n, verdict["code"].as_str().unwrap_or("not_read_back")));
             }
             records.push(json!({"v": 1, "hour": pic.hour, "by": "core:speed", "kind": "speed", "chose": {"order": "hoi4_time", "args": args},
                 "why": self.speed.last_reason, "verdict": verdict, "cycle_ms": self.speed.cycle_ms,

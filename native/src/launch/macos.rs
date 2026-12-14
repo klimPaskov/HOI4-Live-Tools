@@ -1030,6 +1030,42 @@ impl Backend for ClockBackend<'_> {
     }
 }
 
+/// A clock write's arguments as the server reads them (the same code the live call runs): the
+/// request id, the lease token and the steps (`<id>-speed` then `<id>` when both targets are
+/// given). The core's speed writer's exact arguments are tested through this.
+pub(crate) fn clock_request(
+    args: &serde_json::Map<String, Value>,
+) -> Result<(String, &str, Vec<(String, Action)>)> {
+    allowed(args, &["paused", "speed", "request_id", "lease_token"])?;
+    let id = string(args, "request_id")?;
+    let token = string(args, "lease_token")?;
+    let paused = args
+        .get("paused")
+        .map(|v| v.as_bool().ok_or_else(|| Error::new("invalid_arguments", "Paused must be a boolean")))
+        .transpose()?;
+    let speed = args
+        .get("speed")
+        .map(|v| {
+            v.as_u64()
+                .filter(|v| *v <= 4)
+                .map(|v| v as u8)
+                .ok_or_else(|| Error::new("invalid_arguments", "Speed must be integer 0..4"))
+        })
+        .transpose()?;
+    let steps = match (paused, speed) {
+        (Some(p), Some(v)) => vec![(format!("{id}-speed"), Action::SetSpeed(v)), (id.to_string(), Action::SetPaused(p))],
+        (Some(p), None) => vec![(id.to_string(), Action::SetPaused(p))],
+        (None, Some(v)) => vec![(id.to_string(), Action::SetSpeed(v))],
+        (None, None) => {
+            return Err(Error::new(
+                "invalid_arguments",
+                "Supply a clock target: paused, speed or both",
+            ))
+        }
+    };
+    Ok((id.to_string(), token, steps))
+}
+
 fn string<'a>(args: &'a serde_json::Map<String, Value>, name: &str) -> Result<&'a str> {
     args.get(name)
         .and_then(Value::as_str)
@@ -12417,62 +12453,7 @@ impl MacClock {
                 actions.execute_with(id, &epoch, action, &mut settle, &mut dispatch, true)?;
             return Ok(with_inproc(receipt, picks_reply));
         }
-        allowed(args, &["paused", "speed", "request_id", "lease_token"])?;
-        let id = string(args, "request_id")?;
-        let token = string(args, "lease_token")?;
-        // Both targets in one call (players write {"paused":false,"speed":3}): the speed goes
-        // first under `<id>-speed`, then the pause state under the id itself.
-        if let (Some(paused), Some(speed)) = (args.get("paused"), args.get("speed")) {
-            let paused = paused
-                .as_bool()
-                .ok_or_else(|| Error::new("invalid_arguments", "Paused must be a boolean"))?;
-            let speed = speed
-                .as_u64()
-                .filter(|v| *v <= 4)
-                .ok_or_else(|| Error::new("invalid_arguments", "Speed must be integer 0..4"))?
-                as u8;
-            let epoch = guard.epoch.clone();
-            let mut backend = ClockBackend {
-                process,
-                keys: &self.keys,
-                guard,
-                authority,
-                token,
-            };
-            let first = journal.execute(
-                &format!("{id}-speed"),
-                &epoch,
-                Action::SetSpeed(speed),
-                &mut backend,
-                Duration::from_secs(10),
-            )?;
-            let receipt = journal.execute(
-                id,
-                &epoch,
-                Action::SetPaused(paused),
-                &mut backend,
-                Duration::from_secs(10),
-            )?;
-            return Ok(json!({"receipt":receipt,"speed_receipt":first}));
-        }
-        let action = match (args.get("paused"), args.get("speed")) {
-            (Some(v), None) => Action::SetPaused(
-                v.as_bool()
-                    .ok_or_else(|| Error::new("invalid_arguments", "Paused must be a boolean"))?,
-            ),
-            (None, Some(v)) => Action::SetSpeed(
-                v.as_u64()
-                    .filter(|v| *v <= 4)
-                    .ok_or_else(|| Error::new("invalid_arguments", "Speed must be integer 0..4"))?
-                    as u8,
-            ),
-            _ => {
-                return Err(Error::new(
-                    "invalid_arguments",
-                    "Supply a clock target: paused, speed or both",
-                ))
-            }
-        };
+        let (_, token, steps) = clock_request(args)?;
         let epoch = guard.epoch.clone();
         let mut backend = ClockBackend {
             process,
@@ -12481,8 +12462,17 @@ impl MacClock {
             authority,
             token,
         };
-        let receipt = journal.execute(id, &epoch, action, &mut backend, Duration::from_secs(10))?;
-        Ok(json!({"receipt":receipt}))
+        // Both targets in one call (players write {"paused":false,"speed":3}): the speed goes
+        // first under `<id>-speed`, then the pause state under the id itself.
+        let mut receipts = Vec::new();
+        for (step_id, action) in steps {
+            receipts.push(journal.execute(&step_id, &epoch, action, &mut backend, Duration::from_secs(10))?);
+        }
+        let receipt = receipts.pop();
+        match receipts.pop() {
+            Some(first) => Ok(json!({"receipt":receipt,"speed_receipt":first})),
+            None => Ok(json!({"receipt":receipt})),
+        }
     }
 }
 
