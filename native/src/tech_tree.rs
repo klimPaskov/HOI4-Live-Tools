@@ -154,6 +154,19 @@ pub struct Meta {
     pub xor: Vec<String>,
     /// An `allow` block (special projects, scripted unlocks): not for automatic choice.
     pub gated: bool,
+    /// `sub_technologies = { a b }`: the technologies hanging under this one.
+    pub subs: Vec<String>,
+}
+
+/// Technology -> the technology it hangs under (`sub_technologies` of the parent).
+pub fn sub_parents(metas: &HashMap<String, Meta>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for (parent, m) in metas {
+        for s in &m.subs {
+            out.insert(s.clone(), parent.clone());
+        }
+    }
+    out
 }
 
 /// Meta of each technology block in one file.
@@ -210,6 +223,7 @@ pub fn parse_meta(text: &str) -> Vec<(String, Meta)> {
                                     m.dependencies.push(word.to_string())
                                 }
                                 Some("XOR") => m.xor.push(word.to_string()),
+                                Some("sub_technologies") => m.subs.push(word.to_string()),
                                 _ => {}
                             }
                         }
@@ -307,6 +321,14 @@ pub fn startable(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sub_technologies_name_their_parent() {
+        let metas: HashMap<String, Meta> = parse_meta("technologies = {\n tank = {\n research_cost = 1\n sub_technologies = {\n a_td\n a_art\n }\n }\n}\n").into_iter().collect();
+        let parents = sub_parents(&metas);
+        assert_eq!(parents.get("a_td").map(String::as_str), Some("tank"));
+        assert_eq!(parents.get("a_art").map(String::as_str), Some("tank"));
+    }
+
     #[test]
     fn edges_come_from_paths_inside_technology_blocks() {
         let text = "technologies = {\n  artillery1 = {\n    path = { leads_to_tech = artillery2 # next\n research_cost_coeff = 1 }\n    path = { leads_to_tech = sp_art }\n    folder = { name = land }\n  }\n  artillery2 = { cost = 2 }\n}\n";

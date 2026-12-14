@@ -1166,3 +1166,26 @@ fn every_lane_treats_never_ran_as_due_again_and_only_the_games_refusal_as_a_hold
         assert_eq!(l.held.contains_key("s"), held, "officer corps {r:?}");
     }
 }
+
+/// Live 1936: the game refused sub-technologies the read offered as open, one sibling after
+/// another. A sub-technology the game's check refuses holds its siblings under the same parent
+/// (the read's sub_of, from the tree's structure) until the researched set changes; a never-ran
+/// outcome holds none.
+#[test]
+fn a_refused_sub_technology_holds_its_siblings_under_the_same_parent() {
+    let plan = json!({"executor": {"core": true}});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h = 5000;
+    let mut p = pic_of(h, &["research_slot_available"], &[]);
+    p.sections.insert("research".into(), crate::exec_core::Section { counter: 1, body: std::sync::Arc::new(json!({"slots": []})), hour: h, error: None });
+    let offer = json!({"technologies": ["sa", "sb", "sc", "other"], "sub_of": {"sa": "tank", "sb": "tank", "sc": "tank"}});
+    for (r, held) in [(Result_::Refused("refused_by_game_check".into()), true), (Result_::Diverged("never_ran:run_call_ended".into()), false)] {
+        let mut l = ResearchLane::default();
+        l.offer = Some((h, 0, offer.clone()));
+        l.sent.insert("research:0:sa".into(), "sa".into());
+        let o = Outcome { id: "research:0:sa".into(), lane: "research", tool: "hoi4_research_start".into(), hour: h, result: r.clone() };
+        let d = l.decide(&p, &mem, &plan, &[o], &[]);
+        assert_eq!(l.held.contains_key("sb") && l.held.contains_key("sc"), held, "{r:?} {:?}", d.records);
+        assert!(!l.held.contains_key("other"));
+    }
+}

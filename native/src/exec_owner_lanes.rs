@@ -439,10 +439,27 @@ impl Lane for ResearchLane {
             if let Some(slot) = slot {
                 self.waiting.remove(&slot);
             }
-            if let (Some(why), Some(tech)) = (not_taken, self.sent.get(&o.id)) {
+            if let (Some(why), Some(tech)) = (not_taken, self.sent.get(&o.id).cloned()) {
                 self.held.insert(tech.clone(), sig);
                 d.records.push(json!({"kind": "hold", "by": "pool:research",
                     "chose": {"id": tech}, "why": format!("the game did not take it ({why}): held until the researched set changes")}));
+                // a sub-technology the game refused: its siblings under the same parent wait too
+                // (the tree's structure, the read's sub_of), until the researched set changes
+                if let Some((_, _, offer)) = &self.offer {
+                    if let Some(parent) = offer["sub_of"][&tech].as_str() {
+                        let siblings: Vec<String> = offer["sub_of"].as_object().into_iter().flatten()
+                            .filter(|(k, p)| p.as_str() == Some(parent) && **k != tech)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        for s in &siblings {
+                            self.held.insert(s.clone(), sig);
+                        }
+                        if !siblings.is_empty() {
+                            d.records.push(json!({"kind": "hold", "by": "pool:research", "chose": {"id": parent},
+                                "why": format!("the game refused {tech}, a sub-technology of {parent}: its siblings {} wait until the researched set changes", siblings.join(", "))}));
+                        }
+                    }
+                }
             }
         }
         // an order unjudged for a day no longer reserves its slot
