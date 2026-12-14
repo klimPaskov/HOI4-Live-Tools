@@ -74,6 +74,7 @@ mod camera;
 mod construction_place;
 mod construction_select;
 mod clock_lane;
+mod order_lane;
 mod controller_epoch;
 mod country_status;
 mod daily;
@@ -1944,7 +1945,7 @@ impl Commands for MacClock {
         ))
     }
     fn capabilities(&self) -> Value {
-        json!({"transport":"ordinary macOS CGEvent keys to the front-most owned window","actions":["set_paused","set_speed","research_start","focus_start","production_add","production_set","construction_add","politics_options","politics_choose","decisions_list","decision_take","train","deploy_locations","army_create","army_assign","army_front","army_plan","army_offensive","event_choose","diplomacy","diplomacy_act","army_commander","army_group_create","army_split","template_create","template_edit","template_rename","template_delete","template_options","design_options","design_create","design_obsolete","design_set_production","state_slots","air_wings","air_mission","plan_run"],"lease":"exclusive configured controller","input_profile":{"name":"macos_cocoa_absolute_1920x1080_v1","checked_at_bind":true,"rechecked_before_each_input":true,"diagnostic_alone_authorizes_input":false},"construction_panel":{"enabled":self.construction_panel,"qualification_only":true,"ordinary_key":"t","live_delivery_verified":false,"input_retry":false},"construction_selection":{"enabled":self.construction_selection,"qualification_only":true,"ordinary_clicks_max":1,"input_retry":false,"placement":false},"construction_placement":{"enabled":self.construction_placement,"qualification_only":true,"ordinary_clicks_max":1,"full_picker_verified":false,"atomic_event_verified":false},"construction_cancellation":{"enabled":self.construction_cancellation,"qualification_only":true,"ordinary_key":"escape","ordinary_key_presses_max":1,"input_retry":false,"worker":false},"construction_find_open":{"enabled":self.construction_find_open,"qualification_only":true,"transport":"ordinary_left_click","ordinary_clicks_max":1,"cursor_moves_max":1,"ordinary_key_presses":0,"input_retry":false,"worker":false},"construction_navigation":{"enabled":self.construction_navigation,"qualification_only":true,"already_open_only":true,"input_retry":false,"placement":false},"daily_governor":self.daily.capabilities(),"native_posting":false,"full_campaign_acceptance":false,"inproc_session":inproc_session::stats(),"clock_lane":clock_lane::stats()})
+        json!({"transport":"ordinary macOS CGEvent keys to the front-most owned window","actions":["set_paused","set_speed","research_start","focus_start","production_add","production_set","construction_add","politics_options","politics_choose","decisions_list","decision_take","train","deploy_locations","army_create","army_assign","army_front","army_plan","army_offensive","event_choose","diplomacy","diplomacy_act","army_commander","army_group_create","army_split","template_create","template_edit","template_rename","template_delete","template_options","design_options","design_create","design_obsolete","design_set_production","state_slots","air_wings","air_mission","plan_run"],"lease":"exclusive configured controller","input_profile":{"name":"macos_cocoa_absolute_1920x1080_v1","checked_at_bind":true,"rechecked_before_each_input":true,"diagnostic_alone_authorizes_input":false},"construction_panel":{"enabled":self.construction_panel,"qualification_only":true,"ordinary_key":"t","live_delivery_verified":false,"input_retry":false},"construction_selection":{"enabled":self.construction_selection,"qualification_only":true,"ordinary_clicks_max":1,"input_retry":false,"placement":false},"construction_placement":{"enabled":self.construction_placement,"qualification_only":true,"ordinary_clicks_max":1,"full_picker_verified":false,"atomic_event_verified":false},"construction_cancellation":{"enabled":self.construction_cancellation,"qualification_only":true,"ordinary_key":"escape","ordinary_key_presses_max":1,"input_retry":false,"worker":false},"construction_find_open":{"enabled":self.construction_find_open,"qualification_only":true,"transport":"ordinary_left_click","ordinary_clicks_max":1,"cursor_moves_max":1,"ordinary_key_presses":0,"input_retry":false,"worker":false},"construction_navigation":{"enabled":self.construction_navigation,"qualification_only":true,"already_open_only":true,"input_retry":false,"placement":false},"daily_governor":self.daily.capabilities(),"native_posting":false,"full_campaign_acceptance":false,"inproc_session":inproc_session::stats(),"clock_lane":clock_lane::stats(),"order_lane":order_lane::stats()})
     }
     fn call(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
         // A learned skill runs through the server (Commands::skill_run, review 1210 finding 6): its steps pass
@@ -2166,6 +2167,9 @@ impl MacClock {
         // c10 batch (hoi4_orders): no zoom, no Escape, no panel sweep, no screen preparation: the
         // order goes in process or is refused ui_route_only (crate::image::no_ui)
         let no_ui = crate::image::no_ui();
+        // an order the module lane will try takes no screen preparation either: it sends no input, and keys pressed
+        // here while an input order holds the controller land in that order's UI run
+        let no_ui = no_ui || order_lane::eligible(self, name, arguments.as_object().unwrap_or(&serde_json::Map::new()));
         // the clock needs no map: its write goes by the module or two keys, never a zoom
         if !army_tool
             && !no_ui
@@ -2313,7 +2317,9 @@ impl MacClock {
                 "self_pause": verdict.ours,
                 "restored": verdict.restored,
                 "input_health": health,
-                "executor": crate::autopilot::autopilot().in_step()})
+                "executor": crate::autopilot::autopilot().in_step(),
+                // "lane": answered by the module lane beside the controller (order_lane.rs)
+                "controller": if order_lane::take_answered() { "lane" } else { "held" }})
         );
         crate::exec_loop::note_action_pause(name, arguments.get("request_id").is_some(), verdict.before, verdict.after);
         let result = match health {
@@ -3611,6 +3617,29 @@ impl MacClock {
                 return answer;
             }
         }
+        // the module lane: an order the module serves runs beside the controller, never behind an input order
+        // (order_lane.rs); None = it needs the controller (no module route, a retry, no lease copy yet)
+        let lane_answer = match name {
+            "hoi4_research_start" => order_lane::run(self, process, name, args, |c, p, n, a, ctl| {
+                c.order_research_start(p, n, a, ctl)
+            }),
+            "hoi4_production_add" | "hoi4_production_set" => {
+                order_lane::run(self, process, name, args, |c, p, n, a, ctl| c.order_production(p, n, a, ctl))
+            }
+            "hoi4_event_choose" => {
+                order_lane::run(self, process, name, args, |c, p, n, a, ctl| c.order_event_choose(p, n, a, ctl))
+            }
+            "hoi4_decision_take" => {
+                order_lane::run(self, process, name, args, |c, p, n, a, ctl| c.order_decision_take(p, n, a, ctl))
+            }
+            "hoi4_construction_add" => order_lane::run(self, process, name, args, |c, p, n, a, ctl| {
+                c.order_construction_add(p, n, a, ctl)
+            }),
+            _ => None,
+        };
+        if let Some(answer) = lane_answer {
+            return answer;
+        }
         let mut state = self.hold()?;
         if input_gate::applies(name, args) {
             if lock_journal(&state.journal)?.blocks_game(&state.guard.epoch.game) {
@@ -4840,104 +4869,12 @@ impl MacClock {
             return Ok(json!({"receipt":receipt}));
         }
         if name == "hoi4_research_start" {
-            allowed(
-                args,
-                &["technology", "slot", "replace", "request_id", "lease_token"],
-            )?;
-            let replace = args
-                .get("replace")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let key = string(args, "technology")?;
-            if key.is_empty()
-                || key.len() > 128
-                || !key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            {
-                return Err(Error::new("invalid_arguments", "Invalid technology key"));
-            }
-            let slot = match args.get("slot") {
-                // no slot named: the first empty one (or the one already holding it, for a retry)
-                None | Some(Value::Null) if !replace => {
-                    research::default_slot(&research::assignments(process)?, key)?
-                }
-                given => given
-                    .and_then(Value::as_u64)
-                    .filter(|v| *v <= 15)
-                    .ok_or_else(|| {
-                        Error::new(
-                            "invalid_arguments",
-                            "slot must be 0..15 (it may be left out without replace: the first empty slot)",
-                        )
-                    })? as usize,
-            };
-            let id = string(args, "request_id")?;
-            let token = string(args, "lease_token")?;
-            let expected = guard.observe_context(process)?;
-            let epoch = guard.epoch.clone();
-            let lease_end = authority.authorize(token, &epoch)?;
-            let fence = action_fence::Fence {
+            return self.order_research_start(
                 process,
-                epoch: &epoch,
-                expected: &expected,
-                authority,
-                token,
-                until: (Instant::now() + Duration::from_secs(12)).min(lease_end),
-                stop: None,
-            };
-            let check_input = || fence.input_check();
-            let bounded_keys = self.keys.guarded(&fence, &check_input)?;
-            let process: &dyn Process = &fence;
-            let action = json!({"kind":"research_start","technology":key,"slot":slot});
-            let before = research::assignments(process)?;
-            // engineer 79: in process (family `research`): SetResearch(own tag, the template, the slot) after the
-            // game's own check; the template from the game's technology database, no view opened
-            let mut research_route = if actions.receipt_exists(id) {
-                None
-            } else {
-                inproc::route("research")
-            };
-            if actions.receipt_exists(id) {
-                // A retry only settles or replays its receipt; it never refuses on new state.
-            } else {
-                research::check(&before, key, slot, replace)?;
-                if research_route.is_none() {
-                    bounded_keys.preflight()?;
-                }
-            }
-            let had_research_route = research_route.is_some();
-            let mut research_reply = None;
-            let keys = &bounded_keys;
-            let mut settle = || {
-                let now = research::assignments(process)?;
-                let detail = json!({"slots":now.slots});
-                Ok(
-                    match research::settle(&before.slots, &now.slots, slot, key) {
-                        research::Settled::Reached => journal::Outcome::Reached(detail),
-                        research::Settled::Unchanged => journal::Outcome::Unchanged(detail),
-                        research::Settled::Unknown => journal::Outcome::Unknown,
-                    },
-                )
-            };
-            let mut dispatch = || {
-                authority.authorize(token, &epoch)?;
-                research_reply = module_in_process(&mut research_route, |ch| {
-                    let template =
-                        ui::read(process, |r, i| crate::research::template_address(r, i, key))?;
-                    Ok(inproc_research::start(ch, template, slot))
-                })?;
-                if research_reply.is_some() {
-                    return Ok(());
-                }
-                if had_research_route {
-                    keys.preflight()?;
-                }
-                research::start(process, keys, key, slot)
-            };
-            let receipt =
-                actions.execute_with(id, &epoch, action, &mut settle, &mut dispatch, true)?;
-            return Ok(with_inproc(receipt, research_reply));
+                name,
+                args,
+                order_lane::Ctl { guard, authority, actions, lane: false },
+            );
         }
         if name == "hoi4_production_priority" {
             allowed(
@@ -5051,313 +4988,12 @@ impl MacClock {
             );
         }
         if name == "hoi4_production_add" || name == "hoi4_production_set" {
-            let adding = name == "hoi4_production_add";
-            if adding {
-                allowed(
-                    args,
-                    &[
-                        "equipment",
-                        "factories",
-                        "design",
-                        "organization",
-                        "bulk",
-                        "request_id",
-                        "lease_token",
-                    ],
-                )?;
-                refuse_unbuilt_args(name, args)?;
-            } else {
-                allowed(
-                    args,
-                    &[
-                        "line",
-                        "equipment",
-                        "factories",
-                        "bulk",
-                        "request_id",
-                        "lease_token",
-                    ],
-                )?;
-            }
-            let chords = args.get("bulk").and_then(Value::as_bool).unwrap_or(false);
-            let key = string(args, "equipment")?;
-            if key.is_empty()
-                || key.len() > 128
-                || !key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            {
-                return Err(Error::new("invalid_arguments", "Invalid equipment key"));
-            }
-            // A base key (infantry_equipment) names the newest own variant type of it
-            // (infantry_equipment_2) when the exact key has no own design.
-            let resolved;
-            let key = if adding && !key.ends_with(|c: char| c.is_ascii_digit()) {
-                let all = designs::read_all(process).unwrap_or_default();
-                let exact = all.iter().any(|d| d.variant.type_key == key);
-                let newest = all
-                    .iter()
-                    .filter(|d| !d.variant.obsolete)
-                    .filter_map(|d| {
-                        let rest = d.variant.type_key.strip_prefix(key)?.strip_prefix('_')?;
-                        rest.parse::<u32>()
-                            .ok()
-                            .map(|n| (n, d.variant.type_key.clone()))
-                    })
-                    .max();
-                match (exact, newest) {
-                    (false, Some((_, k))) => {
-                        resolved = k;
-                        resolved.as_str()
-                    }
-                    _ => key,
-                }
-            } else {
-                key
-            };
-            let factories = args
-                .get("factories")
-                .and_then(Value::as_i64)
-                .filter(|v| (i64::from(adding)..=150).contains(v))
-                .ok_or_else(|| Error::new("invalid_arguments", "factories out of range"))?
-                as i32;
-            let design = match args.get("design") {
-                None => None,
-                Some(v) if adding => Some(design_arg(process, v)?),
-                Some(_) => {
-                    return Err(Error::new(
-                        "invalid_arguments",
-                        "design applies to adding a line",
-                    ))
-                }
-            };
-            let index = if adding {
-                None
-            } else {
-                Some(
-                    args.get("line")
-                        .and_then(Value::as_u64)
-                        .filter(|v| *v < 2048)
-                        .ok_or_else(|| Error::new("invalid_arguments", "line must be 0..2047"))?
-                        as usize,
-                )
-            };
-            let id = string(args, "request_id")?;
-            let token = string(args, "lease_token")?;
-            let expected = guard.observe_context(process)?;
-            let epoch = guard.epoch.clone();
-            let lease_end = authority.authorize(token, &epoch)?;
-            let fence = action_fence::Fence {
+            return self.order_production(
                 process,
-                epoch: &epoch,
-                expected: &expected,
-                authority,
-                token,
-                until: (Instant::now() + Duration::from_secs(12)).min(lease_end),
-                stop: None,
-            };
-            let check_input = || fence.input_check();
-            let bounded_keys = self.keys.guarded(&fence, &check_input)?;
-            let process: &dyn Process = &fence;
-            let action = if design.is_some() {
-                json!({"kind":name.trim_start_matches("hoi4_"),"equipment":key,"factories":factories,"line":index,"design":design})
-            } else {
-                json!({"kind":name.trim_start_matches("hoi4_"),"equipment":key,"factories":factories,"line":index})
-            };
-            let before = production::lines(process)?;
-            let retry = actions.receipt_exists(id);
-            if !retry {
-                if let Some(wanted) = design {
-                    design_edit::check_production_design(
-                        &designs::read_all(process)?,
-                        wanted,
-                        key,
-                    )?;
-                }
-                if let Some(index) = index {
-                    if before.get(index).and_then(|l| l.key.as_deref()) != Some(key) {
-                        return Err(Error::new(
-                            "invalid_target",
-                            "No own line with this index and equipment",
-                        ));
-                    }
-                }
-            }
-            // The in-process backend (HOI4_BACKEND): setting a line's factories is one command through the game's
-            // own command path; no input, no focus. Adding a line stays on the GUI (not in the families yet).
-            // a new line with no design named, of equipment the country holds exactly one usable design of (trains,
-            // trucks, support equipment): that design is the selection window's only row, so the module can add it
-            // (tools 149, w129a: 30 train and equipment lines added by mouse in war turns, 2.1 s each)
-            let sole_design = match (index, design, retry) {
-                (None, None, false) => {
-                    let all = designs::read_all(process)?;
-                    let mut usable = all.iter().filter(|d| {
-                        d.variant.type_key == key && !d.variant.obsolete && d.variant.address != 0
-                    });
-                    match (usable.next(), usable.next()) {
-                        (Some(d), None) => Some(d.variant.address),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            let mut inproc_route = match index {
-                Some(_) if !retry => inproc::route("production"),
-                // a NEW line (engineer 71, family production2): AddProductionLine(own tag, the named design, no
-                // organisation), then the factories through the production family; only with an explicit design
-                // or the only usable one (with several the GUI picks the selection window's first design, an order
-                // the reads do not hold)
-                None if !retry && (design.is_some() || sole_design.is_some()) => {
-                    inproc::route("production2")
-                        .filter(|ch| inproc::family_usable(&ch.hello, "production", inproc::mode()))
-                }
-                _ => None,
-            };
-            let add_variant = match (index, design, inproc_route.is_some()) {
-                (None, Some(wanted), true) => designs::read_all(process)?
-                    .iter()
-                    .find(|d| d.variant.id == wanted && d.variant.address != 0)
-                    .map(|d| d.variant.address),
-                (None, None, true) => sole_design,
-                _ => None,
-            };
-            if index.is_none() && add_variant.is_none() {
-                inproc_route = None;
-            }
-            if !retry && inproc_route.is_none() {
-                bounded_keys.preflight()?;
-            }
-            let keys = &bounded_keys;
-            // an order posted in process runs on the game's next frame: a read in the same
-            // millisecond still shows the old line (s7n, 24 Nov 2026: a line closed in process read
-            // back unchanged 4 ms later, NotApplied, and the balance rested two game days with 27
-            // factories idle). Unchanged counts only after IPC_SETTLE.
-            let ipc_posted: std::cell::Cell<Option<std::time::Instant>> =
-                std::cell::Cell::new(None);
-            let ipc_early = || {
-                ipc_posted
-                    .get()
-                    .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE)
-            };
-            let mut settle = || {
-                let now = production::lines(process)?;
-                // the lines of this equipment (by place and handle) and the list's length: a
-                // receipt that listed every line outgrew its record at ~380 lines (bu161c)
-                let detail = json!({"line_count": now.len(), "lines": now.iter().enumerate()
-                    .filter(|(_, l)| l.key.as_deref() == Some(key))
-                    .map(|(i, l)| json!({"index": i, "handle": l.handle, "equipment": l.key, "factories": l.requested}))
-                    .collect::<Vec<_>>()});
-                let with_key: Vec<_> = now
-                    .iter()
-                    .filter(|l| l.key.as_deref() == Some(key))
-                    .collect();
-                if retry {
-                    // No pre-dispatch snapshot: settle only from what is observable now.
-                    return Ok(if with_key.iter().any(|l| l.requested == factories) {
-                        journal::Outcome::Reached(detail)
-                    } else if index.is_some() || !with_key.is_empty() {
-                        journal::Outcome::Diverged(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
-                    });
-                }
-                Ok(match index {
-                    None => {
-                        let added: Vec<_> = now
-                            .iter()
-                            .filter(|l| !before.iter().any(|b| b.handle == l.handle))
-                            .collect();
-                        let design_ok = match design {
-                            None => true,
-                            Some(wanted) => designs::read_all(process)?.iter().any(|d| {
-                                d.variant.id == wanted
-                                    && d.lines
-                                        .iter()
-                                        .any(|(h, _)| added.iter().any(|l| l.handle == *h))
-                            }),
-                        };
-                        if design_ok
-                            && added
-                                .iter()
-                                .any(|l| l.key.as_deref() == Some(key) && l.requested == factories)
-                        {
-                            journal::Outcome::Reached(detail)
-                        } else if added.is_empty() && ipc_early() {
-                            journal::Outcome::Unknown
-                        } else if added.is_empty() {
-                            journal::Outcome::Unchanged(detail)
-                        } else {
-                            journal::Outcome::Diverged(detail)
-                        }
-                    }
-                    Some(index) => {
-                        let line = &before[index];
-                        readback::line_factories(
-                            now.iter()
-                                .find(|l| l.handle == line.handle)
-                                .map(|l| l.requested),
-                            factories,
-                            line.requested,
-                            ipc_early(),
-                            detail,
-                        )
-                    }
-                })
-            };
-            let mut dispatch = || {
-                authority.authorize(token, &epoch)?;
-                if let (None, Some(variant), Some(ch)) = (index, add_variant, inproc_route.as_mut())
-                {
-                    let known: Vec<u64> = before.iter().map(|l| l.handle).collect();
-                    let mut new_line = || {
-                        production::lines(process).ok().and_then(|now| {
-                            now.into_iter()
-                                .find(|l| {
-                                    !known.contains(&l.handle) && l.key.as_deref() == Some(key)
-                                })
-                                .map(|l| (l.address, l.requested))
-                        })
-                    };
-                    match inproc::add_line(ch, variant, factories, &mut new_line) {
-                        inproc::Routed::Done(_) => {
-                            ipc_posted.set(Some(std::time::Instant::now()));
-                            return Ok(());
-                        }
-                        inproc::Routed::Refused(what) => return Err(inproc::refused_error(&what)),
-                        inproc::Routed::Gui => bounded_keys.preflight()?,
-                    }
-                }
-                if let (Some(index), Some(ch)) = (index, inproc_route.as_mut()) {
-                    let line = &before[index];
-                    match inproc::production_op(line.requested, factories) {
-                        None => return Ok(()),
-                        Some((op, delta)) => {
-                            let vals = if delta == 0 { vec![] } else { vec![delta] };
-                            match ch.post(op, &[line.address], &vals, None, None) {
-                                Ok(reply) if inproc::all_posted(&reply) => {
-                                    ipc_posted.set(Some(std::time::Instant::now()));
-                                    return Ok(());
-                                }
-                                // the game's own check refused it: that is the answer (the GUI's
-                                // buttons post the same refused command)
-                                Ok(reply) if inproc::game_refused(&reply) => {
-                                    return Err(inproc::refused_error(&format!(
-                                        "{key} line to {factories} factories"
-                                    )))
-                                }
-                                // not run or refused by the module: the GUI path decides, in this same call
-                                Ok(_) | Err(_) => bounded_keys.preflight()?,
-                            }
-                        }
-                    }
-                }
-                match index {
-                    None => production::add(process, keys, key, factories, design, chords),
-                    Some(index) => production::set(process, keys, index, key, factories, chords),
-                }
-            };
-            let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(json!({"receipt":receipt}));
+                name,
+                args,
+                order_lane::Ctl { guard, authority, actions, lane: false },
+            );
         }
         if name == "hoi4_diplomacy_act"
             && args
@@ -7274,79 +6910,12 @@ impl MacClock {
             return Ok(json!({"receipt":receipt,"validated":false}));
         }
         if name == "hoi4_event_choose" {
-            allowed(args, &["event", "option", "request_id", "lease_token"])?;
-            let event = string(args, "event")?;
-            if event.is_empty() || event.len() > 128 || event.chars().any(char::is_control) {
-                return Err(Error::new("invalid_arguments", "Invalid event id"));
-            }
-            let option = match args.get("option") {
-                // a key ("germany.14.a"), its letter or the shown text: looked up in the open event
-                Some(Value::String(wanted)) => {
-                    events::option_index(&events::list(process)?, event, wanted)?
-                }
-                other => other
-                    .and_then(Value::as_u64)
-                    .filter(|v| *v < 8)
-                    .ok_or_else(|| {
-                        Error::new(
-                            "invalid_arguments",
-                            "option must be 0..7 or the option's key from hoi4_events option_keys",
-                        )
-                    })? as usize,
-            };
-            let id = string(args, "request_id")?;
-            let token = string(args, "lease_token")?;
-            let epoch = guard.observe(process)?.epoch;
-            authority.authorize(token, &epoch)?;
-            let retry = actions.receipt_exists(id);
-            // engineer 76: the answer in process (family `events`), the mouse path as the fallback
-            let mut events_route = inproc::route("events");
-            let had_route = events_route.is_some();
-            if !retry {
-                if !events::is_open(process, event)? {
-                    return Err(Error::new(
-                        "invalid_target",
-                        format!("Event {event} is not open"),
-                    ));
-                }
-                if !had_route {
-                    self.keys.preflight()?;
-                }
-            }
-            let action = json!({"kind":"event_choose","event":event,"option":option});
-            let keys = &self.keys;
-            let mut settle = || {
-                let open = events::is_open(process, event)?;
-                let detail = json!({"event":event,"open":open});
-                Ok(if !open {
-                    journal::Outcome::Reached(detail)
-                } else if retry {
-                    journal::Outcome::Diverged(detail)
-                } else {
-                    journal::Outcome::Unchanged(detail)
-                })
-            };
-            let mut events_reply = None;
-            let mut dispatch = || {
-                authority.authorize(token, &epoch)?;
-                // the window's own option click as one command: the window and its shown option count from the
-                // events read, the option by its shown place; the module checks the rest with the game's code
-                events_reply = module_in_process(&mut events_route, |ch| {
-                    Ok(match events::window_of(process, event)? {
-                        Some((window, count)) => inproc_events::answer(ch, window, option, count)?,
-                        None => inproc::Routed::Gui,
-                    })
-                })?;
-                if events_reply.is_some() {
-                    return Ok(());
-                }
-                if had_route {
-                    keys.preflight()?;
-                }
-                events::choose(process, keys, event, option)
-            };
-            let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(with_inproc(receipt, events_reply));
+            return self.order_event_choose(
+                process,
+                name,
+                args,
+                order_lane::Ctl { guard, authority, actions, lane: false },
+            );
         }
         if name == "hoi4_fleet_mission" || name == "hoi4_fleet_region" {
             let by_mission = name == "hoi4_fleet_mission";
@@ -12520,127 +12089,12 @@ impl MacClock {
             return Ok(out);
         }
         if name == "hoi4_decision_take" {
-            allowed(args, &["decision", "target", "request_id", "lease_token"])?;
-            let key = string(args, "decision")?;
-            let target = match args.get("target") {
-                None => None,
-                Some(v) => Some(
-                    v.as_str()
-                        .filter(|s| !s.trim().is_empty() && s.len() <= 96)
-                        .ok_or_else(|| {
-                            Error::new(
-                                "invalid_arguments",
-                                "target must be the target's name as the row shows it",
-                            )
-                        })?,
-                ),
-            };
-            if key.is_empty()
-                || key.len() > 128
-                || !key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            {
-                return Err(Error::new("invalid_arguments", "Invalid decision key"));
-            }
-            let id = string(args, "request_id")?;
-            let token = string(args, "lease_token")?;
-            let epoch = guard.observe(process)?.epoch;
-            authority.authorize(token, &epoch)?;
-            // the module's own list gives the decision object without the panel (an untargeted decision): no input
-            let module_list = target
-                .is_none()
-                .then(inproc_decisions::channel)
-                .flatten()
-                .and_then(|mut ch| inproc_decisions::read(&mut ch).ok());
-            let module_ptr = module_list
-                .as_ref()
-                .and_then(|r| inproc_decisions::pointer(r, key));
-            if !actions.receipt_exists(id) && module_ptr.is_none() {
-                self.keys.preflight()?;
-            }
-            let action = json!({"kind":"decision_take","decision":key,"target":target});
-            let keys = &self.keys;
-            let pp_before = decisions::political_power(process)?;
-            let retry = actions.receipt_exists(id);
-            // The dispatch's own same-attempt proof (PP spent, timer or entry gone) decides:
-            // political power rises on its own, so a later read cannot disprove it.
-            let verified = std::cell::Cell::new(false);
-            let via_module = std::cell::Cell::new(false);
-            let mut settle = || {
-                // after a module post: the module's own read of the status (in effect, running, cooldown)
-                let module_now = via_module
-                    .get()
-                    .then(inproc_decisions::channel)
-                    .flatten()
-                    .and_then(|mut ch| inproc_decisions::read(&mut ch).ok());
-                let rows = match &module_now {
-                    Some(reply) => reply["decisions"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|d| d["key"] == key)
-                        .map(|d| json!({"decision":key,"active_timer":d["running"],"in_effect":d["taken"],
-                            "cooldown":d["cooldown"],"enabled":d["enabled"]}))
-                        .collect(),
-                    None => decisions::state(process)?,
-                };
-                let mine: Vec<_> = rows.iter().filter(|r| r["decision"] == key).collect();
-                let pp = decisions::political_power(process)?;
-                let detail = json!({"decision_rows":mine,"political_power_raw":pp});
-                let timer = mine.iter().any(|r| {
-                    r["active_timer"] == true
-                        || r["in_effect"] == true
-                        || r["cooldown"].as_i64().is_some_and(|c| c >= 0)
-                });
-                Ok(if retry {
-                    // No pre-dispatch evidence: report what is observable.
-                    if timer {
-                        journal::Outcome::Reached(detail)
-                    } else {
-                        journal::Outcome::Diverged(detail)
-                    }
-                } else {
-                    settle::decision(
-                        verified.get(),
-                        timer,
-                        pp_before as i64,
-                        pp as i64,
-                        decisions::cost(process, key)
-                            .map(|c| (c * decisions::PP_UNITS).round() as i64),
-                    )
-                    .outcome(detail)
-                })
-            };
-            // engineer 76: the decision in process (family `decisions`): the panel's row gives the decision object
-            let mut decisions_route = inproc::route("decisions");
-            let mut decisions_reply = None;
-            let mut dispatch = || {
-                authority.authorize(token, &epoch)?;
-                if let Some((decision, _)) = module_ptr {
-                    // the game's own check decides (a refusal is the answer); nothing else is tried
-                    decisions_reply = module_in_process(&mut decisions_route, |ch| {
-                        Ok(inproc_picks::decision(ch, decision))
-                    })?;
-                    if decisions_reply.is_some() {
-                        via_module.set(true);
-                        verified.set(true);
-                        return Ok(());
-                    }
-                    self.keys.preflight()?;
-                }
-                let mut post = |decision: u64| -> Result<bool> {
-                    decisions_reply = module_in_process(&mut decisions_route, |ch| {
-                        Ok(inproc_picks::decision(ch, decision))
-                    })?;
-                    Ok(decisions_reply.is_some())
-                };
-                decisions::take(process, keys, key, target, &mut post)?;
-                verified.set(true);
-                Ok(())
-            };
-            let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(with_inproc(receipt, decisions_reply));
+            return self.order_decision_take(
+                process,
+                name,
+                args,
+                order_lane::Ctl { guard, authority, actions, lane: false },
+            );
         }
         if name == "hoi4_politics_options" || name == "hoi4_politics_choose" {
             let choosing = name == "hoi4_politics_choose";
@@ -12774,132 +12228,12 @@ impl MacClock {
             return Ok(with_inproc(receipt, law_reply));
         }
         if name == "hoi4_construction_add" {
-            allowed(
+            return self.order_construction_add(
+                process,
+                name,
                 args,
-                &[
-                    "building",
-                    "state_id",
-                    "province_id",
-                    "count",
-                    "fill",
-                    "bulk",
-                    "request_id",
-                    "lease_token",
-                ],
-            )?;
-            let key = string(args, "building")?;
-            // fill (with bulk): the state's free slots for the building in one Shift+Click
-            let fill = args.get("bulk").and_then(Value::as_bool).unwrap_or(false)
-                && args.get("fill").and_then(Value::as_bool).unwrap_or(false);
-            let province = match args.get("province_id") {
-                None => None,
-                Some(v) => Some(v.as_i64().filter(|v| (1..100_000).contains(v)).ok_or_else(
-                    || Error::new("invalid_arguments", "province_id must be 1..99999"),
-                )? as i32),
-            };
-            if key.is_empty()
-                || key.len() > 64
-                || !key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            {
-                return Err(Error::new("invalid_arguments", "Invalid building key"));
-            }
-            let state = args
-                .get("state_id")
-                .and_then(Value::as_i64)
-                .filter(|v| (1..4096).contains(v))
-                .ok_or_else(|| Error::new("invalid_arguments", "state_id must be 1..4095"))?
-                as i32;
-            let count = args
-                .get("count")
-                .map(|v| v.as_i64().filter(|v| (1..=10).contains(v)))
-                .unwrap_or(Some(1))
-                .ok_or_else(|| Error::new("invalid_arguments", "count must be 1..10"))?;
-            let id = string(args, "request_id")?;
-            let token = string(args, "lease_token")?;
-            let epoch = guard.observe(process)?.epoch;
-            authority.authorize(token, &epoch)?;
-            let action = json!({"kind":"construction_add","building":key,"state_id":state,"province_id":province,"count":count});
-            let start = construction::queued(process, key, state)?;
-            let retry = actions.receipt_exists(id);
-            // engineer 82: in process (family `construction`): the map click's own command, one per click, the building
-            // reference as the game builds it (a province building on the named province, a state building in the
-            // state); Shift's fill and a province building without a province stay on the mouse
-            let mut build_route = if retry || fill {
-                None
-            } else {
-                inproc::route("construction")
-            };
-            let placement = match build_route {
-                Some(_) => ui::read(process, |r, i| {
-                    crate::construction::template_placement(r, i, key)
-                })
-                .ok(),
-                None => None,
-            };
-            let on_province = placement.is_some_and(|(_, p)| p);
-            let template = placement
-                .filter(|(_, p)| !*p || province.is_some())
-                .map(|(t, _)| t);
-            if template.is_none() {
-                build_route = None;
-            }
-            let in_process = build_route.is_some();
-            let location = if on_province {
-                province.unwrap_or(0)
-            } else {
-                state
-            };
-            if !retry && !in_process {
-                self.keys.preflight()?;
-            }
-            let keys = &self.keys;
-            // a command posted in process runs on the game's next frame: an unchanged queue counts only after IPC_SETTLE
-            let ipc_posted: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
-            // The pre-input amount is stored in the intent, so a retry settles against it.
-            let mut settle = |baseline: &Value| {
-                let original = baseline.as_i64().unwrap_or(start);
-                let now = construction::queued(process, key, state)?;
-                let detail = json!({"building":key,"state_id":state,"queued_in_state":now,"queued_before":original});
-                let early = ipc_posted
-                    .get()
-                    .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE);
-                if early && now < original + count {
-                    return Ok(journal::Outcome::Unknown);
-                }
-                Ok(settle::queue_growth(original, now, count).outcome(detail))
-            };
-            let mut build_reply = None;
-            let mut dispatch = || {
-                authority.authorize(token, &epoch)?;
-                if let Some(t) = template {
-                    build_reply = module_in_process(&mut build_route, |ch| {
-                        Ok(inproc_construction::add(
-                            ch,
-                            t,
-                            location,
-                            on_province,
-                            count,
-                        ))
-                    })?;
-                    if build_reply.is_some() {
-                        ipc_posted.set(Some(Instant::now()));
-                        return Ok(());
-                    }
-                    keys.preflight()?;
-                }
-                construction::add(process, keys, key, state, count, province, fill)
-            };
-            let receipt = actions.execute_baselined(
-                id,
-                &epoch,
-                action,
-                json!(start),
-                &mut settle,
-                &mut dispatch,
-            )?;
-            return Ok(with_inproc(receipt, build_reply));
+                order_lane::Ctl { guard, authority, actions, lane: false },
+            );
         }
         if name == "hoi4_focus_start" && args.contains_key("continuous") {
             // engineer 133: the continuous focus through the module's cfocus family (no mouse path;
@@ -14988,6 +14322,836 @@ fn offensive_in_process(
 /// engineer 75: one army-structure change through the module when the `units` family is usable (never under `auto`
 /// before its live pass): Some(the module's reply) when every command was posted, None when the mouse path runs,
 /// the typed refusal when the game's own check refused the change (the mouse would send the same refused order).
+impl MacClock {
+    /// `research_start`: through the controller (`Control` held) or, with `lane`, beside it on the module route only
+    /// (order_lane.rs): an input step is then refused before it is sent.
+    #[allow(unused_variables)]
+    fn order_research_start(
+        &self,
+        process: &(dyn Process + Send + Sync),
+        name: &str,
+        args: &serde_json::Map<String, Value>,
+        ctl: order_lane::Ctl<'_>,
+    ) -> Result<Value> {
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
+        allowed(
+            args,
+            &["technology", "slot", "replace", "request_id", "lease_token"],
+        )?;
+        let replace = args
+            .get("replace")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let key = string(args, "technology")?;
+        if key.is_empty()
+            || key.len() > 128
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(Error::new("invalid_arguments", "Invalid technology key"));
+        }
+        let slot = match args.get("slot") {
+            // no slot named: the first empty one (or the one already holding it, for a retry)
+            None | Some(Value::Null) if !replace => {
+                research::default_slot(&research::assignments(process)?, key)?
+            }
+            given => given
+                .and_then(Value::as_u64)
+                .filter(|v| *v <= 15)
+                .ok_or_else(|| {
+                    Error::new(
+                        "invalid_arguments",
+                        "slot must be 0..15 (it may be left out without replace: the first empty slot)",
+                    )
+                })? as usize,
+        };
+        let id = string(args, "request_id")?;
+        let token = string(args, "lease_token")?;
+        let expected = guard.observe_context(process)?;
+        let epoch = guard.epoch();
+        let lease_end = authority.authorize(token, &epoch)?;
+        let fence = action_fence::Fence {
+            process,
+            epoch: &epoch,
+            expected: &expected,
+            authority,
+            token,
+            until: (Instant::now() + Duration::from_secs(12)).min(lease_end),
+            stop: None,
+        };
+        let check_input = || {
+            if lane {
+                return Err(order_lane::needs_input());
+            }
+            fence.input_check()
+        };
+        let bounded_keys = self.keys.guarded(&fence, &check_input)?;
+        let process: &dyn Process = &fence;
+        let action = json!({"kind":"research_start","technology":key,"slot":slot});
+        let before = research::assignments(process)?;
+        // engineer 79: in process (family `research`): SetResearch(own tag, the template, the slot) after the
+        // game's own check; the template from the game's technology database, no view opened
+        let mut research_route = if actions.receipt_exists(id) {
+            None
+        } else {
+            inproc::route("research")
+        };
+        if actions.receipt_exists(id) {
+            // A retry only settles or replays its receipt; it never refuses on new state.
+        } else {
+            research::check(&before, key, slot, replace)?;
+            if research_route.is_none() {
+                bounded_keys.preflight()?;
+            }
+        }
+        let had_research_route = research_route.is_some();
+        let mut research_reply = None;
+        let keys = &bounded_keys;
+        let mut settle = || {
+            let now = research::assignments(process)?;
+            let detail = json!({"slots":now.slots});
+            Ok(
+                match research::settle(&before.slots, &now.slots, slot, key) {
+                    research::Settled::Reached => journal::Outcome::Reached(detail),
+                    research::Settled::Unchanged => journal::Outcome::Unchanged(detail),
+                    research::Settled::Unknown => journal::Outcome::Unknown,
+                },
+            )
+        };
+        let mut dispatch = || {
+            authority.authorize(token, &epoch)?;
+            research_reply = module_in_process(&mut research_route, |ch| {
+                let template =
+                    ui::read(process, |r, i| crate::research::template_address(r, i, key))?;
+                Ok(inproc_research::start(ch, template, slot))
+            })?;
+            if research_reply.is_some() {
+                return Ok(());
+            }
+            if had_research_route {
+                keys.preflight()?;
+            }
+            research::start(process, keys, key, slot)
+        };
+        let receipt =
+            actions.execute_with(id, &epoch, action, &mut settle, &mut dispatch, true)?;
+        Ok(with_inproc(receipt, research_reply))
+    }
+
+    /// `production`: through the controller (`Control` held) or, with `lane`, beside it on the module route only
+    /// (order_lane.rs): an input step is then refused before it is sent.
+    #[allow(unused_variables)]
+    fn order_production(
+        &self,
+        process: &(dyn Process + Send + Sync),
+        name: &str,
+        args: &serde_json::Map<String, Value>,
+        ctl: order_lane::Ctl<'_>,
+    ) -> Result<Value> {
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
+        let adding = name == "hoi4_production_add";
+        if adding {
+            allowed(
+                args,
+                &[
+                    "equipment",
+                    "factories",
+                    "design",
+                    "organization",
+                    "bulk",
+                    "request_id",
+                    "lease_token",
+                ],
+            )?;
+            refuse_unbuilt_args(name, args)?;
+        } else {
+            allowed(
+                args,
+                &[
+                    "line",
+                    "equipment",
+                    "factories",
+                    "bulk",
+                    "request_id",
+                    "lease_token",
+                ],
+            )?;
+        }
+        let chords = args.get("bulk").and_then(Value::as_bool).unwrap_or(false);
+        let key = string(args, "equipment")?;
+        if key.is_empty()
+            || key.len() > 128
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(Error::new("invalid_arguments", "Invalid equipment key"));
+        }
+        // A base key (infantry_equipment) names the newest own variant type of it
+        // (infantry_equipment_2) when the exact key has no own design.
+        let resolved;
+        let key = if adding && !key.ends_with(|c: char| c.is_ascii_digit()) {
+            let all = designs::read_all(process).unwrap_or_default();
+            let exact = all.iter().any(|d| d.variant.type_key == key);
+            let newest = all
+                .iter()
+                .filter(|d| !d.variant.obsolete)
+                .filter_map(|d| {
+                    let rest = d.variant.type_key.strip_prefix(key)?.strip_prefix('_')?;
+                    rest.parse::<u32>()
+                        .ok()
+                        .map(|n| (n, d.variant.type_key.clone()))
+                })
+                .max();
+            match (exact, newest) {
+                (false, Some((_, k))) => {
+                    resolved = k;
+                    resolved.as_str()
+                }
+                _ => key,
+            }
+        } else {
+            key
+        };
+        let factories = args
+            .get("factories")
+            .and_then(Value::as_i64)
+            .filter(|v| (i64::from(adding)..=150).contains(v))
+            .ok_or_else(|| Error::new("invalid_arguments", "factories out of range"))?
+            as i32;
+        let design = match args.get("design") {
+            None => None,
+            Some(v) if adding => Some(design_arg(process, v)?),
+            Some(_) => {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "design applies to adding a line",
+                ))
+            }
+        };
+        let index = if adding {
+            None
+        } else {
+            Some(
+                args.get("line")
+                    .and_then(Value::as_u64)
+                    .filter(|v| *v < 2048)
+                    .ok_or_else(|| Error::new("invalid_arguments", "line must be 0..2047"))?
+                    as usize,
+            )
+        };
+        let id = string(args, "request_id")?;
+        let token = string(args, "lease_token")?;
+        let expected = guard.observe_context(process)?;
+        let epoch = guard.epoch();
+        let lease_end = authority.authorize(token, &epoch)?;
+        let fence = action_fence::Fence {
+            process,
+            epoch: &epoch,
+            expected: &expected,
+            authority,
+            token,
+            until: (Instant::now() + Duration::from_secs(12)).min(lease_end),
+            stop: None,
+        };
+        let check_input = || {
+            if lane {
+                return Err(order_lane::needs_input());
+            }
+            fence.input_check()
+        };
+        let bounded_keys = self.keys.guarded(&fence, &check_input)?;
+        let process: &dyn Process = &fence;
+        let action = if design.is_some() {
+            json!({"kind":name.trim_start_matches("hoi4_"),"equipment":key,"factories":factories,"line":index,"design":design})
+        } else {
+            json!({"kind":name.trim_start_matches("hoi4_"),"equipment":key,"factories":factories,"line":index})
+        };
+        let before = production::lines(process)?;
+        let retry = actions.receipt_exists(id);
+        if !retry {
+            if let Some(wanted) = design {
+                design_edit::check_production_design(
+                    &designs::read_all(process)?,
+                    wanted,
+                    key,
+                )?;
+            }
+            if let Some(index) = index {
+                if before.get(index).and_then(|l| l.key.as_deref()) != Some(key) {
+                    return Err(Error::new(
+                        "invalid_target",
+                        "No own line with this index and equipment",
+                    ));
+                }
+            }
+        }
+        // The in-process backend (HOI4_BACKEND): setting a line's factories is one command through the game's
+        // own command path; no input, no focus. Adding a line stays on the GUI (not in the families yet).
+        // a new line with no design named, of equipment the country holds exactly one usable design of (trains,
+        // trucks, support equipment): that design is the selection window's only row, so the module can add it
+        // (tools 149, w129a: 30 train and equipment lines added by mouse in war turns, 2.1 s each)
+        let sole_design = match (index, design, retry) {
+            (None, None, false) => {
+                let all = designs::read_all(process)?;
+                let mut usable = all.iter().filter(|d| {
+                    d.variant.type_key == key && !d.variant.obsolete && d.variant.address != 0
+                });
+                match (usable.next(), usable.next()) {
+                    (Some(d), None) => Some(d.variant.address),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let mut inproc_route = match index {
+            Some(_) if !retry => inproc::route("production"),
+            // a NEW line (engineer 71, family production2): AddProductionLine(own tag, the named design, no
+            // organisation), then the factories through the production family; only with an explicit design
+            // or the only usable one (with several the GUI picks the selection window's first design, an order
+            // the reads do not hold)
+            None if !retry && (design.is_some() || sole_design.is_some()) => {
+                inproc::route("production2")
+                    .filter(|ch| inproc::family_usable(&ch.hello, "production", inproc::mode()))
+            }
+            _ => None,
+        };
+        let add_variant = match (index, design, inproc_route.is_some()) {
+            (None, Some(wanted), true) => designs::read_all(process)?
+                .iter()
+                .find(|d| d.variant.id == wanted && d.variant.address != 0)
+                .map(|d| d.variant.address),
+            (None, None, true) => sole_design,
+            _ => None,
+        };
+        if index.is_none() && add_variant.is_none() {
+            inproc_route = None;
+        }
+        if !retry && inproc_route.is_none() {
+            bounded_keys.preflight()?;
+        }
+        let keys = &bounded_keys;
+        // an order posted in process runs on the game's next frame: a read in the same
+        // millisecond still shows the old line (s7n, 24 Nov 2026: a line closed in process read
+        // back unchanged 4 ms later, NotApplied, and the balance rested two game days with 27
+        // factories idle). Unchanged counts only after IPC_SETTLE.
+        let ipc_posted: std::cell::Cell<Option<std::time::Instant>> =
+            std::cell::Cell::new(None);
+        let ipc_early = || {
+            ipc_posted
+                .get()
+                .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE)
+        };
+        let mut settle = || {
+            let now = production::lines(process)?;
+            // the lines of this equipment (by place and handle) and the list's length: a
+            // receipt that listed every line outgrew its record at ~380 lines (bu161c)
+            let detail = json!({"line_count": now.len(), "lines": now.iter().enumerate()
+                .filter(|(_, l)| l.key.as_deref() == Some(key))
+                .map(|(i, l)| json!({"index": i, "handle": l.handle, "equipment": l.key, "factories": l.requested}))
+                .collect::<Vec<_>>()});
+            let with_key: Vec<_> = now
+                .iter()
+                .filter(|l| l.key.as_deref() == Some(key))
+                .collect();
+            if retry {
+                // No pre-dispatch snapshot: settle only from what is observable now.
+                return Ok(if with_key.iter().any(|l| l.requested == factories) {
+                    journal::Outcome::Reached(detail)
+                } else if index.is_some() || !with_key.is_empty() {
+                    journal::Outcome::Diverged(detail)
+                } else {
+                    journal::Outcome::Unchanged(detail)
+                });
+            }
+            Ok(match index {
+                None => {
+                    let added: Vec<_> = now
+                        .iter()
+                        .filter(|l| !before.iter().any(|b| b.handle == l.handle))
+                        .collect();
+                    let design_ok = match design {
+                        None => true,
+                        Some(wanted) => designs::read_all(process)?.iter().any(|d| {
+                            d.variant.id == wanted
+                                && d.lines
+                                    .iter()
+                                    .any(|(h, _)| added.iter().any(|l| l.handle == *h))
+                        }),
+                    };
+                    if design_ok
+                        && added
+                            .iter()
+                            .any(|l| l.key.as_deref() == Some(key) && l.requested == factories)
+                    {
+                        journal::Outcome::Reached(detail)
+                    } else if added.is_empty() && ipc_early() {
+                        journal::Outcome::Unknown
+                    } else if added.is_empty() {
+                        journal::Outcome::Unchanged(detail)
+                    } else {
+                        journal::Outcome::Diverged(detail)
+                    }
+                }
+                Some(index) => {
+                    let line = &before[index];
+                    readback::line_factories(
+                        now.iter()
+                            .find(|l| l.handle == line.handle)
+                            .map(|l| l.requested),
+                        factories,
+                        line.requested,
+                        ipc_early(),
+                        detail,
+                    )
+                }
+            })
+        };
+        let mut dispatch = || {
+            authority.authorize(token, &epoch)?;
+            if let (None, Some(variant), Some(ch)) = (index, add_variant, inproc_route.as_mut())
+            {
+                let known: Vec<u64> = before.iter().map(|l| l.handle).collect();
+                let mut new_line = || {
+                    production::lines(process).ok().and_then(|now| {
+                        now.into_iter()
+                            .find(|l| {
+                                !known.contains(&l.handle) && l.key.as_deref() == Some(key)
+                            })
+                            .map(|l| (l.address, l.requested))
+                    })
+                };
+                match inproc::add_line(ch, variant, factories, &mut new_line) {
+                    inproc::Routed::Done(_) => {
+                        ipc_posted.set(Some(std::time::Instant::now()));
+                        return Ok(());
+                    }
+                    inproc::Routed::Refused(what) => return Err(inproc::refused_error(&what)),
+                    inproc::Routed::Gui => bounded_keys.preflight()?,
+                }
+            }
+            if let (Some(index), Some(ch)) = (index, inproc_route.as_mut()) {
+                let line = &before[index];
+                match inproc::production_op(line.requested, factories) {
+                    None => return Ok(()),
+                    Some((op, delta)) => {
+                        let vals = if delta == 0 { vec![] } else { vec![delta] };
+                        match ch.post(op, &[line.address], &vals, None, None) {
+                            Ok(reply) if inproc::all_posted(&reply) => {
+                                ipc_posted.set(Some(std::time::Instant::now()));
+                                return Ok(());
+                            }
+                            // the game's own check refused it: that is the answer (the GUI's
+                            // buttons post the same refused command)
+                            Ok(reply) if inproc::game_refused(&reply) => {
+                                return Err(inproc::refused_error(&format!(
+                                    "{key} line to {factories} factories"
+                                )))
+                            }
+                            // not run or refused by the module: the GUI path decides, in this same call
+                            Ok(_) | Err(_) => bounded_keys.preflight()?,
+                        }
+                    }
+                }
+            }
+            match index {
+                None => production::add(process, keys, key, factories, design, chords),
+                Some(index) => production::set(process, keys, index, key, factories, chords),
+            }
+        };
+        let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+        Ok(json!({"receipt":receipt}))
+    }
+
+    /// `event_choose`: through the controller (`Control` held) or, with `lane`, beside it on the module route only
+    /// (order_lane.rs): an input step is then refused before it is sent.
+    #[allow(unused_variables)]
+    fn order_event_choose(
+        &self,
+        process: &(dyn Process + Send + Sync),
+        name: &str,
+        args: &serde_json::Map<String, Value>,
+        ctl: order_lane::Ctl<'_>,
+    ) -> Result<Value> {
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
+        // the module lane: any input refused before it is sent (the call then goes through the controller)
+        let lane_refuse = || Err(order_lane::needs_input());
+        let lane_keys;
+        let own_keys: &dyn GameInput = if lane {
+            lane_keys = self.keys.guarded(process, &lane_refuse)?;
+            &*lane_keys
+        } else {
+            &*self.keys
+        };
+        allowed(args, &["event", "option", "request_id", "lease_token"])?;
+        let event = string(args, "event")?;
+        if event.is_empty() || event.len() > 128 || event.chars().any(char::is_control) {
+            return Err(Error::new("invalid_arguments", "Invalid event id"));
+        }
+        let option = match args.get("option") {
+            // a key ("germany.14.a"), its letter or the shown text: looked up in the open event
+            Some(Value::String(wanted)) => {
+                events::option_index(&events::list(process)?, event, wanted)?
+            }
+            other => other
+                .and_then(Value::as_u64)
+                .filter(|v| *v < 8)
+                .ok_or_else(|| {
+                    Error::new(
+                        "invalid_arguments",
+                        "option must be 0..7 or the option's key from hoi4_events option_keys",
+                    )
+                })? as usize,
+        };
+        let id = string(args, "request_id")?;
+        let token = string(args, "lease_token")?;
+        let epoch = guard.observe(process)?.epoch;
+        authority.authorize(token, &epoch)?;
+        let retry = actions.receipt_exists(id);
+        // engineer 76: the answer in process (family `events`), the mouse path as the fallback
+        let mut events_route = inproc::route("events");
+        let had_route = events_route.is_some();
+        if !retry {
+            if !events::is_open(process, event)? {
+                return Err(Error::new(
+                    "invalid_target",
+                    format!("Event {event} is not open"),
+                ));
+            }
+            if !had_route {
+                own_keys.preflight()?;
+            }
+        }
+        let action = json!({"kind":"event_choose","event":event,"option":option});
+        let keys = own_keys;
+        let mut settle = || {
+            let open = events::is_open(process, event)?;
+            let detail = json!({"event":event,"open":open});
+            Ok(if !open {
+                journal::Outcome::Reached(detail)
+            } else if retry {
+                journal::Outcome::Diverged(detail)
+            } else {
+                journal::Outcome::Unchanged(detail)
+            })
+        };
+        let mut events_reply = None;
+        let mut dispatch = || {
+            authority.authorize(token, &epoch)?;
+            // the window's own option click as one command: the window and its shown option count from the
+            // events read, the option by its shown place; the module checks the rest with the game's code
+            events_reply = module_in_process(&mut events_route, |ch| {
+                Ok(match events::window_of(process, event)? {
+                    Some((window, count)) => inproc_events::answer(ch, window, option, count)?,
+                    None => inproc::Routed::Gui,
+                })
+            })?;
+            if events_reply.is_some() {
+                return Ok(());
+            }
+            if had_route {
+                keys.preflight()?;
+            }
+            events::choose(process, keys, event, option)
+        };
+        let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+        Ok(with_inproc(receipt, events_reply))
+    }
+
+    /// `decision_take`: through the controller (`Control` held) or, with `lane`, beside it on the module route only
+    /// (order_lane.rs): an input step is then refused before it is sent.
+    #[allow(unused_variables)]
+    fn order_decision_take(
+        &self,
+        process: &(dyn Process + Send + Sync),
+        name: &str,
+        args: &serde_json::Map<String, Value>,
+        ctl: order_lane::Ctl<'_>,
+    ) -> Result<Value> {
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
+        // the module lane: any input refused before it is sent (the call then goes through the controller)
+        let lane_refuse = || Err(order_lane::needs_input());
+        let lane_keys;
+        let own_keys: &dyn GameInput = if lane {
+            lane_keys = self.keys.guarded(process, &lane_refuse)?;
+            &*lane_keys
+        } else {
+            &*self.keys
+        };
+        allowed(args, &["decision", "target", "request_id", "lease_token"])?;
+        let key = string(args, "decision")?;
+        let target = match args.get("target") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 96)
+                    .ok_or_else(|| {
+                        Error::new(
+                            "invalid_arguments",
+                            "target must be the target's name as the row shows it",
+                        )
+                    })?,
+            ),
+        };
+        if key.is_empty()
+            || key.len() > 128
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(Error::new("invalid_arguments", "Invalid decision key"));
+        }
+        let id = string(args, "request_id")?;
+        let token = string(args, "lease_token")?;
+        let epoch = guard.observe(process)?.epoch;
+        authority.authorize(token, &epoch)?;
+        // the module's own list gives the decision object without the panel (an untargeted decision): no input
+        let module_list = target
+            .is_none()
+            .then(inproc_decisions::channel)
+            .flatten()
+            .and_then(|mut ch| inproc_decisions::read(&mut ch).ok());
+        let module_ptr = module_list
+            .as_ref()
+            .and_then(|r| inproc_decisions::pointer(r, key));
+        if !actions.receipt_exists(id) && module_ptr.is_none() {
+            own_keys.preflight()?;
+        }
+        let action = json!({"kind":"decision_take","decision":key,"target":target});
+        let keys = own_keys;
+        let pp_before = decisions::political_power(process)?;
+        let retry = actions.receipt_exists(id);
+        // The dispatch's own same-attempt proof (PP spent, timer or entry gone) decides:
+        // political power rises on its own, so a later read cannot disprove it.
+        let verified = std::cell::Cell::new(false);
+        let via_module = std::cell::Cell::new(false);
+        let mut settle = || {
+            // after a module post: the module's own read of the status (in effect, running, cooldown)
+            let module_now = via_module
+                .get()
+                .then(inproc_decisions::channel)
+                .flatten()
+                .and_then(|mut ch| inproc_decisions::read(&mut ch).ok());
+            let rows = match &module_now {
+                Some(reply) => reply["decisions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|d| d["key"] == key)
+                    .map(|d| json!({"decision":key,"active_timer":d["running"],"in_effect":d["taken"],
+                        "cooldown":d["cooldown"],"enabled":d["enabled"]}))
+                    .collect(),
+                None => decisions::state(process)?,
+            };
+            let mine: Vec<_> = rows.iter().filter(|r| r["decision"] == key).collect();
+            let pp = decisions::political_power(process)?;
+            let detail = json!({"decision_rows":mine,"political_power_raw":pp});
+            let timer = mine.iter().any(|r| {
+                r["active_timer"] == true
+                    || r["in_effect"] == true
+                    || r["cooldown"].as_i64().is_some_and(|c| c >= 0)
+            });
+            Ok(if retry {
+                // No pre-dispatch evidence: report what is observable.
+                if timer {
+                    journal::Outcome::Reached(detail)
+                } else {
+                    journal::Outcome::Diverged(detail)
+                }
+            } else {
+                settle::decision(
+                    verified.get(),
+                    timer,
+                    pp_before as i64,
+                    pp as i64,
+                    decisions::cost(process, key)
+                        .map(|c| (c * decisions::PP_UNITS).round() as i64),
+                )
+                .outcome(detail)
+            })
+        };
+        // engineer 76: the decision in process (family `decisions`): the panel's row gives the decision object
+        let mut decisions_route = inproc::route("decisions");
+        let mut decisions_reply = None;
+        let mut dispatch = || {
+            authority.authorize(token, &epoch)?;
+            if let Some((decision, _)) = module_ptr {
+                // the game's own check decides (a refusal is the answer); nothing else is tried
+                decisions_reply = module_in_process(&mut decisions_route, |ch| {
+                    Ok(inproc_picks::decision(ch, decision))
+                })?;
+                if decisions_reply.is_some() {
+                    via_module.set(true);
+                    verified.set(true);
+                    return Ok(());
+                }
+                own_keys.preflight()?;
+            }
+            let mut post = |decision: u64| -> Result<bool> {
+                decisions_reply = module_in_process(&mut decisions_route, |ch| {
+                    Ok(inproc_picks::decision(ch, decision))
+                })?;
+                Ok(decisions_reply.is_some())
+            };
+            decisions::take(process, keys, key, target, &mut post)?;
+            verified.set(true);
+            Ok(())
+        };
+        let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+        Ok(with_inproc(receipt, decisions_reply))
+    }
+
+    /// `construction_add`: through the controller (`Control` held) or, with `lane`, beside it on the module route only
+    /// (order_lane.rs): an input step is then refused before it is sent.
+    #[allow(unused_variables)]
+    fn order_construction_add(
+        &self,
+        process: &(dyn Process + Send + Sync),
+        name: &str,
+        args: &serde_json::Map<String, Value>,
+        ctl: order_lane::Ctl<'_>,
+    ) -> Result<Value> {
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
+        // the module lane: any input refused before it is sent (the call then goes through the controller)
+        let lane_refuse = || Err(order_lane::needs_input());
+        let lane_keys;
+        let own_keys: &dyn GameInput = if lane {
+            lane_keys = self.keys.guarded(process, &lane_refuse)?;
+            &*lane_keys
+        } else {
+            &*self.keys
+        };
+        allowed(
+            args,
+            &[
+                "building",
+                "state_id",
+                "province_id",
+                "count",
+                "fill",
+                "bulk",
+                "request_id",
+                "lease_token",
+            ],
+        )?;
+        let key = string(args, "building")?;
+        // fill (with bulk): the state's free slots for the building in one Shift+Click
+        let fill = args.get("bulk").and_then(Value::as_bool).unwrap_or(false)
+            && args.get("fill").and_then(Value::as_bool).unwrap_or(false);
+        let province = match args.get("province_id") {
+            None => None,
+            Some(v) => Some(v.as_i64().filter(|v| (1..100_000).contains(v)).ok_or_else(
+                || Error::new("invalid_arguments", "province_id must be 1..99999"),
+            )? as i32),
+        };
+        if key.is_empty()
+            || key.len() > 64
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(Error::new("invalid_arguments", "Invalid building key"));
+        }
+        let state = args
+            .get("state_id")
+            .and_then(Value::as_i64)
+            .filter(|v| (1..4096).contains(v))
+            .ok_or_else(|| Error::new("invalid_arguments", "state_id must be 1..4095"))?
+            as i32;
+        let count = args
+            .get("count")
+            .map(|v| v.as_i64().filter(|v| (1..=10).contains(v)))
+            .unwrap_or(Some(1))
+            .ok_or_else(|| Error::new("invalid_arguments", "count must be 1..10"))?;
+        let id = string(args, "request_id")?;
+        let token = string(args, "lease_token")?;
+        let epoch = guard.observe(process)?.epoch;
+        authority.authorize(token, &epoch)?;
+        let action = json!({"kind":"construction_add","building":key,"state_id":state,"province_id":province,"count":count});
+        let start = construction::queued(process, key, state)?;
+        let retry = actions.receipt_exists(id);
+        // engineer 82: in process (family `construction`): the map click's own command, one per click, the building
+        // reference as the game builds it (a province building on the named province, a state building in the
+        // state); Shift's fill and a province building without a province stay on the mouse
+        let mut build_route = if retry || fill {
+            None
+        } else {
+            inproc::route("construction")
+        };
+        let placement = match build_route {
+            Some(_) => ui::read(process, |r, i| {
+                crate::construction::template_placement(r, i, key)
+            })
+            .ok(),
+            None => None,
+        };
+        let on_province = placement.is_some_and(|(_, p)| p);
+        let template = placement
+            .filter(|(_, p)| !*p || province.is_some())
+            .map(|(t, _)| t);
+        if template.is_none() {
+            build_route = None;
+        }
+        let in_process = build_route.is_some();
+        let location = if on_province {
+            province.unwrap_or(0)
+        } else {
+            state
+        };
+        if !retry && !in_process {
+            own_keys.preflight()?;
+        }
+        let keys = own_keys;
+        // a command posted in process runs on the game's next frame: an unchanged queue counts only after IPC_SETTLE
+        let ipc_posted: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
+        // The pre-input amount is stored in the intent, so a retry settles against it.
+        let mut settle = |baseline: &Value| {
+            let original = baseline.as_i64().unwrap_or(start);
+            let now = construction::queued(process, key, state)?;
+            let detail = json!({"building":key,"state_id":state,"queued_in_state":now,"queued_before":original});
+            let early = ipc_posted
+                .get()
+                .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE);
+            if early && now < original + count {
+                return Ok(journal::Outcome::Unknown);
+            }
+            Ok(settle::queue_growth(original, now, count).outcome(detail))
+        };
+        let mut build_reply = None;
+        let mut dispatch = || {
+            authority.authorize(token, &epoch)?;
+            if let Some(t) = template {
+                build_reply = module_in_process(&mut build_route, |ch| {
+                    Ok(inproc_construction::add(
+                        ch,
+                        t,
+                        location,
+                        on_province,
+                        count,
+                    ))
+                })?;
+                if build_reply.is_some() {
+                    ipc_posted.set(Some(Instant::now()));
+                    return Ok(());
+                }
+                keys.preflight()?;
+            }
+            construction::add(process, keys, key, state, count, province, fill)
+        };
+        let receipt = actions.execute_baselined(
+            id,
+            &epoch,
+            action,
+            json!(start),
+            &mut settle,
+            &mut dispatch,
+        )?;
+        Ok(with_inproc(receipt, build_reply))
+    }
+
+}
+
 fn module_in_process(
     route: &mut Option<inproc::Channel>,
     f: impl FnOnce(&mut inproc::Channel) -> Result<inproc::Routed>,
