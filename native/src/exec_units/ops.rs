@@ -742,16 +742,16 @@ impl Default for PlanningFigure {
     }
 }
 
-/// The planning figure from a `hoi4_defines` answer: `{NAME: value or null, ...}` with the source
-/// file as `source` (on the body or on the define: `{NAME: {value, source}}`); a define the answer
+/// The planning figure from a `hoi4_defines` answer (`{values: {NAME: value or null}, file:
+/// {NAME: file}, content: folder}`; a flat `{NAME: value}` is read too); a define the answer
 /// leaves null, or no answer, takes the vanilla value.
 pub fn planning_figure(body: Option<&Value>) -> PlanningFigure {
     let read = |name: &str| -> Option<(f64, Value)> {
         let b = body?;
         let v = b.get(name).or_else(|| b["values"].get(name)).or_else(|| b["defines"].get(name))?;
         let x = v.as_f64().or_else(|| v["value"].as_f64()).filter(|x| x.is_finite() && *x > 0.0)?;
-        let src = [&v["source"], &b["sources"][name], &b["source"], &b["file"]].into_iter().find(|s| !s.is_null()).cloned().unwrap_or(Value::Null);
-        Some((x, src))
+        let file = [&b["file"][name], &v["source"], &b["sources"][name], &b["source"]].into_iter().find(|s| s.is_string()).cloned().unwrap_or(Value::Null);
+        Some((x, json!({"file": file, "folder": b["content"]})))
     };
     let mut used = serde_json::Map::new();
     let mut take = |name: &str, vanilla: f64| -> f64 {
