@@ -382,7 +382,8 @@ pub(super) fn shape_sample() -> Value {
 
 /// A connected target line through `stops` in their order (pure): each leg is the shortest land path between two
 /// consecutive stops over the provinces of `inside` (the line's states), else over any land, joined without repeating
-/// the joint. None when a leg has no path. This is the province line an offensive across states side by side gets in
+/// the joint; a leg that comes back over a province already on the line cuts the loop there, so no province is ever
+/// listed twice (the module refuses such a line: "a province is listed twice"). None when a leg has no path. This is the province line an offensive across states side by side gets in
 /// process (COrderNewFrontCommand takes the target line in drawing order, as the X stroke's line).
 pub(super) fn line_through(stops: &[i32], inside: &BTreeSet<i32>, nb: &HashMap<i32, Vec<i32>>) -> Option<Vec<i32>> {
     let leg = |a: i32, b: i32, keep: &dyn Fn(i32) -> bool| -> Option<Vec<i32>> {
@@ -416,7 +417,14 @@ pub(super) fn line_through(stops: &[i32], inside: &BTreeSet<i32>, nb: &HashMap<i
             continue;
         }
         let path = leg(at, next, &|p| inside.contains(&p)).or_else(|| leg(at, next, &|_| true))?;
-        line.extend(path.into_iter().skip(1));
+        for p in path.into_iter().skip(1) {
+            // never a province twice (the module refuses such a line): a leg coming back over the line cuts the loop
+            if let Some(i) = line.iter().position(|&q| q == p) {
+                line.truncate(i + 1);
+            } else {
+                line.push(p);
+            }
+        }
         at = next;
     }
     Some(line)
@@ -439,6 +447,49 @@ mod line_tests {
         assert_eq!(line_through(&[1, 7], &inside, &nb), None);
         assert_eq!(line_through(&[], &inside, &nb), None);
         assert_eq!(line_through(&[4], &inside, &nb), Some(vec![4]));
+    }
+
+    #[test]
+    fn a_joined_line_never_lists_a_province_twice() {
+        // a star: stops on three arms around the hub 0, so each leg goes back through the hub; and a stop met again
+        let nb: HashMap<i32, Vec<i32>> = HashMap::from([
+            (0, vec![1, 3, 5]), (1, vec![0, 2]), (2, vec![1]), (3, vec![0, 4]), (4, vec![3]), (5, vec![0, 6]), (6, vec![5]),
+        ]);
+        let inside: BTreeSet<i32> = (0..=6).collect();
+        for stops in [vec![2, 4, 6], vec![2, 4, 2], vec![1, 2, 1, 4], vec![6, 0, 4, 0, 2]] {
+            let line = line_through(&stops, &inside, &nb).expect("connected");
+            let unique: BTreeSet<i32> = line.iter().copied().collect();
+            assert_eq!(unique.len(), line.len(), "{stops:?} -> {line:?}");
+            assert_eq!(line.last(), stops.last(), "{stops:?} -> {line:?}");
+            assert!(line.windows(2).all(|w| nb[&w[0]].contains(&w[1])), "connected {stops:?} -> {line:?}");
+        }
+        assert_eq!(line_through(&[2, 4, 6], &inside, &nb), Some(vec![2, 1, 0, 5, 6]));
+    }
+
+    /// The war bed's case (Army 1 across five Polish border states in their asked order, refused live with "a province is
+    /// listed twice") on the real map; skipped without HOI4_TEST_GAME (the game folder).
+    #[test]
+    fn the_war_beds_five_state_line_has_no_repeat_on_the_real_map() {
+        let Some(dir) = std::env::var("HOI4_TEST_GAME").ok().map(std::path::PathBuf::from) else { return };
+        let nb = neighbours(&dir).expect("map");
+        let vps = super::super::mapdata::state_victory_points(&dir).ok();
+        let pos = super::super::mapdata::positions(&dir).ok();
+        let mut inside = BTreeSet::new();
+        let mut stops = Vec::new();
+        for s in [72, 85, 97, 98, 807] {
+            let provs = super::super::mapdata::state_provinces(&dir, s).expect("state");
+            inside.extend(provs.iter().copied());
+            stops.push(
+                super::super::default_objective(false, vps.as_ref().and_then(|v| v.get(&s)).map(Vec::as_slice), &provs, &[], |p| {
+                    pos.as_ref().and_then(|m| m.get(&p).copied())
+                })
+                .or_else(|| provs.first().copied()) // no victory point and no front here: the state's first province
+                .expect("objective"),
+            );
+        }
+        let line = line_through(&stops, &inside, &nb).expect("a line");
+        let unique: BTreeSet<i32> = line.iter().copied().collect();
+        assert_eq!(unique.len(), line.len(), "{line:?}");
     }
 }
 
