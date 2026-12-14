@@ -145,6 +145,7 @@ mod mapmode;
 mod maptarget;
 pub mod menu;
 mod menu_guard;
+pub mod start_probe;
 mod mgmt;
 mod mio_act;
 mod mios;

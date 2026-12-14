@@ -39,6 +39,18 @@ pub struct MenuMode {
     directory: PathBuf,
     bound: OnceLock<MacClock>,
     why: Error,
+    /// The last failure reported (a retry that fails for the same reason stays quiet).
+    last: std::sync::Mutex<String>,
+}
+
+/// The one line of a retry that fails for a new reason, or None when the reason is the one last reported. Pure.
+pub fn retry_line(last: &mut String, e: &Error) -> Option<String> {
+    let now = format!("{} ({})", e.message, e.code);
+    if *last == now {
+        return None;
+    }
+    *last = now.clone();
+    Some(format!("menu mode: the binding still fails: {now}"))
 }
 
 impl MenuMode {
@@ -47,11 +59,14 @@ impl MenuMode {
             "menu mode: {} ({}); the binding is tried again at each call",
             why.message, why.code
         );
+        super::start_probe::report(&*process, Some(directory), &why.message);
+        let last = std::sync::Mutex::new(format!("{} ({})", why.message, why.code));
         MenuMode {
             process,
             directory: directory.to_path_buf(),
             bound: OnceLock::new(),
             why,
+            last,
         }
     }
     /// The full adapter once a game is loaded.
@@ -63,9 +78,20 @@ impl MenuMode {
             Ok(c) => {
                 let _ = self.bound.set(c);
                 eprintln!("menu mode ended: a game is loaded, every tool is served");
+                if super::start_probe::wanted() {
+                    super::start_probe::report(&*self.process, Some(&self.directory), "start after the menu");
+                }
                 self.bound.get()
             }
-            Err(e) if no_game_yet(&e) => None,
+            Err(e) if no_game_yet(&e) => {
+                let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(line) = retry_line(&mut last, &e) {
+                    eprintln!("{line}");
+                    drop(last);
+                    super::start_probe::report(&*self.process, Some(&self.directory), &e.message);
+                }
+                None
+            }
             Err(e) => {
                 eprintln!(
                     "binding after the menu failed: {} ({}) {}",
@@ -198,5 +224,15 @@ mod tests {
         let menu = Error::new("invalid_gui_geometry", "In-game Mac idler required")
             .during("input binding");
         assert!(no_game_yet(&menu));
+    }
+    #[test]
+    fn a_retry_that_fails_again_for_the_same_reason_stays_quiet() {
+        let e = Error::new("invalid_gui_geometry", "In-game Mac idler required");
+        let mut last = format!("{} ({})", e.message, e.code);
+        assert_eq!(retry_line(&mut last, &e), None);
+        let moved = Error::new("invalid_gui_geometry", "Exact Mac game GUI required (idler)");
+        let line = retry_line(&mut last, &moved).unwrap();
+        assert!(line.starts_with("menu mode: the binding still fails: Exact Mac game GUI"), "{line}");
+        assert_eq!(retry_line(&mut last, &moved), None);
     }
 }

@@ -633,6 +633,25 @@ pub(crate) fn mac_field(class: &Class, mac: u64) -> Result<u64> {
     macos_field(crate::builds::READER_BUILD, class, mac)
 }
 
+/// How `class`+`mac` reads on the running macOS build, for diagnostics (the start probe): the offset (None when
+/// refused) and its standing: key_build, build_unmoved, verified, class_unmoved, unverified or refused. Notes nothing.
+pub(crate) fn mac_field_standing(class: &Class, mac: u64) -> (Option<u64>, &'static str) {
+    let build = crate::builds::READER_BUILD;
+    if build == MACOS_KEY_BUILD {
+        return (Some(mac), "key_build");
+    }
+    match macos_table(build) {
+        Err(_) => (None, "refused"),
+        Ok(t) if !t.moved => (Some(mac), "build_unmoved"),
+        Ok(t) => match t.carry(class.name, mac) {
+            Carry::Verified(v) => (Some(v), "verified"),
+            Carry::ClassUnmoved(v) => (Some(v), "class_unmoved"),
+            Carry::Unverified(v, _) => (Some(v), "unverified"),
+            Carry::Refused(_) => (None, "refused"),
+        },
+    }
+}
+
 /// Field offset of `class`+`mac` (a key-build offset) on macOS build `build`.
 pub(crate) fn macos_field(build: &str, class: &Class, mac: u64) -> Result<u64> {
     if build == MACOS_KEY_BUILD {

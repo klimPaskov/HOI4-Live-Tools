@@ -547,7 +547,7 @@ const POST_GAP: Duration = Duration::from_millis(60);
 const READ_OPS: &[&str] = &[
     "armies", "intel", "read", "raids", "hello", "typed_read", "typed_crews", "status", "navair_read",
     "land_read", "capture", "produce_stats", "orders", "mios", "fronts", "dominance", "diplomacy_actions",
-    "surrender", "decisions", "bundle",
+    "surrender", "decisions", "bundle", "witness",
 ];
 
 pub(super) fn is_read_op(op: &str) -> bool {
