@@ -2714,12 +2714,24 @@ impl Lane for DecisionsLane {
                 if !key.is_empty() && left_to_rules(key) && r["enabled"] == json!(true) {
                     why_not.push(format!("{key}: left to the plan's rules (none holds now)"));
                 }
+                // a decision the game holds back only for the power is weighed like an enabled
+                // one (it goes to the worth-taking-when-the-power-pays list)
+                let for_power = r["blocked"] == json!("political_power");
+                let open = r["enabled"] == json!(true) || for_power;
+                if open && !key.is_empty() {
+                    // an offered decision passed over says why in the row
+                    if crate::plan_run::decision_forbidden(plan, key) {
+                        why_not.push(format!("{key}: never taken (the plan's rule)"));
+                    } else if resting(key) {
+                        why_not.push(format!("{key}: waiting on its last order"));
+                    }
+                }
                 if key.is_empty()
                     || left_to_rules(key)
                     || crate::plan_run::decision_forbidden(plan, key)
                     || resting(key)
-                    || r["enabled"] != json!(true)
-                    || !r["blocked"].is_null()
+                    || !open
+                    || !(r["blocked"].is_null() || for_power)
                     || r["active_timer"].as_bool().unwrap_or(false)
                 {
                     continue;
@@ -2756,10 +2768,10 @@ impl Lane for DecisionsLane {
                 let delay = if into <= 0.0 {
                     String::new()
                 } else if let Some(why) = &value_unknown {
-                    why_not.push(format!("{key}: worth {value:+.1} factory-years, held: it would spend {into:.0} of the {reserve:.0} the plan's picks save for and {why}"));
+                    why_not.push(format!("{key}: worth {value:+.1} factory-years, held: it would spend {into:.0} of the {reserve:.0} the plan's next pick saves for and {why}"));
                     continue;
                 } else if income.is_none() {
-                    why_not.push(format!("{key}: worth {value:+.1} factory-years, held: it would spend {into:.0} of the {reserve:.0} the plan's picks save for and the power income is {income_from}"));
+                    why_not.push(format!("{key}: worth {value:+.1} factory-years, held: it would spend {into:.0} of the {reserve:.0} the plan's next pick saves for and the power income is {income_from}"));
                     continue;
                 } else {
                     let days = income.map(|i| into / i);
@@ -2769,10 +2781,10 @@ impl Lane for DecisionsLane {
                     };
                     if let Some(lost) = lost.filter(|l| *l >= value) {
                         worth_left = true;
-                        why_not.push(format!("{key}: worth {value:+.1} factory-years, but it delays the plan's picks {:.0} days, worth {lost:.1}", days.unwrap_or(0.0)));
+                        why_not.push(format!("{key}: worth {value:+.1} factory-years, but it delays the plan's next pick {:.0} days, worth {lost:.1}", days.unwrap_or(0.0)));
                         continue;
                     }
-                    format!("; it delays the plan's picks by {} ({into:.0} of the {reserve:.0} they save for{})",
+                    format!("; it delays the plan's next pick by {} ({into:.0} of the {reserve:.0} it saves for{})",
                         days.map_or(String::new(), |dd| format!("{dd:.0} days at {:.2} a day, income {income_from}", income.unwrap_or(0.0))),
                         lost.map_or(String::new(), |l| format!(", the delay worth {l:.1} factory-years")))
                 };
@@ -2783,14 +2795,14 @@ impl Lane for DecisionsLane {
             }
             if !short.is_empty() {
                 why_not.push(format!(
-                    "worth taking when the power pays: {} ({budget:.0} free above the plan's picks' {reserve:.0})",
+                    "worth taking when the power pays: {} ({budget:.0} free above the plan's next pick's {reserve:.0})",
                     short.join(", ")
                 ));
             }
             self.worth_untaken = Some(worth_left && best.is_none());
             if let Some((_, key, terms, value, cost)) = best {
                 pick = Some((key, None, None, format!(
-                    "by value: {value:+.1} factory-years for {cost:.0} political power ({terms}); {:.0} free above the plan's picks' {reserve:.0}",
+                    "by value: {value:+.1} factory-years for {cost:.0} political power ({terms}); {:.0} free above the plan's next pick's {reserve:.0}",
                     pp - reserve
                 )));
             }
@@ -2814,7 +2826,7 @@ impl Lane for DecisionsLane {
             let shown: Vec<String> = why_not.iter().take(8).cloned().collect();
             let offered = rows.iter().filter(|r| r["enabled"] == json!(true)).count();
             self.quiet(&mut d, h, format!(
-                "no decision taken: {} offered, {offered} enabled, {pp:.0} power ({reserve:.0} held for the plan's picks{}): {}{}",
+                "no decision taken: {} offered, {offered} enabled, {pp:.0} power ({reserve:.0} held for the plan's next pick{}): {}{}",
                 rows.len(),
                 {
                     let picks: Vec<String> = mem.get("politics:reserve").and_then(|v| v["picks"].as_array().cloned()).unwrap_or_default()

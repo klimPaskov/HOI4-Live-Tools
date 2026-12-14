@@ -317,6 +317,12 @@ pub(super) struct Memory {
     /// What each idea a politics read listed does (its `effects`), for the value of the plan's
     /// picks the reserve holds power for.
     pp_effects: HashMap<String, Value>,
+    /// What each plan pick's idea is worth (factory-years) where its effects were read and priced:
+    /// the order of the plan's picks by value per power ([`politics_reserve`]).
+    pub(super) pp_value: HashMap<String, f64>,
+    /// The plan pick next in line (its key): the one the reserve saves for and the picks lane
+    /// buys first.
+    pub(super) pol_next: Option<String>,
     /// Categories whose seat list is to be read once: the game's own politics alert lit (a seat
     /// may have been vacated by a script), see [`politics_listing`].
     pp_list_due: BTreeSet<String>,
@@ -9704,11 +9710,12 @@ fn politics_auto_choice(
     Err((format!("{held}; nothing better enabled"), waiting))
 }
 
-/// The power the plan's own pending `politics` picks hold back now (the sum of their `cost`),
-/// with what each pick does for the digest. A pick holds its cost only while it could be bought
-/// now: its `when` holds (or it has none) and it is not backing off after the game refused it
-/// (tick step 4). Power held for a pick the game cannot take is idle power, so a gated or
-/// refused pick is paid for once it opens, from the power there is then.
+/// The power the plan's own pending `politics` picks hold back now: the cost of the one pick next
+/// in line, never the sum of every pick (a reserve for four picks at once held 550 of an income of
+/// 1.33 a day, 410 days away, while one decision waited). A pick is in line only while it could be
+/// bought now: its `when` holds (or it has none) and it is not backing off after the game refused
+/// it (tick step 4). Next is the best by value per power among them when every one is valued, else
+/// the first in the plan's order (an unknown value is not zero: the plan is the prior).
 pub(super) fn politics_reserve(
     state: &mut State,
     tools: &dyn Tools,
@@ -9745,12 +9752,10 @@ pub(super) fn politics_reserve_valued(
     let valued = lease.is_some();
     let mut unpriced = Vec::new();
     let mut read_failed = None;
-    let mut reserve = 0.0;
     let mut lines = Vec::new();
-    // the held picks' value in factory-years, from their ideas' effects a politics read listed;
-    // None while one of them is unread or unvalued
-    let mut value = Some(0.0);
     let mut ctx: Option<crate::pick_value::Ctx> = None;
+    // the picks in line: (plan index, key, idea, cost, value per the memo)
+    let mut due: Vec<(usize, String, String, f64, Option<f64>)> = Vec::new();
     for (index, pick) in list(plan, "politics").iter().enumerate() {
         let key = super::politics_key(index, pick);
         if state.done.contains_key(&key) {
@@ -9761,7 +9766,7 @@ pub(super) fn politics_reserve_valued(
         };
         let idea = text(&pick["idea"]).to_string();
         // A pick the game refused while the power was below its cost was refused for power:
-        // it keeps its cost (live 16 Nov 2026: the stability pick, refused at 76 of 150, let
+        // it keeps its place (live 16 Nov 2026: the stability pick, refused at 76 of 150, let
         // the standing policy spend 81 points the next day and waited two more months).
         let short_of_power = state.pol_pp_at_fail.get(&key).is_some_and(|pp| *pp < cost);
         // A pick the game refused while the power covered its cost was not refused for power (a
@@ -9770,52 +9775,16 @@ pub(super) fn politics_reserve_valued(
         // Schacht) out of the standing policy for the whole war (cmps1, 27 Nov 2026: 480-800
         // political power banked, "saved for the next buy").
         if let Some(pp) = state.pol_pp_at_fail.get(&key).filter(|pp| **pp >= cost) {
-            lines.push(format!(
-                "{idea} not held (refused at {pp:.0} power: not for power)"
-            ));
+            lines.push(format!("{idea} not held (refused at {pp:.0} power: not for power)"));
             continue;
         }
         if state.skipped(now, "pol", &key) && !short_of_power {
-            let left = state
-                .bad
-                .get(&skip_key("pol", &key))
-                .map_or(0, |until| until.saturating_sub(now) / DAY);
-            lines.push(format!(
-                "{idea} not held (refused, tried again in {left} days)"
-            ));
+            let left = state.bad.get(&skip_key("pol", &key)).map_or(0, |until| until.saturating_sub(now) / DAY);
+            lines.push(format!("{idea} not held (refused, tried again in {left} days)"));
             continue;
         }
         match when_holds(state, tools, &pick["when"], now) {
             Truth::True => {
-                // payable now (the power covers it after the picks before it): its lane has had
-                // the power since then; past the grace it holds nothing back, so the standing
-                // order spends the power by value (t1939n, 27 Nov 2026: 975 of 1123 power held
-                // for months for picks no lane bought: laws already in force, advisers the lane
-                // never reached)
-                let payable = when_holds(
-                    state,
-                    tools,
-                    &json!(format!("pp >= {}", reserve + cost)),
-                    now,
-                ) == Truth::True;
-                if payable {
-                    let since = *state
-                        .manage
-                        .pol_payable_since
-                        .entry(key.clone())
-                        .or_insert(now);
-                    if now.saturating_sub(since) > super::plan_xp::HOLD_GRACE {
-                        lines.push(format!(
-                            "{idea} not held (payable for {} days and not bought)",
-                            now.saturating_sub(since) / DAY
-                        ));
-                        continue;
-                    }
-                } else {
-                    state.manage.pol_payable_since.remove(&key);
-                }
-                reserve += cost;
-                lines.push(format!("{idea} holds {cost}"));
                 if let Some(lease) = lease.filter(|_| !state.manage.pp_effects.contains_key(&idea)) {
                     let category = text(&pick["category"]).to_string();
                     let args = json!({"category": category, "slot": pick["slot"].as_u64().unwrap_or(0),
@@ -9828,27 +9797,79 @@ pub(super) fn politics_reserve_valued(
                         Err(e) => read_failed = Some(format!("hoi4_politics_options {category} for {idea}: {e}")),
                     }
                 }
-                let effects = state.manage.pp_effects.get(&idea).cloned().filter(|_| valued);
-                let v = effects.as_ref().and_then(|e| {
-                    let ctx = ctx.get_or_insert_with(|| {
-                        let economy = tools.call("hoi4_economy", &json!({})).unwrap_or_default();
-                        crate::pick_value::Ctx::from_reads(&economy, None, plan)
-                    });
-                    crate::pick_value::value(e, ctx, plan).map(|(v, _, _)| v)
-                });
-                if effects.is_some() && v.is_none() {
-                    unpriced.push(idea.clone());
+                if valued && !state.manage.pp_value.contains_key(&idea) {
+                    if let Some(effects) = state.manage.pp_effects.get(&idea).cloned() {
+                        let ctx = ctx.get_or_insert_with(|| {
+                            let economy = tools.call("hoi4_economy", &json!({})).unwrap_or_default();
+                            crate::pick_value::Ctx::from_reads(&economy, None, plan)
+                        });
+                        match crate::pick_value::value(&effects, ctx, plan) {
+                            Some((v, _, _)) => {
+                                state.manage.pp_value.insert(idea.clone(), v);
+                            }
+                            None => unpriced.push(idea.clone()),
+                        }
+                    }
                 }
-                value = value.zip(v).map(|(a, b)| a + b);
+                let v = state.manage.pp_value.get(&idea).copied();
+                due.push((index, key, idea, cost, v));
             }
             Truth::False => lines.push(format!("{idea} not held (its when does not hold)")),
             Truth::Unknown => lines.push(format!("{idea} not held (its when cannot be read)")),
         }
     }
+    // the line: best value per power when every pick in it is valued, else the plan's order
+    let by_value = !due.is_empty() && due.iter().all(|d| d.4.is_some());
+    if by_value {
+        due.sort_by(|a, b| {
+            let pa = a.4.unwrap_or(0.0) / a.3.max(1.0);
+            let pb = b.4.unwrap_or(0.0) / b.3.max(1.0);
+            pb.total_cmp(&pa).then(a.0.cmp(&b.0))
+        });
+    }
+    let order = if by_value { "best value per power" } else { "the plan's order: a pick in line is not valued yet" };
+    // payable now and not bought within the grace: its lane does not buy it, so it holds nothing
+    // back and the next one is in line (t1939n, 27 Nov 2026: 975 of 1123 power held for months for
+    // picks no lane bought: laws already in force, advisers the lane never reached)
+    let mut next: Option<(String, String, f64, Option<f64>)> = None;
+    for (_, key, idea, cost, v) in &due {
+        if next.is_some() {
+            state.manage.pol_payable_since.remove(key);
+            continue;
+        }
+        let payable = when_holds(state, tools, &json!(format!("pp >= {cost}")), now) == Truth::True;
+        if payable {
+            let since = *state.manage.pol_payable_since.entry(key.clone()).or_insert(now);
+            if now.saturating_sub(since) > super::plan_xp::HOLD_GRACE {
+                lines.push(format!("{idea} not held (payable for {} days and not bought)", now.saturating_sub(since) / DAY));
+                continue;
+            }
+        } else {
+            state.manage.pol_payable_since.remove(key);
+        }
+        next = Some((key.clone(), idea.clone(), *cost, *v));
+    }
+    let worth = |v: Option<f64>, cost: f64| {
+        v.map_or_else(|| "not valued".to_string(), |v| format!("worth {v:+.1}, {:.3} a power", v / cost.max(1.0)))
+    };
+    if let Some((_, nidea, ncost, nv)) = &next {
+        lines.push(format!("{nidea} holds {ncost} (next in line by {order}; {})", worth(*nv, *ncost)));
+        for (_, _, idea, cost, v) in &due {
+            if idea != nidea && !lines.iter().any(|l| l.starts_with(&format!("{idea} not held"))) {
+                lines.push(format!("{idea} waits after {nidea} ({cost} power, {})", worth(*v, *cost)));
+            }
+        }
+    }
+    state.manage.pol_next = next.as_ref().map(|n| n.0.clone());
     Reserve {
-        pp: reserve,
+        pp: next.as_ref().map_or(0.0, |n| n.2),
         lines,
-        value: if valued { value } else { None },
+        // the next pick's value; None while a pick in line is unvalued (which is next is open)
+        value: match (&next, valued) {
+            (_, false) => None,
+            (None, true) => Some(0.0),
+            (Some(n), true) => n.3.filter(|_| by_value),
+        },
         unpriced,
         read_failed,
     }
@@ -15162,7 +15183,8 @@ mod tests {
         politics_listed(&mut state, "government", &json!({"options": [{"idea": "law_a", "effects": effects}]}), START);
         // law_b unread: read in this hour without a window; the read does not answer here
         let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
-        assert_eq!(r.pp, 250.0);
+        // one pick unvalued: the plan's order is the prior, the reserve is its first pick alone
+        assert_eq!(r.pp, 150.0, "{:?}", r.lines);
         assert_eq!(r.value, None, "law_b unread");
         assert!(r.read_failed.as_deref().is_some_and(|f| f.contains("law_b")), "{:?}", r.read_failed);
         let asked = tools.calls.borrow().iter().filter(|(n, a)| n == "hoi4_politics_options" && a["ideas"] == json!(["law_b"]) && a["slots_only"] == json!(true)).count();
@@ -15175,6 +15197,10 @@ mod tests {
         ]);
         let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
         assert!(r.value.is_some_and(|v| v > 0.0) && r.read_failed.is_none(), "{:?} {:?}", r.value, r.read_failed);
+        // the same effects for less power: law_b is next in line and holds its cost alone
+        assert_eq!(r.pp, 100.0, "{:?}", r.lines);
+        assert!(r.lines.iter().any(|l| l.starts_with("law_b holds 100 (next in line by best value per power")), "{:?}", r.lines);
+        assert!(r.lines.iter().any(|l| l.starts_with("law_a waits after law_b")), "{:?}", r.lines);
         assert_eq!(politics_reserve_valued(&mut state, &tools, &plan, START, None).value, None);
     }
 
@@ -20281,7 +20307,7 @@ mod tests {
         );
         let line = &state.manage.notes["politics_auto"];
         assert!(
-            line.contains("plan reserve 150: war_economy holds 150"),
+            line.contains("plan reserve 150: ") && line.contains("war_economy holds 150 (next in line"),
             "{line}"
         );
         assert!(
