@@ -4508,6 +4508,7 @@ static void prod_hour(int32_t hour) {
         } else snprintf(g_prod.why, sizeof g_prod.why, "capture: %s", bad);
     }
     if (g_prod.wake) sem_post(g_prod.wake);
+    ipc_bundle_hour(hour); /* starts the hour's bundle off this handler when a core asks bundles; never waits */
 }
 
 static void prod_tick(void *ctx) {
