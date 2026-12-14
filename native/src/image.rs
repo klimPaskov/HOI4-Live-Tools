@@ -531,6 +531,21 @@ pub fn set_picture_hook(f: PictureHook) {
     let _ = PICTURE_HOOK.set(f);
 }
 
+/// What a channel section's body is read from, as one number (the macOS module: a hash of the own armies' rows that
+/// the armies body is built on), given the section and the image's game hour; None = unknown (the reader runs).
+pub type ChannelToken = fn(&str, Option<i32>) -> Option<u64>;
+static CHANNEL_TOKEN: std::sync::OnceLock<ChannelToken> = std::sync::OnceLock::new();
+
+pub fn set_channel_token(f: ChannelToken) {
+    let _ = CHANNEL_TOKEN.set(f);
+}
+
+/// The platform's token for a channel section's input (None without one, or when it cannot tell).
+pub fn channel_token(section: &str, hour: Option<i32>) -> Option<u64> {
+    let f = CHANNEL_TOKEN.get()?;
+    with_image_mark(|| f(section, hour))
+}
+
 /// The start of a picture: the platform's hook, if any (it never fails the picture).
 pub fn picture_started(hour: Option<i32>) {
     if let Some(f) = PICTURE_HOOK.get() {

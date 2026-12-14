@@ -324,6 +324,15 @@ pub(super) fn install() {
     crate::image::set_flusher(super::inproc::post_many);
     crate::image::set_stepper(accel_step);
     crate::image::set_picture_hook(super::inproc_bundle::prefetch);
+    crate::image::set_channel_token(channel_token);
+}
+
+/// The channel sections whose module input has a token (the armies rows); the others run their reader.
+fn channel_token(section: &str, hour: Option<i32>) -> Option<u64> {
+    match section {
+        "armies" => super::inproc_armies::token(hour),
+        _ => None,
+    }
 }
 
 /// The lockstep step (module op accel, seat A's; refused by the module without its test-bed lock).

@@ -14,7 +14,7 @@ use crate::{
 use serde_json::{json, Map, Value};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -199,6 +199,10 @@ pub fn read(
     }
     if !in_snapshot {
         if let Some(v) = image::store().memo_get(&k, img.generation) {
+            note_between(name, 0.0, true);
+            return Ok(v);
+        }
+        if let Some(v) = channel_kept_read(name, args, img.date_raw) {
             note_between(name, 0.0, true);
             return Ok(v);
         }
@@ -503,6 +507,86 @@ fn keep_allowed(name: &str, kept_hour: i32, hour: i32) -> bool {
     !CHANNEL_SECTIONS.contains(&name) && (!HOURLY_SECTIONS.contains(&name) || kept_hour == hour)
 }
 
+/// Game hours a channel section is kept on its token from its reader's run: the parts of its body read outside the
+/// module (the armies' planning, experience, fuel, exercise, plan lines and march targets) are read again at least
+/// this often, and that read is compared with the kept body (`[consistency]`).
+const CHANNEL_KEEP_HOURS: i32 = 6;
+
+/// The input token of a channel section at game hour `hour`: the platform's token with the write count (an order
+/// of ours may change what the module rows do not show); None without a platform token.
+fn channel_input(name: &str, hour: i32) -> Option<u64> {
+    if !CHANNEL_SECTIONS.contains(&name) {
+        return None;
+    }
+    let t = image::channel_token(name, Some(hour))?;
+    Some(t.rotate_left(17) ^ image::write_epoch().wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
+/// Whether a kept channel section answers at `hour` on its token (pure): the same token, its reader run at most
+/// `CHANNEL_KEEP_HOURS - 1` game hours before.
+fn channel_keeps(k: &SectionKept, token: Option<u64>, hour: i32) -> bool {
+    let Some(t) = token else { return false };
+    k.body_hash != 0
+        && k.input.as_ref().is_some_and(|(reads, fp)| reads.is_empty() && *fp == t)
+        && (0..CHANNEL_KEEP_HOURS).contains(&(hour - k.hour))
+}
+
+/// A between-picture read of a channel section's tool with the section's own arguments, answered from the kept
+/// section while its token holds (the lanes' armies reads between pictures).
+fn channel_kept_read(name: &str, args: &Value, hour: i32) -> Option<Value> {
+    let (section, _, raw) = SECTIONS
+        .iter()
+        .find(|s| s.1 == name && CHANNEL_SECTIONS.contains(&s.0))?;
+    if serde_json::from_str::<Value>(raw).ok().as_ref() != Some(args) {
+        return None;
+    }
+    let kept = image::store().section(section)?;
+    let token = channel_input(section, hour);
+    channel_keeps(&kept, token, hour).then_some(kept.body)
+}
+
+/// The `[consistency]` row (pure): a body kept on its token against the reader's body read again at the bound.
+/// Every difference is a fault of the token (a fact of the body that the token does not cover).
+fn consistency_row(name: &str, hour: i32, kept: &SectionKept, fresh: &Value) -> Value {
+    let mut paths = Vec::new();
+    let n = differences(&kept.body, fresh, "", &mut paths);
+    json!({"hour": hour, "section": name, "kept_hours": hour - kept.hour, "differences": n, "fault": n > 0,
+        "paths": paths})
+}
+
+/// Leaf differences between two bodies (pure): their count, and the first eight JSON pointers in `paths`.
+fn differences(a: &Value, b: &Value, at: &str, paths: &mut Vec<String>) -> usize {
+    let one = |paths: &mut Vec<String>, p: String| {
+        if paths.len() < 8 {
+            paths.push(p);
+        }
+        1
+    };
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            let mut n = 0;
+            for k in keys {
+                let p = format!("{at}/{k}");
+                n += match (x.get(k), y.get(k)) {
+                    (Some(u), Some(v)) => differences(u, v, &p, paths),
+                    _ => one(paths, p),
+                };
+            }
+            n
+        }
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+            let mut n = 0;
+            for (i, (u, v)) in x.iter().zip(y).enumerate() {
+                n += differences(u, v, &format!("{at}/{i}"), paths);
+            }
+            n
+        }
+        _ if a == b => 0,
+        _ => one(paths, at.to_string()),
+    }
+}
+
 /// The game hour of the newest image (None before the first capture).
 fn live_hour() -> Option<i32> {
     image::store().hour()
@@ -722,9 +806,26 @@ pub fn snapshot(
                         .as_ref()
                         .is_some_and(|(reads, fp)| image::fingerprint(&img, reads) == Some(*fp))
             });
-        if cadenced || confirmed {
+        // a channel section whose module input has a token (the macOS armies rows) is kept while the token and the
+        // write count stand, for at most CHANNEL_KEEP_HOURS from its reader's run
+        let token = if own_args || cadenced || confirmed {
+            None
+        } else {
+            channel_input(name, img.date_raw)
+        };
+        let by_token = kept
+            .as_ref()
+            .is_some_and(|k| channel_keeps(k, token, img.date_raw));
+        // the same token past the bound: the reader runs and its body is compared with the kept one
+        let recheck = !by_token
+            && token.is_some()
+            && kept
+                .as_ref()
+                .is_some_and(|k| k.input == Some((Vec::new(), token.unwrap_or(0))));
+        if cadenced || confirmed || by_token {
             let k = kept.unwrap();
-            let hour = kept_fact_hour(cadenced, k.hour, img.date_raw);
+            // a token-kept body: its parts read outside the module are of the hour its reader ran
+            let hour = kept_fact_hour(cadenced || by_token, k.hour, img.date_raw);
             fact_hour.insert(name.into(), hour);
             sections.insert(
                 name.into(),
@@ -769,9 +870,18 @@ pub fn snapshot(
                     None => 1,
                 };
                 changed.insert(name.into(), kept.as_ref().is_none_or(|k| k.body_hash != h));
-                let input = trace
-                    .and_then(image::Trace::into_reads)
-                    .and_then(|reads| image::fingerprint(&img, &reads).map(|fp| (reads, fp)));
+                if recheck {
+                    if let Some(k) = kept.as_ref() {
+                        eprintln!("[consistency] {}", consistency_row(name, img.date_raw, k, &body));
+                    }
+                }
+                let input = match token {
+                    // a channel section's input is its token (no image reads)
+                    Some(t) => Some((Vec::new(), t)),
+                    None => trace
+                        .and_then(image::Trace::into_reads)
+                        .and_then(|reads| image::fingerprint(&img, &reads).map(|fp| (reads, fp))),
+                };
                 image::store().put_section(
                     &key,
                     SectionKept {
@@ -1790,5 +1900,45 @@ mod tests {
         assert_eq!(v["hour"], json!(100));
         assert_eq!(fact_spread(102, &fact), 2);
         assert_eq!(fact_spread(102, &BTreeMap::new()), 0);
+    }
+
+    #[test]
+    fn a_channel_section_is_kept_on_its_token_for_a_bounded_number_of_hours() {
+        let k = SectionKept {
+            counter: 3,
+            body_hash: 9,
+            body: json!({"armies": []}),
+            input: Some((Vec::new(), 77)),
+            generation: 1,
+            hour: 100,
+        };
+        assert!(channel_keeps(&k, Some(77), 100));
+        assert!(channel_keeps(&k, Some(77), 100 + CHANNEL_KEEP_HOURS - 1));
+        assert!(!channel_keeps(&k, Some(77), 100 + CHANNEL_KEEP_HOURS), "read again at the bound");
+        assert!(!channel_keeps(&k, Some(78), 101), "another token: the rows changed");
+        assert!(!channel_keeps(&k, None, 101), "no token: the reader runs");
+        assert!(!channel_keeps(&k, Some(77), 99), "an older hour (a load) never answers");
+        let traced = SectionKept { input: Some((vec![(0x10, 8)], 77)), ..k.clone() };
+        assert!(!channel_keeps(&traced, Some(77), 100), "a fingerprint of reads is not a token");
+    }
+
+    #[test]
+    fn the_consistency_row_counts_every_fact_the_token_missed() {
+        let k = SectionKept {
+            counter: 3,
+            body_hash: 9,
+            body: json!({"armies": [{"name": "A", "planning": {"mean": 0.2}}], "unassigned": []}),
+            input: Some((Vec::new(), 77)),
+            generation: 1,
+            hour: 100,
+        };
+        let same = consistency_row("armies", 106, &k, &k.body.clone());
+        assert_eq!((same["differences"].clone(), same["fault"].clone()), (json!(0), json!(false)));
+        let fresh = json!({"armies": [{"name": "A", "planning": {"mean": 0.3}}], "unassigned": ["x"], "new": 1});
+        let row = consistency_row("armies", 106, &k, &fresh);
+        assert_eq!(row["differences"], json!(3));
+        assert_eq!(row["kept_hours"], json!(6));
+        assert_eq!(row["fault"], json!(true));
+        assert_eq!(row["paths"], json!(["/armies/0/planning/mean", "/new", "/unassigned"]));
     }
 }
