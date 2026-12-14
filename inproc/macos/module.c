@@ -4661,6 +4661,7 @@ static int be_capture(const char *name, char *out, size_t n) {
 
 #include "testload.inc" /* test-bed save load */
 #include "orderready.inc" /* order readiness */
+#include "witness.inc" /* the start probe's witness */
 #include "decisions.inc" /* the decisions read without the view */
 
 /* the main thread of the game: every main-thread read queues through mj_async (core/mainjob.h) */
@@ -4683,7 +4684,9 @@ static void *ipc_thread(void *arg) {
         /* ---- the clock's pause */
         be_post_pause, be_intel_many,
         /* ---- the decisions read */
-        be_decisions};
+        be_decisions,
+        /* ---- the start probe's witness */
+        be_witness};
     mj_set_dispatch(mj_main);
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;

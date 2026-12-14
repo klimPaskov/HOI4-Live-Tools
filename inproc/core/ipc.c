@@ -586,7 +586,7 @@ static pthread_mutex_t g_req_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_read_mu = PTHREAD_MUTEX_INITIALIZER;
 int ipc_pure_read_op(const char *op) {
     static const char *const reads[] = {"read", "armies", "intel", "surrender", "decisions", "bundle", "mios", "raids",
-                                        "dominance", "capture", "diplomacy_actions", NULL};
+                                        "dominance", "capture", "diplomacy_actions", "witness", NULL};
     for (int i = 0; op && reads[i]; i++)
         if (!strcmp(op, reads[i])) return 1;
     return 0;
@@ -922,6 +922,11 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                 const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
                 if (!c || c->is_num || !o || o->is_num) err = "navair_read: cmd (a typed_navair op) and objs (hex addresses)";
                 else ok = b->navair_read ? b->navair_read(c->str, o->str, frag, (size_t)IPC_FRAG_MAX) : 0;
+            }
+            else if (!strcmp(op->str, "witness")) { /* the start probe's witness (a pure read) */
+                const ipc_member *ob = get(m, nm, "objs"), *sp = get(m, nm, "span");
+                if ((ob && ob->is_num) || (sp && !sp->is_num)) err = "witness: objs (comma-separated hex addresses), span (bytes)";
+                else ok = b->witness ? b->witness(ob ? ob->str : "", sp ? sp->num : 0, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, (size_t)IPC_FRAG_MAX) : 0; /* engineer 122: the scan's catalog */
             else if (!strcmp(op->str, "post")) {

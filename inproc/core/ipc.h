@@ -124,6 +124,10 @@ typedef struct {
     /* {"op":"decisions"}: the player's available decisions with the game's own "can do" each and the country's decision
      * status (in effect, running, cooldown), in ONE main-thread job, nothing posted (macos/decisions.inc) */
     int (*decisions)(char *out, size_t n);
+    /* ---- the start probe's witness */
+    /* {"op":"witness","objs":"hex,..","span":bytes}: the module's own start-path facts (roots by RTTI, the idler's and the
+     * named objects' typed pointer members, the scanned clock fields, the key window's size and scale), a pure read */
+    int (*witness)(const char *objs, int64_t span, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 64 /* 48 families with the advisers rows; room for more */

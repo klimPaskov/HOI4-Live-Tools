@@ -11,6 +11,10 @@ pub(crate) mod source_point;
 #[allow(dead_code)]
 pub(crate) mod hit_envelope;
 
+// The start probe: every read of the start and input path, recorded (diagnostics, read-only).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod start_probe;
+
 // Internal read-only foundation; no default observer or input adapter enabled.
 #[allow(dead_code)]
 pub(crate) mod direct_route;
@@ -618,5 +622,98 @@ mod tests {
             f.put(R + 0x2c5b0, &scale.to_le_bytes());
             assert!(observe(&f).is_err());
         }
+    }
+
+    fn probe_of(f: &Fixture) -> start_probe::Probe {
+        start_probe::run(&Reader::new(f), B)
+    }
+    fn step<'a>(p: &'a start_probe::Probe, name: &str) -> Vec<&'a Value> {
+        p.steps.iter().filter(|s| s["step"] == name).collect()
+    }
+    #[test]
+    fn start_probe_checks_every_read_of_the_input_path() {
+        let mut f = Fixture::new();
+        f.word(I + 0x670, I + 0x30000); // the panel manager
+        let p = probe_of(&f);
+        let summary = start_probe::summary(&p);
+        // the fixture holds no game state: only the game state global and the clock context fail
+        let failed: Vec<&str> = summary["failed_steps"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(failed, ["game state global", "clock context"], "{summary}");
+        assert_eq!(p.found.idler, Some(I));
+        assert_eq!(p.found.gui, Some(G));
+        assert_eq!(p.found.graphics, Some(R));
+        assert_eq!(p.found.physical, Some([1920, 1080]));
+        assert_eq!(p.found.scale, Some(1.0));
+        assert_eq!(p.found.client, Some([0, 81, 1920, 1080]));
+        assert_eq!(p.found.manager, Some(I + 0x30000));
+        let gui = step(&p, "idler GUI pointer");
+        assert_eq!(gui[0]["field"]["class"], "CInGameIdler");
+        assert_eq!(gui[0]["field"]["standing"], "key_build");
+        assert_eq!(gui[0]["address"], format!("0x{:x}", I + 0x4c0));
+        assert!(summary["checks"].as_u64().unwrap() >= 25, "{summary}");
+    }
+    #[test]
+    fn start_probe_names_the_moved_offset_and_goes_on() {
+        let mut f = Fixture::new();
+        // the GUI pointer moved 0x18 further and the old place holds something else
+        f.word(I + 0x4c0, I + 0x7000);
+        f.word(I + 0x7000, B + 0x1234);
+        f.word(I + 0x4d8, G);
+        // an SDL callback that is not the reviewed one: recorded, the walk goes on
+        f.word(V + 0x48, B + 0x1);
+        let p = probe_of(&f);
+        let gui = step(&p, "idler GUI pointer");
+        assert_eq!(gui[0]["ok"], false);
+        assert_eq!(gui[1]["candidates"], json!(["0x4d8"]));
+        assert_eq!(gui[1]["continues_with"], format!("0x{G:x}"));
+        assert_eq!(p.found.graphics, Some(R), "the probe continued with the candidate");
+        assert_eq!(p.found.physical, Some([1920, 1080]));
+        let callbacks = step(&p, "SDL Cocoa callback");
+        assert_eq!(callbacks.iter().filter(|s| s["ok"] == false).count(), 1);
+        assert_eq!(callbacks.iter().filter(|s| s["ok"] == true).count(), 2);
+        assert!(p.found.client.is_some(), "the window list was still walked");
+        let failed = start_probe::summary(&p)["failed_steps"].clone();
+        assert!(failed.as_array().unwrap().contains(&json!("idler GUI pointer")));
+    }
+    #[test]
+    fn start_probe_without_the_idler_still_walks_sdl() {
+        let mut f = Fixture::new();
+        f.word(I, B + 0x99); // the menu: the global holds another object
+        let p = probe_of(&f);
+        assert_eq!(step(&p, "idler vtable")[0]["ok"], false);
+        assert!(step(&p, "GUI, graphics, canvas")[0]["skipped"].is_string());
+        assert_eq!(step(&p, "SDL video device")[0]["ok"], true);
+    }
+    #[test]
+    fn start_probe_compares_with_the_module_witness() {
+        let f = Fixture::new();
+        let mut p = probe_of(&f);
+        let l = &crate::game::MACOS;
+        let w = json!({
+            "idler": {"global": format!("0x{:x}", B + 0x372afc0), "object": format!("0x{I:x}"), "vtable": format!("0x{:x}", B + 0x35089d8)},
+            "gamestate": {"global": format!("0x{:x}", B + l.gs_global), "vtable": format!("0x{:x}", B + l.gs_vtable)},
+            "idler_members": [{"o": "0x4c0", "t": "4CGui", "p": format!("0x{G:x}")}],
+            "objects": [{"object": format!("0x{G:x}"), "type": "4CGui", "members": [{"o": "0x98", "t": "9CGraphics", "p": format!("0x{R:x}")}]}],
+            "clock": {"pause_byte": l.paused, "pause_source": "scan", "speed_field": l.speed, "speed_source": "scan"},
+            "window": {"ok": true, "content_points": [1920.0, 1080.0], "backing_scale": 1.0}
+        });
+        start_probe::compare(&mut p, B, &w);
+        let module: Vec<&Value> = p.steps.iter().filter(|s| s["step"].as_str().unwrap().starts_with("module: ")).collect();
+        assert!(module.len() >= 10);
+        for s in &module {
+            if s["ok"].is_boolean() {
+                assert_eq!(s["ok"], true, "{s}");
+            }
+        }
+        let summary = start_probe::summary(&p);
+        assert_eq!(summary["module_checks"], summary["module_agreed"]);
+        // a module that finds the GUI elsewhere disagrees, by name
+        let mut q = probe_of(&f);
+        let mut w2 = w.clone();
+        w2["idler_members"] = json!([{"o": "0x4d8", "t": "4CGui", "p": format!("0x{G:x}")}]);
+        start_probe::compare(&mut q, B, &w2);
+        let gui = q.steps.iter().find(|s| s["step"] == "module: idler GUI pointer").unwrap();
+        assert_eq!(gui["ok"], false);
+        assert_eq!(gui["holders"], json!(["0x4d8"]));
     }
 }
