@@ -656,14 +656,35 @@ pub fn army_side(w: &World, a: &crate::exec_units::world::Army, sides: &BTreeMap
     }
 }
 
+/// The groups that hold both an attacking army and a covering one (each army judged by its own
+/// divisions): a group front would take the cover along with the attack.
+pub fn mixed_groups(w: &World, sides: &BTreeMap<u32, Side>) -> BTreeSet<String> {
+    let mut seen: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    for a in w.armies.iter().filter(|a| !a.divs.is_empty()) {
+        let Some(g) = &a.group else { continue };
+        let e = seen.entry(g.clone()).or_default();
+        match army_side(w, a, sides) {
+            Side::Attack => e.0 = true,
+            Side::Screen => e.1 = true,
+            Side::Interior => {}
+        }
+    }
+    seen.into_iter().filter(|(_, (at, sc))| *at && *sc).map(|(g, _)| g).collect()
+}
+
 /// Every army's home side; an army in a group takes its group's (the side most of the group's
-/// border divisions stand on), so a group never mixes an attack with a cover.
+/// border divisions stand on), so a group never mixes an attack with a cover. In a MIXED group
+/// (`mixed_groups`) each army keeps its own side: the group is split, never its armies (a live war
+/// bed: a group formed before the operation held the western cover and two attacking armies; by
+/// the group's majority the attackers' divisions on the target's border were detached as strays,
+/// and when the majority flipped the group's front took the cover off the other border).
 pub fn army_sides(w: &World, sides: &BTreeMap<u32, Side>) -> BTreeMap<String, Side> {
     let mut out: BTreeMap<String, Side> = BTreeMap::new();
     let mut per_group: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mixed = mixed_groups(w, sides);
     for a in &w.armies {
         let by = army_side_divs(w, a, sides);
-        if let Some(g) = &a.group {
+        if let Some(g) = a.group.as_ref().filter(|g| !mixed.contains(*g)) {
             let e = per_group.entry(g.clone()).or_default();
             e.0 += by.get(&Side::Attack).map_or(0, Vec::len);
             e.1 += by.get(&Side::Screen).map_or(0, Vec::len);
@@ -720,9 +741,61 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     let home = army_sides(w, sides);
     let side_of = |i: usize| home.get(&w.armies[i].name).copied().unwrap_or(Side::Interior);
     let joins = |i: usize, j: usize| sides_join(side_of(i), side_of(j));
+    let mut splitting: BTreeSet<String> = BTreeSet::new();
+    // 00. A MIXED GROUP IS SPLIT ONCE, by whole armies (a group front takes every army of the
+    // group): the side with fewer divisions leaves, into a group of its side with room, else
+    // together into a new group, else (one army) with an ungrouped army of its side; when that
+    // side cannot form a group, the other side leaves instead; neither: kept with a row
+    let mixed = mixed_groups(w, sides);
+    let mut room_left: BTreeMap<String, usize> = w
+        .groups
+        .iter()
+        .map(|g| (g.name.clone(), (g.limit.max(1) as usize).saturating_sub(w.armies.iter().filter(|a| a.group.as_deref() == Some(g.name.as_str()) && !a.divs.is_empty()).count())))
+        .collect();
+    let pure_side = |g: &str| -> Option<Side> {
+        if mixed.contains(g) {
+            return None;
+        }
+        let s: BTreeSet<Side> = line.iter().filter(|i| w.armies[**i].group.as_deref() == Some(g)).map(|i| side_of(*i)).filter(|s| *s != Side::Interior).collect();
+        (s.len() == 1).then(|| *s.iter().next().unwrap())
+    };
+    for g in &mixed {
+        let members: Vec<usize> = line.iter().copied().filter(|i| w.armies[*i].group.as_deref() == Some(g.as_str())).collect();
+        if members.iter().any(|i| busy.contains(&w.armies[*i].name)) {
+            plan.kept.push((g.clone(), "a mixed group with an army in a running offensive: split once it ends".into()));
+            continue;
+        }
+        let of = |s: Side| -> Vec<usize> { members.iter().copied().filter(|i| side_of(*i) == s).collect() };
+        let divs_of = |v: &[usize]| -> usize { v.iter().map(|i| w.armies[*i].divs.len()).sum() };
+        let (at, sc) = (of(Side::Attack), of(Side::Screen));
+        let order = if divs_of(&at) < divs_of(&sc) { [(Side::Attack, at.clone()), (Side::Screen, sc.clone())] } else { [(Side::Screen, sc.clone()), (Side::Attack, at.clone())] };
+        let mut done = false;
+        for (side, leavers) in order {
+            let names: Vec<String> = leavers.iter().map(|i| w.armies[*i].name.clone()).collect();
+            let why = |how: &str| format!("{g} holds attacking and covering armies (a group front takes every army): {} ({:?}) leave{how}", names.join(", "), side);
+            // a group of their side with room for all of them
+            let into = room_left.iter().filter(|(o, r)| *o != g && **r >= names.len() && pure_side(o) == Some(side)).map(|(o, _)| o.clone()).next();
+            if let Some(o) = into {
+                *room_left.get_mut(&o).unwrap() -= names.len();
+                plan.orders.push((StructOrder::Join { armies: names.clone(), group: o.clone() }, why(&format!(" into {o}, a group of their side"))));
+            } else if names.len() >= 2 {
+                plan.orders.push((StructOrder::Group { armies: names.clone() }, why(" together as a new group")));
+            } else if let Some(p) = line.iter().copied().find(|j| w.armies[*j].group.is_none() && side_of(*j) == side && !busy.contains(&w.armies[*j].name)) {
+                splitting.insert(w.armies[p].name.clone());
+                plan.orders.push((StructOrder::Group { armies: vec![names[0].clone(), w.armies[p].name.clone()] }, why(&format!(" with {} as a new group", w.armies[p].name))));
+            } else {
+                continue;
+            }
+            splitting.extend(members.iter().map(|i| w.armies[*i].name.clone()));
+            done = true;
+            break;
+        }
+        if !done {
+            plan.kept.push((g.clone(), "a mixed group neither side of which can form a group of its own".into()));
+        }
+    }
     // 0. divisions on the other side from their army's home leave it first (detached to their
     // side before anything joins): the cover of another border stays on it
-    let mut splitting: BTreeSet<String> = BTreeSet::new();
     for &i in &line {
         let a = &w.armies[i];
         let h = side_of(i);
@@ -892,14 +965,8 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     // share their front), then new groups in even shares (6 armies at a limit of 5: 3 and 3,
     // never 5 and one left alone)
     let mut rest: Vec<String> = Vec::new();
-    let mut room: Vec<(String, usize)> = w
-        .groups
-        .iter()
-        .map(|g| {
-            let n = w.armies.iter().filter(|a| a.group.as_deref() == Some(g.name.as_str()) && !a.divs.is_empty()).count();
-            (g.name.clone(), (g.limit.max(1) as usize).saturating_sub(n))
-        })
-        .collect();
+    // (the room left after the mixed groups' leavers joined)
+    let mut room: Vec<(String, usize)> = w.groups.iter().map(|g| (g.name.clone(), room_left.get(&g.name).copied().unwrap_or(0))).collect();
     let mut group_joins: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let group_side = |g: &str| w.armies.iter().find(|x| x.group.as_deref() == Some(g)).and_then(|x| home.get(&x.name).copied()).unwrap_or(Side::Interior);
     for a in &ungrouped {
@@ -908,7 +975,8 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
         let ai = w.army_index[a];
         let best = room
             .iter_mut()
-            .filter(|(g, r)| *r > 0 && sides_join(side_of(ai), group_side(g)))
+            // (never into a mixed group, which is being split: by its armies' own sides)
+            .filter(|(g, r)| *r > 0 && !mixed.contains(g) && sides_join(side_of(ai), group_side(g)))
             .max_by_key(|(g, r)| {
                 let near = w.armies.iter().any(|b| {
                     b.group.as_deref() == Some(g.as_str()) && b.states.keys().any(|s| w.armies[ai].states.contains_key(s))

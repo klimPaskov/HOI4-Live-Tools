@@ -269,7 +269,9 @@ fi
 if [ -f "$V1203" ] && [ -f "$V1202" ]; then
   # 1.20.3.0 open beta: a new linker layout (classic external relocations, which the scan applies) and moved code; the
   # authorisation slot stays +0xa8. Every address below was checked against the 1.20.2 value by the binding ids pinned
-  # on both builds, aligned code (scripts/macos_resolve.py, all 'high') or one whole-body match at a function start
+  # on both builds, aligned code (scripts/macos_resolve.py, all 'high') or one whole-body match at a function start.
+  # The pause gate's window members (+0x218, +0x180, +0x248) are as on 1.20.2: the gate predicate's twin
+  # (scripts/macos_disp_match.py --func 0x102260960 -> 0x10226ff00, its only moved displacement idler +0x8c8 -> +0x8e0)
   MOVED_1203=(0x100a2b5a0:0x100a30e60 0x103723b88:0x103878788 0x1013fe0b0:0x101400400 0x1034b8f00:0x103601ab0 0x1035240f0:0x10366cbd8 0x1011eae20:0x1011ed170 0x100f93080:0x100f960b0 0x103482d30:0x1035d7528 0x103482ea8:0x1035d76a0 0x103482ca8:0x1035d74a0 0x101edeeb0:0x101eeeac0 0x10148d290:0x10148f560 0x1001fb460:0x1001fc950 0x10353d028:0x103685700 0x100207710:0x100208b60 0x10020b8a0:0x10020cc30 0x100201c20:0x1002030a0 0x10094d800:0x100953090 0x100f88ed0:0x100f8bf00 0x101280a90:0x101282dd0 0x10350fac0:0x1036585c0 0x100fa21f0:0x100fa5220 0x100f94270:0x100f972a0 0x1005f0c80:0x1005f1a10 0x1035f3f00:0x10373c970 0x1005f82b0:0x1005f9040 0x10092cc80:0x100932530 0x10094afc0:0x100950870 0x10092a760:0x100930010 0x10092e3b0:0x100933c60 0x10092fad0:0x100935380 0x1009305f0:0x100935ea0 0x10351fce0:0x1036687c8 0x10095e9f0:0x100964280 0x100939a80:0x10093f330 0x100945140:0x10094a9f0 0x1001f0c50:0x1001f21a0 0x100a28f10:0x100a2e7d0 0x100a2cde0:0x100a326a0 0x100a2d850:0x100a33110 0x1035241b8:0x10366cca0 0x100b323f0:0x100b37b40 0x100b2fc00:0x100b35350 0x1037260a8:0x10387ad68 0x1037260a0:0x10387ad60 0x10023c2f0:0x10023d530 0x10023a710:0x10023b950 0x1012811b0:0x1012834f0 0x1025f7fe0:0x102608180 0x1025f80f0:0x102608290 0x1025f78a0:0x102607a40 0x101245270:0x101247590 0x1012693b0:0x10126b6f0)
   E1203=($E1202)
   for p in $MOVED_1203; do E1203=(${E1203/%${p%%:*}/${p##*:}}); done
@@ -279,6 +281,7 @@ if [ -f "$V1203" ] && [ -f "$V1202" ]; then
     auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10388e0f8 \
     forbid_desc=0x103878788 pause_slot=0x260 pause_byte=0x691 pause_table=0x691 update_byte=0x480 clock_fn=0x100706bf0 \
     start_byte=0x9b9 gate_holder=0x688 gate_fn=0x10226ff00 gate_gs_global=0x10388e0f8 start_step=0x100624df0 \
+    gate_m0=0x218 gate_m1=0x180 gate_m2=0x248 \
     $S2 $S2N $E1203 $DEC dec_db=0x1038685b0 dec_available=0x1013bb5d0 dec_allowed=0x10 dec_visible=0x1013b97f0 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi

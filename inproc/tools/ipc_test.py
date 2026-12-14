@@ -12,6 +12,9 @@ first = json.loads(p.stdout.readline()); second = json.loads(p.stdout.readline()
 check('opt-in: allow-listed name accepted, unknown name and empty refused; families named', first == dict(optin_ok=1, optin_bad=0, optin_empty=0, optin_families=1, family_of=[1, 2, -1, -1]))
 check('parser: flat object ok; nesting, escapes, duplicates, floats refused',
       second == dict(parse_ok=3, parse_nested=-1, parse_escape=-1, parse_dup=-1, parse_float=-1))
+third = json.loads(p.stdout.readline())
+check('bundle made ahead: the predicted request carries the answer\'s epoch and generation; another since is another request',
+      third == dict(pb_same=1, pb_older_since=0, pb_refused_armies_kept_as_asked=1))
 for _ in range(50):
     if os.path.exists(sock + '.token') and os.path.exists(sock): break
     time.sleep(0.05)
@@ -56,6 +59,7 @@ r = ch.call('order_ready', group='0x1', order_id=0); check('order_ready: order i
 r = ch.call('bundle'); check('bundle: no part refused by the channel', 'name at least one part' in r.get('error', ''))
 r = ch.call('bundle', targets=7); check('bundle: a number for targets refused by the channel', 'bundle: armies' in r.get('error', ''))
 r = ch.call('bundle', armies=1, targets='7,25', tags='7', decisions=1)
+check('bundle: the answer counts the bundles made ahead (none without a producer)', r.get('prefetch', {}).get('answered') is False and r['prefetch'].get('made') == 0)
 check('bundle: every named part answered in its own member (the mock serves none of them: each says so)',
       r.get('ok') is True and sorted(r.get('parts', {})) == ['armies', 'decisions', 'intel', 'surrender'] and
       all(v == {'ok': False, 'reason': 'not served by this module'} for v in r['parts'].values()) and r.get('jobs') == 0)

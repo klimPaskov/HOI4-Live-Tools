@@ -526,7 +526,7 @@ fn an_order_without_a_receipt_or_a_verdict_raises_a_fault() {
     struct One;
     impl crate::exec_core::Lane for One {
         fn name(&self) -> &'static str {
-            "one"
+            "units"
         }
         fn sections(&self) -> &[&'static str] {
             &["clock"]
@@ -536,7 +536,7 @@ fn an_order_without_a_receipt_or_a_verdict_raises_a_fault() {
         }
         fn decide(&mut self, p: &crate::exec_core::Picture, _: &dyn crate::exec_core::Memory, _: &Value,
             _: &[crate::exec_core::Outcome], _: &[crate::exec_core::Assumption]) -> crate::exec_core::Decision {
-            let mut o = crate::exec_core::Order::new("one", format!("o{}", p.hour), "hoi4_army_move", json!({"army": "A"}));
+            let mut o = crate::exec_core::Order::new("units", format!("o{}", p.hour), "hoi4_army_move", json!({"army": "A"}));
             o.objects = vec![format!("x:{}", p.hour)];
             crate::exec_core::Decision { orders: if p.hour == 1 { vec![o] } else { vec![] }, ..Default::default() }
         }
@@ -715,19 +715,26 @@ fn at_war_every_border_army_gets_a_front_an_offensive_and_executes_within_two_da
     // the war's first hour, or the next when the structure moves divisions in the first (the
     // remnant filled: the armies it touches get their lines once the reshaping is sent)
     assert!(first("hoi4_army_front").is_some_and(|h| h <= 1), "fronts in the war's first hours");
-    assert!(first("hoi4_army_offensive").is_some_and(|h| h <= 2), "offensives once the fronts stand");
-    assert!(first("hoi4_army_plan").is_some_and(|h| h <= 26), "the plan executes within the first day's wait");
-    // the simple plan: the army group on the border has ONE front and ONE offensive, and every
-    // army of it attacks; an army outside the group holds its piece with a front of its own
+    // THE GROUP ON THE BORDER HOLDS THE WESTERN COVER (its read is mixed, and this game never
+    // applies the split the structure orders): never a group front on it; once the split is not
+    // shown within its settle, its attacking armies attack by fronts of their own, the cover stays
+    let settle = 24;
+    assert!(first("hoi4_army_offensive").is_some_and(|h| h <= settle + 2), "offensives once the split is not shown within its settle");
+    assert!(first("hoi4_army_plan").is_some_and(|h| h <= settle + 2), "the plan executes within the first day's wait");
     let armies = game.armies.borrow();
     let g = &armies["army_groups"][0];
-    let gplan = g["plan"].as_array().unwrap();
-    assert_eq!(gplan.iter().filter(|o| o["kind"] == "front").count(), 1, "one group front: {gplan:?}");
-    assert_eq!(gplan.iter().map(|o| o["offensives"].as_array().unwrap().len()).sum::<usize>(), 1, "one group offensive: {gplan:?}");
+    assert!(g["plan"].as_array().unwrap().is_empty(), "no group front on a group holding a cover: {:?}", g["plan"]);
     for a in armies["armies"].as_array().unwrap() {
         assert!(a["divisions"].as_array().unwrap().len() <= a["division_limit"].as_u64().unwrap() as usize);
-        if a["army_group"] == g["army_group"] && !a["divisions"].as_array().unwrap().is_empty() {
+        if a["army_group"] != g["army_group"] || a["divisions"].as_array().unwrap().is_empty() {
+            continue;
+        }
+        let offensives = a["plan"].as_array().unwrap().iter().map(|o| o["offensives"].as_array().map_or(0, |v| v.len())).sum::<usize>();
+        if a["army"] == "Army 2" {
+            assert!(a["plan"].as_array().unwrap().is_empty() && a["plan_executing"] != json!(true), "the cover stands: {a:?}");
+        } else {
             assert_eq!(a["plan_executing"], json!(true), "{} attacks", a["army"]);
+            assert_eq!(offensives, 1, "{} attacks by one offensive of its own", a["army"]);
         }
     }
     // nothing sent twice
@@ -763,5 +770,7 @@ fn receipts_final_at_the_post_are_judged_from_their_at_send_verdicts() {
     assert_eq!(settled, sent, "every receipt final at the post");
     assert_eq!(judged, settled, "each handed over once and judged");
     assert_eq!(core.pending(), 0);
-    assert!(game.armies.borrow()["armies"].as_array().unwrap().iter().all(|a| a["plan_executing"] == json!(true)));
+    // every army attacks but the western cover held in the mixed group (it stands, no plan)
+    assert!(game.armies.borrow()["armies"].as_array().unwrap().iter().all(|a| a["plan_executing"] == json!(true)
+        || (a["army"] == "Army 2" && a["plan"].as_array().unwrap().is_empty())));
 }

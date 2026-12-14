@@ -519,18 +519,6 @@ impl UnitsLane {
             }
             m.signature = h;
         }
-        // the declaration rule's input: per neighbour, the divisions missing at its war need
-        let mut tags: BTreeSet<&str> = BTreeSet::new();
-        for s in &m.segments {
-            tags.insert(s.tag.as_str());
-        }
-        for t in tags {
-            let rows = m.coverage(&[t]);
-            let missing: usize = rows.iter().map(|r| r.3.saturating_sub(r.2)).sum();
-            rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing,
-                "held": missing == 0,
-                "segments": rows.iter().map(|r| json!([r.0, r.1.name(), r.2, r.3])).collect::<Vec<_>>()})));
-        }
         let t_front = t0.elapsed().as_secs_f64() * 1e3;
         // operations: plan rows, then a computed one for an uncovered war front
         ops::from_plan(plan, &mut self.mem.ops, hour);
@@ -654,6 +642,9 @@ impl UnitsLane {
         // stretch with no land link through our territory to the rest is held by one army outside
         // any group, kept apart from the structure (never grouped), out of the group's front
         let mut stretches: Vec<super::stretch::Stretch> = Vec::new();
+        // every stretch's states by operation, held or not (a stretch without a holder is no less
+        // apart from the group's front)
+        let mut apart: Vec<(String, BTreeSet<super::world::StateId>)> = Vec::new();
         let running: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land).map(|o| o.id.clone()).collect();
         self.mem.stretch_holders.retain(|(o, _, _)| running.contains(o));
         for op in self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
@@ -667,6 +658,7 @@ impl UnitsLane {
                         }
                     }
                     for st in v {
+                        apart.push((op.id.clone(), st.states.clone()));
                         let key = format!("{}|{:?}|{:?}", op.id, st.states, st.army);
                         if self.mem.stretch_rows.insert(key) {
                             let on = st.army.as_ref().and_then(|a| w.army_index.get(a)).map_or(0, |i| {
@@ -779,16 +771,110 @@ impl UnitsLane {
         let mut gp = super::lines::group_plans(&self.mem.ops, &w, &m);
         // the stretches held apart are out of their operation's group front
         for p in gp.iter_mut() {
-            for st in stretches.iter().filter(|s| s.op == p.op) {
-                p.border.retain(|s| !st.states.contains(s));
+            for (_, states) in apart.iter().filter(|(op, _)| *op == p.op) {
+                p.border.retain(|s| !states.contains(s));
+            }
+        }
+        // a plan prepared ahead executes in time for the plan's dated declaration on its enemies
+        // (the earliest dated row among them), with the planning figure in use for its row
+        {
+            let fig = self.mem.planning.clone().unwrap_or_default();
+            let cap = plan["units"]["planning_cap"].as_f64().filter(|c| *c > 0.0).unwrap_or(fig.max);
+            for p in gp.iter_mut().filter(|p| p.ahead) {
+                let declare_at = plan["diplomacy"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["action"].as_str() == Some("declare") && r["target"].as_str().is_some_and(|t| p.enemies.iter().any(|e| e == t)))
+                    .filter_map(|r| crate::plan_predicate::date_hour(r["expect"].as_str()?))
+                    .min();
+                p.execute_ahead = Some(super::lines::ExecuteAhead { declare_at, planning_cap: cap, planning_gain: fig.gain });
+            }
+        }
+        // THE DECLARATION RULE'S INPUT: per neighbour, the divisions missing at its war need. The
+        // operation's target is ready once every group of the prepared operation stands fronted
+        // on its border with its offensive (missing 0, "prepared"); any other border counts the
+        // divisions standing and those the allocation sends there that arrive before the plan's
+        // next dated declaration ("en_route"): a border filled by orders already given does not
+        // hold the declaration (a live bed declared days late on divisions marching in)
+        let targets: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
+        let next_declaration: Option<GameHour> = plan["diplomacy"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["action"].as_str() == Some("declare"))
+            .filter_map(|r| crate::plan_predicate::date_hour(r["expect"].as_str()?))
+            .filter(|at| *at >= hour)
+            .min();
+        {
+            let ready = |p: &super::lines::GroupPlan| -> bool {
+                let led = |k: &str| self.mem.ledger.sent.get(&format!("group:{}|{k}", p.group)).is_some_and(|x| x.state == control::SentState::Applied);
+                // a plan prepared ahead is ready only once it executes: the declaration follows its
+                // execute, so the divisions move in the declaring hour
+                if p.covers.is_empty() {
+                    return (super::lines::group_front(&w, p) || led("front")) && (super::lines::group_offensive(&w, p).is_some() || led("offensive"))
+                        && (!p.ahead || super::lines::group_executing(&w, p) || led("execute"));
+                }
+                // a group held for its cover: each attacking army fronted with an offensive of its own
+                p.armies.iter().filter(|a| !p.covers.contains(a)).filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.divs.is_empty()).all(|a| {
+                    let led = |k: &str| self.mem.ledger.sent.get(&format!("army:{}|{k}", a.name)).is_some_and(|x| x.state == control::SentState::Applied);
+                    (a.orders.iter().any(|o| o.kind == "front") || led("front"))
+                        && (a.orders.iter().any(|o| o.kind == "front" && o.children.iter().any(|c| c.kind == "offensive")) || led("offensive"))
+                        && (!p.ahead || a.executing || led("execute"))
+                })
+            };
+            let mut tags: BTreeSet<&str> = BTreeSet::new();
+            for sg in &m.segments {
+                tags.insert(sg.tag.as_str());
+            }
+            for t in tags {
+                let rows = m.coverage(&[t]);
+                let segments: Vec<Value> = rows.iter().map(|r| json!([r.0, r.1.name(), r.2, r.3])).collect();
+                if targets.contains(t) {
+                    let theirs: Vec<&super::lines::GroupPlan> = gp.iter().filter(|p| p.enemies.iter().any(|e| e == t)).collect();
+                    let prepared = !theirs.is_empty() && theirs.iter().all(|p| ready(p));
+                    let short: usize = rows.iter().map(|r| r.3.saturating_sub(r.2)).sum();
+                    // a plan prepared ahead and not executing holds the declaration by its divisions
+                    // not yet executing (a border that holds its need is no reason to declare
+                    // before the attack moves)
+                    let waiting: usize = theirs.iter().filter(|p| p.ahead).flat_map(|p| p.armies.iter().filter(|a| !p.covers.contains(*a)))
+                        .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.executing).map(|a| a.divs.len()).sum();
+                    let missing = if prepared { 0 } else { short.max(waiting) };
+                    rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing, "held": missing == 0,
+                        "prepared": prepared, "groups": theirs.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), "segments": segments})));
+                    continue;
+                }
+                // divisions the allocation holds on each segment of this border, not there yet, that
+                // arrive before the next dated declaration (none when no declaration is dated: no
+                // time bounds their march)
+                let mut en_route: BTreeMap<&str, usize> = BTreeMap::new();
+                for sg in m.segments.iter().filter(|sg| sg.tag == t) {
+                    let there: BTreeSet<&str> = sg.own.iter().map(|i| w.divs[*i].id.as_str()).collect();
+                    let n = a.task.iter().filter(|(d, k)| matches!(k, Task::Hold(x) if *x == sg.key) && !there.contains(d.as_str())).filter(|(d, _)| {
+                        let Some(from) = w.div_index.get(d.as_str()).and_then(|i| w.divs[*i].state) else { return false };
+                        let Some(at) = next_declaration else { return false };
+                        let eta = if from == sg.own_state { Some(0.0) } else {
+                            w.reserve_hours(from, sg.own_state).or_else(|| super::march::straight_hours(&w, &w.march, &w.mover, from, sg.own_state))
+                        };
+                        eta.is_some_and(|h| hour as f64 + h <= at as f64)
+                    }).count();
+                    en_route.insert(sg.key.as_str(), n);
+                }
+                let missing: usize = rows.iter().map(|r| r.3.saturating_sub(r.2 + en_route.get(r.0.as_str()).copied().unwrap_or(0))).sum();
+                rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing, "held": missing == 0,
+                    "prepared": false, "en_route": en_route.values().sum::<usize>(), "by": next_declaration, "segments": segments})));
             }
         }
         // the operations running, for the core's speed writer: a war speed is held while one runs
-        let ops_now: Vec<Value> = gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective})).collect();
+        let ops_now: Vec<Value> = gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective, "enemies": p.enemies, "border": p.border,
+            "ahead": p.ahead, "deadline": p.deadline, "armies": p.armies, "declare_at": p.execute_ahead.as_ref().and_then(|e| e.declare_at)})).collect();
         // an order pending past its settle is judged from the armies read, never left for ever
         rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
         let mut cp = ControlParams::from_plan(plan);
         let now_grouped: BTreeSet<String> = gp.iter().flat_map(|p| p.armies.iter().cloned()).collect();
+        // (a group holding a cover takes no group order until it is split: its armies stay free
+        // for the structure to split it, never for the allocation to strip them)
+        let splitting: BTreeSet<String> = gp.iter().filter(|p| !p.covers.is_empty()).flat_map(|p| p.armies.iter().cloned()).collect();
         cp.never_stop = now_grouped.union(&self.mem.group_armies).cloned().collect();
         // the armies of a group whose plan stands (its front read, or ours sent and not refused):
         // no rule of this lane moves or re-plans them; the group's own orders do (the emit guard
@@ -928,7 +1014,8 @@ impl UnitsLane {
             // re-formed, Poland walked into an empty German state)
             let border = super::lines::hostile_border(&m);
             // no division leaves an operation's group for an army outside it while it runs
-            let grouped: BTreeSet<String> = cp.never_stop.clone();
+            // (an army of a mixed group is free for its split, unless its group's plan stands)
+            let grouped: BTreeSet<String> = cp.never_stop.iter().filter(|a| !splitting.contains(*a) || planned_armies.contains(*a)).cloned().collect();
             sp.orders.retain(|(o, why)| match o {
                 StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } if grouped.contains(from) && !grouped.contains(into) => {
                     self.mem.held_structure.push(format!("{from} -> {into} held: {from} is in a running operation's group: {why}"));
@@ -1094,8 +1181,12 @@ impl UnitsLane {
         // group to fight it, a game day is a fault row naming what the structure waits for
         let at_war_op = self.mem.ops.iter().any(|o| o.owns() && o.kind == super::ops::Kind::Land && o.enemies.iter().any(|e| w.enemies.contains(e)));
         if at_war_op && gp.is_empty() {
+            // whole game days without a group, each written once in the first read that shows it
+            // (never by an hour multiple: a read may skip that hour)
             let since = *self.mem.ungrouped_since.get_or_insert(hour);
-            if hour - since >= DAY && (hour - since) % DAY == 0 {
+            let days = (hour - since).div_euclid(DAY);
+            if days >= 1 && self.mem.ledger.gate.get("structure_not_formed").is_none_or(|d| d.0 != days) {
+                self.mem.ledger.gate.insert("structure_not_formed".into(), (days, 0, 0));
                 let waits: Vec<String> = self.mem.ledger.sent.iter()
                     .filter(|(k, _)| k.ends_with("|group") || k.contains("|join|") || k.contains("|merge|") || k.contains("|spill|"))
                     .map(|(k, sv)| format!("{k}: {:?} at {}", sv.state, sv.hour))
@@ -1107,6 +1198,7 @@ impl UnitsLane {
             }
         } else {
             self.mem.ungrouped_since = None;
+            self.mem.ledger.gate.remove("structure_not_formed");
         }
         let (go, gr) = super::lines::simple_war(&gp, &w, &mut self.mem.ledger, hour);
         rep.war_path.extend(go.iter().map(|o| o.id.clone()));
@@ -1129,6 +1221,8 @@ impl UnitsLane {
                     border,
                     objective: None,
                     ahead: false,
+                    covers: Vec::new(),
+                    execute_ahead: None,
                     deadline: Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY),
                 };
                 let armies: Vec<&super::world::Army> = names.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();

@@ -206,6 +206,24 @@ pub struct Ledger {
     pub attack_day: BTreeMap<String, AttackDay>,
     /// army -> enemy states the game refused as its offensive's objective
     pub refused_objectives: BTreeMap<String, BTreeSet<StateId>>,
+    /// group -> its stalled attack being re-planned
+    pub replan: BTreeMap<String, Replan>,
+    /// group -> the hour its last re-plan was complete (a stall is judged on a day after it) and
+    /// its re-plans so far
+    pub replanned: BTreeMap<String, (GameHour, u32)>,
+}
+
+/// A group's re-plan after a stalled attack day: the new offensive goes first, the stalled
+/// offensives are removed once it is applied (one order per object an hour).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Replan {
+    pub hour: GameHour,
+    /// the re-plans of this group so far, this one included (odd: the broad line across the
+    /// facing states; even: the next objective)
+    pub n: u32,
+    /// the stalled offensives (order ids) and the states they aimed at
+    pub stalled: Vec<i64>,
+    pub stalled_states: BTreeSet<StateId>,
 }
 
 /// One game day of a group's attack, as the reads showed it.
@@ -221,6 +239,8 @@ pub struct AttackDay {
     pub battle_hours: u32,
     pub read_hours: u32,
     pub surrender: Option<f64>,
+    /// the group's front line (provinces) at the day's start: unchanged at its end, no ground moved
+    pub line: BTreeSet<ProvId>,
 }
 
 impl Ledger {
@@ -417,7 +437,10 @@ impl Ledger {
             let obj = k.split('|').next().unwrap_or("");
             match obj.split_once(':') {
                 Some(("division", d)) => w.div_index.contains_key(d),
-                Some(("army", a)) => w.army_index.contains_key(a),
+                // (a group or join names its armies joined by '+': the row stands while one of
+                // them exists; dropping it every hour, as an unknown army, made a create not yet
+                // shown by the read go again every hour, and no pass saw it unsettled)
+                Some(("army", a)) => a.split('+').any(|x| w.army_index.contains_key(x)),
                 _ => true,
             }
         });

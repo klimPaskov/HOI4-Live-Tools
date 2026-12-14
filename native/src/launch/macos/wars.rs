@@ -1090,11 +1090,16 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
         Ok(g) => Ok(g.as_ref()),
         Err(e) => Err(format!("{}: {}", e.code, e.message)),
     };
-    let mut stage_b = super::diplomacy_state::player_wars(process);
-    // F73: the intelligence ledger's own estimate and intel levels per enemy (the player's view, in-process read)
-    if let Ok(w) = stage_b.as_mut() {
-        super::inproc_intel::attach_wars(&mut w.json);
-    }
+    let mut parts = Map::new();
+    let mut lap = Instant::now();
+    let mut part = |name: &str, parts: &mut Map<String, Value>| {
+        parts.insert(name.into(), json!((lap.elapsed().as_secs_f64() * 10000.0).round() / 10.0));
+        lap = Instant::now();
+    };
+    part("snapshot", &mut parts);
+    let (stage_b, war_list_held) = war_list(process, &snap);
+    parts.insert("war_list_held".into(), json!(war_list_held));
+    part("war_list", &mut parts);
     let (war_enemies, wars_value) = match &stage_b {
         Ok(w) => (Some(&w.enemies), Ok(&w.json)),
         Err(e) => (None, Err(format!("{}: {}", e.code, e.message))),
@@ -1121,6 +1126,7 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
         foreign_divisions(r, image, &foreign_tags)
     })
     .map_err(|e| format!("{}: {}", e.code, e.message));
+    part("foreign", &mut parts);
     // live F26: the divisions the player's map shows, per tag (division, state, province)
     let seen = read(process, |r, image| {
         let w = super::diplomacy_state::world(r, image)?;
@@ -1170,6 +1176,7 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
         ))
     })
     .map_err(|e| format!("{}: {}", e.code, e.message));
+    part("seen", &mut parts);
     let seen_at = crate::game::snapshot(process)
         .ok()
         .map(|v| v["date"]["text"].clone())
@@ -1210,13 +1217,90 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
     })
     .unwrap_or_default();
     super::inproc_intel::attach_borders(&mut out, &ids);
+    part("rest", &mut parts);
     finish(
         &mut out,
         capital,
         seen.as_ref().ok().map(|(_, at, _)| at),
         started.elapsed().as_secs_f64() * 1000.0,
     );
+    // where the read's time went (snapshot, war list, foreign divisions, seen divisions, the rest), per call
+    out["freshness"]["parts_ms"] = Value::Object(parts);
     Ok(out)
+}
+
+/// The war list kept between reads: its key and game day, and what `player_wars` answered with the ledger's estimates.
+struct HeldWars {
+    key: u64,
+    day: Option<i32>,
+    json: Value,
+    enemies: BTreeSet<String>,
+}
+static HELD_WARS: Mutex<Option<HeldWars>> = Mutex::new(None);
+
+/// The key the war list is kept on (pure): the player's own war relations, every state's controller (surrender
+/// progress moves with the land held) and the write count.
+fn war_list_key(own_wars: u64, states: &[StateRow], writes: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    own_wars.hash(&mut h);
+    writes.hash(&mut h);
+    for s in states {
+        (s.id, &s.controller).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Pure: whether a held war list answers for `key` on game day `day`.
+fn war_list_keeps(held: Option<(u64, Option<i32>)>, key: u64, day: Option<i32>) -> bool {
+    day.is_some() && held == Some((key, day))
+}
+
+/// The player's wars with the ledger's estimates (the wars of every country walked for the war picture and the
+/// goals: the part of the read that changes only when a war is declared, joined or ended, or land changes hands).
+/// Kept while its key holds within one game day; read again at the day's turn, and when the key held across it the
+/// new read is compared with the kept one (a `[consistency]` row: each difference is a fact the key does not cover).
+fn war_list(process: &dyn Process, snap: &Snapshot) -> (Result<super::diplomacy_state::PlayerWars>, bool) {
+    let key = super::diplomacy_state::own_war_key(process)
+        .ok()
+        .map(|own| war_list_key(own, &snap.states, crate::image::write_epoch()));
+    let hour = crate::game::date_raw(process).ok();
+    let day = hour.map(|h| h.div_euclid(24));
+    let mut held = HELD_WARS.lock().unwrap_or_else(|p| p.into_inner());
+    if let (Some(k), Some(h)) = (key, held.as_ref()) {
+        if war_list_keeps(Some((h.key, h.day)), k, day) {
+            let w = super::diplomacy_state::PlayerWars {
+                enemies: h.enemies.clone(),
+                json: h.json.clone(),
+            };
+            return (Ok(w), true);
+        }
+    }
+    let mut fresh = super::diplomacy_state::player_wars(process);
+    // F73: the intelligence ledger's own estimate and intel levels per enemy (the player's view, in-process read)
+    if let Ok(w) = fresh.as_mut() {
+        super::inproc_intel::attach_wars(&mut w.json);
+    }
+    match (&fresh, key) {
+        (Ok(w), Some(k)) => {
+            if let Some(h) = held.as_ref().filter(|h| h.key == k) {
+                let (n, paths) = crate::image_route::json_differences(&h.json, &w.json);
+                eprintln!(
+                    "[consistency] {}",
+                    json!({"hour": hour, "section": "wars.war_list", "kept_days": day.zip(h.day).map(|(d, e)| d - e),
+                        "differences": n, "fault": n > 0, "paths": paths})
+                );
+            }
+            *held = Some(HeldWars {
+                key: k,
+                day,
+                json: w.json.clone(),
+                enemies: w.enemies.clone(),
+            });
+        }
+        _ => *held = None,
+    }
+    (fresh, false)
 }
 
 /// c10 step 4 (hoi4_province_controllers): the controller of each asked province and, with `neighbours`, of each
@@ -1305,6 +1389,20 @@ fn province_controllers_json(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_war_list_is_kept_within_a_game_day_on_its_wars_land_and_writes() {
+        use super::{war_list_key, war_list_keeps, StateRow};
+        let row = |id: i32, c: &str| StateRow { id, owner: "A".into(), controller: c.into() };
+        let states = vec![row(1, "A"), row(2, "B")];
+        let k = war_list_key(7, &states, 3);
+        assert!(war_list_keeps(Some((k, Some(40))), k, Some(40)));
+        assert!(!war_list_keeps(Some((k, Some(40))), k, Some(41)), "read again at the day's turn");
+        assert!(!war_list_keeps(Some((k, None)), k, None), "no game day: the list is read");
+        assert_ne!(war_list_key(8, &states, 3), k, "a war declared or ended");
+        assert_ne!(war_list_key(7, &states, 4), k, "an order of ours");
+        assert_ne!(war_list_key(7, &[row(1, "A"), row(2, "A")], 3), k, "a state changed hands");
+    }
+
     /// Pinned from a recorded war day on 1.20.2.0 (raw answer, fixtures/wars_war_day.json): the
     /// read is not empty at war. `wars` is an object whose `wars` list holds one entry per enemy
     /// with its surrender progress; a reader that walks the top-level `wars` as a list finds

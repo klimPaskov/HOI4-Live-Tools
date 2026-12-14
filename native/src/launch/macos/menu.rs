@@ -23,6 +23,17 @@ pub fn no_game_yet(e: &Error) -> bool {
         || (e.code == "invalid_gui_geometry" && e.message.contains("idler"))
 }
 
+/// The one stderr line of an in-game start that cannot bind (the server then exits 1): the code, the
+/// message naming the step and address, and the structured facts. Pure.
+pub fn start_failure_line(e: &Error) -> String {
+    format!(
+        "start failed: the in-game binding: {} ({}) {}",
+        e.message,
+        e.code,
+        e.data.as_ref().map_or("{}".to_string(), |d| d.to_string())
+    )
+}
+
 pub struct MenuMode {
     process: Arc<dyn Process + Send + Sync>,
     directory: PathBuf,
@@ -56,7 +67,12 @@ impl MenuMode {
             }
             Err(e) if no_game_yet(&e) => None,
             Err(e) => {
-                eprintln!("binding after the menu failed: {} ({})", e.message, e.code);
+                eprintln!(
+                    "binding after the menu failed: {} ({}) {}",
+                    e.message,
+                    e.code,
+                    e.data.as_ref().map_or(String::new(), |d| d.to_string())
+                );
                 None
             }
         }
@@ -156,5 +172,31 @@ mod tests {
         let tools = menu_tools();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["name"], learn_tools::INSPECT);
+    }
+    #[test]
+    fn an_in_game_start_that_cannot_read_fails_by_name_and_is_not_menu_mode() {
+        let e = crate::platform::macos::read_failure(0x1_0200_0000, 8, 1, 0, 0x1_0000_0000)
+            .during("clock context (game state, idler, playthrough, date)");
+        assert!(!no_game_yet(&e));
+        let line = start_failure_line(&e);
+        assert!(
+            line.starts_with(
+                "start failed: the in-game binding: Process memory read failed at 0x102000000"
+            ),
+            "{line}"
+        );
+        assert!(
+            line.contains("(during clock context") && line.contains("(read_failed)"),
+            "{line}"
+        );
+        assert!(
+            line.contains("\"image_offset\":\"0x2000000\"")
+                && line.contains("\"during\":[\"clock context"),
+            "{line}"
+        );
+        // a binding still at the menu keeps its menu-mode meaning through the named step
+        let menu = Error::new("invalid_gui_geometry", "In-game Mac idler required")
+            .during("input binding");
+        assert!(no_game_yet(&menu));
     }
 }

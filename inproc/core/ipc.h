@@ -187,5 +187,9 @@ int ipc_rid_valid(const char *rid);
 /* Exposed for the offline test: parse one request line into at most 8 members (strings or integers). */
 typedef struct { char key[24]; char str[8192]; int64_t num; int is_num; } ipc_member; /* 8 KiB: a front's province list */
 int ipc_parse(const char *line, ipc_member *m, int max);
+/* The bundle made ahead (ipc.c): the producer's new hour starts it (never runs it); pure helpers for the offline test. */
+void ipc_bundle_hour(int32_t hour);
+int ipc_pb_same(const ipc_member *a, int na, const ipc_member *b, int nb);
+int ipc_pb_predict(const ipc_member *m, int nm, const char *ans, ipc_member *out, int cap);
 extern int ipc_rb_once;
 #endif

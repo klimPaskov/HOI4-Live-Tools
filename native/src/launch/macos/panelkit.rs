@@ -995,7 +995,7 @@ pub(super) fn debug_owner(process: &dyn Process, spec: &str) -> Result<serde_jso
     read(process, |r, i| {
         let want = i + vt;
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let manager = r.u64(idler + MANAGER)?;
+        let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
         let slots = r.read(manager, MANAGER_SCAN)?;
         let mut hits = Vec::new();
         for (si, c) in slots.chunks_exact(8).enumerate() {
@@ -1048,7 +1048,7 @@ pub(super) fn debug_deep(process: &dyn Process, spec: &str) -> Result<serde_json
     read(process, |r, i| {
         let want = i + vt;
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let view = r.u64(r.u64(idler + MANAGER)? + slot)?;
+        let view = r.u64(r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)? + slot)?;
         let words = |p: u64, n: usize| -> Vec<u64> {
             r.read(p, n)
                 .map(|b| {
@@ -1096,7 +1096,7 @@ pub(super) fn widget_anywhere(
     name: &str,
 ) -> Result<Option<(u64, gui_tree::Rect)>> {
     let idler = r.u64(i + game::layout(r).idler_global)?;
-    let manager = r.u64(idler + MANAGER)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
     let slots = r.read(manager, MANAGER_SCAN)?;
     for c in slots.chunks_exact(8) {
         let view = u64::from_le_bytes(c.try_into().unwrap());
@@ -1133,7 +1133,7 @@ pub(super) fn debug_widget_anywhere(
 ) -> Result<serde_json::Value> {
     read(process, |r, i| {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let manager = r.u64(idler + MANAGER)?;
+        let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
         let slots = r.read(manager, MANAGER_SCAN)?;
         let mut hits = Vec::new();
         for (si, c) in slots.chunks_exact(8).enumerate() {
@@ -1177,7 +1177,7 @@ pub(super) fn debug_tree(process: &dyn Process, spec: &str) -> Result<serde_json
         let mut p = if chain.first() == Some(&1) {
             idler
         } else {
-            r.u64(idler + MANAGER)?
+            r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?
         };
         for off in chain.iter().skip(usize::from(chain.first() == Some(&1))) {
             p = r.u64(p + off)?;
@@ -1219,7 +1219,7 @@ pub(super) fn debug_bytes(process: &dyn Process, spec: &str) -> Result<serde_jso
         let mut p = if chain.first() == Some(&1) {
             idler
         } else {
-            r.u64(idler + MANAGER)?
+            r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?
         };
         for off in chain.iter().skip(usize::from(chain.first() == Some(&1))) {
             p = r.u64(p + off)?;
@@ -1508,7 +1508,7 @@ pub(super) fn debug_slot_object(process: &dyn Process, spec: &str) -> Result<ser
     let field = u64::from_str_radix(b, 16).map_err(|_| Error::new("invalid_arguments", "field"))?;
     read(process, |r, i| {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let manager = r.u64(idler + MANAGER)?;
+        let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
         let mut view = r.u64(manager + slot)?;
         for hop in &hops {
             view = r.u64(view + hop)?;
@@ -1565,7 +1565,7 @@ pub(super) fn scan_path_for_root(
     name: &str,
 ) -> Result<Vec<String>> {
     let idler = r.u64(i + game::layout(r).idler_global)?;
-    let manager = r.u64(idler + MANAGER)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
     let mut view = r.u64(manager + slot)?;
     for hop in hops {
         view = r.u64(view + hop)?;
@@ -1607,7 +1607,7 @@ pub(super) fn scan_path_for_root(
 /// as scan_path_for_root), each once, in field order.
 pub(super) fn view_roots(r: &Reader<'_>, i: u64, slot: u64, name: &str) -> Result<Vec<u64>> {
     let idler = r.u64(i + game::layout(r).idler_global)?;
-    let manager = r.u64(idler + MANAGER)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
     let view = r.u64(manager + slot)?;
     let mut out = Vec::new();
     for field in (0..0x6000u64).step_by(8) {
@@ -1677,7 +1677,7 @@ pub(super) fn debug_find_root(process: &dyn Process, spec: &str) -> Result<serde
         u64::from_str_radix(slot, 16).map_err(|_| Error::new("invalid_arguments", "SLOT"))?;
     read(process, |r, i| {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let view = r.u64(r.u64(idler + MANAGER)? + slot)?;
+        let view = r.u64(r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)? + slot)?;
         let mut hits = Vec::new();
         let named = |p: u64| -> bool {
             plausible(p)
@@ -1715,7 +1715,7 @@ pub(super) fn debug_find_root(process: &dyn Process, spec: &str) -> Result<serde
 pub(super) fn debug_alerts(process: &dyn Process) -> Result<serde_json::Value> {
     read(process, |r, i| {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let view = r.u64(r.u64(idler + MANAGER)? + 0x188)?;
+        let view = r.u64(r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)? + 0x188)?;
         let root = gui_tree::container(r, r.u64(view + 0x68)?, i)?
             .ok_or_else(|| Error::new("invalid_gui", "top bar root"))?;
         let mut stack = vec![(root, 0u32)];
@@ -1764,7 +1764,7 @@ pub(super) fn debug_views(process: &dyn Process) -> Result<serde_json::Value> {
 pub(super) fn debug_views_read(r: &Reader<'_>, i: u64) -> Result<serde_json::Value> {
     {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let manager = r.u64(idler + MANAGER)?;
+        let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
         let mut out = Vec::new();
         for slot in (0..0x800u64).step_by(8) {
             let Ok(view) = r.u64(manager + slot) else {
@@ -1800,7 +1800,7 @@ const TOPBAR_PANELS: [u64; 19] = [
 /// Names of the open top-bar panels (diplomacy, research, production, ...).
 pub(super) fn open_panels(r: &Reader<'_>, image: u64) -> Result<Vec<String>> {
     let idler = r.u64(image + game::layout(r).idler_global)?;
-    let manager = r.u64(idler + MANAGER)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
     let mut open = Vec::new();
     for slot in TOPBAR_PANELS {
         let view = r.u64(manager + slot)?;
@@ -1840,7 +1840,7 @@ const FOCUS_TREE_SLOT: u64 = 0x130;
 
 fn focus_tree_open(r: &Reader<'_>, image: u64) -> Result<bool> {
     let idler = r.u64(image + game::layout(r).idler_global)?;
-    let view = r.u64(r.u64(idler + MANAGER)? + FOCUS_TREE_SLOT)?;
+    let view = r.u64(r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)? + FOCUS_TREE_SLOT)?;
     if !plausible(view) {
         return Ok(false);
     }

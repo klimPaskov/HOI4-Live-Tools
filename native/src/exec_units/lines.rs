@@ -207,8 +207,10 @@ pub fn draw(
             assert!(seen.insert(*st), "border state {st} in two shares");
         }
     }
-    // each army's share once a game day (and on the lane's first hour): the battery's row
-    if hour.rem_euclid(DAY) == 0 || ledger.sent.is_empty() {
+    // each army's share once a game day: the battery's row (by the last game day written, never
+    // by an hour multiple: the read may skip that hour)
+    if ledger.gate.get("shares").is_none_or(|d| d.0 != day) {
+        ledger.gate.insert("shares".into(), (day, 0, 0));
         records.push(json!({"kind": "shares", "hour": hour, "shares": share, "uncovered": uncovered}));
     }
     for st in &uncovered {
@@ -537,6 +539,35 @@ pub struct GroupPlan {
     pub deadline: Option<GameHour>,
     /// prepared ahead of a dated declaration: no war yet, nothing executes
     pub ahead: bool,
+    /// the armies of the group that cover another border (their own divisions stand mostly
+    /// on a screen): while any, no group order goes (a group front takes every army)
+    pub covers: Vec<String>,
+    /// prepared ahead: when its execute goes (set by the lane from the plan's dated declaration)
+    pub execute_ahead: Option<ExecuteAhead>,
+}
+
+/// When a plan prepared ahead of a dated declaration executes: in time for the declaration, so
+/// that its divisions move in the declaring hour (the winning runs executed before the war; a
+/// live bed executed half a day into it with none of the group's divisions executing at the
+/// declaration). The declaration rule reads the target prepared only once this execute applies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExecuteAhead {
+    /// the plan's dated declaration on the operation's enemies (game hour), when one
+    pub declare_at: Option<GameHour>,
+    /// the planning cap in use and its gain a game day (the game's defines, or the plan's cap)
+    pub planning_cap: f64,
+    pub planning_gain: f64,
+}
+
+/// Whether a plan prepared ahead executes now, and why: from the dated declaration less the hours
+/// an execute takes to read back (the plan's chronology holds: never earlier, whatever the
+/// planning reads; the declaration rule waits for the execute).
+pub fn execute_ahead_due(p: &GroupPlan, hour: GameHour) -> Option<String> {
+    let e = p.execute_ahead.as_ref()?;
+    let at = e.declare_at?;
+    (hour >= at - EXECUTE_SETTLE).then(|| {
+        format!("the plan's declaration is dated hour {at}: the plan executes from {EXECUTE_SETTLE} hours before it (an execute's read-back), so its divisions move in the declaring hour")
+    })
 }
 
 /// The objective that ends the war: the target's state of most victory points it still controls
@@ -650,31 +681,89 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
         // a group most of whose border divisions cover another neighbour with divisions across
         // is that border's screen, never the operation's group
         let sides = super::alloc::state_sides(m, &enemies.iter().cloned().collect());
-        let screen = |g: &super::world::Group| {
-            let (mut at, mut sc) = (0usize, 0usize);
-            for a in g.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])) {
-                let by = super::alloc::army_side_divs(w, a, &sides);
-                at += by.get(&super::alloc::Side::Attack).map_or(0, Vec::len);
-                sc += by.get(&super::alloc::Side::Screen).map_or(0, Vec::len);
-            }
-            sc > at
+        // (each army by its own divisions: a group holding a cover beside its attackers is in the
+        // operation, its covers named, and takes no group order until the structure splits it)
+        let side_armies = |g: &super::world::Group, side: super::alloc::Side| -> Vec<String> {
+            g.armies
+                .iter()
+                .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+                .filter(|a| !a.divs.is_empty() && super::alloc::army_side(w, a, &sides) == side)
+                .map(|a| a.name.clone())
+                .collect()
         };
-        let best = w
+        let screen = |g: &super::world::Group| side_armies(g, super::alloc::Side::Attack).is_empty();
+        // the covers that hold the group's front: armies standing mostly on another neighbour's
+        // border with divisions across, war or not (a live bed: at the war's first read the
+        // second enemy had not declared yet; a front then would have taken its cover)
+        let hot = &sides;
+        let covers_of = |g: &super::world::Group| -> Vec<String> {
+            g.armies
+                .iter()
+                .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+                .filter(|a| !a.divs.is_empty() && super::alloc::army_side(w, a, hot) == super::alloc::Side::Screen)
+                .map(|a| a.name.clone())
+                .collect()
+        };
+        // EVERY GROUP STANDING ON THE OPERATION'S BORDER ATTACKS UNDER IT (a live war bed: three
+        // groups on one enemy's border, the plan given to one at a time as their divisions on the
+        // border changed; the group left behind kept a front and an offensive of 25 divisions
+        // that never executed for 30 days): each group whose home is this border takes a plan,
+        // the largest first; the border is shared out so their fronts adjoin (each state to the
+        // group with most divisions on it, the states no group stands on to the largest), and
+        // every group goes for the one objective that ends the war
+        let mut mine: Vec<(u32, &super::world::Group)> = w
             .groups
             .iter()
             .filter(|g| !taken.contains(&g.name) && home.get(&g.name) == Some(&op.id) && !screen(g))
             .map(|g| (on(g, &border), g))
             .filter(|(n, _)| *n > 0)
-            .max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name)));
-        let Some((_, g)) = best else { continue };
-        taken.insert(g.name.clone());
-        let armies: BTreeSet<String> =
-            g.armies.iter().filter(|a| w.army_index.get(*a).is_some_and(|i| !w.armies[*i].divs.is_empty())).cloned().collect();
-        if armies.is_empty() {
-            continue;
+            .collect();
+        mine.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+        let on_state = |g: &super::world::Group, s: StateId| -> u32 {
+            g.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).map(|a| a.states.get(&s).copied().unwrap_or(0)).sum()
+        };
+        let mut share: BTreeMap<String, BTreeSet<StateId>> = BTreeMap::new();
+        for s in &border {
+            let holder = mine
+                .iter()
+                .map(|(_, g)| (on_state(g, *s), *g))
+                .filter(|(n, _)| *n > 0)
+                .max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name)))
+                .map(|(_, g)| g)
+                .or(mine.first().map(|(_, g)| *g));
+            if let Some(g) = holder {
+                share.entry(g.name.clone()).or_default().insert(*s);
+            }
         }
+        // a group on the border that leads on no state of it takes the states it stands on from
+        // their holder while the holder keeps one
+        for (_, g) in &mine {
+            if share.contains_key(&g.name) {
+                continue;
+            }
+            let mut got = BTreeSet::new();
+            for s in border.iter().copied().filter(|s| on_state(g, *s) > 0) {
+                if let Some((_, from)) = share.iter_mut().find(|(_, v)| v.contains(&s) && v.len() > 1) {
+                    from.remove(&s);
+                    got.insert(s);
+                }
+            }
+            if !got.is_empty() {
+                share.insert(g.name.clone(), got);
+            }
+        }
+        let objective = war_objective(w, m, &enemies);
         let deadline = Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY);
-        out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective: war_objective(w, m, &enemies), enemies, armies, border, deadline, ahead: op.ahead });
+        for (_, g) in mine {
+            taken.insert(g.name.clone());
+            let armies: BTreeSet<String> =
+                g.armies.iter().filter(|a| w.army_index.get(*a).is_some_and(|i| !w.armies[*i].divs.is_empty())).cloned().collect();
+            let Some(own) = share.remove(&g.name) else { continue };
+            if armies.is_empty() {
+                continue;
+            }
+            out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective, enemies: enemies.clone(), armies, border: own, deadline, ahead: op.ahead, covers: covers_of(g), execute_ahead: None });
+        }
     }
     out
 }
@@ -682,8 +771,17 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
 /// Whether the group's plan executes: its root front reads executing (a live bed: the armies'
 /// own flags stay false under an executing group root), or every army of the group does.
 pub fn group_executing(w: &World, p: &GroupPlan) -> bool {
-    w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).any(|o| o.kind == "front" && o.executing)
-        || p.armies.iter().all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
+    // a group with root fronts is judged by them alone (a live war bed: the group's root with its
+    // offensive never executed while each of its armies read executing its own front; the group
+    // was taken as executing and no execute was sent for 30 days): the roots that carry an
+    // offensive all execute, else (none carries one) any root executes
+    let roots: Vec<&super::world::PlanOrder> =
+        w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).filter(|o| o.kind == "front").collect();
+    if !roots.is_empty() {
+        let with_off: Vec<&&super::world::PlanOrder> = roots.iter().filter(|o| o.children.iter().any(|c| c.kind == "offensive")).collect();
+        return if with_off.is_empty() { roots.iter().any(|o| o.executing) } else { with_off.iter().all(|o| o.executing) };
+    }
+    p.armies.iter().all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
 }
 
 /// Whether the group holds a front on the target's border.
@@ -763,7 +861,87 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             Some((Order { id, lane: LANE, tool: tool.into(), args, objects: vec![object], cause, value, expect: None, undoes: vec![] }, rec))
         };
         let against: Value = if p.enemies.len() == 1 { json!(p.enemies[0]) } else { json!(p.enemies) };
+        let ahead_due = if p.ahead { execute_ahead_due(p, hour) } else { None };
+        // a group root front already standing in the read on a group with a cover (drawn before the
+        // split, or by another hand) is never redrawn by us: the group plan goes on over it (its
+        // armies are the guard's), one fault row a day names the covers it holds
+        let front = front || (!p.covers.is_empty() && group_front(w, p) && {
+            let day = hour.div_euclid(DAY);
+            if ledger.gate.get(&format!("covers_root:{g}")).is_none_or(|d| d.0 != day) {
+                ledger.gate.insert(format!("covers_root:{g}"), (day, 0, 0));
+                records.push(json!({"kind": "fault", "fault": "group_root_holds_cover", "code": "group_root_holds_cover", "operation": p.op, "group": g,
+                    "hour": hour, "covers": p.covers,
+                    "reason": "a group root front stands on a group holding the cover of another border: never redrawn by us; the structure splits the group"}));
+            }
+            true
+        });
         if !front {
+            // A GROUP FRONT TAKES EVERY ARMY OF THE GROUP: never posted while an army of the group
+            // covers another border (a live war bed: the front drawn on the target's border took
+            // the western cover with it); the structure splits the group first (one row a day)
+            if !p.covers.is_empty() {
+                let day = hour.div_euclid(DAY);
+                // the hour the hold began (kept while the group stays mixed in the reads)
+                let since = ledger.gate.entry(format!("covers_since:{g}")).or_insert((hour, 0, 0)).0;
+                let attackers: Vec<&super::world::Army> = p
+                    .armies
+                    .iter()
+                    .filter(|a| !p.covers.contains(a))
+                    .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+                    .filter(|a| !a.divs.is_empty())
+                    .collect();
+                // THE SPLIT NOT SHOWN WITHIN ITS SETTLE (ordered and not read, refused, or not to
+                // be had): the attackers attack by fronts of their own under the same operation,
+                // the covers keep standing; the group front stays held
+                let by_army = hour - since >= SETTLE;
+                if ledger.gate.get(&format!("covers:{g}")).is_none_or(|d| d.0 != day) {
+                    ledger.gate.insert(format!("covers:{g}"), (day, 0, 0));
+                    records.push(json!({"kind": "group_front_held", "operation": p.op, "group": g, "hour": hour, "covers": p.covers, "since": since,
+                        "attackers": attackers.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), "by_army_fronts": by_army,
+                        "reason": if by_army { "the group holds armies covering another border and its split is not shown within a settle: its attacking armies attack by fronts of their own, the covers stand" }
+                            else { "the group holds armies covering another border: a group front would take them off it; the group is split first" }}));
+                }
+                if by_army {
+                    for a in attackers {
+                        let aobj = format!("army:{}", a.name);
+                        // (an order of this hold read back counts as the read showing it, as the
+                        // group's root does)
+                        let applied = |k: &str| ledger.sent.get(&format!("{aobj}|{k}")).is_some_and(|s| s.state == SentState::Applied && s.cause.contains(":held_group_"));
+                        if !a.orders.iter().any(|o| o.kind == "front") && !applied("front") {
+                            let own: Vec<StateId> = a.states.keys().copied().filter(|s| p.border.contains(s)).collect();
+                            if own.is_empty() {
+                                continue;
+                            }
+                            if let Some((o, r)) = push(ledger, &aobj, "front", "hoi4_army_front", json!({"army": a.name, "against": against, "own_states": own}),
+                                format!("{}:held_group_front", p.op), 3.0, SETTLE,
+                                format!("{}: {g} holds the cover of another border: {} draws its own front on the border it stands on", p.op, a.name)) {
+                                orders.push(o);
+                                records.push(r);
+                            }
+                        } else if !army_offensive(w, a) && !applied("offensive") {
+                            let Some(obj) = p.objective else { continue };
+                            if let Some((o, r)) = push(ledger, &aobj, "offensive", "hoi4_army_offensive", json!({"army": a.name, "state_id": obj}),
+                                format!("{}:held_group_offensive", p.op), 3.0, SETTLE,
+                                format!("{}: {g} holds the cover of another border: {} attacks the war's objective from its own front", p.op, a.name)) {
+                                orders.push(o);
+                                records.push(r);
+                            }
+                        } else if !a.executing && (!p.ahead || ahead_due.is_some()) {
+                            let (cause, why) = match &ahead_due {
+                                Some(why) => (format!("{}:held_group_execute_ahead", p.op), format!("{}: {g} holds the cover of another border: {} executes its own offensive ahead of the declaration: {why}", p.op, a.name)),
+                                None => (format!("{}:held_group_execute", p.op), format!("{}: {g} holds the cover of another border: {} executes its own offensive", p.op, a.name)),
+                            };
+                            if let Some((o, r)) = push(ledger, &aobj, "execute", "hoi4_army_plan", json!({"army": a.name, "execute": true}),
+                                cause, 4.0, EXECUTE_SETTLE, why) {
+                                orders.push(o);
+                                records.push(r);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            ledger.gate.remove(&format!("covers_since:{g}"));
             if let Some((o, r)) = push(
                 ledger,
                 &gobj,
@@ -817,12 +995,18 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         let mut bare: Vec<(String, GameHour)> = Vec::new();
         for a in p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])) {
             if bare_off && a.executing && !army_offensive(w, a) {
+                // whole game days bare, each counted once in the first read that shows it (never
+                // by an hour multiple: a read may skip that hour)
                 let since = *ledger.bare_since.entry(a.name.clone()).or_insert(hour);
-                if hour - since >= DAY && (hour - since) % DAY == 0 {
+                let days = (hour - since).div_euclid(DAY);
+                let k = format!("bare:{}", a.name);
+                if days >= 1 && ledger.gate.get(&k).is_none_or(|d| d.0 != days) {
+                    ledger.gate.insert(k, (days, 0, 0));
                     bare.push((a.name.clone(), since));
                 }
             } else {
                 ledger.bare_since.remove(&a.name);
+                ledger.gate.remove(&format!("bare:{}", a.name));
             }
         }
         if !bare.is_empty() {
@@ -1070,6 +1254,25 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // the plan executes when the war begins (one row a game day)
         if p.ahead {
             let day = hour.div_euclid(DAY);
+            // READY AT THE DECLARATION HOUR: from the plan's date less an execute's read-back, the
+            // standing front and offensive execute (the group's own execute; the declaration rule
+            // reads the target prepared once it applies)
+            let off_led = ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Applied);
+            if let Some(why) = &ahead_due {
+                if !executing && (off.is_some() || off_led) {
+                    let planning = planning_of(&armies);
+                    if let Some((o, r)) = push(ledger, &gobj, "execute", "hoi4_army_plan", json!({"army": g, "execute": true}),
+                        format!("{}:execute_ahead", p.op), 4.0, EXECUTE_SETTLE, format!("{}: {why}", p.op)) {
+                        let e = p.execute_ahead.as_ref();
+                        records.push(json!({"kind": "execute_ahead", "operation": p.op, "group": g, "hour": hour, "declare_at": e.and_then(|e| e.declare_at),
+                            "planning": planning, "planning_cap": e.map(|e| e.planning_cap),
+                            "planning_days_short": match (planning, e) { (Some(x), Some(e)) if e.planning_gain > 0.0 => json!(((e.planning_cap - x).max(0.0) / e.planning_gain * 10.0).round() / 10.0), _ => Value::Null },
+                            "reason": why}));
+                        orders.push(o);
+                        records.push(r);
+                    }
+                }
+            }
             if ledger.gate.get(&format!("ahead:{g}")).is_none_or(|d| d.0 != day) {
                 ledger.gate.insert(format!("ahead:{g}"), (day, 0, 0));
                 let planning = planning_of(&armies);
@@ -1082,43 +1285,120 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // THE ATTACK AS THE READ SHOWS IT, one row a game day: the share of the group's divisions
         // on a front that carries an offensive, the battles they attack in, the enemy's surrender
         // progress a day and the days to its capitulation at that pace against the deadline
-        attack_read(p, w, ledger, hour, &roots, &armies, executing, &mut records);
+        let stalled = attack_read(p, w, ledger, hour, &roots, &armies, executing, &mut records);
+        // A STALLED ATTACK IS RE-PLANNED, never left (live beds: one offensive at a far state read
+        // 0 of 1 for 60 days while three of five roots held no offensive; one objective kept for 27
+        // days at a pace that missed the deadline): the first re-plan is the broad line across the
+        // enemy states facing every root (every root takes it), the next the next objective with
+        // the stalled ones taken out; the new offensive goes first, the stalled ones are removed
+        // once it is applied
+        if stalled && executing && !ledger.replan.contains_key(g) {
+            let theirs = |s: &StateId| w.states.get(s).and_then(|x| x.owner.as_deref()).is_some_and(|o| p.enemies.iter().any(|e| e == o));
+            let olds: Vec<&super::world::PlanOrder> = w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter())
+                .flat_map(|o| o.children.iter()).filter(|o| o.kind == "offensive" && o.states.iter().any(theirs)).collect();
+            let n = ledger.replanned.get(g).map_or(0, |x| x.1) + 1;
+            ledger.replan.insert(g.clone(), control::Replan { hour, n, stalled: olds.iter().map(|o| o.id).collect(),
+                stalled_states: olds.iter().flat_map(|o| o.states.iter().copied()).collect() });
+        }
+        if let Some(rp) = ledger.replan.get(g).cloned() {
+            let okey = format!("{gobj}|offensive");
+            let posted = ledger.sent.get(&okey).filter(|sv| sv.cause.starts_with(&format!("{}:replan{}:", p.op, rp.n)));
+            match posted.map(|sv| sv.state.clone()) {
+                Some(SentState::Applied) => {
+                    // the stalled offensives go, one a pass; then the re-plan is complete
+                    let next_del = rp.stalled.iter().find(|id| !ledger.sent.contains_key(&format!("{gobj}|delete:{id}")));
+                    match next_del {
+                        Some(id) => {
+                            let key = format!("{gobj}|delete:{id}");
+                            let cause = format!("{}:replan{}:remove:{id}", p.op, rp.n);
+                            let oid = format!("u:{hour}:{:016x}", control::fxhash(&key));
+                            ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: oid.clone() });
+                            records.push(json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": "hoi4_army_plan", "group_plan": true,
+                                "args": {"army": g, "delete_order": id}, "reason": format!("{}: the stalled offensive {id} is removed; the re-planned one stands", p.op)}));
+                            orders.push(Order { id: oid, lane: LANE, tool: "hoi4_army_plan".into(), args: json!({"army": g, "delete_order": id}),
+                                objects: vec![format!("army_group:{g}")], cause, value: 3.5, expect: None, undoes: vec![] });
+                        }
+                        None => {
+                            ledger.replan.remove(g);
+                            ledger.replanned.insert(g.clone(), (hour, rp.n));
+                            records.push(json!({"kind": "replan_done", "operation": p.op, "group": g, "hour": hour, "replan": rp.n,
+                                "reason": "the re-planned offensive stands and the stalled ones are removed: the next stall is judged on a day after this"}));
+                        }
+                    }
+                }
+                Some(SentState::Pending) => {}
+                _ => {
+                    // the new offensive: the broad line on an odd re-plan, the next objective on an even one
+                    let refused = posted.filter(|sv| matches!(sv.state, SentState::Refused(_))).map(|sv| sv.cause.ends_with(":line"));
+                    if refused == Some(false) {
+                        // the next objective refused too: the attack stands as it is until the next stall
+                        ledger.replan.remove(g);
+                        ledger.replanned.insert(g.clone(), (hour, rp.n));
+                        records.push(json!({"kind": "replan_done", "operation": p.op, "group": g, "hour": hour, "replan": rp.n,
+                            "reason": "the re-planned offensive was refused: the attack stands as it is until the next stall"}));
+                        continue;
+                    }
+                    let broad = rp.n % 2 == 1 && refused.is_none();
+                    let form: Option<(String, Value, String)> = if broad {
+                        let mut facing: Vec<StateId> = Vec::new();
+                        for r in &roots {
+                            for (_, _, st) in root_forms(w, r, &p.enemies, p.objective) {
+                                for x in st {
+                                    if !facing.contains(&x) {
+                                        facing.push(x);
+                                    }
+                                }
+                            }
+                        }
+                        facing.truncate(12);
+                        facing.first().map(|f| {
+                            let mut args = json!({"army": g, "state_id": f});
+                            if facing.len() >= 2 {
+                                args["states"] = json!(facing);
+                            }
+                            ("line".to_string(), args, format!("the broad line across the {} enemy states facing the group's roots {facing:?}", facing.len()))
+                        })
+                    } else {
+                        let out = ledger.objective_out.entry(g.clone()).or_default();
+                        for s in &rp.stalled_states {
+                            out.entry(*s).or_insert_with(|| "stalled".into());
+                        }
+                        next_objective(w, p, &line, ledger.objective_out.get(g)).map(|(obj, far, why)| {
+                            let args = match far {
+                                Some(far) => json!({"army": g, "state_id": obj, "states": far}),
+                                None => group_line(w, p, obj),
+                            };
+                            (format!("{obj}"), args, why)
+                        })
+                    };
+                    match form {
+                        Some((name, args, why)) => {
+                            if let Some((o, r)) = push(ledger, &gobj, "offensive", "hoi4_army_offensive", args,
+                                format!("{}:replan{}:{name}", p.op, rp.n), 3.0, SETTLE,
+                                format!("{}: the attack stalled (re-plan {}): {why}; the stalled offensives {:?} go once it stands", p.op, rp.n, rp.stalled)) {
+                                orders.push(o);
+                                records.push(r);
+                            }
+                        }
+                        None => {
+                            // nothing to re-plan to: the attack stands as it is
+                            ledger.replan.remove(g);
+                            ledger.replanned.insert(g.clone(), (hour, rp.n));
+                        }
+                    }
+                }
+            }
+        }
         if executing {
             ledger.idle_since.remove(g);
             ledger.gate.remove(g);
             continue;
         }
-        // THE EXECUTE GATE (the plan's first execute only): an offensive on every root front
-        // being drawn, divisions still reaching the line; never while an own border state was
-        // lost (delay then costs land). At war the date is due: planning is not waited for (the
-        // row says the planning the execute goes with)
-        if !ledger.attack_day.contains_key(g) && off.is_some() && !per_army_off {
-            let on: Option<u32> = roots.iter().filter_map(|r| r.on_line).reduce(|a, b| a + b);
-            let total: u32 = roots.iter().map(|r| r.divisions).sum();
-            let border = p.border.iter().filter(|s| w.is_own(**s)).count();
-            let before = ledger.gate.insert(g.clone(), (hour, on.unwrap_or(0), border));
-            let lost = before.is_some_and(|(_, _, b)| border < b);
-            let arriving = match (on, before) {
-                (Some(n), Some((h0, n0, _))) => h0 < hour && n < total && n > n0,
-                _ => false,
-            };
-            let mut waits: Vec<String> = Vec::new();
-            if !roots_waiting.is_empty() {
-                waits.push(format!("an offensive on root fronts {roots_waiting:?}"));
-            }
-            if arriving {
-                waits.push(format!("divisions still reaching the line ({} of {total} on it)", on.unwrap_or(0)));
-            }
-            if !waits.is_empty() && !lost {
-                let planning = planning_of(&armies);
-                let drawn = ledger.sent.get(&format!("{gobj}|front")).map(|sv| sv.hour);
-                records.push(json!({"kind": "execute_gate", "operation": p.op, "group": g, "hour": hour, "waits_for": waits,
-                    "divisions_on_line": on, "divisions": total, "planning": planning,
-                    "days_planned": drawn.map(|d| ((hour - d) as f64 / DAY as f64 * 10.0).round() / 10.0),
-                    "reason": "the plan executes once every root front carries its offensive and no division is still arriving; the planning builds meanwhile"}));
-                continue;
-            }
-        }
+        // NO EXECUTE GATE AT WAR (a live war bed: the first execute came 2 days and the main
+        // group's 5 days after the declaration while divisions were counted onto the line; the
+        // planning bonus is spent by the attack anyway): the war is read, the offensive stands,
+        // the plan executes in the same pass; divisions still arriving join the executing front
+        let _ = &roots_waiting;
         let since = *ledger.idle_since.entry(g.clone()).or_insert(hour);
         let idle_day = hour - since >= DAY;
         if off.is_some() && hour - since >= EXECUTE_SETTLE {
@@ -1276,13 +1556,14 @@ fn planning_of(armies: &[&super::world::Army]) -> Option<f64> {
 
 /// The day's attack read of one group (see simple_war).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: GameHour, roots: &[&super::world::PlanOrder], armies: &[&super::world::Army], executing: bool, records: &mut Vec<Value>) {
+pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: GameHour, roots: &[&super::world::PlanOrder], armies: &[&super::world::Army], executing: bool, records: &mut Vec<Value>) -> bool {
     let g = &p.group;
     if !executing && !ledger.attack_day.contains_key(g) {
-        return;
+        return false;
     }
     let surrender = p.enemies.iter().filter_map(|e| w.surrender.get(e)).copied().max_by(|a, b| a.0.total_cmp(&b.0));
-    let day = ledger.attack_day.entry(g.clone()).or_insert_with(|| control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), ..Default::default() });
+    let line_now = front_line(w, p, armies);
+    let day = ledger.attack_day.entry(g.clone()).or_insert_with(|| control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), line: line_now.clone(), ..Default::default() });
     day.read_hours += 1;
     if executing {
         day.executing_hours += 1;
@@ -1311,9 +1592,9 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
         }
     }
     if hour - day.start < DAY {
-        return;
+        return false;
     }
-    let day = ledger.attack_day.insert(g.clone(), control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), ..Default::default() }).unwrap_or_default();
+    let day = ledger.attack_day.insert(g.clone(), control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), line: line_now.clone(), ..Default::default() }).unwrap_or_default();
     // the share of the group's divisions on a front that carries an offensive: the roots, else
     // the armies' own plans (the per-army form)
     let (on_off, all) = if !roots.is_empty() {
@@ -1360,6 +1641,7 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
             "hour": hour, "share_on_offensive": share,
             "reason": "the group's plan executed a whole game day and its divisions attacked in no battle: a front that executes is not an attack"}));
     }
+    let mut stalled = false;
     if day.executing_hours > 0 {
         if let (Some(l), Some((now, limit))) = (left, surrender) {
             let short = match to_cap { Some(d) => d > l, None => now < limit };
@@ -1367,9 +1649,30 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
                 records.push(json!({"kind": "fault", "fault": "pace_short", "code": "pace_short", "operation": p.op, "group": g, "hour": hour,
                     "surrender": now, "surrender_per_day": rate, "days_to_capitulation": to_cap, "days_to_deadline": l, "share_on_offensive": share,
                     "reason": "at the day's pace of the enemy's surrender progress the war outlasts the operation's deadline"}));
+                // A STALL: a whole day executing, the pace short of the deadline and the line
+                // where it stood at the day's start (no ground moved), on a day that began after
+                // the group's last re-plan was complete
+                let after_replan = ledger.replanned.get(g).is_none_or(|h| day.start > h.0);
+                stalled = day.executing_hours == day.read_hours && !day.line.is_empty() && day.line == line_now && after_replan;
+                if stalled {
+                    records.push(json!({"kind": "fault", "fault": "attack_stalled", "code": "attack_stalled", "operation": p.op, "group": g, "hour": hour,
+                        "days_to_capitulation": to_cap, "days_to_deadline": l, "line_provinces": line_now.len(),
+                        "reason": "a whole game day executing with the pace short of the deadline and the front line where it stood: the attack is re-planned"}));
+                }
             }
         }
     }
+    stalled
+}
+
+/// The group's front line now: its root fronts' provinces, else its armies' own fronts'.
+fn front_line(w: &World, p: &GroupPlan, armies: &[&super::world::Army]) -> BTreeSet<super::world::ProvId> {
+    let roots: BTreeSet<super::world::ProvId> = w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter())
+        .filter(|o| o.kind == "front").flat_map(|o| o.provinces.iter().copied()).collect();
+    if !roots.is_empty() {
+        return roots;
+    }
+    armies.iter().flat_map(|a| a.orders.iter()).filter(|o| o.kind == "front").flat_map(|o| o.provinces.iter().copied()).collect()
 }
 
 /// Whether the army holds a live offensive of its own (its plan or a line under it).

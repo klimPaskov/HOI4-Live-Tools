@@ -89,6 +89,18 @@ int main(int argc, char **argv) {
     printf("{\"parse_ok\":%d,\"parse_nested\":%d,\"parse_escape\":%d,\"parse_dup\":%d,\"parse_float\":%d}\n",
            ipc_parse("{\"v\":1,\"op\":\"post\",\"speed\":-2}", m, 8), ipc_parse("{\"v\":{\"a\":1}}", m, 8),
            ipc_parse("{\"op\":\"a\\\"b\"}", m, 8), ipc_parse("{\"v\":1,\"v\":2}", m, 8), ipc_parse("{\"v\":1.5}", m, 8));
+    /* the bundle made ahead: the next request is the last one with the tracker's epoch and generation it was answered
+       with; a request asks the same reads when every member but its id is equal */
+    static ipc_member a[12], q[12], r[12];
+    int na = ipc_parse("{\"v\":1,\"op\":\"bundle\",\"id\":4,\"armies\":1,\"tags\":\"7\"}", a, 12);
+    int nq = ipc_pb_predict(a, na, "\"parts\":{\"armies\":{\"ok\":true,\"epoch\":\"5f2a\",\"gen\":9,\"full\":true}}", q, 12);
+    int nr = ipc_parse("{\"v\":1,\"op\":\"bundle\",\"id\":5,\"armies\":1,\"tags\":\"7\",\"epoch\":\"5f2a\",\"since\":9}", r, 12);
+    int same = ipc_pb_same(r, nr, q, nq);
+    r[nr - 1].num = 8;
+    int older = ipc_pb_same(r, nr, q, nq);
+    int nf = ipc_pb_predict(a, na, "\"parts\":{\"armies\":{\"ok\":false}}", q, 12);
+    int plain = ipc_pb_same(a, na, q, nf);
+    printf("{\"pb_same\":%d,\"pb_older_since\":%d,\"pb_refused_armies_kept_as_asked\":%d}\n", same, older, plain);
     fflush(stdout);
     ipc_policy p;
     memset(&p, 0, sizeof p);

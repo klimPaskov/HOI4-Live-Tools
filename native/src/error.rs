@@ -29,6 +29,28 @@ impl Error {
             "answer_with": "hoi4_event_choose",
         }))
     }
+    /// The same error naming the step that met it (outermost last in `data.during`, and in the message):
+    /// a low-level failure such as a process read says which reader asked. Keeps the code.
+    pub fn during(mut self, step: &str) -> Self {
+        self.message = format!("{} (during {step})", self.message);
+        let mut data = match self.data.take() {
+            Some(serde_json::Value::Object(m)) => m,
+            Some(other) => {
+                let mut m = serde_json::Map::new();
+                m.insert("cause_data".into(), other);
+                m
+            }
+            None => serde_json::Map::new(),
+        };
+        let during = data
+            .entry("during")
+            .or_insert_with(|| serde_json::json!([]));
+        if let Some(a) = during.as_array_mut() {
+            a.push(serde_json::json!(step));
+        }
+        self.data = Some(serde_json::Value::Object(data));
+        self
+    }
     /// The same error with structured facts for the caller.
     pub fn with_data(mut self, data: serde_json::Value) -> Self {
         self.data = Some(data);
@@ -77,6 +99,24 @@ mod tests {
         let e = Error::after_possible_input("ctx", cause);
         assert_eq!(e.code, "action_uncertain");
         assert_eq!(e.data.unwrap()["why"], "w");
+    }
+    #[test]
+    fn a_failure_names_the_steps_it_met_outermost_last_and_keeps_its_code() {
+        let e = Error::new("read_failed", "at 0x10")
+            .with_data(serde_json::json!({"address": "0x10"}))
+            .during("own snapshot")
+            .during("in-game binding");
+        assert_eq!(e.code, "read_failed");
+        assert_eq!(
+            e.message,
+            "at 0x10 (during own snapshot) (during in-game binding)"
+        );
+        let d = e.data.unwrap();
+        assert_eq!(d["address"], "0x10");
+        assert_eq!(
+            d["during"],
+            serde_json::json!(["own snapshot", "in-game binding"])
+        );
     }
 
     #[test]

@@ -476,7 +476,7 @@ fn original_edges(r: &Reader<'_>, anchor: &FindAnchor) -> Result<()> {
     if r.u64(b.production + crate::game::layout(r).production(0x290))? != b.country {
         return Err(changed("Find production owner changed before payload"));
     }
-    if r.u64(idler + 0x4c0)? != b.registry || r.u64(idler + 0x670)? != b.manager {
+    if r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)? != b.registry || r.u64(idler + crate::xlayout::mac_idler(0x670)?)? != b.manager {
         return Err(changed("Find own interface changed before payload"));
     }
     mac_ui::exact(r, b.base, b.registry, 0x36a5810)?;
@@ -490,7 +490,7 @@ fn original_edges(r: &Reader<'_>, anchor: &FindAnchor) -> Result<()> {
     if r.u64(b.find + 0xd50)? != idler {
         return Err(changed("Find idler backlink changed before payload"));
     }
-    if r.u64(idler + 0x718)? != b.camera {
+    if r.u64(idler + crate::xlayout::mac_idler(0x718)?)? != b.camera {
         return Err(changed("Find camera object changed before payload"));
     }
     if let Some(state) = b.own_state() {
@@ -625,14 +625,14 @@ fn observe_in(
         same_context(&anchor.context, &context)?;
     }
     let [gs, idler, _] = context.anchors;
-    let registry = r.u64(idler + 0x4c0)?;
+    let registry = r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)?;
     mac_ui::exact(&r, base, registry, 0x36a5810)?;
     w.section("mac_find_characters");
     let characters = character_guard
         .as_ref()
         .map(|guard| guard.observe(&r, base, idler, registry))
         .transpose()?;
-    let manager = r.u64(idler + 0x670)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(0x670)?)?;
     pointer(manager)?;
     if r.u64(manager + 0x180)? != idler {
         return Err(invalid("Mac Find manager must retain the own idler"));

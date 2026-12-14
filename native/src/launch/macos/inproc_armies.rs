@@ -328,6 +328,42 @@ pub(super) fn transient(code: &str) -> bool {
         || matches!(code, "io_error" | "inproc_channel" | "inproc_hello_failed")
 }
 
+/// The armies section's input token (image::set_channel_token): a hash of the module's own-armies rows the
+/// `hoi4_armies` body is built on (each group whole; each division's army, province, template and plan order), read
+/// as `prefetch` reads it (the picture's bundle answer, a delta). Strength and organisation are left out: the body
+/// shows neither, and in a war they move every hour. None without the module's read (the reader runs).
+pub(super) fn token(hour: Option<i32>) -> Option<u64> {
+    let snap = prefetch(hour)?;
+    static KEY: Mutex<Option<(String, u64, i64, u64)>> = Mutex::new(None);
+    let mut k = KEY.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((e, g, p, t)) = k.as_ref() {
+        if *e == snap.epoch && *g == snap.gen && *p == snap.player {
+            return Some(*t);
+        }
+    }
+    let t = rows_key(&snap);
+    *k = Some((snap.epoch.clone(), snap.gen, snap.player, t));
+    Some(t)
+}
+
+/// Pure: the hash of the rows an armies body is built on (see `token`).
+pub(super) fn rows_key(s: &Snapshot) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.player.hash(&mut h);
+    for (id, g) in &s.groups {
+        id.hash(&mut h);
+        g.to_string().hash(&mut h);
+    }
+    for (id, d) in &s.divisions {
+        id.hash(&mut h);
+        for f in ["army", "province", "template", "order"] {
+            d[f].to_string().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// live F37 (pure): the memory reader's armies view standing in for the module's read: always a full answer (no
 /// delta against a module generation), with the module's failure as its cause.
 pub(super) fn fallback_answer(mut view: Value, cause: &Error) -> Value {
@@ -394,6 +430,27 @@ mod tests {
     fn reply(full: bool, gen: u64, divs: Value, groups: Value, gone: Value) -> Value {
         json!({"ok":true,"epoch":"abc","gen":gen,"full":full,"player_tag_id":7,"truncated":false,"facts":{"ok":true},"skipped_foreign":0,
                "divisions":divs,"groups":groups,"gone":gone})
+    }
+
+    #[test]
+    fn the_armies_token_moves_with_a_division_s_province_never_with_its_strength() {
+        let g = json!([{"id":"00000010:00000002","addr":"0x7f0000001000","name":"A"}]);
+        let snap = |prov: i64, org: i64| {
+            let mut s = Snapshot::default();
+            s.apply(&reply(
+                true,
+                1,
+                json!([{"id":"00000020:00000065","army":"00000010:00000002","province":prov,
+                        "strength":[90,100],"organisation":[org,60],"template":"T","order":3}]),
+                g.clone(),
+                json!([]),
+            ))
+            .unwrap();
+            s
+        };
+        let base = rows_key(&snap(6521, 60));
+        assert_eq!(rows_key(&snap(6521, 12)), base, "organisation is not in the armies body");
+        assert_ne!(rows_key(&snap(6522, 60)), base, "a division that moved changes the body");
     }
 
     #[test]

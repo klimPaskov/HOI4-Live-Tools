@@ -889,6 +889,22 @@ pub(super) fn player_wars(process: &dyn Process) -> Result<PlayerWars> {
     Ok(PlayerWars { enemies, json })
 }
 
+/// The player's own wars as one number: a hash of the war relations the player's diplomacy status lists (one
+/// country's relation list, not every country's war holders): a war declared, joined or ended moves it.
+pub(super) fn own_war_key(process: &dyn Process) -> Result<u64> {
+    use std::hash::{Hash, Hasher};
+    read(process, |r, image| {
+        let w = world(r, image)?;
+        let (own, _) = relations_of(r, image, w.player_country)?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        w.player_tag.hash(&mut h);
+        for rel in own.iter().filter(|x| x.kind == Kind::War) {
+            (rel.ptr, rel.a, rel.b, rel.start).hash(&mut h);
+        }
+        Ok(h.finish())
+    })
+}
+
 // ---------------------------------------------------------------------------
 // hoi4_diplomacy_state.
 

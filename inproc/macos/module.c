@@ -4508,6 +4508,7 @@ static void prod_hour(int32_t hour) {
         } else snprintf(g_prod.why, sizeof g_prod.why, "capture: %s", bad);
     }
     if (g_prod.wake) sem_post(g_prod.wake);
+    ipc_bundle_hour(hour); /* starts the hour's bundle off this handler when a core asks bundles; never waits */
 }
 
 static void prod_tick(void *ctx) {
@@ -4688,6 +4689,18 @@ static void *ipc_thread(void *arg) {
     return NULL;
 }
 
+/* The main executable's dyld image index: the image whose header is MH_EXECUTE, never index 0 by assumption. dyld4
+ * lists an inserted library ahead of a main executable built for macOS 13 or later (1.20.3.0, minos 13.0: image 0 is
+ * this module, image 1 the game); a minos 10.14 game (1.20.2.0 and earlier) is still image 0. -1: none found. */
+static int main_image(void) {
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const struct mach_header *h = _dyld_get_image_header(i);
+        if (h && h->filetype == MH_EXECUTE) return (int)i;
+    }
+    return -1;
+}
+
 static void *worker(void *arg) {
     (void)arg;
     pthread_setname_np("hoi4-live-inproc");
@@ -4698,8 +4711,10 @@ static void *worker(void *arg) {
 
     caps_table *t = &g_t;
     long long t0 = now_ms();
-    g_slide = _dyld_get_image_vmaddr_slide(0);
-    if (!scan_image_open_process(&g_im, _dyld_get_image_header(0), g_slide)) {
+    int mi = main_image();
+    if (mi < 0) { logj("\"event\":\"inert\",\"reason\":\"no main executable image\""); return NULL; }
+    g_slide = _dyld_get_image_vmaddr_slide((uint32_t)mi);
+    if (!scan_image_open_process(&g_im, _dyld_get_image_header((uint32_t)mi), g_slide)) {
         logj("\"event\":\"inert\",\"reason\":\"main image is not an x86_64 Mach-O the scanner can read\"");
         return NULL;
     }
@@ -4812,7 +4827,8 @@ static void *worker(void *arg) {
 }
 
 __attribute__((constructor)) static void inproc_load(void) {
-    const char *exe = _dyld_get_image_name(0);
+    int mi = main_image(); /* not image 0: see main_image() */
+    const char *exe = mi < 0 ? NULL : _dyld_get_image_name((uint32_t)mi);
     size_t n = exe ? strlen(exe) : 0;
     const char *tail = "/Contents/MacOS/hoi4";
     if (n < strlen(tail) || strcmp(exe + n - strlen(tail), tail)) return; /* not the game: inert */

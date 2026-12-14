@@ -204,6 +204,25 @@ class FieldCheckTest(VariantTest):
         (root / 'layouts' / f'macos-{NEW}.json').unlink()
         self.assertTrue(V.field_check(mapping(), root, keys=self.KEYS)[0])
 
+    def test_a_raw_offset_on_a_class_the_build_moved_stops_the_build_by_file_and_line(self):
+        f, c = TABLE['fields'], TABLE['confidence']['fields']
+        root, _ = self.crate({
+            'src/launch/macos/x.rs': (
+                'const THING: Class = Class::new("C", 0);\nconst AT: u64 = 0x10;\n'
+                'fn f(r: &R, thing: u64) {\n    r.u64(thing + 0x10);\n    r.u64(thing + AT);\n'
+                '    r.u64(thing + fld(abi, &THING, 0x10)?);\n    r.u64(thing + 0x40);\n}\n'),
+            'src/game.rs': ('pub(crate) const MACOS: Layout = Layout {\n    paused: 0x20,\n};\n'
+                            'fn g(r: &R, idler: u64, l: &Layout) { r.byte(idler + l.paused); }\n'),
+            'src/gui/linux.rs': 'fn h(thing: u64) { r.u64(thing + 0x10); }\n',
+        })
+        out = V.raw_reads(root, dict(f, CInGameIdler={'0x20': '0x38'}), dict(c, CInGameIdler={'0x20': 'high'}))
+        self.assertEqual([x.split(': raw')[0] for x in out],
+                         ['native/src/game.rs:4', 'native/src/launch/macos/x.rs:4', 'native/src/launch/macos/x.rs:5'])
+        self.assertIn('C+0x10, which this build reads at 0x18 (verified)', out[1])
+        self.assertIn('CInGameIdler+0x20', out[0])
+        problems, _ = V.field_check(mapping(), root, keys=self.KEYS)
+        self.assertEqual(len([p for p in problems if 'raw read' in p]), 2)
+
     def test_check_refuses_a_not_clean_build_unless_accepted(self):
         root, tmp = self.crate({'src/launch/macos/x.rs': (
             'const C: Class = Class::new("C", 0);\nfn f(abi: StringAbi) { fld(abi, &C, 0x30); }\n')})
