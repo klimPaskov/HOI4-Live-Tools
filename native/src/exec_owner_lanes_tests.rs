@@ -1180,12 +1180,59 @@ fn a_refused_sub_technology_holds_its_siblings_under_the_same_parent() {
     p.sections.insert("research".into(), crate::exec_core::Section { counter: 1, body: std::sync::Arc::new(json!({"slots": []})), hour: h, error: None });
     let offer = json!({"technologies": ["sa", "sb", "sc", "other"], "sub_of": {"sa": "tank", "sb": "tank", "sc": "tank"}});
     for (r, held) in [(Result_::Refused("refused_by_game_check".into()), true), (Result_::Diverged("never_ran:run_call_ended".into()), false)] {
-        let mut l = ResearchLane::default();
-        l.offer = Some((h, 0, offer.clone()));
+        let mut l = ResearchLane { offer: Some((h, 0, offer.clone())), ..Default::default() };
         l.sent.insert("research:0:sa".into(), "sa".into());
         let o = Outcome { id: "research:0:sa".into(), lane: "research", tool: "hoi4_research_start".into(), hour: h, result: r.clone() };
         let d = l.decide(&p, &mem, &plan, &[o], &[]);
         assert_eq!(l.held.contains_key("sb") && l.held.contains_key("sc"), held, "{r:?} {:?}", d.records);
         assert!(!l.held.contains_key("other"));
     }
+}
+
+/// Live 1936: 550 political power held for the plan's picks at about 2 a day kept every decision
+/// unaffordable for most of a year. The reserve is by date and value: a decision the power pays
+/// is taken when its value beats what its delay costs the picks (their value where the row
+/// carries it), and the row says the delay; a decision judged not worth it is declined once per
+/// change of the rows, and the standing alert is a fault only while a worthwhile, paid-for
+/// decision sits untaken.
+#[test]
+fn the_reserve_is_a_delay_weighed_by_value_and_a_declined_decision_is_no_fault() {
+    let plan = json!({"executor": {"core": true}});
+    let econ = |pp: f64| json!({"player": "ZZA", "political_power": {"raw_signed": pp * 100_000.0}, "factory_trigger_count": {"civilian": 30, "military": 20}});
+    let good = json!({"decision": "d_good", "enabled": true, "blocked": null, "cost": 25.0, "active_timer": false,
+        "effects": {"once": {"building:arms_factory": 2.0}}});
+    let bad = json!({"decision": "d_bad", "enabled": true, "blocked": null, "cost": 25.0, "active_timer": false,
+        "effects": {"parts": [{"modifiers": {"civilian_factory_use": 3.0}, "days": 30.0}]}});
+    let a = ["decisions_available"];
+    let h0 = crate::plan_predicate::date_hour("1936.3.1").unwrap();
+    let read = |pp: f64, rows: Vec<Value>| json!({"political_power": pp, "player_only": true, "decisions": rows});
+    let run = |reserve: Value, rows: Vec<Value>| {
+        let mut mem: std::collections::BTreeMap<String, Value> = Default::default();
+        mem.insert("politics:reserve".into(), reserve);
+        let mut lane = DecisionsLane::default();
+        let _ = lane.decide(&pic_of(h0, &a, &[("hoi4_economy", econ(28.0))]), &mem, &plan, &[], &[]);
+        // two reads a day apart with no take: the income is 2 a day
+        let _ = lane.decide(&pic_of(h0 + 1, &a, &[("hoi4_economy", econ(28.0)), ("hoi4_decisions_state", read(28.0, vec![]))]), &mem, &plan, &[], &[]);
+        let d = lane.decide(&pic_of(h0 + 25, &a, &[("hoi4_economy", econ(30.0)), ("hoi4_decisions_state", read(30.0, rows))]), &mem, &plan, &[], &[]);
+        (lane, d)
+    };
+    // the picks' value unread: taken, the row naming the delay (25 of the 550, 12 days at 2 a day)
+    let (_, d) = run(json!({"pp": 550.0, "picks": ["law holds 550"]}), vec![good.clone()]);
+    let c = d.records.iter().find(|r| r["kind"] == "choose").unwrap_or_else(|| panic!("{:?}", d.records));
+    let why = c["why"].as_str().unwrap();
+    assert!(why.contains("delays the plan's picks by 12 days"), "{why}");
+    // picks worth 100 factory-years: 12 days of them (3.4) outweigh two factories (1.0): held,
+    // and that untaken worthwhile decision is what the fault row is for
+    let (lane, d) = run(json!({"pp": 550.0, "picks": ["law holds 550"], "value": 100.0}), vec![good.clone()]);
+    assert!(d.orders.iter().all(|o| o.tool != "hoi4_decision_take"), "{:?}", d.records);
+    assert_eq!(lane.worth_untaken, Some(true));
+    // a decision worth less than nothing: declined once, no fault
+    let (mut lane, d) = run(json!({"pp": 0.0}), vec![bad.clone()]);
+    let dec: Vec<&Value> = d.records.iter().filter(|r| r["kind"] == "decline").collect();
+    assert_eq!(dec.len(), 1, "{:?}", d.records);
+    assert!(dec[0]["why"].as_str().unwrap().contains("declined: d_bad: worth -0.2 factory-years against its cost of 25"), "{}", dec[0]);
+    assert_eq!(lane.worth_untaken, Some(false));
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let d = lane.decide(&pic_of(h0 + 26, &a, &[("hoi4_economy", econ(30.0)), ("hoi4_decisions_state", read(30.0, vec![bad]))]), &mem, &plan, &[], &[]);
+    assert!(d.records.iter().all(|r| r["kind"] != "decline"), "once per change of the rows");
 }
