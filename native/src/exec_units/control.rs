@@ -189,6 +189,9 @@ pub struct Ledger {
     /// "<group>|<root id>" -> (enemy states the game refused as that root's objective, redraws
     /// spent after a read-back that showed no offensive on the root)
     pub root_off: BTreeMap<String, (BTreeSet<StateId>, u32)>,
+    /// "<group>|<root id>" -> (answers of the group offensive after which a read still showed
+    /// the root holding divisions with no offensive, the send hour last counted)
+    pub root_answers: BTreeMap<String, (u32, GameHour)>,
     /// group -> the execute gate's last sample (hour, divisions on the line, own border states)
     pub gate: BTreeMap<String, (GameHour, u32, usize)>,
     /// group -> the attack's day (start hour, attacking battles seen, hours executing, hours

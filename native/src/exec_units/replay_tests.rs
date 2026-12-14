@@ -798,7 +798,9 @@ fn an_attached_group_offensive_is_not_resent_and_the_group_executes_by_its_root_
     let (sent, recs, group, _, _, exec, root_exec) = run_group_answers(GroupAnswers::OffensiveAttachedUnread, 48);
     let group = group.expect("a group front");
     let offs: Vec<i64> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).map(|x| x.0).collect();
-    assert_eq!(offs.len(), 1, "sent once, never again: {offs:?}");
+    // (the read never shows it on the roots: once more for the roots the read shows bare, then
+    // never again; those roots go down the ladder only on that second answer)
+    assert!((1..=2).contains(&offs.len()), "sent once, once more at most: {offs:?}");
     let ex = sent.iter().find(|(_, t, a)| t == "hoi4_army_plan" && a["army"] == group.as_str() && a["execute"] == true).expect("a group execute");
     assert!(ex.0 - offs[0] <= 1, "the group execute follows the offensive's read-back: {} vs {}", ex.0, offs[0]);
     assert!(root_exec, "the group root executes");
@@ -973,10 +975,25 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
             let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], armies: g.armies.iter().cloned().collect(),
                 border, objective: Some(10), deadline: Some(t0 + 35 * 24) };
             let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
-            if k == "A" {
-                let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour);
-                rows.extend(recs.iter().cloned());
-                if n == 0 {
+            if k == "A" && n == 0 {
+                // the group's offensive answers first (one call; the bridge answers per root);
+                // a root still bare after two answers goes down the ladder
+                let mut group_sends = 0;
+                let mut orders = Vec::new();
+                for h in 0..96 {
+                    let (o, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour + h);
+                    rows.extend(recs.iter().cloned());
+                    group_sends += o.iter().filter(|x| x.tool == "hoi4_army_offensive" && x.args["army"] == "Army Group 1").count();
+                    for s in ledger.sent.values_mut() {
+                        s.state = super::control::SentState::Applied;
+                    }
+                    if o.iter().any(|x| x.cause.contains(":root_off:") || x.cause.contains(":root_front:")) {
+                        orders = o;
+                        break;
+                    }
+                }
+                assert!((1..=2).contains(&group_sends), "the group offensive goes first, at most once again: {group_sends}");
+                {
                     let root = |o: &&super::core_draft::Order| o.cause.contains(":root_off:") || o.cause.contains(":root_front:");
                     for o in orders.iter().filter(root) {
                         eprintln!("[probe A] {} {} ({})", o.tool, o.args, o.cause);
@@ -986,6 +1003,9 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
                     assert!(!on("3"), "the root that carries the offensive gets nothing");
                     assert!(orders.iter().filter(root).all(|o| o.args["army"] != "Army Group 1"), "per army, never the group again");
                 }
+            } else if k == "A" {
+                let (_, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour + 96);
+                rows.extend(recs.iter().cloned());
             } else {
                 attack_read(&p, &w, &mut ledger, hour, &[], &armies, true, &mut rows);
             }
