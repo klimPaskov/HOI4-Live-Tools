@@ -919,3 +919,170 @@ fn a_refusal_that_never_reached_the_game_does_not_move_the_ladder() {
     assert!(sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).count() >= 2, "the group form goes again");
     assert!(!sent.iter().any(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] != group.as_str()));
 }
+
+/// A probe or bed read as a picture: the armies and wars as the game answered, division rows
+/// placed by each army's states.
+fn read_picture(hour: i64, armies: &Value, wars: &Value, states: Option<&Value>) -> Picture {
+    let mut rows = Vec::new();
+    for a in armies["armies"].as_array().into_iter().flatten() {
+        let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
+        for (st, n) in a["states"].as_object().into_iter().flatten() {
+            for _ in 0..n.as_u64().unwrap_or(0) {
+                if let Some(id) = ids.next() {
+                    rows.push(json!({"id": id, "army": a["army"], "state": st.parse::<u64>().unwrap_or(0), "strength": 1.0,
+                        "organisation_ratio": 1.0, "supply_percent": 100.0}));
+                }
+            }
+        }
+    }
+    let extra: Vec<(&str, Value, Value)> = states.map(|s| vec![("hoi4_states", json!({"query": "POL"}), s.clone())]).unwrap_or_default();
+    Picture::from_bodies(
+        hour,
+        &[("clock", json!({"player": "GER"})), ("armies", armies.clone()), ("wars", wars.clone()), ("divisions", json!({"divisions": rows}))],
+        &extra,
+    )
+}
+
+/// THE ATTACK ON THE PROBES' REAL READS (three live beds, 7 armies of one group on the Polish
+/// border, tools only). A: the group form verified, four root fronts executing with 3, 30, 13 and
+/// 2 divisions, the only offensive on the root of 13; 2 of 151 provinces in 11 days. B: every
+/// army executing an offensive at the capital: 0 taken. C: each at an adjacent state: 3 taken.
+/// The lane on A's first read draws an offensive for every root front with divisions and none,
+/// and none for the root that has one; the daily read names the share of divisions on an
+/// offensive (13 of 48 in A, all in B and C) and the pace against the deadline, short in all three.
+#[test]
+fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
+    use super::control::Ledger;
+    use super::lines::{attack_read, simple_war, GroupPlan};
+    let f: Value = serde_json::from_str(include_str!("fixtures/probe3_poland_1939.json")).unwrap();
+    let t0 = 60_791_000i64;
+    for k in ["A", "B", "C"] {
+        let days = f["probes"][k]["days"].as_array().unwrap();
+        let mut ledger = Ledger::default();
+        let mut rows: Vec<Value> = Vec::new();
+        for (n, day) in days.iter().enumerate() {
+            let hour = t0 + n as i64 * 259;
+            let pic = read_picture(hour, &day["armies"], &day["wars"], None);
+            let (w, m) = front(&pic);
+            let g = w.groups.iter().find(|g| g.name == "Army Group 1").expect("the probe's group");
+            let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
+            let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], armies: g.armies.iter().cloned().collect(),
+                border, objective: Some(10), deadline: Some(t0 + 35 * 24) };
+            let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
+            if k == "A" {
+                let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour);
+                rows.extend(recs.iter().cloned());
+                if n == 0 {
+                    let root = |o: &&super::core_draft::Order| o.cause.contains(":root_off:") || o.cause.contains(":root_front:");
+                    for o in orders.iter().filter(root) {
+                        eprintln!("[probe A] {} {} ({})", o.tool, o.args, o.cause);
+                    }
+                    let on = |n: &str| orders.iter().filter(root).any(|o| o.cause.ends_with(&format!(":{n}")) || o.cause.contains(&format!(":{n}:")));
+                    assert!(on("2"), "the armies on the root of 30 divisions take their own attack");
+                    assert!(!on("3"), "the root that carries the offensive gets nothing");
+                    assert!(orders.iter().filter(root).all(|o| o.args["army"] != "Army Group 1"), "per army, never the group again");
+                }
+            } else {
+                attack_read(&p, &w, &mut ledger, hour, &[], &armies, true, &mut rows);
+            }
+        }
+        let read = rows.iter().find(|r| r["kind"] == "attack_read").unwrap_or_else(|| panic!("{k}: no attack read in {rows:?}"));
+        eprintln!("[probe {k}] {read}");
+        let share = read["share_on_offensive"].as_f64().unwrap();
+        if k == "A" {
+            assert!((share - 13.0 / 48.0).abs() < 0.01, "{read}");
+        } else {
+            assert_eq!(share, 1.0, "{read}");
+        }
+        assert!(read["battles_attacking"].is_null(), "the probes read no battles: unread, not zero");
+        assert!(rows.iter().any(|r| r["fault"] == "pace_short"), "{k}: the pace is short of the deadline");
+    }
+}
+
+/// THE GROUP FORMS AND EVERY LINE AIMS AT THE WAR'S END, on a live declaration bed's own reads
+/// (30 war days, no army group ever formed: two group creations with no objects shared one key
+/// of the core, the first named an army merged in the same pass and every later one was held
+/// "pending"; nine per-army lines at border states, none toward Warsaw: the states read gives
+/// victory points as rows, read as 0). The peace read's structure pass names a group's armies as
+/// the order's objects and never an army merged in the same pass; at war with no group the lane
+/// says so within a game day; Warsaw is read as the objective, every per-army offensive aims at
+/// the state of its line nearest it, and a state the game refuses is in no later line.
+#[test]
+fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    let f: Value = serde_json::from_str(include_str!("fixtures/decl_group_1939.json")).unwrap();
+    let t0 = 60_791_052i64;
+    // peace: the structure pass
+    let mut lane = UnitsLane::default();
+    let pic = read_picture(t0, &f["peace"]["armies"], &f["peace"]["wars"], Some(&f["states"]));
+    let r = lane.decide(&pic, &json!({}), &[]);
+    let merged: BTreeSet<String> = r
+        .orders
+        .iter()
+        .filter(|o| o.tool == "hoi4_army_merge" || o.tool == "hoi4_army_detach")
+        .flat_map(|o| ["source", "target", "army", "into"].map(|k| o.args[k].as_str().map(str::to_string)))
+        .flatten()
+        .collect();
+    let groups: Vec<&super::core_draft::Order> = r.orders.iter().filter(|o| o.tool == "hoi4_army_group_create").collect();
+    eprintln!("[decl peace] merges {merged:?} groups {:?}", groups.iter().map(|o| o.args.to_string()).collect::<Vec<_>>());
+    for o in &groups {
+        let armies: Vec<&str> = o.args["armies"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(armies.iter().all(|a| !merged.contains(*a)), "a group names an army reshaped in the same pass: {}", o.args);
+        let c = super::core_lane::order(o);
+        for a in &armies {
+            assert!(c.objects.contains(&format!("army:{a}")), "the core order names its armies: {:?}", c.objects);
+        }
+    }
+    // war: 48 hours on the first war read, our orders answered; each army's first offensive
+    // refused by the game
+    let pic = read_picture(t0 + 100, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+    let (w, _) = front(&pic);
+    assert_eq!(w.states.get(&10).map(|s| s.vp), Some(26.0), "Warsaw's victory points are read");
+    let centre = |s: u64| f["states"]["states"].as_array().unwrap().iter().find(|x| x["state_id"] == s).map(|x| (x["x"].as_f64().unwrap(), x["z"].as_f64().unwrap()));
+    let warsaw = centre(10).unwrap();
+    let dist = |s: u64| centre(s).map_or(f64::MAX, |(x, z)| (x - warsaw.0).hypot(z - warsaw.1));
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let mut refused: std::collections::BTreeMap<String, u64> = Default::default();
+    let mut offensives = 0;
+    let mut not_formed = false;
+    let mut group_at: Option<i64> = None;
+    for h in 0..48 {
+        let pic = read_picture(t0 + 100 + h, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+        let r = lane.decide(&pic, &json!({}), &outcomes);
+        outcomes.clear();
+        not_formed |= r.records.iter().any(|x| x["fault"] == "structure_not_formed");
+        for x in r.records.iter().filter(|x| x["kind"] == "command_structure" && h < 3) {
+            eprintln!("[decl war h{h}] structure {}", x.to_string().chars().take(240).collect::<String>());
+        }
+        for o in r.orders.iter().filter(|o| o.tool == "hoi4_army_group_create") {
+            eprintln!("[decl war h{h}] group {}", o.args);
+            let c = super::core_lane::order(o);
+            assert!(o.args["armies"].as_array().unwrap().iter().all(|a| c.objects.contains(&format!("army:{}", a.as_str().unwrap()))));
+            group_at.get_or_insert(h);
+        }
+        for o in &r.orders {
+            let mut result = OutcomeResult::Applied;
+            if o.tool == "hoi4_army_offensive" {
+                let army = o.args["army"].as_str().unwrap().to_string();
+                let obj = o.args["state_id"].as_u64().unwrap();
+                let line: Vec<u64> = o.args["states"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_else(|| vec![obj]);
+                eprintln!("[decl war h{h}] {army} -> {obj} line {line:?}");
+                offensives += 1;
+                for s in &line {
+                    assert!(dist(obj) <= dist(*s), "{army}: objective {obj} is not the state of its line nearest Warsaw ({s} is nearer)");
+                }
+                if let Some(x) = refused.get(&army) {
+                    assert!(!line.contains(x), "{army}: the refused state {x} is in a later line {line:?}");
+                } else {
+                    refused.insert(army, obj);
+                    result = OutcomeResult::Refused("action_not_applied".into());
+                }
+            }
+            outcomes.push(Outcome { id: o.id.clone(), result });
+        }
+    }
+    assert!(offensives > 0, "offensives were drawn");
+    assert!(group_at.is_some_and(|h| h < 24), "the group is created within the first war day: {group_at:?}");
+    assert!(not_formed, "at war a day with no group is a fault row naming what the structure waits for");
+}

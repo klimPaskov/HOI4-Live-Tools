@@ -60,6 +60,12 @@ pub struct PlanOrder {
     pub states: Vec<StateId>,
     pub provinces: Vec<ProvId>,
     pub children: Vec<PlanOrder>,
+    /// the divisions the order carries (the read's `division_ids`)
+    pub division_ids: Vec<String>,
+    /// a front: its divisions standing on the line (the read's `line.divisions_on_line`)
+    pub on_line: Option<u32>,
+    /// an offensive: the provinces of its target line (1 = the one-province kind)
+    pub target_provinces: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -245,6 +251,10 @@ pub struct World {
     /// countries treated as hostile (war, occupation, or passed in the wars read's `enemies`)
     pub hostile: BTreeSet<String>,
     pub battles: Vec<Battle>,
+    /// whether the battles were read this hour
+    pub battles_read: bool,
+    /// enemy -> (its surrender progress, its limit), from the wars read
+    pub surrender: BTreeMap<String, (f64, f64)>,
     pub provs: HashMap<ProvId, Prov>,
     pub state_provs: HashMap<StateId, Vec<ProvId>>,
     /// expected army attack factor from the weather per state (-0.4 = 40% less), when read
@@ -294,6 +304,11 @@ fn tag_of(v: &Value) -> Option<String> {
 }
 
 fn plan_order(v: &Value) -> PlanOrder {
+    plan_order_of(v, "")
+}
+
+/// A plan row; `kind` when the row names none (an offensive under a front carries no kind).
+fn plan_order_of(v: &Value, kind: &str) -> PlanOrder {
     let line = &v["line"];
     let target = &v["target"];
     let mut states = states_of(&line["states"]);
@@ -310,15 +325,18 @@ fn plan_order(v: &Value) -> PlanOrder {
         .unwrap_or_default();
     PlanOrder {
         id: v["id"].as_i64().unwrap_or(0),
-        kind: v["kind"].as_str().unwrap_or("").to_string(),
+        kind: v["kind"].as_str().unwrap_or(kind).to_string(),
         divisions: v["divisions"].as_u64().unwrap_or(0) as u32,
         executing: v["executing"].as_bool().unwrap_or(false),
         states,
         provinces,
         children: v["offensives"]
             .as_array()
-            .map(|a| a.iter().map(plan_order).collect())
+            .map(|a| a.iter().map(|o| plan_order_of(o, "offensive")).collect())
             .unwrap_or_default(),
+        on_line: line["divisions_on_line"].as_u64().map(|n| n as u32),
+        division_ids: v["division_ids"].as_array().map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        target_provinces: target["provinces"].as_u64().unwrap_or(0) as u32,
     }
 }
 
@@ -380,6 +398,7 @@ impl World {
             }
         }
         if let Some(b) = pic.body("battles") {
+            w.battles_read = true;
             w.read_battles(b);
         }
         for g in pic.extra_of("hoi4_province_graph") {
@@ -590,6 +609,9 @@ impl World {
         }
         for w in wars["wars"].as_array().into_iter().flatten() {
             if let Some(t) = tag_of(&w["enemy"]) {
+                if let (Some(p), Some(l)) = (w["enemy_surrender_progress"].as_f64(), w["enemy_surrender_progress_limit"].as_f64()) {
+                    self.surrender.insert(t.clone(), (p, l));
+                }
                 self.enemies.insert(t);
             }
         }
@@ -723,8 +745,13 @@ impl World {
                 self.state_infra.insert(s, i);
             }
             // victory points (a number, or [{province, value, controller}]) and who holds the state
-            let vp = r["victory_points"].as_f64().or_else(|| {
-                r["victory_points"].as_array().map(|a| a.iter().filter_map(|v| v["value"].as_f64().or(v.as_f64())).sum())
+            // (a live bed: the rows are {province, victory_points, controller} and the state's sum
+            // is victory_points_total; read as 0, Warsaw was no objective and every line aimed at
+            // border states)
+            let vp = r["victory_points_total"].as_f64().or_else(|| r["victory_points"].as_f64()).or_else(|| {
+                r["victory_points"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v["value"].as_f64().or_else(|| v["victory_points"].as_f64()).or(v.as_f64())).sum())
             });
             let owner = r["owner"].as_str().or(r["owner"]["tag"].as_str()).map(str::to_string);
             let controller = r["controller"].as_str().or(r["controller"]["tag"].as_str()).map(str::to_string);
