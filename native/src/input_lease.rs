@@ -14,6 +14,29 @@ struct Lease {
     token: String,
     expires: Instant,
 }
+/// The lease as it stood when the shared controller was let go: what a call outside that controller (the module's
+/// clock lane) checks its token against. The lease changes only inside the controller, so the view is current.
+#[derive(Clone, Debug)]
+pub struct LeaseView {
+    epoch: Epoch,
+    lease: Option<(String, Instant)>,
+}
+impl LeaseView {
+    /// No lease held.
+    pub fn none(epoch: Epoch) -> Self {
+        Self { epoch, lease: None }
+    }
+    /// The same rule as [`InputAuthority::authorize`].
+    pub fn authorize(&self, token: &str, epoch: &Epoch) -> Result<()> {
+        match &self.lease {
+            Some((t, expires)) if t == token && Instant::now() < *expires && epoch == &self.epoch => Ok(()),
+            _ => Err(Error::new(
+                "input_lease_required",
+                "Fresh matching exclusive input lease required",
+            )),
+        }
+    }
+}
 pub struct InputAuthority {
     holder: String,
     epoch: Epoch,
@@ -120,6 +143,13 @@ impl InputAuthority {
         self.issued.insert(token.clone());
         self.lease = Some(Lease { token, expires });
         Ok(expires)
+    }
+    /// The lease as it stands now, for a call that checks it outside the controller ([`LeaseView`]).
+    pub fn view(&self) -> LeaseView {
+        LeaseView {
+            epoch: self.epoch.clone(),
+            lease: self.lease.as_ref().map(|l| (l.token.clone(), l.expires)),
+        }
     }
     pub fn authorize(&self, token: &str, epoch: &Epoch) -> Result<Instant> {
         self.authorize_at(token, epoch, Instant::now())
@@ -263,4 +293,21 @@ mod tests {
             .acquire("luna-player", token, 300, &epoch)
             .is_err());
     }
+    #[test]
+    fn the_lease_view_answers_as_the_authority_does() {
+        let epoch = epoch();
+        let mut authority = InputAuthority::new("luna-player".into(), epoch.clone()).unwrap();
+        let token = "a".repeat(32);
+        assert!(authority.view().authorize(&token, &epoch).is_err(), "no lease");
+        authority.acquire("luna-player", token.clone(), 300, &epoch).unwrap();
+        let view = authority.view();
+        assert!(view.authorize(&token, &epoch).is_ok());
+        assert!(view.authorize(&"b".repeat(32), &epoch).is_err(), "another token");
+        let mut stale = epoch.clone();
+        stale.game.start_ticks = "6".into();
+        assert!(view.authorize(&token, &stale).is_err(), "another epoch");
+        authority.release(&token, &epoch).unwrap();
+        assert!(authority.view().authorize(&token, &epoch).is_err(), "released");
+    }
+
 }
