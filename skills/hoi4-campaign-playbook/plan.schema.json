@@ -2220,6 +2220,7 @@
       "x-owner": "executor",
       "description": "The unit lane's parameters (native/src/exec_units): front (FrontParams::from_plan), templates ({name: {fast, attack, defence, breakthrough, width, paratroopers, marines, speed}} relative to a line infantry division: the lane's TemplateBook; strategist/feasibility.py writes them from the combat model) and the lane's switches and tunings.",
       "properties": {
+        "planning_cap": {"type": "number", "description": "the planning bonus cap the declared war is prepared ahead for (default the game define PLANNING_MAX 0.3; the lead is the cap over PLANNING_GAIN a day)"},
         "front": {"type": "object", "description": "FrontParams: hold_confidence, per_province, frontage_default, enemy_class, attack_confidence, terrain_attack"},
         "templates": {"type": "object", "additionalProperties": {"type": "object"}},
         "air_share": {},

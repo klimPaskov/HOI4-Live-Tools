@@ -535,6 +535,8 @@ pub struct GroupPlan {
     /// the game hour by which the operation should have won (its row's deadline from the attack
     /// start, else the assessment's)
     pub deadline: Option<GameHour>,
+    /// prepared ahead of a dated declaration: no war yet, nothing executes
+    pub ahead: bool,
 }
 
 /// The objective that ends the war: the target's state of most victory points it still controls
@@ -571,14 +573,14 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
         let enemies: Vec<String> = op
             .enemies
             .iter()
-            .filter(|e| m.segments.iter().any(|g| g.relation == Relation::War && &g.tag == *e))
+            .filter(|e| m.segments.iter().any(|g| (op.ahead || g.relation == Relation::War) && &g.tag == *e))
             .cloned()
             .collect();
         if enemies.is_empty() {
             continue;
         }
         let border: BTreeSet<StateId> =
-            m.segments.iter().filter(|g| g.relation == Relation::War && enemies.contains(&g.tag)).map(|g| g.own_state).collect();
+            m.segments.iter().filter(|g| (op.ahead || g.relation == Relation::War) && enemies.contains(&g.tag)).map(|g| g.own_state).collect();
         let on: u32 = w.armies.iter().map(|a| a.states.iter().filter(|(s, _)| border.contains(s)).map(|(_, k)| *k).sum::<u32>()).sum();
         cand.push((on, op, enemies, border));
     }
@@ -621,7 +623,7 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
             continue;
         }
         let deadline = Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY);
-        out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective: war_objective(w, m, &enemies), enemies, armies, border, deadline });
+        out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective: war_objective(w, m, &enemies), enemies, armies, border, deadline, ahead: op.ahead });
     }
     out
 }
@@ -977,6 +979,19 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             if waiting {
                 roots_waiting.push(r.id);
             }
+        }
+        // PREPARED AHEAD OF THE DECLARATION: the front and offensive stand, the planning builds;
+        // the plan executes when the war begins (one row a game day)
+        if p.ahead {
+            let day = hour.div_euclid(DAY);
+            if ledger.gate.get(&format!("ahead:{g}")).is_none_or(|d| d.0 != day) {
+                ledger.gate.insert(format!("ahead:{g}"), (day, 0, 0));
+                let planning = planning_of(&armies);
+                records.push(json!({"kind": "prepared_ahead", "operation": p.op, "group": g, "hour": hour, "front": front, "offensive": off,
+                    "planning": planning, "enemies": p.enemies,
+                    "reason": "prepared ahead of the plan's dated declaration: the group fronted with its offensive; it executes when the war begins"}));
+            }
+            continue;
         }
         // THE ATTACK AS THE READ SHOWS IT, one row a game day: the share of the group's divisions
         // on a front that carries an offensive, the battles they attack in, the enemy's surrender

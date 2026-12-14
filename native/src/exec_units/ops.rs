@@ -159,6 +159,9 @@ pub struct Operation {
     /// the plan row or the computation that made it
     pub source: String,
     pub log: Vec<(GameHour, String)>,
+    /// prepared AHEAD of the plan's dated declaration on its enemies (no war yet): its group is
+    /// formed, fronted and given its offensive; it executes when the war begins
+    pub ahead: bool,
 }
 
 impl Operation {
@@ -186,6 +189,7 @@ impl Operation {
             go: Value::Bool(true),
             source: "computed".into(),
             log: Vec::new(),
+            ahead: false,
         }
     }
 
@@ -648,8 +652,13 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
 /// segment facing it (from the own states of those segments, objectives the enemy states across
 /// them by victory points), the armies not in `taken` only.
 fn axes_against(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>) -> Vec<Axis> {
+    axes_facing(w, m, tag, taken, false)
+}
+
+/// As `axes_against`; `ahead`: the border with `tag` at any relation (no war yet).
+fn axes_facing(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>, ahead: bool) -> Vec<Axis> {
     let mut per_army: BTreeMap<String, (BTreeSet<StateId>, Vec<StateId>)> = BTreeMap::new();
-    for s in m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == tag) {
+    for s in m.segments.iter().filter(|s| (ahead || s.relation == Relation::War) && s.tag == tag) {
         for i in &s.own {
             let Some(a) = w.divs[*i].army.as_deref() else { continue };
             if taken.contains(a) {
@@ -716,6 +725,62 @@ pub fn declared_enemies(plan: &Value) -> Vec<String> {
 /// operation fights, with our divisions on its border, is the operation; every other enemy is
 /// held by the armies on its border. The plan is a prior: the row says when the choice departs
 /// from it and why (the declared enemy has no border we stand on).
+/// The game's planning figure: the bonus a standing line builds a game day (PLANNING_GAIN) and
+/// its cap (PLANNING_MAX), from the game's defines; a plan may name its own cap
+/// (`units.planning_cap`, a doctrine or marshal raising it).
+pub const PLANNING_GAIN_A_DAY: f64 = 0.02;
+pub const PLANNING_MAX: f64 = 0.3;
+
+/// The game hours a group needs before a declaration to stand fronted at the full planning
+/// bonus: the cap over the daily gain (15 game days at the defines), and why.
+pub fn planning_lead(plan: &Value) -> (GameHour, String) {
+    let cap = plan["units"]["planning_cap"].as_f64().filter(|c| *c > 0.0).unwrap_or(PLANNING_MAX);
+    let days = (cap / PLANNING_GAIN_A_DAY).ceil() as i64;
+    (days * DAY, format!("{days} game days: the planning cap {cap} over its gain of {PLANNING_GAIN_A_DAY} a day"))
+}
+
+/// The plan's dated declarations due for preparation at `hour`: targets of `declare` rows whose
+/// expected date is at most `lead` hours away (or past), in date order; rows without a date are
+/// not prepared ahead (their war is fought when it comes).
+pub fn declarations_due(plan: &Value, hour: GameHour, lead: GameHour) -> Vec<String> {
+    let mut rows: Vec<(GameHour, String)> = plan["diplomacy"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["action"].as_str() == Some("declare"))
+        .filter_map(|r| Some((crate::plan_predicate::date_hour(r["expect"].as_str()?)?, r["target"].as_str()?.to_string())))
+        .filter(|(at, _)| hour >= at - lead)
+        .collect();
+    rows.sort();
+    let mut out: Vec<String> = Vec::new();
+    for (_, t) in rows {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// The operation prepared AHEAD of the plan's first due dated declaration (no war with it yet,
+/// no land operation running): its armies are those on the border with it, at any relation.
+pub fn propose_ahead(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, due: &[String], why: &str) -> Option<Operation> {
+    if known.iter().any(|o| o.owns() && o.kind == Kind::Land) {
+        return None;
+    }
+    let tag = due.iter().find(|t| !w.enemies.contains(*t) && m.segments.iter().any(|s| &s.tag == *t && !s.own.is_empty()))?;
+    let axes = axes_facing(w, m, tag, &BTreeSet::new(), true);
+    if axes.is_empty() {
+        return None;
+    }
+    let mut op = Operation::new(&format!("computed:{tag}"), vec![tag.to_string()], axes, hour);
+    op.params.prepare_max_days = 1;
+    op.ahead = true;
+    // its execute condition: the war (the prepare clock stands at zero until then)
+    op.go = json!(format!("at_war_with:{tag}"));
+    op.source = format!("the plan's declared war on {tag}, prepared ahead of its dated declaration ({why}): its group is formed, fronted and given its offensive before the war, and executes when the war begins");
+    Some(op)
+}
+
 pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String]) -> Option<Operation> {
     // ONE OFFENSIVE WAR AT A TIME: while a land operation runs, every other war's border is held
     // (a front, no offensive) by the armies standing on it; the next war is proposed when no
