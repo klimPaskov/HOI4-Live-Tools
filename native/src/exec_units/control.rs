@@ -245,7 +245,7 @@ impl Ledger {
             };
             let shown = match kind {
                 "execute" => {
-                    let want = parts.next().map_or(true, |x| x != "false");
+                    let want = parts.next().is_none_or(|x| x != "false");
                     (!armies.is_empty()).then(|| armies.iter().all(|a| a.executing == want))
                 }
                 "front" => Some(group_orders.iter().any(|o| o.kind == "front")),

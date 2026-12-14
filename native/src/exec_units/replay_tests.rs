@@ -581,11 +581,10 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
                     failures.push(format!("day {d} h{h}: no group front"));
                     continue;
                 };
-                let p = group_plan.get(&g);
-                if p.is_none() {
-                    failures.push(format!("day {d} h{h}: {g} has no front"));
-                } else if p.unwrap()["offensives"].as_array().is_none_or(|o| o.is_empty()) {
-                    failures.push(format!("day {d} h{h}: {g} has no offensive"));
+                match group_plan.get(&g) {
+                    None => failures.push(format!("day {d} h{h}: {g} has no front")),
+                    Some(p) if p["offensives"].as_array().is_none_or(|o| o.is_empty()) => failures.push(format!("day {d} h{h}: {g} has no offensive")),
+                    Some(_) => {}
                 }
                 if lapsed_at.is_none() && !executing.get(&g).copied().unwrap_or(false) {
                     failures.push(format!("day {d} h{h}: {g} not executing"));
@@ -602,4 +601,31 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
     assert!(lapses > 0, "the real reads show lapses to answer");
     assert_eq!(reexecuted_within_day, lapses, "every lapse re-executed within the day");
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The 30-war-day bed's 1,182 "no enemy state touches the army's piece" rows each came in the
+/// hour an axis was declared stalled on its only touching state, the stall clock running from the
+/// offensive's send although it never executed. Per-army lines (no group plan): an offensive sent
+/// long ago that does not execute is a fault to re-execute, never a stall; an army whose only
+/// objective is stalled falls back to the war's objective and never stands.
+#[test]
+fn a_stall_needs_an_executing_plan_and_never_leaves_an_army_without_an_objective() {
+    use super::control::{Ledger, Sent, SentState};
+    use super::ops::{Axis, Operation};
+    let p = poland_lines(60_791_800);
+    let (w, m) = front(&p);
+    let army = w.armies.iter().find(|a| !a.divs.is_empty() && a.orders.iter().any(|o| o.kind == "offensive" || o.children.iter().any(|c| c.kind == "offensive"))).map(|a| a.name.clone());
+    let Some(army) = army else { return };
+    let a = &w.armies[w.army_index[&army]];
+    let obj = a.orders.iter().flat_map(|o| std::iter::once(o).chain(o.children.iter())).find(|o| o.kind == "offensive").and_then(|o| o.states.first().copied()).unwrap();
+    let op = Operation::new("op", vec!["POL".into()], vec![Axis { group: None, armies: vec![army.clone()], from_states: vec![], objectives: vec![] }], 0);
+    let mut ledger = Ledger::default();
+    ledger.sent.insert(format!("army:{army}|offensive"), Sent { hour: 60_791_800 - 30 * 24, cause: format!("op:offensive:{obj}"), state: SentState::Applied, order_id: "x".into() });
+    let (_, recs) = super::lines::draw(std::slice::from_ref(&op), &w, &m, &mut ledger, 60_791_800, &BTreeSet::new(), &[]);
+    if !a.executing {
+        assert!(!recs.iter().any(|r| r["kind"] == "axis_stalled"), "not executing: no stall: {recs:?}");
+        assert!(recs.iter().any(|r| r["fault"] == "offensive_not_executing"), "a fault to re-execute");
+    }
+    assert!(!recs.iter().any(|r| r["fault"] == "front_without_offensive"), "never left without an objective: {recs:?}");
+    assert!(recs.iter().filter(|r| r["kind"] == "fault").all(|r| r["fault"].is_string() && r["code"].is_string() && r["reason"].is_string()), "{recs:?}");
 }
