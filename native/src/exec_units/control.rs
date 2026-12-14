@@ -192,6 +192,10 @@ pub struct Ledger {
     /// "<group>|<root id>" -> (answers of the group offensive after which a read still showed
     /// the root holding divisions with no offensive, the send hour last counted)
     pub root_answers: BTreeMap<String, (u32, GameHour)>,
+    /// group -> objective states the game's answer took out (objective_on_front: our line holds
+    /// it; objective_held: we control it), with the answer's code: the next candidate is taken
+    /// in the same hour, never the same state again while the answer holds
+    pub objective_out: BTreeMap<String, BTreeMap<StateId, String>>,
     /// group -> the execute gate's last sample (hour, divisions on the line, own border states)
     pub gate: BTreeMap<String, (GameHour, u32, usize)>,
     /// group -> the attack's day (start hour, attacking battles seen, hours executing, hours

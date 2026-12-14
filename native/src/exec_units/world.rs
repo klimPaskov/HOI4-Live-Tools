@@ -105,7 +105,7 @@ pub struct StateInfo {
     pub enemy_divs: Option<f64>,
     pub vp: f64,
     /// the state's victory-point provinces as the states read gives them: (controller, points)
-    pub vp_rows: Vec<(Option<String>, f64)>,
+    pub vp_rows: Vec<(Option<String>, f64, Option<ProvId>)>,
 }
 
 impl StateInfo {
@@ -115,7 +115,16 @@ impl StateInfo {
         if self.vp_rows.is_empty() {
             return if us.is_some() && self.controller.as_deref() == us { 0.0 } else { self.vp };
         }
-        self.vp_rows.iter().filter(|(c, _)| us.is_none() || c.as_deref() != us).map(|(_, v)| v).sum()
+        self.vp_rows.iter().filter(|(c, _, _)| us.is_none() || c.as_deref() != us).map(|(_, v, _)| v).sum()
+    }
+
+    /// As `vp_to_take`, less the provinces on `line` (our front's line holds them: the game draws
+    /// no offensive to a province on the line). Without province rows: the whole `vp_to_take`.
+    pub fn vp_beyond(&self, us: Option<&str>, line: &BTreeSet<ProvId>) -> f64 {
+        if self.vp_rows.is_empty() || self.vp_rows.iter().any(|r| r.2.is_none()) {
+            return self.vp_to_take(us);
+        }
+        self.vp_rows.iter().filter(|(c, _, p)| (us.is_none() || c.as_deref() != us) && p.is_some_and(|p| !line.contains(&p))).map(|(_, v, _)| v).sum()
     }
 }
 
@@ -776,8 +785,9 @@ impl World {
                 if let Some(v) = vp {
                     st.vp = st.vp.max(v);
                 }
-                let rows: Vec<(Option<String>, f64)> = r["victory_points"].as_array().into_iter().flatten()
-                    .filter_map(|v| Some((v["controller"].as_str().map(str::to_string), v["victory_points"].as_f64().or_else(|| v["value"].as_f64())?)))
+                let rows: Vec<(Option<String>, f64, Option<ProvId>)> = r["victory_points"].as_array().into_iter().flatten()
+                    .filter_map(|v| Some((v["controller"].as_str().map(str::to_string), v["victory_points"].as_f64().or_else(|| v["value"].as_f64())?,
+                        v["province"].as_u64().map(|p| p as ProvId))))
                     .collect();
                 if !rows.is_empty() {
                     st.vp_rows = rows;

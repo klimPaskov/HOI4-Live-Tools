@@ -1455,7 +1455,19 @@ fn an_ended_offensive_is_followed_by_one_group_offensive_at_the_next_objective()
     assert!(faults_not_attached > 0, "a fault row when the read does not show it after a day");
     assert!(sends[0].0 <= 1, "within the hour the read shows it ended");
     assert!(sends[0].1.get("root").is_none() && sends[0].1["army"] == g.as_str(), "the whole group");
-    assert_eq!(sends[0].1["state_id"].as_u64(), Some(left[0].1), "at the state with the most points still to take");
+    // the capital's points still to take (provinces 3544 and 402) lie on the group's own line on
+    // this read (the bridge: the game draws no offensive to a province on the line): the line
+    // sent lies beyond it: behind it, or the next state by points
+    let line: BTreeSet<u64> = after["armies"]["army_groups"][0]["plan"].as_array().unwrap().iter()
+        .flat_map(|o| o["line"]["ids"].as_array().cloned().unwrap_or_default()).filter_map(|x| x.as_u64()).collect();
+    let cap = left[0].1;
+    let cap_left: Vec<u64> = f["states"]["states"].as_array().unwrap().iter().filter(|s| s["state_id"] == json!(cap))
+        .flat_map(|s| s["victory_points"].as_array().cloned().unwrap_or_default()).filter(|v| v["controller"] != "GER").filter_map(|v| v["province"].as_u64()).collect();
+    assert!(!cap_left.is_empty() && cap_left.iter().all(|p| line.contains(p)), "the read: the capital's provinces are on our line {cap_left:?}");
+    let sent_states: Vec<u64> = sends[0].1["states"].as_array().cloned().unwrap_or_default().iter().filter_map(|x| x.as_u64()).collect();
+    assert_ne!(sends[0].1["state_id"].as_u64(), Some(cap), "never the state whose remaining provinces are on our line");
+    assert!(!sent_states.contains(&cap), "the line lies beyond the capital: {sent_states:?}");
+    eprintln!("[ended] sent {} ({})", sends[0].1, sends[0].2);
 }
 
 /// THE DECLARED WAR IS PREPARED AHEAD OF ITS DATE by the planning figure (PLANNING_MAX over
