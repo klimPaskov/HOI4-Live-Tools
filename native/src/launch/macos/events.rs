@@ -538,7 +538,53 @@ pub(super) fn peace_status(process: &dyn Process) -> Result<Value> {
     )
 }
 /// Open events in list order; the last one is drawn on top.
+/// What decides `list`'s answer, read cheaply (the popup array and each event window's visibility, the
+/// peace screen): the open event windows (entry, visible) and whether the peace conference is open.
+type PopupPrint = (Vec<(u64, bool)>, bool);
+
+fn popup_print(r: &Reader<'_>, image: u64) -> Result<PopupPrint> {
+    let u = ui(r)?;
+    let idler = r.u64(image + game::layout(r).idler_global)?;
+    let gui = r.u64(idler + u.gui)?;
+    let (_, data, count) = r.array_header(gui + u.popups)?;
+    let mut windows = Vec::new();
+    for index in 0..count.min(32) as u64 {
+        let entry = r.u64(data + index * 8)?;
+        if r.u64(entry)? != image + u.event_window_vtable {
+            continue;
+        }
+        let root = r.u64(entry + u.root)?;
+        let visible = match gui_tree::container(r, base_of(r, image, root)?, image)? {
+            Some(window) => gui_tree::visible(r, window)?,
+            None => false,
+        };
+        windows.push((entry, visible));
+    }
+    Ok((windows, peace_conference_open(r, image)?))
+}
+
+/// The last answer of `list` and the print it was made for (with the game's identity): while no event
+/// window opens, closes or shows and the peace screen stays as it was, the answer is the same and is
+/// served without walking the windows' texts and options again (the picture asks it every game hour).
+static LISTED: std::sync::Mutex<Option<(String, PopupPrint, Value)>> = std::sync::Mutex::new(None);
+
 pub(super) fn list(process: &dyn Process) -> Result<Value> {
+    let who = format!("{:?}", process.identity());
+    let print = read(process, popup_print)?;
+    if let Some((w, p, v)) = LISTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *w == who && *p == print {
+            return Ok(v.clone());
+        }
+    }
+    let answer = list_read(process)?;
+    // kept only when the print still holds after the read (a window that opened during it is read next time)
+    if read(process, popup_print)? == print {
+        *LISTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((who, print, answer.clone()));
+    }
+    Ok(answer)
+}
+
+fn list_read(process: &dyn Process) -> Result<Value> {
     let open = read(process, open_events)?;
     let peace = read(process, peace_conference_open)?;
     let last = open.len().saturating_sub(1);
