@@ -63,8 +63,77 @@ pub(super) fn judge(
     }
 }
 
+pub(super) const GROUP_KIND: &str = "army_group";
+
+/// What an army-group order noted when it posted: `armies` all go under `group` (None: one new group, not one of
+/// `before_groups`); `before` is each army's group then.
+pub(super) fn expect_group(before: &super::settle::Roster, armies: &[String], group: Option<&str>) -> Value {
+    let was: BTreeMap<&String, Option<&String>> = armies
+        .iter()
+        .map(|a| (a, before.parents().get(a).and_then(|p| p.as_ref())))
+        .collect();
+    json!({"kind": GROUP_KIND, "armies": armies, "group": group, "before": was,
+        "before_groups": before.group_names()})
+}
+
+/// Pure: an army-group order's verdict from the armies' groups now (`parents`) and the own groups now.
+pub(super) fn judge_group(
+    expect: &Value,
+    parents: &BTreeMap<String, Option<String>>,
+    groups: &std::collections::BTreeSet<String>,
+    any_final: bool,
+) -> Outcome {
+    let armies: Vec<&str> = expect["armies"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if armies.is_empty() {
+        return Outcome::Unknown;
+    }
+    let now: Vec<Option<&str>> = armies.iter().map(|a| parents.get(*a).and_then(|p| p.as_deref())).collect();
+    let detail = json!({"armies": armies, "groups_now": now});
+    let before_groups: Vec<&str> =
+        expect["before_groups"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let reached = match expect["group"].as_str() {
+        Some(g) => now.iter().all(|p| *p == Some(g)),
+        None => now.first().copied().flatten().is_some_and(|g| {
+            now.iter().all(|p| *p == Some(g)) && !before_groups.contains(&g)
+        }),
+    };
+    if reached {
+        return Outcome::Reached(detail);
+    }
+    if !any_final {
+        return Outcome::Unknown;
+    }
+    let same = armies
+        .iter()
+        .zip(&now)
+        .all(|(a, p)| expect["before"][*a].as_str() == *p);
+    let no_new = expect["group"].is_string() || groups.iter().all(|g| before_groups.contains(&g.as_str()));
+    if same && no_new {
+        Outcome::Unchanged(detail)
+    } else {
+        Outcome::Unknown
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_group_is_reached_from_the_noted_groups_not_from_the_look_s_own_baseline() {
+        let before: BTreeMap<String, Option<String>> =
+            [("A".to_string(), None), ("B".to_string(), Some("G1".to_string()))].into_iter().collect();
+        let e = json!({"kind": GROUP_KIND, "armies": ["A", "B"], "group": null,
+            "before": {"A": null, "B": "G1"}, "before_groups": ["G1"]});
+        let groups = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert!(matches!(judge_group(&e, &before, &groups(&["G1"]), true), Outcome::Unchanged(_)));
+        assert!(matches!(judge_group(&e, &before, &groups(&["G1"]), false), Outcome::Unknown));
+        let now: BTreeMap<String, Option<String>> =
+            [("A".to_string(), Some("G2".to_string())), ("B".to_string(), Some("G2".to_string()))].into_iter().collect();
+        assert!(matches!(judge_group(&e, &now, &groups(&["G1", "G2"]), false), Outcome::Reached(_)));
+        let join = json!({"kind": GROUP_KIND, "armies": ["A"], "group": "G1", "before": {"A": null}, "before_groups": ["G1"]});
+        let joined: BTreeMap<String, Option<String>> = [("A".to_string(), Some("G1".to_string()))].into_iter().collect();
+        assert!(matches!(judge_group(&join, &joined, &groups(&["G1"]), false), Outcome::Reached(_)));
+    }
+
     use super::*;
 
     fn now(rows: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {

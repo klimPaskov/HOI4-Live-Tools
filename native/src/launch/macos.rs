@@ -1723,6 +1723,22 @@ impl MacClock {
                     .map(|r| json!({"receipt": r})),
             );
         }
+        if expect["kind"] == membership_judge::GROUP_KIND {
+            // an army-group order: the armies' groups from one armies read, never the tool (whose look would take
+            // its baseline from the state after the order)
+            let outcome = match armies::armies(process) {
+                Ok(view) => {
+                    let now = settle::Roster::from_view(&view);
+                    membership_judge::judge_group(&expect, now.parents(), now.group_names(), mode != VerdictMode::Early)
+                }
+                Err(_) => journal::Outcome::Unknown,
+            };
+            return Some(
+                self.receipts
+                    .judge_posted(id, outcome, mode == VerdictMode::Final)
+                    .map(|r| json!({"receipt": r})),
+            );
+        }
         if expect["kind"] != inproc_moves::EXPECT_KIND {
             return None;
         }
@@ -9148,6 +9164,9 @@ impl MacClock {
                     match inproc_units::to_army_group(&mut ch, &armies_at, group_at) {
                         inproc::Routed::Done(v) => {
                             reply = Some(v);
+                            if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
+                                crate::image::note_expect(membership_judge::expect_group(&before, &names, Some(&group)));
+                            }
                             Ok(())
                         }
                         inproc::Routed::Refused(what) => Err(inproc::refused_error(&what)),
@@ -9191,6 +9210,9 @@ impl MacClock {
                     Ok(inproc_units::army_group_new(ch, &groups))
                 })?;
                 if units_reply.is_some() {
+                    if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
+                        crate::image::note_expect(membership_judge::expect_group(&before, &names, None));
+                    }
                     return Ok(());
                 }
                 if had_route {
