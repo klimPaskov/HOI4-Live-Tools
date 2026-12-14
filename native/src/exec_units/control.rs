@@ -389,6 +389,8 @@ impl Ledger {
                     s.state = match &o.result {
                         OutcomeResult::Applied => SentState::Applied,
                         OutcomeResult::Pending => SentState::Pending,
+                        // the send may have started: pending, judged by a later read (never blind)
+                        OutcomeResult::Diverged(c) | OutcomeResult::Refused(c) if crate::exec_rules::unknown_if_reached(c) => SentState::Pending,
                         // the picture already shows it: as taken
                         OutcomeResult::Refused(c) if c == "already_so" => SentState::Applied,
                         // posted, its effect not seen within the module's wait (the bridge before
@@ -400,7 +402,7 @@ impl Ledger {
                         // the core saw no sign of it in two pictures: treated as taken; the settle
                         // time decides whether it may go again while the division still differs
                         OutcomeResult::Diverged(c) if c.starts_with("never_seen") => SentState::Applied,
-                        OutcomeResult::Diverged(c) if c.starts_with("never_ran") || c == "no_receipt" => SentState::Refused(NEVER_RAN.into()),
+                        OutcomeResult::Diverged(c) if c.starts_with("never_ran") => SentState::Refused(NEVER_RAN.into()),
                         OutcomeResult::Diverged(c) => SentState::Refused(format!("diverged:{c}")),
                         OutcomeResult::Deferred(_) => SentState::Pending,
                     };
