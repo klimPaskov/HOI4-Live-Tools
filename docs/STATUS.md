@@ -8,7 +8,7 @@ This page says what the current pre-release (1.5.0-beta.2, 4 December 2026; the 
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |
 | Runtime | Native runtime (reads the game's memory) | Python server (reads the screen) | Native runtime |
-| Tools | over 200 ([reference](TOOL_REFERENCE.md)) | 52 ([reference](tools.md)) | the same as macOS |
+| Tools | over 200 ([reference](TOOL_REFERENCE.md)) | 56 ([reference](tools.md)) | the same as macOS |
 | Game build | 1.20.1.0 (checksum 724a) exactly | no build check; last live run on 1.19.4.2 | 1.20.1.0 (layout table) |
 | Registered with MCP clients | yes: `hoi4-live-play` (native) and `hoi4-live` (Python) | yes: `hoi4-live` | not yet |
 | `hoi4-live play` (a campaign from a plan) | yes | hands the campaign to the Python server | not yet: the runtime reads only a game its own launcher started |
@@ -18,7 +18,7 @@ This page says what the current pre-release (1.5.0-beta.2, 4 December 2026; the 
 macOS is the platform everything is developed and tested on. The native runtime's Windows reader passed a first live
 read check on 1.20.0.0; it cannot act yet and is not part of this release. On Linux the 1.20.1.0 table was generated
 from the macOS build and the previous Linux table, and its reads were checked live on 1.20.0.0; no campaign has been
-played on Linux on the current game version.
+played on Linux on 1.20.1.0.
 
 ## What has been tested live (macOS, 1.20.1.0)
 
@@ -51,7 +51,8 @@ The record by platform and game build, with the tools not yet verified live, is 
 - Army headquarters (a DLC feature) are not supported.
 - A testing session on macOS is started by hand (attach, then the runtime as the MCP server; see
   [Testing a mod](MOD_TESTING.md)); one command through the registered `hoi4-live-play` server does not exist yet.
-- On macOS, `hoi4_check_focus`, the namespace smoke test, scenarios and the localisation sweep are not built yet.
+- On macOS, mod checks run through `hoi4_test` (test plans, file and localisation sweeps; [Testing a mod](MOD_TESTING.md));
+  `hoi4_check_focus` and the namespace smoke test exist only in the Windows Python server.
 - The Windows Python server's testing-mode default and run mark are unit-tested, not yet run in the game.
 - The Windows Python server's console-based mod checks (`hoi4_smoke_namespace`, `hoi4_check_trigger`,
   `hoi4_check_focus`, `hoi4_sweep_loc`) were run live once, on 1.19.4.2.

@@ -17,11 +17,11 @@ while the game runs.
 | | macOS (Apple silicon) | Linux (x86_64) | Windows |
 | --- | --- | --- | --- |
 | Runtime | native: reads the game's memory, 200+ tools | native, for developers ([launcher](docs/OWNED_LINUX_LAUNCHER.md)) | Python server: reads the screen |
-| Game version | 1.20.1.0 from Steam | 1.20.1.0 | any |
+| Game version | 1.20.1.0 | 1.20.1.0 | any |
 | Campaigns (`hoi4-live play`) | yes | no | no |
 
-The native runtime reads only the game builds it has a table for and refuses any other build by name.
-[Game versions](docs/GAME_VERSIONS.md) explains what to do when Steam updates the game.
+The native runtime reads only the game builds it has a table for and refuses any other build by name;
+[Game versions](docs/GAME_VERSIONS.md) explains how to keep a supported build when Steam updates the game.
 
 ## Install
 

@@ -5,9 +5,9 @@
 | Release | State | What it gives you |
 | --- | --- | --- |
 | **1.5.0-beta.2** (4 December 2026) | **the latest pre-release** | testing mode by default with its test tools; the native runtime for HOI4 **1.20.1.0** (macOS on Apple silicon, Linux x86_64); the in-game command module (macOS); the Python server (Windows) |
-| **1.4.2** (14 November 2026) | the latest stable release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses the current game |
+| **1.4.2** (14 November 2026) | the latest stable release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |
 
-The current game is HOI4 1.20.1, and this documentation describes 1.5.0-beta.2. GitHub never treats a pre-release as
+This documentation describes 1.5.0-beta.2, whose native runtime reads HOI4 1.20.1.0 ([Game versions](GAME_VERSIONS.md)). GitHub never treats a pre-release as
 the "latest" release, so its install commands name the version. 1.4.2 is described at the
 [end of this page](#the-stable-release-142).
 

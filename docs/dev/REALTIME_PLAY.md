@@ -4,7 +4,7 @@ Goal: an agent plays HOI4 at speed 3 or faster alongside human players, without 
 
 This file records **why** each speed change exists, with the measurement that motivated it, so later work can tell a necessary step from an incidental one.
 
-## The measured problem (Italy–Ethiopia runs w15–w17, November 2026)
+## The measured problem (Italy–Ethiopia test runs, November 2026)
 
 At speed 3 one game day took about 2.5–3 s.
 
@@ -36,18 +36,18 @@ game memory --> WATCHER (own situation sampled every 0.3-2 s -> typed changes, s
 
 | Change | Where | Why (evidence) |
 |---|---|---|
-| Two lanes: lease-free tool calls answer on their own threads, actions keep one ordered worker; replies out of order by JSON-RPC id. `HOI4_SERIAL=1` restores one lane | `framing::serve_lanes`, `main.rs` | A 1 ms read waited up to 80 s behind a plan run (w17) |
+| Two lanes: lease-free tool calls answer on their own threads, actions keep one ordered worker; replies out of order by JSON-RPC id. `HOI4_SERIAL=1` restores one lane | `framing::serve_lanes`, `main.rs` | A 1 ms read waited up to 80 s behind a plan run |
 | Concurrent broker: a thread per connection, replies routed by id; logs `q_ms`, `cli_ms`, `bytes` | harness `macplay.py` | The broker accepted one connection at a time and started its timer after `accept()`, so queueing was invisible |
 | Change feed: `hoi4_observe {since}` and `hoi4_wait_change {since, kinds, timeout}`. `HOI4_WATCH=0` turns it off | `watch.rs`, watcher thread in `main.rs` | The agent found changes only on its next poll, 5–10 game days late, by re-reading 10–60 KB |
 | Resident executor: `hoi4_autopilot {enabled}`. The input lane runs one standing-plan step when no request waits; its actions appear in the feed | `autopilot.rs`, `serve_lanes_idle` | The outside plan loop held the only lane 63% of the time |
 | Army claims: an army the player orders directly is left to the player for `war.player_claim_seconds` (300 s) | `autopilot.rs`, `plan_run::war_step` | Two deciders must never fight over one army |
-| Stall-move backoff: each move that leaves the army in place doubles the wait before the next | `plan_run::war_step` | 18 repeats of one move in w17 scattered the army |
+| Stall-move backoff: each move that leaves the army in place doubles the wait before the next | `plan_run::war_step` | 18 repeats of one move in one run scattered the army |
 | `hoi4_army_attack`: front, offensive and execute in one call (three journalled steps, one panel reset and zoom restore) | `launch/macos.rs` | A war order took three calls, each with its own setup |
 | `hoi4_supply {summary}` / `{army}`; the broker defaults the player's calls to summary | `launch/macos.rs`, `macplay.py` | 44–66 KB per supply read, about 1.3 MB of tool output per run |
 | `batch` output shrinks lists but stays valid JSON | `macplay.py` | The 700-character cut broke JSON mid-object |
 | A repeated successful action returns its stored result | `macplay.py` | The `already_done` error cost the player a turn |
 | The preflight window list is reused for 150 ms (identity check only; the occlusion check stays fresh) | `platform/macos_input.rs` | About 10% of a map action went to window-server round trips |
-| Journal quarantine by domain: an unresolved action blocks new input only in its own domain (army, air, navy, research, focus, construction, production, politics, diplomacy, intelligence). The clock, events, the peace screens and unknown kinds still block everything | `journal::domain_of`, `input_gate::check_in` | One uncertain dispatch used to stop all input for a run (w11). Approved by the maintainer, 8 Nov 2026 |
+| Journal quarantine by domain: an unresolved action blocks new input only in its own domain (army, air, navy, research, focus, construction, production, politics, diplomacy, intelligence). The clock, events, the peace screens and unknown kinds still block everything | `journal::domain_of`, `input_gate::check_in` | One uncertain dispatch used to stop all input for a whole run. Approved by the maintainer, 8 Nov 2026 |
 | Every action ends in a terminal receipt: after the dispatch the journal re-observes the game for a bounded window (3 s, reading past the action's own deadline) and records Verified, NotApplied, Diverged or Unconfirmed (`action_unconfirmed`: effect not observed, request closed, nothing blocked). Clock requests settle from the readable pause and speed state. Only an action interrupted by a server stop holds its domain, for at most 10 s | `journal::settle`, `journal::settling_until`, `action_fence::Fence::live`, `actions::Journal::settle_open` | One focus action that ran out of time could not be read back (its readback shared the expired deadline) and blocked every input for two game months (w25); the later time-limited quarantine still held a domain for 3 minutes |
 | A focus is not opened to find out whether it can start: `hoi4_focus_available` judges the focus files of the running content (prerequisites, exclusive focuses, `available`, `bypass`, `allow_branch`) against the state already read from memory, and the executor skips what is certainly unavailable without input. Only a trigger nothing reads (ideas, flags, the ruling ideology) is tried in the game, with the refusal back-off | `focus_rules::Catalog::verdict`, `focus_rules::live::Live`, `plan_run::focus_verdicts` | Three listed focuses that could not start yet were opened about a hundred times at 7 to 12 s each (shakedown, 10 Nov) |
 | Camera-still waits, the Find view skipped when the point is visible, 35/35/25 ms clicks and 25/25 ms keys, a plan run that never sleeps holding the lane, `timing_ms`, `HOI4_TRACE` | commit `a35782c` | Fixed sleeps were most of each action |
@@ -105,7 +105,7 @@ The full research report (both the main investigation and an independent review)
 
 ### Map and panel actions (8 November 2026, Italy 1936-37, same game; server time per call)
 
-| Action | w17 / baseline build | Now | What changed |
+| Action | Baseline build | Now | What changed |
 |---|---|---|---|
 | `hoi4_event_choose` (plain, news, leader) | 345-370 ms, news and leader by screen scan | 250-590 ms, no capture for any layout | Option centres from the options grid's screen transform (validated against the layout's anchor sprite) |
 | `hoi4_army_move` | 3.0-3.4 s | 0.6 s when the target shows, 1.4-2.0 s otherwise | Right-click a projected province of the target; Find view only when none shows |

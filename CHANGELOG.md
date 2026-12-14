@@ -591,7 +591,7 @@ macOS and Linux builds. The Windows Python server gains the new test-mode tools;
 - `hoi4_research_start` can replace the research in a busy slot (`replace: true`).
 - Orders that the game answers with a receipt now settle as errors when the receipt is a refusal, the camera
   is reset more reliably, error messages say what was missing, and the campaign playbook gained notes on army
-  organisation and the war operating loop. Details are in [the macOS tool list](docs/dev/TOOLS_MACOS.md).
+  organisation and the war operating loop. Details are in [the macOS tool list](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.4.0/docs/TOOLS_MACOS.md).
 
 ### Launch check
 
