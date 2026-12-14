@@ -1053,21 +1053,21 @@ fn a_standing_alert_fault_needs_the_pools_own_read_and_unbroken_sightings() {
     let up = |h| pic_of(h, &["free_military_factories"], &[]);
     // the alert stands a day but the pool's own read says nothing is free: no fault
     for h in 0..30 {
-        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(false)).is_none());
+        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(false)).iter().all(|r| r["kind"] != "fault"));
     }
     // sightings a day apart (the lane not due between them) are not one stand
     let mut w = IdleWatch::default();
     for h in [0, 24, 48, 72] {
-        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(true)).is_none(), "{h}");
+        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(true)).iter().all(|r| r["kind"] != "fault"), "{h}");
     }
     // seen every hour for a day with the own read agreeing: the fault, naming both
     let mut w = IdleWatch::default();
-    let rows: Vec<Value> = (0..=24).filter_map(|h| w.see(&up(h), "free_military_factories", "factories", true, Some(true))).collect();
+    let rows: Vec<Value> = (0..=24).flat_map(|h| w.see(&up(h), "free_military_factories", "factories", true, Some(true))).filter(|r| r["kind"] == "fault").collect();
     assert_eq!(rows.len(), 1);
     assert!(rows[0]["why"].as_str().unwrap().contains("own read agrees"), "{}", rows[0]);
     // no own read (decisions, officer corps): the alert alone, said so
     let mut w = IdleWatch::default();
-    let rows: Vec<Value> = (0..=24).filter_map(|h| w.see(&up(h), "free_military_factories", "decisions", true, None)).collect();
+    let rows: Vec<Value> = (0..=24).flat_map(|h| w.see(&up(h), "free_military_factories", "decisions", true, None)).filter(|r| r["kind"] == "fault").collect();
     assert!(rows[0]["why"].as_str().unwrap().contains("only read"), "{}", rows[0]);
 }
 
@@ -1386,4 +1386,45 @@ fn a_route_refused_technology_is_held_a_day_not_resent_hourly() {
     l.sent.insert("research:0:x".into(), "x".into());
     l.decide(&pic(h), &mem, &plan, &[o(Result_::Refused("input_busy".into()))], &[]);
     assert!(!l.held.contains_key("x"), "input_busy never reached the game");
+    // its one try by the screen had: held until the researched set changes, not re-asked daily
+    let mut l = ResearchLane::default();
+    l.sent.insert("research:0:x".into(), "x".into());
+    l.input_tried.insert("x".into());
+    l.decide(&pic(h), &mem, &plan, &[o(Result_::Refused("ui_route_only".into()))], &[]);
+    l.decide(&pic(h + DAY), &mem, &plan, &[], &[]);
+    assert!(l.held.contains_key("x"), "held past the day after the screen's try");
+}
+
+/// A research order its lane marked as the technology's first try goes once alone by the input
+/// route when its in-process route is refused; unmarked (the next try) the refusal holds it.
+#[test]
+fn a_first_route_refusal_goes_once_by_the_screen_then_holds() {
+    let mut o = Order::new("research", "research:0:x", "hoi4_research_start", json!({"technology": "x"}));
+    assert!(no_input_fallback_of(&o), "unmarked: the refusal holds it");
+    o.input_once = true;
+    assert!(!no_input_fallback_of(&o), "the first try goes alone by the screen");
+}
+
+/// The idle measure means idleness: a pool whose owner judged and declined by value is counted
+/// apart from a pool whose owner decided nothing, in one row a game day with the best declined
+/// option's value; a declined pool raises no fault.
+#[test]
+fn the_pool_day_row_splits_declined_by_value_from_nothing_decided() {
+    let up = |h| pic_of(h, &["decisions_available"], &[]);
+    let mut w = IdleWatch::default();
+    let mut rows = Vec::new();
+    for h in 0..12 {
+        rows.extend(w.see(&up(h), "decisions_available", "decisions", true, None));
+    }
+    w.judged(Verdict::Declined(-1.5));
+    for h in 12..=24 {
+        rows.extend(w.see(&up(h), "decisions_available", "decisions", true, None));
+    }
+    assert!(rows.iter().all(|r| r["kind"] != "fault"), "{rows:?}");
+    let day = rows.iter().find(|r| r["kind"] == "pool_day").unwrap_or_else(|| panic!("{rows:?}"));
+    assert_eq!(day["hours"]["nothing"], json!(12), "{day}");
+    assert_eq!(day["hours"]["declined"], json!(12), "{day}");
+    assert_eq!(day["best_declined_value"], json!(-1.5), "{day}");
+    assert_eq!(worth_of("k: worth +2.5 factory-years against"), Some(2.5));
+    assert_eq!(worth_of("k: nothing in its script"), None);
 }
