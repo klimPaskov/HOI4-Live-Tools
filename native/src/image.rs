@@ -656,11 +656,83 @@ pub struct SectionKept {
 /// Writes (orders, posts, any adapter call that may change the game) since start: a read shared within one game hour
 /// is shared only while this count is unchanged.
 static WRITE_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// The writes that may change the own armies (their divisions, groups, commanders, plans, positions): the armies
+/// section's keep is broken by these only (an order of research or production leaves the armies as they were).
+static ARMY_WRITE_EPOCH: AtomicU64 = AtomicU64::new(0);
 pub fn note_write() {
+    note_write_scoped(true);
+}
+/// A write; `army`: it may change the own armies.
+pub fn note_write_scoped(army: bool) {
     WRITE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    if army {
+        ARMY_WRITE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
 }
 pub fn write_epoch() -> u64 {
     WRITE_EPOCH.load(Ordering::Acquire)
+}
+pub fn army_write_epoch() -> u64 {
+    ARMY_WRITE_EPOCH.load(Ordering::Acquire)
+}
+/// Whether a stage-2 module command leaves the own armies as they were (its family is of another domain). Unknown
+/// families count as army writes. Pure.
+pub fn army_neutral_cmd(cmd: &str) -> bool {
+    let family = cmd.split('.').next().unwrap_or("");
+    matches!(
+        family,
+        "set_game_speed"
+            | "production"
+            | "production2"
+            | "construction"
+            | "research"
+            | "picks"
+            | "cfocus"
+            | "decisions"
+            | "politics"
+            | "mio"
+            | "projects"
+            | "railway"
+            | "navy"
+            | "navyhq"
+            | "doctrine"
+            | "events"
+            | "raids"
+            | "decrypt"
+            | "faction"
+            | "faction2"
+            | "occupation"
+            | "air"
+            | "airwing"
+            | "typed_navair"
+    )
+}
+/// Whether a tool's call leaves the own armies as they were (a tool of another domain). Unknown tools count as army
+/// writes. Pure.
+pub fn army_neutral_tool(tool: &str) -> bool {
+    [
+        "hoi4_research_",
+        "hoi4_production_",
+        "hoi4_construction_",
+        "hoi4_focus_",
+        "hoi4_politics_",
+        "hoi4_decision_",
+        "hoi4_mio_",
+        "hoi4_special_project",
+        "hoi4_railway_",
+        "hoi4_fleet_",
+        "hoi4_air_mission",
+        "hoi4_air_hold",
+        "hoi4_air_rebase",
+        "hoi4_doctrine_",
+        "hoi4_event_",
+        "hoi4_operative_",
+        "hoi4_agency_",
+        "hoi4_time",
+        "hoi4_trade",
+    ]
+    .iter()
+    .any(|p| tool.starts_with(p))
 }
 
 /// The process-wide image store: the current image, the chunk list, the read memo and the sections.
@@ -890,6 +962,23 @@ pub fn body_hash(body: &Value) -> u64 {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn only_writes_that_may_change_the_armies_move_the_armies_write_count() {
+        assert!(army_neutral_cmd("research.start") && army_neutral_cmd("mio.queue_trait") && army_neutral_cmd("air.set_mission"));
+        assert!(!army_neutral_cmd("units.transfer") && !army_neutral_cmd("orders2.assign") && !army_neutral_cmd("move.division"));
+        assert!(!army_neutral_cmd("diplomacy.send_volunteers"), "volunteers take divisions away");
+        assert!(!army_neutral_cmd("leader.learn_trait") && !army_neutral_cmd("somefamily.new"), "unknown: an army write");
+        assert!(army_neutral_tool("hoi4_research_start") && army_neutral_tool("hoi4_fleet_mission"));
+        assert!(!army_neutral_tool("hoi4_army_detach") && !army_neutral_tool("hoi4_air_attach") && !army_neutral_tool("hoi4_new_tool"));
+        let (a, w) = (army_write_epoch(), write_epoch());
+        note_write_scoped(false);
+        assert!(write_epoch() > w);
+        // other tests may write concurrently: the neutral write alone never moves it, an army write always does
+        let a2 = army_write_epoch();
+        note_write_scoped(true);
+        assert!(army_write_epoch() > a2 && a2 >= a);
+    }
 
     #[test]
     fn a_read_is_kept_for_its_batch_only_and_a_mid_batch_post_drops_it() {

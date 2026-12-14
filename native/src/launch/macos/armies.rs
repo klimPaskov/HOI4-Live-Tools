@@ -1141,6 +1141,10 @@ pub(super) fn armies_with(
     pre: Option<&super::inproc_armies::Snapshot>,
 ) -> Result<Value> {
     let limits = super::command_limit::limits(process);
+    // the armies token keys a division's place by its state (inproc_armies::rows_key)
+    if let Ok(dir) = super::mgmt::game_dir(process) {
+        super::inproc_armies::note_install(&dir);
+    }
     // H2 (11 Dec): the experience levels from the install's defines (cached per install)
     let levels = super::mgmt::game_dir(process).ok().and_then(|dir| {
         (*crate::script::cached(&dir, "division_xp_levels", super::division_xp::levels)).clone()
