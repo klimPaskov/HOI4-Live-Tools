@@ -218,6 +218,9 @@ fn stdio_is_json_and_notifications_have_no_reply() {
             "hoi4_wait_for",
             "hoi4_operations",
             "hoi4_focus_available",
+            "hoi4_snapshot",
+            "hoi4_orders",
+            "hoi4_step",
             "hoi4_observe",
             "hoi4_state_snapshot",
             "hoi4_autopilot",
@@ -231,7 +234,8 @@ fn stdio_is_json_and_notifications_have_no_reply() {
             "hoi4_construction_panel_probe",
             "hoi4_production_controls",
             "hoi4_test",
-            "hoi4_sim"
+            "hoi4_save_edit",
+            "hoi4_sim",
         ]
     );
     assert_eq!(replies[3]["result"]["isError"], true);

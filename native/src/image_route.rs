@@ -304,12 +304,14 @@ fn day_turned(hour: i32) -> bool {
 /// re-read now is 0) and the age of its facts as the answer dates them (`fact_age_hours`, from `fact`: the hour
 /// its body is of; a body confirmed unchanged by its input bytes is 0, a channel section read after the image
 /// is negative). `held` lists the sections answered from a kept body; `spread_hours` how far apart the sections'
-/// hours are.
+/// hours are. A section that answered with an error carries the error (code, cause and the reader's message) from
+/// `answers`, the picture's section answers, so the row says why.
 fn section_ages(
     hour: i32,
     how: &Map<String, Value>,
     ran_at: &BTreeMap<String, i32>,
     fact: &BTreeMap<String, i32>,
+    answers: &Map<String, Value>,
 ) -> Value {
     let mut out = Map::new();
     let mut held = Vec::new();
@@ -320,10 +322,15 @@ fn section_ages(
         }
         let age = if kept { ran_at.get(k).map(|r| hour - r) } else { Some(0) };
         let fact_age = hour - fact.get(k).copied().unwrap_or(hour);
-        out.insert(
-            k.clone(),
-            json!({"how": h, "age_hours": age, "fact_age_hours": fact_age}),
-        );
+        let mut row = json!({"how": h, "age_hours": age, "fact_age_hours": fact_age});
+        if h == "error" {
+            row["error"] = answers
+                .get(k)
+                .and_then(|a| a.get("error"))
+                .cloned()
+                .unwrap_or_else(|| json!({"code": "unknown", "message": "the section answered no error text"}));
+        }
+        out.insert(k.clone(), row);
     }
     json!({"hour": hour, "day": hour.div_euclid(24), "sections": out, "held": held,
         "spread_hours": fact_spread(hour, fact)})
@@ -1027,7 +1034,7 @@ pub fn snapshot(
             .collect();
         eprintln!(
             "[sections] {}",
-            section_ages(img.date_raw, &answered, &ran_at, &fact_hour)
+            section_ages(img.date_raw, &answered, &ran_at, &fact_hour, &sections)
         );
     }
     let clock_fields = &clock_body;
@@ -2062,7 +2069,7 @@ mod tests {
         let ran_at: BTreeMap<String, i32> = [("battles".to_string(), 100), ("armies".to_string(), 172)].into_iter().collect();
         // battles confirmed by its input bytes (of this image), armies read live an hour after the image
         let fact: BTreeMap<String, i32> = [("battles".to_string(), 172), ("armies".to_string(), 173)].into_iter().collect();
-        let row = section_ages(172, &how, &ran_at, &fact);
+        let row = section_ages(172, &how, &ran_at, &fact, &Map::new());
         assert_eq!(row["sections"]["battles"], json!({"how": "kept", "age_hours": 72, "fact_age_hours": 0}));
         assert_eq!(row["sections"]["armies"], json!({"how": "ran", "age_hours": 0, "fact_age_hours": -1}));
         assert_eq!(row["held"], json!(["battles"]));
@@ -2071,6 +2078,24 @@ mod tests {
         assert!(day_turned(24 * 9_000));
         assert!(!day_turned(24 * 9_000 + 5), "one row a game day");
         assert!(day_turned(24 * 9_001));
+    }
+
+    #[test]
+    fn a_section_that_errors_states_its_error_text_in_the_daily_row() {
+        let mut how = Map::new();
+        how.insert("research".into(), json!("error"));
+        how.insert("armies".into(), json!("ran"));
+        let mut answers = Map::new();
+        answers.insert("research".into(), json!({"counter": 0, "body": null, "error": {"code": "not_available",
+            "cause": "invalid_type", "message": "Expected one of A, found B"}}));
+        answers.insert("armies".into(), json!({"counter": 3, "body": {}}));
+        let row = section_ages(48, &how, &BTreeMap::new(), &BTreeMap::new(), &answers);
+        assert_eq!(row["sections"]["research"]["error"]["cause"], json!("invalid_type"));
+        assert_eq!(row["sections"]["research"]["error"]["message"], json!("Expected one of A, found B"));
+        assert!(row["sections"]["armies"].get("error").is_none());
+        // an error row without an answer still says so
+        let row = section_ages(48, &how, &BTreeMap::new(), &BTreeMap::new(), &Map::new());
+        assert_eq!(row["sections"]["research"]["error"]["code"], json!("unknown"));
     }
 
     #[test]
