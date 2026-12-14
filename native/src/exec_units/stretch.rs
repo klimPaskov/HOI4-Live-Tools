@@ -67,6 +67,8 @@ pub struct Stretch {
     pub states: BTreeSet<StateId>,
     /// the divisions its segments need at war (the front model, from the enemy next to it)
     pub need: usize,
+    /// the frontage floor's figure (one division a contact province), for the record
+    pub frontage_need: usize,
     /// the war need of its segments per own state
     pub need_by_state: BTreeMap<StateId, usize>,
     pub enemy_divisions: f64,
@@ -153,13 +155,20 @@ pub fn split(w: &World, m: &FrontModel, graph: &Graph, own_read: &BTreeSet<State
             continue;
         }
         let segs: Vec<&super::front::Segment> = m.segments.iter().filter(|s| enemies.contains(&s.tag) && part.contains(&s.own_state)).collect();
-        let need: usize = segs.iter().map(|s| s.need_if_war).sum();
+        // THE NEED IS WHAT THE ENEMY NEXT TO IT CAN ATTACK WITH: each segment's divisions by the
+        // odds against the enemy read across it (the front model apportions an enemy state's
+        // divisions over the segments of ours facing it, so the sum counts each once), never the
+        // frontage floor (one a contact province: on a recorded bed the wars read listed every
+        // enemy border state against every own one, 16 provinces a state: 32 for a stretch
+        // facing 8 to 9 enemy divisions)
+        let need: usize = segs.iter().map(|s| s.need_by_odds).sum();
+        let frontage_need: usize = segs.iter().map(|s| s.need_if_war).sum();
         let mut need_by_state: BTreeMap<StateId, usize> = BTreeMap::new();
         for g in &segs {
-            *need_by_state.entry(g.own_state).or_default() += g.need_if_war;
+            *need_by_state.entry(g.own_state).or_default() += g.need_by_odds;
         }
-        let facing: BTreeSet<StateId> = segs.iter().flat_map(|s| s.enemy_states.iter().copied()).collect();
-        let enemy_divisions: f64 = facing.iter().filter_map(|s| w.states.get(s).and_then(|x| x.enemy_divs)).fold(0.0, |a, b| a + b);
+        // the enemy's divisions next to it as the model reads them (its share of each state across)
+        let enemy_divisions: f64 = segs.iter().filter_map(|s| s.enemy).sum();
         // the holder kept from an earlier read (its army still there with divisions), else the
         // army standing on it with the most divisions there, outside any group
         let held = kept
@@ -181,23 +190,26 @@ pub fn split(w: &World, m: &FrontModel, graph: &Graph, own_read: &BTreeSet<State
             enemies.join(","),
             army.as_deref().unwrap_or("no army outside a group standing there")
         );
-        out.push(Stretch { op: op.to_string(), enemies: enemies.to_vec(), states: part, need, need_by_state, enemy_divisions, army, kept: is_kept, why });
+        out.push(Stretch { op: op.to_string(), enemies: enemies.to_vec(), states: part, need, frontage_need, need_by_state, enemy_divisions, army, kept: is_kept, why });
     }
     Ok(out)
 }
 
 /// The row of a stretch split off (or of a split that could not be judged).
 pub fn row(s: &Stretch, hour: i64, held_divisions: u32) -> Value {
-    json!({"kind": "stretch_split", "operation": s.op, "hour": hour, "states": s.states, "army": s.army, "kept": s.kept, "need": s.need,
+    json!({"kind": "stretch_split", "operation": s.op, "hour": hour, "states": s.states, "army": s.army, "kept": s.kept, "need": s.need, "frontage_need": s.frontage_need, "need_by_state": s.need_by_state,
         "army_divisions_there": held_divisions, "short": (s.need as i64 - held_divisions as i64).max(0),
         "enemy_divisions": s.enemy_divisions, "reason": s.why})
 }
 
 /// The holding army's size for its stretch: divisions from armies outside any group (never one
 /// leaving a group), nearest first by march time, up to the war need the enemy next to it can
-/// attack with and the room under its general's limit; what it cannot meet is named, and the
-/// front then covers what holds most: the stretch's port states first, then by victory points,
-/// as far as the divisions it will have meet their need (at least the first).
+/// attack with and the room under its general's limit; what it cannot meet is named. The front
+/// covers the whole stretch (a thin line beats none) unless the divisions it will have fall short
+/// of the need by the odds against the enemy read across, i.e. the read shows that line broken:
+/// then it covers what holds most, the stretch's port states first, then by victory points, as
+/// far as its divisions meet their need (at least the first), and the row names the states left.
+/// A need above one commander's limit is named (a second holding army is allowed then; not built).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sizing {
     pub army: String,
@@ -208,6 +220,8 @@ pub struct Sizing {
     pub taken: usize,
     pub short: usize,
     pub front_states: Vec<StateId>,
+    /// stretch states the front leaves (short: the line over them would break by the odds)
+    pub left: Vec<StateId>,
     pub why: String,
 }
 
@@ -281,22 +295,24 @@ pub fn size(w: &World, st: &Stretch, ports: &Ports, may_give: impl Fn(&super::wo
         out.sort_unstable();
         out
     };
+    let left: Vec<StateId> = st.states.iter().copied().filter(|s| !front_states.contains(s)).collect();
     let why = if short == 0 {
         format!("{} holds the stretch {:?}: {have} divisions, {taken} more from armies outside any group nearest by march, for a war need of {}", holder.name, st.states, st.need)
     } else {
         format!(
-            "{} holds the stretch {:?} short by {short}: war need {} (the enemy next to it: {} divisions), {have} divisions, {taken} more from armies outside any group (general's limit {limit}); its front covers {:?} first (ports, coasts, then victory points)",
-            holder.name, st.states, st.need, st.enemy_divisions, front_states
+            "{} holds the stretch {:?} short by {short}: war need {} (the enemy next to it: {} divisions), {have} divisions, {taken} more from armies outside any group (general's limit {limit}); by the odds against the enemy across, a line over the whole stretch breaks: its front holds {:?} (ports, coasts, then victory points) and leaves {:?}{}",
+            holder.name, st.states, st.need, st.enemy_divisions, front_states, left,
+            if st.need > limit { "; the need is above one commander's limit: a second holding army is allowed (not built)" } else { "" }
         )
     };
     let transfers = by_army.into_iter().map(|(a, (ids, h))| (a.to_string(), ids, h)).collect();
-    Some(Sizing { army: holder.name.clone(), have, limit, transfers, taken, short, front_states, why })
+    Some(Sizing { army: holder.name.clone(), have, limit, transfers, taken, short, front_states, left, why })
 }
 
 /// The row of a holder's sizing.
 pub fn sized_row(s: &Sizing, op: &str, states: &BTreeSet<StateId>, hour: i64) -> Value {
     json!({"kind": "stretch_sized", "operation": op, "hour": hour, "states": states, "army": s.army, "have": s.have, "limit": s.limit,
-        "taken": s.taken, "short": s.short, "front_states": s.front_states,
+        "taken": s.taken, "short": s.short, "front_states": s.front_states, "left": s.left,
         "from": s.transfers.iter().map(|(a, d, h)| json!({"army": a, "divisions": d.len(), "march_hours": h})).collect::<Vec<_>>(),
         "reason": s.why})
 }

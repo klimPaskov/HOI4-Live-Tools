@@ -140,6 +140,9 @@ pub struct Segment {
     /// the need if the country across were at war with us (the declaration rule asks this of
     /// the target and its guarantors before the war: every contact province manned at least)
     pub need_if_war: usize,
+    /// the divisions the odds alone ask against the enemy read across (no frontage floor): what
+    /// the enemy next to the segment can attack with, at the hold confidence
+    pub need_by_odds: usize,
     pub coverage: Coverage,
     /// victory points and ground across
     pub value: f64,
@@ -413,6 +416,7 @@ impl FrontModel {
                 defend,
                 need,
                 need_if_war,
+                need_by_odds: by_odds,
                 coverage,
                 value: vp + theirs.len() as f64,
                 battles: theirs

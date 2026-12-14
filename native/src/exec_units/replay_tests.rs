@@ -1656,18 +1656,11 @@ fn the_planning_lead_is_read_from_the_defines_and_adds_the_march() {
     }
 }
 
-/// A STRETCH OF THE BORDER WITH NO LAND LINK TO THE REST IS HELD APART, on a war bed's full read
-/// sequence with a synthetic province graph (one province a state; our states linked in one
-/// star, the two border states of the exclave linked only to each other): one row names the
-/// stretch split off and its holding army (the army standing there, outside any group); that army
-/// takes its own front there and is never grouped; the group's front leaves the stretch out; the
-/// guard replay stays at 0 refused and 0 passed. Without the graph nothing is split. (From the
-/// war's read on, the recorded reads show the exclave's army in the recorded run's group: later
-/// rows name the next army standing there, or none.)
-#[test]
-fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
-    let mut bed = f["beds"][0].clone();
+/// A war bed of recorded reads with a synthetic province graph (one province a state; our states
+/// linked in one star, the two border states of the exclave linked only to each other, the
+/// exclave's first state coastal) and the own states read.
+fn stretch_bed(bed: &Value) -> Value {
+    let mut bed = bed.clone();
     let exclave: BTreeSet<u64> = [5, 763].into();
     let mut own: BTreeSet<u64> = BTreeSet::new();
     for r in bed["reads"].as_array().unwrap() {
@@ -1692,17 +1685,31 @@ fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
     provinces.push(json!({"province": 7631, "state_id": 763, "neighbours": [51]}));
     bed["graph"] = json!({"provinces": provinces});
     bed["own_states"] = json!({"states": own.iter().map(|s| json!({"state_id": s, "controller": "GER", "owner": "GER"})).collect::<Vec<_>>()});
+    bed
+}
+
+/// A STRETCH OF THE BORDER WITH NO LAND LINK TO THE REST IS HELD APART, on a war bed's full read
+/// sequence with a synthetic province graph: one row names the stretch split off and its holding
+/// army (the army standing there, outside any group); its need is what the enemy next to it can
+/// attack with (the odds against the enemy read across: 10 against about 8 divisions, not the
+/// frontage floor's 32), so the 11 standing there need nothing more; that army takes its own
+/// front over the whole stretch and is never grouped; the group's front leaves the stretch out;
+/// a holder changes only when the read no longer shows it; the guard replay stays at 0 refused
+/// and 0 passed. Without the graph nothing is split.
+#[test]
+fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    let bed = stretch_bed(&f["beds"][0]);
+    let exclave: BTreeSet<u64> = [5, 763].into();
     let (blocked, passed, all, records) = run_war_bed(&bed);
     let rows: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_split").collect();
-    // THE HOLDER IS KEPT ACROSS READS AND SIZED IN THE LEAD: every row names the first holder;
-    // its sizing comes before the war's first read, from armies outside any group, nearest by
-    // march, up to its general's limit; what it cannot meet is named, and its front then covers
-    // the port state first
-    let war_hour = bed["reads"][1]["hour"].as_i64().unwrap();
-    let sized: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_sized").collect();
-    eprintln!("[stretch sized] {:?}", sized.iter().map(|r| (r["hour"].clone(), r["have"].clone(), r["taken"].clone(), r["short"].clone(), r["front_states"].clone(), r["from"].clone())).collect::<Vec<_>>());
-    eprintln!("[stretch grouped] {:?}", records.iter().filter(|r| r["fault"] == "stretch_holder_grouped").map(|r| (r["hour"].clone(), r["army"].clone())).collect::<Vec<_>>());
-    eprintln!("[stretch rows] {:?}", rows.iter().map(|r| (r["hour"].clone(), r["army"].clone(), r["kept"].clone())).collect::<Vec<_>>());
+    eprintln!("[stretch] {:?}", rows.iter().map(|r| (r["hour"].clone(), r["army"].clone(), r["need"].clone(), r["frontage_need"].clone(), r["enemy_divisions"].clone())).collect::<Vec<_>>());
+    assert!(!rows.is_empty(), "a row names the stretch");
+    assert_eq!(rows[0]["states"], json!([5, 763]));
+    let need = rows[0]["need"].as_u64().unwrap();
+    let enemy = rows[0]["enemy_divisions"].as_f64().unwrap();
+    assert!(enemy > 0.0 && (need as f64) < 2.0 * enemy && need < rows[0]["frontage_need"].as_u64().unwrap(), "the need follows the enemy, not the length: {}", rows[0]);
+    let holder = rows[0]["army"].as_str().expect("an army holds it").to_string();
     // a holder changes only when the read no longer shows it with divisions
     let reads = bed["reads"].as_array().unwrap();
     for pair in rows.windows(2) {
@@ -1713,38 +1720,14 @@ fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
             assert!(!shown, "the holder is kept while it stands: {pair:?}");
         }
     }
-    assert!(!sized.is_empty() && sized[0]["hour"].as_i64().unwrap() < war_hour, "sized in the lead");
-    let first = sized[0];
-    let limit = first["limit"].as_u64().unwrap();
-    let have = first["have"].as_u64().unwrap();
-    let need = rows[0]["need"].as_u64().unwrap();
-    assert_eq!(first["taken"].as_u64().unwrap(), need.min(limit) - have, "filled to its need under the limit");
-    assert_eq!(first["short"].as_u64().unwrap(), need.saturating_sub(need.min(limit)));
-    let moves: Vec<&super::core_draft::Order> = all.iter().filter(|(h, o)| *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == rows[0]["army"]).map(|(_, o)| o).collect();
-    // (the recorded reads never show the transfer: it is sent again after the ledger's week, the
-    // same divisions)
-    let moved = moves.iter().flat_map(|o| o.args["divisions"].as_array().unwrap().iter().cloned()).map(|d| d.to_string()).collect::<BTreeSet<_>>().len();
-    assert!(moves.len() <= 2 * (1 + ((war_hour - bed["reads"][0]["hour"].as_i64().unwrap()) / (7 * 24)) as usize), "{}", moves.len());
-    assert_eq!(moved as u64, first["taken"].as_u64().unwrap());
-    let read0 = &bed["reads"][0]["armies"]["armies"];
-    for o in &moves {
-        let from = read0.as_array().unwrap().iter().find(|a| a["army"] == o.args["army"]).unwrap();
-        assert!(from["army_group"].is_null(), "only from armies outside any group");
-        assert!(o.args["divisions"].as_array().unwrap().len() < from["division_count"].as_u64().unwrap() as usize, "a donor stays an army");
-    }
-    if first["short"].as_u64().unwrap() > 0 {
-        assert_eq!(first["front_states"][0], json!(5), "the port state first");
-    }
-    eprintln!("[stretch] {:?}", rows.iter().map(|r| (r["hour"].clone(), r["states"].clone(), r["army"].clone(), r["need"].clone())).collect::<Vec<_>>());
-    // (the recorded reads do not answer our orders: from the war's read on they show the armies as
-    // the recorded run grouped them, the exclave's army among them; the first row is ours)
-    assert!(!rows.is_empty(), "a row names the stretch");
-    assert_eq!(rows[0]["states"], json!([5, 763]));
-    let holder = rows[0]["army"].as_str().expect("an army holds it").to_string();
+    let war_hour = reads[1]["hour"].as_i64().unwrap();
+    let sized: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_sized").collect();
+    assert!(sized[0]["hour"].as_i64().unwrap() < war_hour && sized[0]["taken"] == 0 && sized[0]["short"] == 0, "{}", sized[0]);
+    assert!(!all.iter().any(|(h, o)| *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == holder.as_str()), "nothing moved into a holder that meets its need");
     assert!(blocked.is_empty() && passed.is_empty(), "{blocked:?} {passed:?}");
-    assert!(all.iter().any(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == holder.as_str() && o.args["own_states"] == first["front_states"]), "its own front there");
+    assert!(all.iter().any(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == holder.as_str() && o.args["own_states"] == json!([5, 763])), "its own front over the whole stretch");
     assert!(all.iter().all(|(_, o)| o.tool != "hoi4_army_group_create" || !o.args["armies"].as_array().unwrap().iter().any(|a| a == holder.as_str())), "never grouped");
-    let groups: BTreeSet<String> = bed["reads"].as_array().unwrap().iter()
+    let groups: BTreeSet<String> = reads.iter()
         .flat_map(|r| r["armies"]["army_groups"].as_array().cloned().unwrap_or_default())
         .filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
     let group_fronts: Vec<&Value> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| groups.contains(a))).map(|(_, o)| &o.args).collect();
@@ -1753,4 +1736,91 @@ fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
     // without the graph: nothing split
     let (_, _, _, plain) = run_war_bed(&f["beds"][0]);
     assert!(plain.iter().all(|r| r["kind"] != "stretch_split"));
+}
+
+/// THE HOLDER IS SIZED IN THE LEAD, AND A TRANSFER SEEN DONE IS NEVER SENT AGAIN: the same bed with
+/// the exclave's army holding 3 of its divisions (the other 8 in the largest army elsewhere): its
+/// need is met in the first lead hour from armies outside any group, each donor keeping one; a
+/// read two days later showing those divisions in the holder sends nothing more. With its
+/// general's limit at 4 it is short: by the odds a line that thin over the whole stretch breaks,
+/// so its front holds the coastal state and the row names the state left.
+#[test]
+fn a_stretch_holder_is_sized_in_the_lead_and_never_sent_a_transfer_twice() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    let mut bed = stretch_bed(&f["beds"][0]);
+    let moved: Vec<Value> = (3..11).map(|i| json!(format!("d{i}"))).collect();
+    {
+        let armies = bed["reads"][0]["armies"]["armies"].as_array_mut().unwrap();
+        for a in armies.iter_mut() {
+            if a["army"] == "Army 1" {
+                a["divisions"] = json!(["d0", "d1", "d2"]);
+                a["division_count"] = json!(3);
+                a["states"] = json!({"5": 3});
+            }
+            if a["army"] == "Army 11" {
+                let n = a["division_count"].as_u64().unwrap() + 8;
+                a["divisions"].as_array_mut().unwrap().extend(moved.iter().cloned());
+                a["division_count"] = json!(n);
+                let st = a["states"].as_object().unwrap().keys().next().unwrap().clone();
+                a["states"][&st] = json!(a["states"][&st].as_u64().unwrap() + 8);
+            }
+        }
+    }
+    let lead0 = bed["reads"][0]["hour"].as_i64().unwrap();
+    let war_hour = bed["reads"][1]["hour"].as_i64().unwrap();
+    let (blocked, passed, all, records) = run_war_bed(&bed);
+    assert!(blocked.is_empty() && passed.is_empty(), "{blocked:?} {passed:?}");
+    let sized: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_sized").collect();
+    eprintln!("[sized] {}", sized[0]);
+    let need = records.iter().find(|r| r["kind"] == "stretch_split").unwrap()["need"].as_u64().unwrap();
+    assert_eq!(sized[0]["hour"].as_i64().unwrap(), lead0);
+    assert_eq!(sized[0]["taken"].as_u64().unwrap(), need - 3);
+    assert_eq!(sized[0]["short"], 0);
+    let into: Vec<&super::core_draft::Order> = all.iter().filter(|(h, o)| *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == "Army 1").map(|(_, o)| o).collect();
+    let sent: BTreeSet<String> = into.iter().flat_map(|o| o.args["divisions"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string())).collect();
+    assert_eq!(sent.len() as u64, need - 3);
+    let read0 = bed["reads"][0]["armies"]["armies"].as_array().unwrap();
+    for o in &into {
+        let from = read0.iter().find(|a| a["army"] == o.args["army"]).unwrap();
+        assert!(from["army_group"].is_null(), "only from armies outside any group");
+        assert!(o.args["divisions"].as_array().unwrap().len() < from["division_count"].as_u64().unwrap() as usize, "a donor stays an army");
+    }
+    // the read two days on shows them in the holder: nothing is sent again
+    let mut seen = bed.clone();
+    let mut read = seen["reads"][0].clone();
+    read["hour"] = json!(lead0 + 48);
+    for a in read["armies"]["armies"].as_array_mut().unwrap() {
+        let mine: Vec<Value> = a["divisions"].as_array().unwrap().iter().filter(|d| !sent.contains(d.as_str().unwrap())).cloned().collect();
+        if a["army"] == "Army 1" {
+            let mut all_d = mine.clone();
+            all_d.extend(sent.iter().map(|d| json!(d)));
+            a["division_count"] = json!(all_d.len());
+            a["states"] = json!({"5": all_d.len()});
+            a["divisions"] = json!(all_d);
+        } else if mine.len() != a["divisions"].as_array().unwrap().len() {
+            let gone = a["divisions"].as_array().unwrap().len() - mine.len();
+            let st = a["states"].as_object().unwrap().iter().max_by_key(|(_, v)| v.as_u64().unwrap()).unwrap().0.clone();
+            a["states"][&st] = json!(a["states"][&st].as_u64().unwrap() - gone as u64);
+            a["division_count"] = json!(mine.len());
+            a["divisions"] = json!(mine);
+        }
+    }
+    seen["reads"].as_array_mut().unwrap().insert(1, read);
+    let (_, _, all2, _) = run_war_bed(&seen);
+    let later: Vec<&(i64, super::core_draft::Order)> = all2.iter().filter(|(h, o)| *h >= lead0 + 48 && *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == "Army 1").collect();
+    assert!(later.is_empty(), "a transfer seen done is never sent again: {later:?}");
+    // short: a general's limit of 4
+    let mut short = bed.clone();
+    for a in short["reads"][0]["armies"]["armies"].as_array_mut().unwrap() {
+        if a["army"] == "Army 1" {
+            a["division_limit"] = json!(4);
+        }
+    }
+    let (_, _, all3, rec3) = run_war_bed(&short);
+    let s3 = rec3.iter().find(|r| r["kind"] == "stretch_sized").unwrap();
+    eprintln!("[short] {s3}");
+    assert_eq!(s3["short"].as_u64().unwrap(), need - 4);
+    assert_eq!(s3["front_states"], json!([5]), "the coastal state held");
+    assert_eq!(s3["left"], json!([763]), "the state left is named");
+    assert!(all3.iter().any(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == "Army 1" && o.args["own_states"] == json!([5])));
 }
