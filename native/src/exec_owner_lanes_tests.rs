@@ -1428,3 +1428,17 @@ fn the_pool_day_row_splits_declined_by_value_from_nothing_decided() {
     assert_eq!(worth_of("k: worth +2.5 factory-years against"), Some(2.5));
     assert_eq!(worth_of("k: nothing in its script"), None);
 }
+
+/// A new production line names the nearest existing own design of its kind (one on a line
+/// first, then the newest; never an obsolete one), so the module has a route for it.
+#[test]
+fn a_new_line_names_the_nearest_existing_design_of_its_kind() {
+    let r = json!({"designs": [
+        {"design_id": 3, "hull_or_chassis": "medium_tank_chassis_1", "obsolete": false, "production_lines": []},
+        {"design_id": 9, "hull_or_chassis": "medium_tank_chassis_2", "obsolete": true, "production_lines": []},
+        {"design_id": 5, "hull_or_chassis": "medium_tank_chassis_1", "obsolete": false, "production_lines": [{"line_handle": 1}]},
+        {"design_id": 7, "hull_or_chassis": "light_tank_chassis_1", "obsolete": false, "production_lines": []}]});
+    assert_eq!(FactoriesLane::design_for(&r, "medium_tank_chassis"), Some(5));
+    assert_eq!(FactoriesLane::design_for(&r, "light_tank_chassis"), Some(7));
+    assert_eq!(FactoriesLane::design_for(&r, "infantry_equipment"), None);
+}

@@ -4358,10 +4358,11 @@ fn navy_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
-    let cfg = &plan["navy"];
-    if !cfg.is_object() {
-        return Ok(None);
-    }
+    // the plan's navy block is a prior, never a precondition: without it the fleets get the
+    // defaults (repair, a mission for an idle task force where a war is); "posture": "none" is
+    // the plan's way to keep the navy still
+    let empty = json!({});
+    let cfg = if plan["navy"].is_object() { &plan["navy"] } else { &empty };
     if cfg["posture"] == json!("none") {
         note(state, "navy", "posture none: no naval orders");
         return Ok(None);

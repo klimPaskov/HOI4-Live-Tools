@@ -859,6 +859,31 @@ thread_local! {
     static TICK_CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The dated declaration block runs: the budget cuts nothing until its declarations are sent.
     static TICK_EXEMPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The ownership table's facts of the running tick under the hosted core (None: no core, the
+    /// tick owns what it runs): `State::act` refuses an order of a family another owner holds.
+    static TICK_FACTS: std::cell::Cell<Option<crate::ownership::Facts>> = const { std::cell::Cell::new(None) };
+}
+
+/// One row a game day under the hosted core: the tick lanes the ownership table switched off,
+/// each with its owner and what it did that the owner does not do yet (stderr and the feed).
+fn ownership_day_row(state: &mut State, plan: &Value, facts: crate::ownership::Facts, now: GameHour) {
+    let key = "ownership:day";
+    if state.done.get(key).is_some_and(|t| now.saturating_sub(*t) < DAY) {
+        return;
+    }
+    state.done.insert(key.to_string(), now);
+    let mut names: Vec<&'static str> = Vec::new();
+    for war_first in [true, false] {
+        names.extend(lanes_unfiltered(plan, war_first).iter().map(|(n, _)| *n));
+    }
+    names.extend(WAR_BLOCK_ISSUE_LANES.iter().map(|(n, _)| *n));
+    names.sort_unstable();
+    names.dedup();
+    if let Some(mut row) = crate::ownership::switched_off_row(&names, facts) {
+        row["hour"] = json!(now);
+        eprintln!("[ownership] {row}");
+        crate::watch::feed().note("ownership_switched_off", false, row);
+    }
 }
 
 /// How often (wall) the tick's budget reads the clock.
@@ -3592,6 +3617,28 @@ impl State {
     /// tick (tags of, oo, ox, so, st) sent one army of a group ten fronts by state, offensives,
     /// executes, moves and a merge while the units lane held the group's front: 48, then 24, then
     /// 0 divisions on it, no province taken.
+    /// The tick's order of a family the ownership table gives the core (see
+    /// [`crate::ownership::check`]): why it is refused, with one row a game day per lane and tool.
+    fn family_owned_elsewhere(&mut self, name: &str, tag: &str) -> Option<String> {
+        let facts = TICK_FACTS.with(|c| c.get())?;
+        // the army family has its own refusal (it also covers exercises at war)
+        if crate::ownership::family_of(name).is_some_and(|f| f.name == "army") {
+            return None;
+        }
+        let lane = if self.sched.cur_lane.is_empty() { "war" } else { self.sched.cur_lane };
+        let mut row = crate::ownership::check(&format!("tick:{lane}"), name, facts).err()?;
+        let why = format!("ownership_violation: {}", row["why"].as_str().unwrap_or(""));
+        let told = format!("ownblk:{lane}:{name}");
+        if self.done.get(&told).is_none_or(|t| self.clock.saturating_sub(*t) >= DAY) {
+            self.done.insert(told, self.clock);
+            row["step"] = json!(tag);
+            row["hour"] = json!(self.clock);
+            eprintln!("[ownership_violation] {row}");
+            crate::watch::feed().note("ownership_violation", true, row);
+        }
+        Some(why)
+    }
+
     fn army_order_blocked(&mut self, name: &str, args: &Value, tag: &str) -> Option<String> {
         let units_hosted = units_lane_hosted();
         let at_war_exercise = name == "hoi4_army_exercise" && self.war_active;
@@ -3641,6 +3688,13 @@ impl State {
         if let Some(why) = self.army_order_blocked(name, &args, tag) {
             self.last_ok = Some(false);
             self.last_answer = json!({"code": "tick_army_order_blocked"});
+            return Ok((false, why));
+        }
+        // ONE OWNER PER FAMILY: an order of a family the core owns (crate::ownership) is refused
+        // here, with one row a game day per lane and tool naming the owner
+        if let Some(why) = self.family_owned_elsewhere(name, tag) {
+            self.last_ok = Some(false);
+            self.last_answer = json!({"code": "ownership_violation"});
             return Ok((false, why));
         }
         // A6: an order that turns a setting back to the value our last change of it left, within
@@ -15418,7 +15472,7 @@ fn slow_lane_waits(
         && last.is_some_and(|at| now.saturating_sub(at) < DEFERRED_MAX_WAIT)
 }
 
-fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
+fn lanes_unfiltered(plan: &Value, war_first: bool) -> Vec<Lane> {
     let manage = &plan_manage::LANES;
     let affairs = &plan_affairs::LANES;
     let military = &plan_military::LANES;
@@ -15539,8 +15593,18 @@ fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
             out.push(("disband", disband_step));
         }
     }
-    // a pool a core lane owns has one writer (crate::exec_owner_lanes)
-    out.retain(|(name, _)| !crate::exec_owner_lanes::owned_by_core(plan, name));
+    out
+}
+
+/// The tick's lanes of a plan: every lane, less a pool a core lane owns (one writer,
+/// crate::exec_owner_lanes) and a domain another owner holds (switched off by the one ownership
+/// table, crate::ownership; kept, not deleted).
+fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
+    let facts = crate::ownership::Facts::of(plan, units_lane_hosted());
+    let mut out = lanes_unfiltered(plan, war_first);
+    out.retain(|(name, _)| {
+        !crate::exec_owner_lanes::owned_by_core(plan, name) && crate::ownership::switched_off(name, facts).is_none()
+    });
     out
 }
 
@@ -15612,7 +15676,11 @@ fn formations_lane(
 /// the war block's own steps that answer an issue alone (WAR_BLOCK_ISSUE_LANES).
 fn issue_owners(plan: &Value, war_first: bool) -> Vec<Lane> {
     let mut out = lanes(plan, war_first);
+    let facts = crate::ownership::Facts::of(plan, units_lane_hosted());
     for lane in WAR_BLOCK_ISSUE_LANES {
+        if crate::ownership::switched_off(lane.0, facts).is_some() {
+            continue;
+        }
         if !out.iter().any(|(n, _)| *n == lane.0) {
             out.push(lane);
         }
@@ -18733,8 +18801,17 @@ pub fn run(
         let tick_tools: &dyn Tools = if core_on { &tap } else { &shared };
         TICK_CUT.with(|c| c.set(false));
         TICK_HOUR.with(|c| c.set(Some(now)));
+        // the ownership table's facts for this tick's order exit (None without the core: the tick
+        // owns everything it runs); the switched-off lanes said once a game day
+        let facts = core_on.then(|| crate::ownership::Facts::of(&plan, units_lane_hosted()));
+        TICK_FACTS.with(|c| c.set(facts));
+        if let Some(f) = facts {
+            ownership_day_row(state, &plan, f, now);
+        }
         let tick_began = Wall::now();
-        let step = match tick(state, tick_tools, &plan, lease, now) {
+        let ticked = tick(state, tick_tools, &plan, lease, now);
+        TICK_FACTS.with(|c| c.set(None));
+        let step = match ticked {
             // what the tick did not reach goes in the next one (its lane is offered first)
             Err(e) if e.code == "tick_budget" || TICK_CUT.with(|c| c.get()) => {
                 state.sched.carried = Some(state.sched.cur_lane);
