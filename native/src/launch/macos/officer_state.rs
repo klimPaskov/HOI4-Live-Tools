@@ -26,6 +26,9 @@ pub(super) struct Spirit {
     pub cost: Option<f64>,
     pub modifiers: BTreeMap<String, f64>,
     pub conditional: bool,
+    /// the doctrines its `available` trigger asks for when that trigger is nothing but has_doctrine lines (all must
+    /// be held); empty otherwise (no trigger, or one this read does not evaluate)
+    pub needs_doctrines: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,11 +118,44 @@ pub(super) fn catalog(tags: &[Entry], ideas: &[Entry]) -> Vec<Category> {
                     cost: b.number("cost"),
                     modifiers: grants(b),
                     conditional: b.find_val("available").is_some() || b.find_val("visible").is_some(),
+                    needs_doctrines: doctrine_needs(b),
                 });
             }
         }
     }
     cats
+}
+
+/// The doctrines an `available` trigger made only of has_doctrine lines asks for (all of them); empty for no trigger
+/// or any other trigger.
+pub(super) fn doctrine_needs(body: &[crate::script::Entry]) -> Vec<String> {
+    let Some(available) = body.iter().find(|e| e.key == "available") else {
+        return Vec::new();
+    };
+    let lines = available.val.block();
+    if lines.is_empty() || !lines.iter().all(|e| e.key == "has_doctrine" && e.val.scalar().is_some()) {
+        return Vec::new();
+    }
+    lines.iter().filter_map(|e| e.val.scalar().map(str::to_string)).collect()
+}
+
+/// The spirits of the running install (cached per install).
+pub(super) fn spirits(dir: &std::path::Path) -> std::sync::Arc<Vec<Category>> {
+    crate::script::cached(dir, "officer_spirits", |d| {
+        catalog(
+            &crate::script::parse_dir(&d.join("common/idea_tags")),
+            &crate::script::parse_dir(&d.join("common/ideas")),
+        )
+    })
+}
+
+/// The names the spirit window shows, by spirit key (cached per install).
+pub(super) fn spirit_names(dir: &std::path::Path, cats: &[Category]) -> std::sync::Arc<HashMap<String, String>> {
+    crate::script::cached(dir, "officer_spirit_names", |d| {
+        let keys: std::collections::HashSet<String> =
+            cats.iter().flat_map(|c| c.spirits.iter().map(|s| s.key.clone())).collect();
+        super::loc::table(d, &keys)
+    })
 }
 
 /// The answer (pure): per category the taken spirit(s) among the active ideas and every spirit offered.
@@ -149,7 +185,7 @@ pub(super) fn assemble_named(
             json!({"slot": c.key, "branch": c.branch, "taken": taken,
                 "offered": c.spirits.iter().map(|s| json!({"spirit": s.key, "name": names.get(&s.key), "cost": s.cost.or(c.cost),
                     "modifiers": s.modifiers.iter().map(|(k, v)| (k.clone(), json!(mgmt::round(*v, 4)))).collect::<Map<String, Value>>(),
-                    "conditional": s.conditional})).collect::<Vec<_>>()})
+                    "conditional": s.conditional, "needs_doctrines": s.needs_doctrines})).collect::<Vec<_>>()})
         })
         .collect();
     json!({
@@ -169,18 +205,9 @@ pub(super) fn assemble_named(
 pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<Value> {
     super::allowed(args, &[])?;
     let dir = mgmt::game_dir(process)?;
-    let cats = crate::script::cached(&dir, "officer_spirits", |d| {
-        catalog(
-            &crate::script::parse_dir(&d.join("common/idea_tags")),
-            &crate::script::parse_dir(&d.join("common/ideas")),
-        )
-    });
+    let cats = spirits(&dir);
     // the names the spirit window shows (hoi4_officer_corps picks by either), read once per install
-    let names = crate::script::cached(&dir, "officer_spirit_names", |d| {
-        let keys: std::collections::HashSet<String> =
-            cats.iter().flat_map(|c| c.spirits.iter().map(|s| s.key.clone())).collect();
-        super::loc::table(d, &keys)
-    });
+    let names = spirit_names(&dir, &cats);
     let active = economy_detail::active_ideas(process);
     let xp = super::ui::read(process, |r, image| Ok(doctrines::snapshot(r, image)?.xp));
     let mut out = assemble_named(&cats, active.as_ref().ok().map(Vec::as_slice), xp.as_ref().ok().copied(), &names);
@@ -201,6 +228,16 @@ pub(super) fn tool() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_spirit_asking_only_for_doctrines_names_them_and_any_other_trigger_names_none() {
+        let parse = |t: &str| crate::script::parse(t);
+        let only = parse("available = { has_doctrine = grand_battleplan }");
+        assert_eq!(super::doctrine_needs(&only), vec!["grand_battleplan".to_string()]);
+        let other = parse("available = { has_doctrine = grand_battleplan has_war = yes }");
+        assert!(super::doctrine_needs(&other).is_empty());
+        assert!(super::doctrine_needs(&parse("cost = 35")).is_empty());
+    }
+
     use super::*;
 
     #[test]

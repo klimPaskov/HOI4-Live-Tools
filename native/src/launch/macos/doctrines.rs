@@ -548,6 +548,20 @@ fn pick_sub<'a>(catalog: &'a Catalog, name_key: &str, track: Option<&str>) -> Op
 /// The cost reduction a folder's next doctrine gets: the game ADDS every reduction held for the folder (uses left)
 /// and prices the doctrine at base x (1 - sum) (live 129, s129a: Grand Battleplan cost 25 with both reductions spent
 /// at once), never below nothing. Not the best single one.
+/// The script ids of the grand doctrines and subdoctrines the country holds (what has_doctrine names).
+pub(super) fn held_ids(snapshot: &Snapshot, catalog: &Catalog) -> Vec<String> {
+    let mut out = Vec::new();
+    for folder in &snapshot.folders {
+        if let Some(g) = &folder.grand {
+            out.extend(catalog.grand.iter().filter(|d| d.name_key == g.name_key).map(|d| d.id.clone()));
+        }
+        for t in folder.tracks.iter().filter_map(|t| t.subdoctrine.as_ref()) {
+            out.extend(catalog.sub.iter().filter(|d| d.name_key == t.name_key).map(|d| d.id.clone()));
+        }
+    }
+    out
+}
+
 pub(super) fn held_reduction(snapshot: &Snapshot, folder_template: u64) -> f64 {
     snapshot
         .reductions
@@ -775,6 +789,30 @@ pub(super) fn tool() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_held_doctrine_ids_are_the_catalogs_ids_of_the_held_templates() {
+        let t = |k: &str| RawTemplate { name_key: k.into(), xp_cost: 0, xp_type: 0 };
+        let snap = Snapshot {
+            xp: [0.0; 3],
+            folders: vec![RawFolder {
+                template: 1,
+                grand: Some(t("MOBILE_NAME")),
+                tracks: vec![RawTrack { subdoctrine: Some(t("SUB_NAME")), flag: false, mastery: 0.0, banked: 0.0 }],
+            }],
+            reductions: Vec::new(),
+            mastery_bonuses: 0,
+        };
+        let catalog = Catalog {
+            grand: vec![
+                GrandDef { id: "mobile_warfare".into(), name_key: "MOBILE_NAME".into(), ..Default::default() },
+                GrandDef { id: "grand_battleplan".into(), name_key: "PLAN_NAME".into(), ..Default::default() },
+            ],
+            sub: vec![SubDef { id: "sub_x".into(), name_key: "SUB_NAME".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(super::held_ids(&snap, &catalog), vec!["mobile_warfare".to_string(), "sub_x".to_string()]);
+    }
+
     use super::super::mgmt::fake::Mem;
     use super::*;
 
