@@ -907,6 +907,7 @@ impl ClockBackend<'_> {
     }
 }
 /// What the module's clock route did with one clock action.
+#[derive(Debug, PartialEq, Eq)]
 enum ModuleClock {
     /// the target read back from the game
     Done,
@@ -914,15 +915,23 @@ enum ModuleClock {
     Keys,
 }
 
+/// The module post that sets one clock target (pure).
+fn module_clock_post(action: &Action) -> Value {
+    match action {
+        Action::SetPaused(target) => {
+            json!({"op": "post", "cmd": "set_game_speed", "pause": i64::from(*target)})
+        }
+        Action::SetSpeed(target) => {
+            json!({"op": "post", "cmd": "set_game_speed", "speed": i64::from(*target)})
+        }
+    }
+}
+
 /// The module request for one clock action, or None when the state already matches (pure).
 fn module_clock_request(action: &Action, state: &State) -> Option<Value> {
     match action {
-        Action::SetPaused(target) if *target != state.paused => {
-            Some(json!({"op": "post", "cmd": "set_game_speed", "pause": i64::from(*target)}))
-        }
-        Action::SetSpeed(target) if *target != state.speed => {
-            Some(json!({"op": "post", "cmd": "set_game_speed", "speed": i64::from(*target)}))
-        }
+        Action::SetPaused(target) if *target != state.paused => Some(module_clock_post(action)),
+        Action::SetSpeed(target) if *target != state.speed => Some(module_clock_post(action)),
         _ => None,
     }
 }
@@ -942,84 +951,149 @@ fn module_clock_served(hello: &Value, req: &Value) -> bool {
             || hello.pointer("/clock/pause").and_then(Value::as_bool) == Some(true))
 }
 
-impl ClockBackend<'_> {
-    fn module_clock(&mut self, action: &Action, before: &State) -> Result<ModuleClock> {
-        let Some(req) = module_clock_request(action, before) else {
-            return Ok(ModuleClock::Done);
-        };
-        if inproc::mode() == inproc::Mode::Gui || inproc::os_unavailable().is_some() {
-            return Ok(ModuleClock::Keys);
-        }
-        let Some(mut ch) = inproc::Channel::connect() else {
-            return Ok(ModuleClock::Keys);
-        };
-        if !module_clock_served(&ch.hello, &req) {
-            return Ok(ModuleClock::Keys);
-        }
-        self.live(&before.epoch)?;
-        let reply = match ch.post_raw(req) {
-            Ok(r) => r,
-            // the request may have reached the game: never press a key on top of an unknown outcome
-            Err(e) if inproc::maybe_sent(&e) => return Err(e),
-            Err(_) => return Ok(ModuleClock::Keys),
-        };
-        let result = reply["result"].as_str().unwrap_or("");
-        if reply["ok"].as_bool() != Some(true) {
-            if result == "refused_by_game" {
-                return Err(Error::new(
-                    "clock_refused_by_game",
-                    format!(
-                        "the game's own pause control refused: {}",
-                        reply["reason"].as_str().unwrap_or("no reason given")
-                    ),
-                ));
-            }
-            // refused before the game was reached (rate limit, posting off, not resolved): the keys
-            if reply.get("stage").and_then(Value::as_str).is_none_or(|s| s == "none") {
-                return Ok(ModuleClock::Keys);
-            }
-            return Err(Error::new(
-                "input_readback_failed",
-                format!("the module's clock request did not read back: {reply}"),
-            ));
-        }
-        // the module read the game back; the guard's own read confirms (and checks the campaign identity)
-        let deadline = Instant::now() + Duration::from_millis(500);
-        loop {
-            let now = self.guard.observe(self.process)?;
-            if module_clock_request(action, &now).is_none() {
-                return Ok(ModuleClock::Done);
-            }
-            if Instant::now() >= deadline {
-                return Err(Error::new(
-                    "input_readback_failed",
-                    "the module answered but the clock read differs",
-                ));
-            }
-            crate::phase::sleep(Duration::from_millis(10));
-        }
+/// The module's channel when it serves every clock target of the call, probed before the journal records
+/// anything: the write then needs no key preflight (front-most window, game menu closed), no window and no
+/// key. None: the keys route as before.
+fn module_clock_channel(steps: &[(String, Action)]) -> Option<inproc::Channel> {
+    if inproc::mode() == inproc::Mode::Gui || inproc::os_unavailable().is_some() {
+        return None;
     }
+    let ch = inproc::Channel::connect()?;
+    steps
+        .iter()
+        .all(|(_, a)| module_clock_served(&ch.hello, &module_clock_post(a)))
+        .then_some(ch)
 }
 
-impl Backend for ClockBackend<'_> {
+/// What a clock write needs from the game and the input: the live game and keys (`ClockBackend`), a fake in
+/// the tests.
+trait ClockIo {
+    /// the clock as the guard reads it (campaign identity checked)
+    fn observe(&mut self) -> Result<State>;
+    /// the caller's lease still holds
+    fn live(&self, epoch: &Epoch) -> Result<()>;
+    /// before the first key: the owned window front-most, the game menu closed
+    fn keys_preflight(&mut self) -> Result<()>;
+    /// one ordinary key and its read-back; true when the target stands
+    fn key_step(&mut self, action: &Action) -> Result<bool>;
+}
+
+impl ClockIo for ClockBackend<'_> {
     fn observe(&mut self) -> Result<State> {
         self.guard.observe(self.process)
     }
-    fn preflight(&mut self, _action: &Action, before: &State) -> Result<()> {
-        self.live(&before.epoch)?;
+    fn live(&self, epoch: &Epoch) -> Result<()> {
+        ClockBackend::live(self, epoch)
+    }
+    fn keys_preflight(&mut self) -> Result<()> {
         self.keys.preflight()?;
         // The game menu pauses the game and swallows the clock keys.
         ui::close_menu(self.process, self.keys)
     }
-    fn dispatch(&mut self, action: &Action, before: &State) -> Result<()> {
-        // the game's own controls through the module first (no key, no window focus: the route that
-        // still works after an in-session load); the ordinary keys only when the module cannot serve the clock
-        match self.module_clock(action, before)? {
-            ModuleClock::Done => return Ok(()),
-            ModuleClock::Keys => {}
+    fn key_step(&mut self, action: &Action) -> Result<bool> {
+        self.step(action)
+    }
+}
+
+/// One clock action by the module on an open channel, read back by the guard (`io`).
+fn module_clock(
+    ch: &mut inproc::Channel,
+    io: &mut dyn ClockIo,
+    action: &Action,
+    before: &State,
+) -> Result<ModuleClock> {
+    let Some(req) = module_clock_request(action, before) else {
+        return Ok(ModuleClock::Done);
+    };
+    io.live(&before.epoch)?;
+    let reply = match ch.post_raw(req) {
+        Ok(r) => r,
+        // the request may have reached the game: never press a key on top of an unknown outcome
+        Err(e) if inproc::maybe_sent(&e) => return Err(e),
+        Err(_) => return Ok(ModuleClock::Keys),
+    };
+    let result = reply["result"].as_str().unwrap_or("");
+    if reply["ok"].as_bool() != Some(true) {
+        if result == "refused_by_game" {
+            return Err(Error::new(
+                "clock_refused_by_game",
+                format!(
+                    "the game's own pause control refused: {}",
+                    reply["reason"].as_str().unwrap_or("no reason given")
+                ),
+            ));
         }
+        // refused before the game was reached (rate limit, posting off, not resolved): the keys
+        if reply.get("stage").and_then(Value::as_str).is_none_or(|s| s == "none") {
+            return Ok(ModuleClock::Keys);
+        }
+        return Err(Error::new(
+            "input_readback_failed",
+            format!("the module's clock request did not read back: {reply}"),
+        ));
+    }
+    // the module read the game back; the guard's own read confirms (and checks the campaign identity)
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        let now = io.observe()?;
+        if module_clock_request(action, &now).is_none() {
+            return Ok(ModuleClock::Done);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::new(
+                "input_readback_failed",
+                "the module answered but the clock read differs",
+            ));
+        }
+        crate::phase::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The clock journal's backend: the game's own controls through the module first (no key, no window focus:
+/// the route that still works after an in-session load and inside a batch); the ordinary keys only when the
+/// module cannot serve the clock. With the module probed (`module`), the keys' preflight runs only if the
+/// module falls back to the keys.
+struct ClockWriter<I: ClockIo> {
+    io: I,
+    module: Option<inproc::Channel>,
+    /// the route of the last dispatch: "module", "keys", or "none" (every target already stood)
+    route: &'static str,
+}
+
+impl<I: ClockIo> ClockWriter<I> {
+    fn new(io: I, module: Option<inproc::Channel>) -> Self {
+        Self { io, module, route: "none" }
+    }
+}
+
+impl<I: ClockIo> Backend for ClockWriter<I> {
+    fn observe(&mut self) -> Result<State> {
+        self.io.observe()
+    }
+    fn preflight(&mut self, _action: &Action, before: &State) -> Result<()> {
+        self.io.live(&before.epoch)?;
+        if self.module.is_none() {
+            self.io.keys_preflight()?;
+        }
+        Ok(())
+    }
+    fn dispatch(&mut self, action: &Action, before: &State) -> Result<()> {
+        if let Some(ch) = self.module.as_mut() {
+            match module_clock(ch, &mut self.io, action, before)? {
+                ModuleClock::Done => {
+                    self.route = "module";
+                    return Ok(());
+                }
+                // the preflight was skipped for the module: the keys need it now
+                ModuleClock::Keys => {
+                    self.module = None;
+                    self.io.keys_preflight()?;
+                }
+            }
+        }
+        self.route = "keys";
         for _ in 0..4 {
-            if self.step(action)? {
+            if self.io.key_step(action)? {
                 return Ok(());
             }
         }
@@ -1030,12 +1104,24 @@ impl Backend for ClockBackend<'_> {
     }
 }
 
+/// The clock write's answer: the receipts, the route, and the clock as the last receipt read it back.
+fn clock_answer(mut receipts: Vec<Value>, route: &str) -> Value {
+    let receipt = receipts.pop().unwrap_or(Value::Null);
+    let read = json!({"paused": receipt["observed"]["paused"], "speed": receipt["observed"]["speed"]});
+    let mut out = json!({"receipt": receipt, "route": route, "clock": read});
+    if let Some(first) = receipts.pop() {
+        out["speed_receipt"] = first;
+    }
+    out
+}
+
 /// A clock write's arguments as the server reads them (the same code the live call runs): the
 /// request id, the lease token and the steps (`<id>-speed` then `<id>` when both targets are
 /// given). The core's speed writer's exact arguments are tested through this.
-pub(crate) fn clock_request(
-    args: &serde_json::Map<String, Value>,
-) -> Result<(String, &str, Vec<(String, Action)>)> {
+/// The request id, the lease token and the steps of one clock write.
+pub(crate) type ClockRequest<'a> = (String, &'a str, Vec<(String, Action)>);
+
+pub(crate) fn clock_request(args: &serde_json::Map<String, Value>) -> Result<ClockRequest<'_>> {
     allowed(args, &["paused", "speed", "request_id", "lease_token"])?;
     let id = string(args, "request_id")?;
     let token = string(args, "lease_token")?;
@@ -2017,9 +2103,11 @@ impl MacClock {
         // c10 batch (hoi4_orders): no zoom, no Escape, no panel sweep, no screen preparation: the
         // order goes in process or is refused ui_route_only (crate::image::no_ui)
         let no_ui = crate::image::no_ui();
+        // the clock needs no map: its write goes by the module or two keys, never a zoom
         if !army_tool
             && !no_ui
             && !camera_tool
+            && name != "hoi4_time"
             && !(camera_on && camera::panel_only(name))
             && !journaled
             && arguments.get("request_id").is_some()
@@ -12474,24 +12562,31 @@ impl MacClock {
         }
         let (_, token, steps) = clock_request(args)?;
         let epoch = guard.epoch.clone();
-        let mut backend = ClockBackend {
-            process,
-            keys: &self.keys,
-            guard,
-            authority,
-            token,
-        };
+        // the module's channel is probed before anything is journaled: when it serves every target, the write
+        // takes no key preflight, no window and no key (tens of ms), inside a batch as alone
+        let module = module_clock_channel(&steps);
+        let mut backend = ClockWriter::new(
+            ClockBackend {
+                process,
+                keys: &self.keys,
+                guard,
+                authority,
+                token,
+            },
+            module,
+        );
         // Both targets in one call (players write {"paused":false,"speed":3}): the speed goes
         // first under `<id>-speed`, then the pause state under the id itself.
         let mut receipts = Vec::new();
+        let mut route = "none";
         for (step_id, action) in steps {
-            receipts.push(journal.execute(&step_id, &epoch, action, &mut backend, Duration::from_secs(10))?);
+            let r = journal.execute(&step_id, &epoch, action, &mut backend, Duration::from_secs(10))?;
+            receipts.push(serde_json::to_value(r).map_err(|e| Error::new("journal_failed", e.to_string()))?);
+            if backend.route != "none" {
+                route = backend.route;
+            }
         }
-        let receipt = receipts.pop();
-        match receipts.pop() {
-            Some(first) => Ok(json!({"receipt":receipt,"speed_receipt":first})),
-            None => Ok(json!({"receipt":receipt})),
-        }
+        Ok(clock_answer(receipts, route))
     }
 }
 
@@ -15570,5 +15665,177 @@ mod module_clock_tests {
         assert!(!module_clock_served(&off, &speed));
         let not_opted = json!({"post": {"enabled": true, "allow": ["production"]}, "clock": {"pause": true}});
         assert!(!module_clock_served(&not_opted, &speed));
+    }
+}
+
+/// The clock write through the module (the core's speed writer's own arguments, through `clock_request` and the
+/// clock journal), against a fake module: a Unix socket speaking the module's protocol, holding a game clock.
+#[cfg(test)]
+mod module_clock_write_tests {
+    use super::{clock_answer, clock_request, inproc, inproc_session, ClockIo, ClockWriter};
+    use crate::actions::{Action, Epoch, Journal, State};
+    use crate::error::{Error, Result};
+    use serde_json::{json, Value};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// The fake game clock (paused, speed) and the posts the fake module took.
+    #[derive(Default)]
+    struct Game {
+        clock: Mutex<(bool, u8)>,
+        posts: Mutex<Vec<Value>>,
+    }
+
+    /// A fake module; `serve_clock` false answers every clock post "posting off" before the game.
+    fn fake(tag: &str, serve_clock: bool) -> (String, Arc<Game>) {
+        let dir = std::env::temp_dir().join(format!("mcw{}{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("s").display().to_string();
+        std::fs::write(format!("{path}.token"), "t0k").unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let game = Arc::new(Game::default());
+        *game.clock.lock().unwrap() = (true, 0);
+        let g = game.clone();
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let Ok(c) = c else { return };
+                let g = g.clone();
+                std::thread::spawn(move || {
+                    let mut w = c.try_clone().unwrap();
+                    for line in BufReader::new(c).lines() {
+                        let Ok(line) = line else { return };
+                        let req: Value = serde_json::from_str(&line).unwrap();
+                        let id = req["id"].clone();
+                        let reply = match req["op"].as_str().unwrap() {
+                            "hello" => json!({"v":1,"id":id,"op":"hello","ok":true,
+                                "post":{"enabled":true,"allow":["set_game_speed"]},"clock":{"pause":true}}),
+                            "post" if !serve_clock => json!({"v":1,"id":id,"op":"post","ok":false,
+                                "error":"posting off","stage":"none"}),
+                            "post" => {
+                                g.posts.lock().unwrap().push(req.clone());
+                                let mut c = g.clock.lock().unwrap();
+                                if let Some(p) = req["pause"].as_i64() {
+                                    c.0 = p != 0;
+                                }
+                                if let Some(s) = req["speed"].as_i64() {
+                                    c.1 = s as u8;
+                                }
+                                json!({"v":1,"id":id,"op":"post","ok":true,"result":"executed",
+                                    "stage":"executed","paused_after":c.0,"speed_after":c.1})
+                            }
+                            other => json!({"v":1,"id":id,"op":other,"ok":false,"error":"unknown op"}),
+                        };
+                        if w.write_all(format!("{reply}\n").as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (path, game)
+    }
+
+    fn epoch() -> Epoch {
+        Epoch {
+            game: crate::platform::Identity {
+                pid: 1,
+                start_ticks: "1".into(),
+                exe: "/game/hoi4".into(),
+                uid: 501,
+            },
+            campaign: "c".into(),
+            player: "GER".into(),
+        }
+    }
+
+    /// The game read through the fake clock; keys counted and never reaching anything.
+    struct FakeIo {
+        game: Arc<Game>,
+        preflights: usize,
+        keys: usize,
+    }
+    impl ClockIo for FakeIo {
+        fn observe(&mut self) -> Result<State> {
+            let (paused, speed) = *self.game.clock.lock().unwrap();
+            Ok(State { epoch: epoch(), paused, speed })
+        }
+        fn live(&self, _epoch: &Epoch) -> Result<()> {
+            Ok(())
+        }
+        fn keys_preflight(&mut self) -> Result<()> {
+            self.preflights += 1;
+            Ok(())
+        }
+        fn key_step(&mut self, _action: &Action) -> Result<bool> {
+            self.keys += 1;
+            Err(Error::new("input_readback_failed", "no key reaches the fake game"))
+        }
+    }
+
+    fn write(args: Value, path: &str, game: &Arc<Game>, journal: &mut Journal) -> (Value, usize, usize, Duration) {
+        let session: &'static inproc_session::Session = Box::leak(Box::new(inproc_session::Session::new()));
+        let (_, _token, steps) = clock_request(args.as_object().unwrap()).unwrap();
+        let ch = inproc::Channel::connect_at(session, path).expect("channel");
+        let mut w = ClockWriter::new(FakeIo { game: game.clone(), preflights: 0, keys: 0 }, Some(ch));
+        let t = Instant::now();
+        let mut receipts = Vec::new();
+        let mut route = "none";
+        for (id, action) in steps {
+            match journal.execute(&id, &epoch(), action, &mut w, Duration::from_secs(1)) {
+                Ok(r) => receipts.push(serde_json::to_value(r).unwrap()),
+                Err(e) => receipts.push(json!({"error": e.code})),
+            }
+            if w.route != "none" {
+                route = w.route;
+            }
+        }
+        let ms = t.elapsed();
+        (clock_answer(receipts, route), w.io.preflights, w.io.keys, ms)
+    }
+
+    #[test]
+    fn the_core_speed_write_goes_by_the_module_with_no_key_and_reads_the_clock_back() {
+        let (path, game) = fake("on", true);
+        let dir = std::env::temp_dir().join(format!("mcwj{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut journal = Journal::open(&dir.join("clock-actions.jsonl")).unwrap();
+        // the core's exact arguments (exec_loop::speed_args), speed and pause together
+        let args = crate::exec_loop::speed_args(&json!({"speed": 4, "paused": false}), "run", 60791052, "lease");
+        let (answer, preflights, keys, took) = write(args, &path, &game, &mut journal);
+        eprintln!("module clock write (speed and pause, two posts): {} ms", took.as_millis());
+        assert_eq!(answer["route"], "module");
+        assert_eq!(answer["receipt"]["status"], "Verified");
+        assert_eq!(answer["speed_receipt"]["status"], "Verified");
+        assert_eq!(answer["clock"], json!({"paused": false, "speed": 4}));
+        assert!(crate::exec_loop::clock_read_back(&answer, Some(4)));
+        assert_eq!((preflights, keys), (0, 0), "no key preflight and no key when the module serves");
+        assert_eq!(game.posts.lock().unwrap().len(), 2);
+        assert!(took < Duration::from_millis(900), "a module write takes tens of ms (two posts spaced), {took:?}");
+        // the same request id again: the journal's receipt, nothing posted again
+        let again = crate::exec_loop::speed_args(&json!({"speed": 4, "paused": false}), "run", 60791052, "lease");
+        let (answer, _, _, _) = write(again, &path, &game, &mut journal);
+        assert_eq!(answer["receipt"]["status"], "Verified");
+        assert_eq!(game.posts.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_module_that_refuses_before_the_game_falls_back_to_the_keys_with_their_preflight() {
+        let (path, game) = fake("off", false);
+        let dir = std::env::temp_dir().join(format!("mcwk{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut journal = Journal::open(&dir.join("clock-actions.jsonl")).unwrap();
+        let args = crate::exec_loop::speed_args(&json!({"speed": 2}), "run", 7, "lease");
+        let (answer, preflights, keys, _) = write(args, &path, &game, &mut journal);
+        assert_eq!(answer["route"], "keys");
+        assert_eq!(preflights, 1, "the keys' preflight runs once the module fell back");
+        assert!(keys >= 1);
+        assert!(game.posts.lock().unwrap().is_empty());
     }
 }
