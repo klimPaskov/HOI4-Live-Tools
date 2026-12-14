@@ -3381,10 +3381,14 @@ static int post2_finish(job2_t *j, const char *op, long id, long long t0, char *
             if (r0 < sizeof rbx) snprintf(rbx + r0, sizeof rbx - r0, "]");
         }
     }
-    size_t at = (size_t)snprintf(out, n, "\"op\":\"%s\",\"type_id\":%u,\"objects\":%d,\"posted\":%d,\"refused\":%d,\"executed\":%d,"
+    /* the reason goes into a JSON string as it is: a quote or a backslash in it (a check's "can do") is made a plain
+     * apostrophe, so the reply and the log line stay valid JSON */
+    for (char *q = j->reason; *q; q++) if (*q == '"' || *q == '\\' || (unsigned char)*q < 0x20) *q = '\'';
+    /* a checks-only request (flag 2 or 3) posts nothing: marked, so a log reader never counts its refusals as refused orders */
+    size_t at = (size_t)snprintf(out, n, "\"op\":\"%s\",\"check\":%s,\"type_id\":%u,\"objects\":%d,\"posted\":%d,\"refused\":%d,\"executed\":%d,"
                                  "\"result\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\",\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,"
                                  "\"post_us_total\":%lld,\"readback_ms\":%.2f,\"total_ms\":%.2f,\"player_tag_id\":%d,\"per_object\":[",
-                                 op, ct->type_id, j->n, j->posted, j->refused, executed,
+                                 op, (j->flag == 2 || j->flag == 3) ? "true" : "false", ct->type_id, j->n, j->posted, j->refused, executed,
                                  !j->ran ? "not_run" : j->unexplained ? "unexplained" : (j->checked && !j->refused) ? "can_do" :
                                  j->refused ? (j->posted ? "partly_refused" : "refused") : "posted",
                                  !j->ran ? IPC_STAGE_NAMES[IPC_STAGE_NONE] : stage2_stage(j, executed), j->reason, j->ran_us / 1000.0, j->requeues, j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0,
@@ -4315,8 +4319,10 @@ static int be_post_many(int n, const ipc_order *orders, char *frags, size_t frag
     }
     snprintf(out, outn, "\"main_ms\":%.2f,\"requeues\":%d,\"prepared\":%d,\"posted_whole\":%d,\"total_ms\":%.2f",
              main_us / 1000.0, m->requeues, prepared, posted_whole, (mono_us() - t0) / 1000.0);
-    logj("\"event\":\"post_many\",\"id\":%ld,\"orders\":%d,\"prepared\":%d,\"posted_whole\":%d,\"main_ms\":%.2f,\"ran\":%s", id, n, prepared,
-         posted_whole, main_us / 1000.0, ran ? "true" : "false");
+    int checks = 0;
+    for (int k = 0; k < n; k++) if (m->jobs[k] && (m->jobs[k]->flag == 2 || m->jobs[k]->flag == 3)) checks++;
+    logj("\"event\":\"post_many\",\"id\":%ld,\"orders\":%d,\"checks\":%d,\"prepared\":%d,\"posted_whole\":%d,\"main_ms\":%.2f,\"ran\":%s", id, n, checks,
+         prepared, posted_whole, main_us / 1000.0, ran ? "true" : "false");
     jobmany_release(m);
     return ran;
 }

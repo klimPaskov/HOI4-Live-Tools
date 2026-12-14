@@ -724,6 +724,34 @@ fn land_fronts(result: &mut Value) {
     result["wars"]["no_land_front"] = json!(overseas);
 }
 
+/// Every war entry carries its own contact and sides, so a reader of one war needs nothing else:
+/// `enemy_held_adjacent_states` (the states that enemy controls touching ours, with the own states
+/// each touches; from the uncapped list) and `participants` (ours: the player and its allies at
+/// war; theirs: every country at war with the player). Per-war sides are not read
+/// (`sides_reason`), so `participants` is the coalition at war, and says so.
+fn per_enemy_contact(result: &mut Value, held: &[Value]) {
+    let player = result["player"].clone();
+    let ours: Vec<Value> = std::iter::once(player)
+        .chain(result["wars"]["allies_at_war"].as_array().into_iter().flatten().map(|a| a["tag"].clone()))
+        .filter(|t| t.is_string())
+        .collect();
+    let theirs = result["wars"]["enemies"].clone();
+    let Some(wars) = result.get_mut("wars").and_then(|w| w.get_mut("wars")).and_then(Value::as_array_mut) else {
+        return;
+    };
+    for war in wars.iter_mut() {
+        let Some(tag) = war["enemy"]["tag"].as_str().map(str::to_string) else { continue };
+        let rows: Vec<Value> = held
+            .iter()
+            .filter(|h| h["controller"].as_str() == Some(tag.as_str()))
+            .map(|h| json!({"state_id": h["state_id"], "adjacent_own_states": h["adjacent_own_states"]}))
+            .collect();
+        war["enemy_held_adjacent_states"] = json!(rows);
+        war["participants"] = json!({"ours": ours, "theirs": theirs,
+            "basis": "the coalition at war: the player with its allies at war against every country at war with it (per-war sides not read)"});
+    }
+}
+
 fn analyse(input: &Input<'_>) -> Value {
     let player = input.player;
     let rows: BTreeMap<i32, &StateRow> = input.states.iter().map(|s| (s.id, s)).collect();
@@ -1008,6 +1036,7 @@ fn analyse(input: &Input<'_>) -> Value {
             "adjacent_own_states":touching,"own_divisions_in_adjacent_states":near,
             "enemy_divisions":enemy_seen(s.id),"enemy_seen_at":input.seen_at.clone()}));
     }
+    per_enemy_contact(&mut result, &held_adjacent);
     let (held_adjacent, held_truncated) = capped(held_adjacent, input.max_states);
     result["enemy_held_adjacent_states"] = json!(held_adjacent);
     result["enemy_held_adjacent_states_truncated"] = json!(held_truncated);
@@ -1263,6 +1292,48 @@ fn province_controllers_json(
 
 #[cfg(test)]
 mod tests {
+    /// Pinned from a recorded war day on 1.20.2.0 (raw answer, fixtures/wars_war_day.json): the
+    /// read is not empty at war. `wars` is an object whose `wars` list holds one entry per enemy
+    /// with its surrender progress; a reader that walks the top-level `wars` as a list finds
+    /// nothing (the battery's daily sidecar did, and logged "wars": [] every day). The contact
+    /// the unit lane calls `touch` is held: Alsace-Lorraine (28) touches own 978, Poznan (86)
+    /// touches own 68.
+    #[test]
+    fn a_recorded_war_day_answer_holds_wars_surrender_and_contact() {
+        use crate::exec_units::core_draft::Picture;
+        use crate::exec_units::world::{TemplateBook, World};
+        let f: Value = serde_json::from_str(include_str!("fixtures/wars_war_day.json")).unwrap();
+        let mut b = f["answer"].clone();
+        assert!(b["wars"].is_object(), "wars is an object, not a list");
+        let list = b["wars"]["wars"].as_array().unwrap();
+        assert_eq!(list.len(), 16);
+        let pol = list.iter().find(|w| w["enemy"]["tag"] == "POL").unwrap();
+        assert_eq!(pol["enemy_surrender_progress"].as_f64(), Some(0.0));
+        assert_eq!(pol["enemy_surrender_progress_limit"].as_f64(), Some(0.8));
+        assert_eq!(pol["land_front"], json!(true));
+        // the unit lane's world from this answer
+        let pic = Picture::from_bodies(1, &[("clock", json!({"player": "GER"})), ("wars", b.clone())], &[]);
+        let w = World::from_picture(&pic, &TemplateBook::default(), &json!({}));
+        assert!(w.touch.get(&28).is_some_and(|t| t.contains(&978)));
+        assert!(w.touch.get(&86).is_some_and(|t| t.contains(&68)));
+        assert!(w.enemies.contains("POL") && w.enemies.contains("FRA"));
+        // per-enemy contact and sides on every war entry
+        let held: Vec<Value> = b["enemy_held_adjacent_states"].as_array().unwrap().clone();
+        per_enemy_contact(&mut b, &held);
+        let list = b["wars"]["wars"].as_array().unwrap();
+        let pol = list.iter().find(|w| w["enemy"]["tag"] == "POL").unwrap();
+        let rows = pol["enemy_held_adjacent_states"].as_array().unwrap();
+        assert!(rows.iter().any(|r| r["state_id"] == 86 && r["adjacent_own_states"].as_array().unwrap().contains(&json!(68))));
+        assert!(rows.iter().all(|r| r["state_id"] != 28));
+        let fra = list.iter().find(|w| w["enemy"]["tag"] == "FRA").unwrap();
+        assert_eq!(fra["enemy_held_adjacent_states"][0]["state_id"], 28);
+        let eng = list.iter().find(|w| w["enemy"]["tag"] == "ENG").unwrap();
+        assert_eq!(eng["enemy_held_adjacent_states"], json!([]));
+        let allies: Vec<Value> = b["wars"]["allies_at_war"].as_array().unwrap().iter().map(|a| a["tag"].clone()).collect();
+        assert_eq!(pol["participants"]["ours"], json!([json!("GER")].into_iter().chain(allies).collect::<Vec<_>>()));
+        assert!(pol["participants"]["theirs"].as_array().unwrap().contains(&json!("POL")));
+    }
+
     #[test]
     fn province_controllers_answer_names_neighbours_and_unread() {
         let ctl: BTreeMap<i32, String> = [(1, "GER".to_string()), (2, "POL".to_string())]

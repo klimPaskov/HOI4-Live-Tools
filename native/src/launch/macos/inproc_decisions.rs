@@ -178,10 +178,17 @@ pub(super) fn listed(process: &dyn Process) -> Result<Value> {
         let key = r["decision"].as_str().unwrap_or_default().to_string();
         r["effects"] = super::decisions::effects(process, &key).unwrap_or(Value::Null);
     }
-    Ok(json!({"decisions": list, "political_power": pp, "source": "module",
+    Ok(json!({"decisions": list, "political_power": pp, "source": "module", "player_only": player_only(&reply),
         "database": reply["database"], "allowed": reply["allowed"], "hidden": reply["hidden"],
         "unavailable": reply["unavailable"], "truncated": reply["truncated"],
         "main_ms": reply["main_ms"], "read_ms": reply["read_ms"]}))
+}
+
+/// The rows are the player's own panel when the module walked the country's allowed list (the
+/// reply counts it in `allowed`); a reply without that count came from a module that listed the
+/// database and vouches for nothing.
+fn player_only(reply: &Value) -> bool {
+    reply["ok"] == json!(true) && reply["allowed"].is_u64()
 }
 
 pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<Value> {
@@ -236,6 +243,13 @@ mod tests {
         assert_eq!(m["scripted"].cost, None);
         assert!(m["strike"].targeted);
         assert!(m["hold_out"].mission);
+    }
+
+    #[test]
+    fn the_read_vouches_player_only_when_it_walked_the_allowed_list() {
+        assert!(player_only(&json!({"ok": true, "allowed": 41, "decisions": []})));
+        assert!(!player_only(&json!({"ok": true, "decisions": []})));
+        assert!(!player_only(&json!({"ok": false, "allowed": 41})));
     }
 
     #[test]
