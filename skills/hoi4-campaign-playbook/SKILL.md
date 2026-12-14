@@ -41,8 +41,8 @@ To write, review or revise a campaign plan (plan.json, plan.md, plan.brief.md) f
 and goal, use the [strategist skill](../hoi4-strategist/SKILL.md). It reads these references as its
 strategy knowledge base and does not copy them.
 
-Missing tools and reliability defects are tracked in
-[PLAYBOOK_TOOL_GAPS](../../docs/dev/PLAYBOOK_TOOL_GAPS.md). Where a playbook rule needs a
+Missing tools and reliability defects are tracked in the
+[gap register](../../docs/dev/GAP_REGISTER.md). Where a playbook rule needs a
 tool that does not exist, hand back with the exact gap; never improvise raw input.
 
 ## Non-negotiable campaign boundary

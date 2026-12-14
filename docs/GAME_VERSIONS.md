@@ -17,9 +17,9 @@ reads every build that has a table in `native/layouts/` (1.20.1.0 today).
 | Windows | any | | not yet (see [Windows](#windows)) | supported, last run on 1.19.4.2 |
 | Windows | 1.20.0.0 (checksum 0c4f) | CodeView `3A4878DC2F3A481EA5375E5943C5541C1` | vtables only (164 of 168); no attachment yet | supported |
 | macOS | 1.20.0.0 (checksum 0c4f) | Mach-O UUID `ED135FE5-CDA8-38E8-8835-3F7381B79974` | its own runtime binary, generated from the migration map ([below](#macos-120-a-generated-runtime-per-build)); live self-check passed | |
-| macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed (reads, input, save, in-process module); the current build and **the one the released macOS runtime reads** | |
+| macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed (reads, input, save, in-process module); **the one the released macOS runtime reads** | |
 | Linux | 1.20.0.0 (checksum 0c4f) | GNU build ID `71806afa707a46fb72f0738a719c3f1c3f5e2e42` | no longer accepted; its table (generated and moved from 1.19.4.1) was checked live and moved to 1.20.1.0 | not available |
-| Linux | 1.20.1.0 (checksum 724a) | GNU build ID `8e7ff8b3de4402d28ada7f7c976e7464e1fbe458` | supported: the generated table joined with the 1.20.0.0 table moved by matched code (every image address unchanged); the current build | not available |
+| Linux | 1.20.1.0 (checksum 724a) | GNU build ID `8e7ff8b3de4402d28ada7f7c976e7464e1fbe458` | supported: the generated table joined with the 1.20.0.0 table moved by matched code (every image address unchanged) | not available |
 | Windows | 1.20.1.0 (checksum 724a) | CodeView `BF781FCA70344BAC96568ED624D0FAE81` | vtables only (164 of 179), at the same addresses as 1.20.0.0; core game and army layouts read live on 1.20.0.0, not yet re-checked; no release attachment | supported |
 
 `hoi4-live-native --supported-builds` prints the same list as JSON.
@@ -77,8 +77,7 @@ Everything below reads the game files as data; nothing runs the game until the l
    count, an army's division count, the research slots, the national focus and the interface tree
    through the native tools, save the game as text at the same moment, and compare with
    `python3 scripts/layout_selfcheck.py SAVE TAG MEMORY.json`. A module that disagrees with the save
-   stays disabled. Then the live validation queue (`docs/dev/LIVE_VALIDATION_QUEUE.md`) is the regression
-   suite for the tools.
+   stays disabled. Then each tool family's live test is run again as the regression suite for the tools.
 5. With the same system's table for the previous build, `--previous TABLE` carries its values into
    classes whose mapped fields did not move, and its live-measured entries with them (confidence
    `carried` or `live`).

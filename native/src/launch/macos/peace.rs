@@ -1,12 +1,12 @@
 //! Peace conference actions with ordinary input. NOT validated live: no
 //! conference could be arranged before the task-port authorization expired
 //! (the qualification game was at peace, a 250-day war goal needs more game
-//! time than the session had). Everything here follows the route documented
-//! in docs/dev/PLAYBOOK_TOOL_GAPS.md 13a (live on 26 Oct 2026 with Luxembourg:
-//! "Take State" preselected, a click on the state on the map adds the demand
+//! time than the session had). Everything here follows the route recorded
+//! live with Luxembourg ("Take State"
+//! preselected, a click on the state on the map adds the demand
 //! and lowers the score, "Submit Demands", then "Confirm and Exit" and OK) and
 //! the element names of `interface/peaceconferencewindow.gui`. Every output
-//! carries `validated:false`; the live procedure is in the PLAYBOOK section.
+//! carries `validated:false`.
 //!
 //! Reads never move the cursor. Actions: choose the demand kind (action
 //! button), centre each state with the Find view and click it, verify through

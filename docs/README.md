@@ -32,5 +32,5 @@ start with [Testing a mod or scenario](MOD_TESTING.md).
 
 ## Development
 
-[docs/dev/](dev/README.md) holds the development records: design notes, live validation queues, verification logs,
-porting notes, release steps and older handoffs. Contributors may need them; players do not.
+[docs/dev/](dev/README.md) holds the development records: design notes, the live verification record, porting
+notes and release steps. Contributors may need them; players do not.

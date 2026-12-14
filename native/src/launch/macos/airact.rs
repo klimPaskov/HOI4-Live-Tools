@@ -1598,7 +1598,7 @@ pub(super) fn region_json(v: &airui::RegionView) -> Value {
 /// map live (gap register air.enemy_superiority_read); the plan rule `manage.enemy_air_superiority`
 /// (plan_military.rs) reads that field and acts on nothing while it is null.
 const ENEMY_SUPERIORITY_NOT_MAPPED: &str =
-    "not_mapped: the per-region superiority value is not read yet; static lead (1.20.0.0): routine 0x1009f8460, the only user of AIR_REGION_SUPERIORITY_PIXEL_SCALE, writes per region (stride 0xb0 from +0xe0 of a per-side air object) the summed wing superiority +0x88, the scaled value +0x90 (x1000, capped 100000) and the wing count +0xa8; the object's owner is unconfirmed (LIVE_VALIDATION_QUEUE air-superiority-read). Until then hoi4_air_region_probe reads what the region window shows (active aircraft by type, detection, efficiency) and enemy_air_superiority_estimate is computed from it";
+    "not_mapped: the per-region superiority value is not read yet; static lead (1.20.0.0): routine 0x1009f8460, the only user of AIR_REGION_SUPERIORITY_PIXEL_SCALE, writes per region (stride 0xb0 from +0xe0 of a per-side air object) the summed wing superiority +0x88, the scaled value +0x90 (x1000, capped 100000) and the wing count +0xa8; the object's owner is unconfirmed (not yet checked live). Until then hoi4_air_region_probe reads what the region window shows (active aircraft by type, detection, efficiency) and enemy_air_superiority_estimate is computed from it";
 
 /// `hoi4_air_regions`: own wings and air bases grouped by strategic air region (memory and game
 /// files only; the enemy's presence is what `hoi4_air_region_probe` reads from the air map).

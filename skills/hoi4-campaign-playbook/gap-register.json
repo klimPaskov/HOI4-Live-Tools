@@ -3544,7 +3544,7 @@
    "payoff": "medium",
    "why": "air superiority and CAS bonuses",
    "closing": "live",
-   "owner": "live-adopt an air subdoctrine (MANAGEMENT_MATRIX W2-14)"
+   "owner": "live-adopt an air subdoctrine"
   },
   {
    "id": "doctrines.naval_special_forces",
@@ -5585,7 +5585,7 @@
     "hoi4_air",
     "hoi4_fleets"
    ],
-   "blocked": "No carrier-wing order: air_mission addresses land-based wings over a strategic region; MANAGEMENT_MATRIX lists carriers as open (W3-8)",
+   "blocked": "No carrier-wing order: air_mission addresses land-based wings over a strategic region; carriers are open",
    "payoff": "low",
    "why": "Only UK, USA and Japan campaigns use carriers",
    "closing": "both",
@@ -5608,7 +5608,7 @@
    "payoff": "low",
    "why": "A drop costs 50 transports a division (90 for two, 135 for three) and 70% air superiority: worth it only where it decides a capitulation VP, a port an invasion needs, or a pocket",
    "closing": "live",
-   "owner": "S21-PARADROP (docs/dev/LIVE_VALIDATION_QUEUE.md), then paradrop::LIVE_PASSED; para template, transport line and special-forces doctrine (S18 D2) in the strategist's plan"
+   "owner": "the paradrop live test, then paradrop::LIVE_PASSED; para template, transport line and special-forces doctrine (S18 D2) in the strategist's plan"
   },
   {
    "id": "air.raids",
@@ -6039,7 +6039,7 @@
    "payoff": "low",
    "why": "Defaults mostly work; matters for raiders and fuel-short navies",
    "closing": "both",
-   "owner": "Tool for task-force settings buttons with memory readback (MANAGEMENT_MATRIX W3-9)"
+   "owner": "Tool for task-force settings buttons with memory readback"
   },
   {
    "id": "navy.doctrine",
