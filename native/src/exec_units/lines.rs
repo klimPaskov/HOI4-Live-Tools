@@ -207,8 +207,10 @@ pub fn draw(
             assert!(seen.insert(*st), "border state {st} in two shares");
         }
     }
-    // each army's share once a game day (and on the lane's first hour): the battery's row
-    if hour.rem_euclid(DAY) == 0 || ledger.sent.is_empty() {
+    // each army's share once a game day: the battery's row (by the last game day written, never
+    // by an hour multiple: the read may skip that hour)
+    if ledger.gate.get("shares").is_none_or(|d| d.0 != day) {
+        ledger.gate.insert("shares".into(), (day, 0, 0));
         records.push(json!({"kind": "shares", "hour": hour, "shares": share, "uncovered": uncovered}));
     }
     for st in &uncovered {
@@ -963,12 +965,18 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         let mut bare: Vec<(String, GameHour)> = Vec::new();
         for a in p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])) {
             if bare_off && a.executing && !army_offensive(w, a) {
+                // whole game days bare, each counted once in the first read that shows it (never
+                // by an hour multiple: a read may skip that hour)
                 let since = *ledger.bare_since.entry(a.name.clone()).or_insert(hour);
-                if hour - since >= DAY && (hour - since) % DAY == 0 {
+                let days = (hour - since).div_euclid(DAY);
+                let k = format!("bare:{}", a.name);
+                if days >= 1 && ledger.gate.get(&k).is_none_or(|d| d.0 != days) {
+                    ledger.gate.insert(k, (days, 0, 0));
                     bare.push((a.name.clone(), since));
                 }
             } else {
                 ledger.bare_since.remove(&a.name);
+                ledger.gate.remove(&format!("bare:{}", a.name));
             }
         }
         if !bare.is_empty() {
