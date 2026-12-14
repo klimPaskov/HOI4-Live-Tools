@@ -1131,3 +1131,44 @@ fn the_operation_takes_what_the_screens_leave_on_the_bed_read() {
     assert!(r > 53.0 / 48.0, "{r} against the bed's 1.1");
     assert!(op.screens.iter().any(|s| s["tag"] == "FRA" && s["why"].as_str().unwrap().contains("screen")));
 }
+
+/// THE STRUCTURE IS BUILT ONCE AND THEN STANDS, on a live declaration bed's own armies reads
+/// (no army group ever formed: the group held "to the next pass" 94 times because some army was
+/// reshaped in every pass; 173 detaches in 83 game days, one army filled from another and back
+/// at a share the whole army could not give every army at once). Each read stands for a game
+/// day of the lane's hours, our orders answered. The group goes within the first war day; from
+/// the third day on the lane sends no merge or detach on a read that is only its own answer.
+#[test]
+fn the_group_forms_first_and_the_structure_stands_on_the_bed_reads() {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    let f: Value = serde_json::from_str(include_str!("fixtures/structure_bed_1939.json")).unwrap();
+    let reads = f["armies"].as_array().unwrap();
+    let t0 = 60_791_052i64;
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let mut group_at: Option<i64> = None;
+    let mut reshaping_by_day: Vec<usize> = Vec::new();
+    for (d, read) in reads.iter().enumerate().skip(1) {
+        let mut n = 0;
+        for h in 0..24 {
+            let hour = t0 + (d as i64 - 1) * 24 + h;
+            let pic = read_picture(hour, read, &f["wars"], Some(&f["states"]));
+            let r = lane.decide(&pic, &json!({}), &outcomes);
+            outcomes.clear();
+            for o in &r.orders {
+                match o.tool.as_str() {
+                    "hoi4_army_group_create" => {
+                        group_at.get_or_insert((d as i64 - 1) * 24 + h);
+                    }
+                    "hoi4_army_merge" | "hoi4_army_detach" => n += 1,
+                    _ => {}
+                }
+                outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+            }
+        }
+        reshaping_by_day.push(n);
+    }
+    eprintln!("[structure] group at war hour {group_at:?}; merges and detaches by day {reshaping_by_day:?}");
+    assert!(group_at.is_some_and(|h| h < 24), "the group goes within the first war day: {group_at:?}");
+    assert!(reshaping_by_day.iter().skip(2).all(|n| *n == 0), "the structure stands: {reshaping_by_day:?}");
+}

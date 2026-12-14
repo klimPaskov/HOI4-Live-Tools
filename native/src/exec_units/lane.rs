@@ -638,31 +638,30 @@ impl UnitsLane {
                     keep
                 });
             }
-            // a group names the armies as they will stand: never an army this same pass merges
-            // away (a live bed: the group of Army 1, 14 and 20 went in the hour Army 1 was merged
-            // into another; refused army_unknown); it goes on the next pass, on the read after
-            // (a live bed: Army 1 took two merges and gave a detach in the pass that grouped it;
-            // the group was refused army_unknown, the game's names already changed)
-            // (only a reshaping that goes now counts: one the ledger holds was sent before and
-            // the guards above wait for the read to show it)
-            let ledger = &self.mem.ledger;
-            let gone: BTreeSet<String> = sp.orders.iter().flat_map(|(o, why)| match o {
-                StructOrder::Merge { from, into } if ledger.may_send(&format!("army:{from}|merge|{into}"), why, hour, 7 * DAY) => vec![from.clone(), into.clone()],
-                StructOrder::Detach { from, into, .. } if ledger.may_send(&format!("army:{from}|spill|{into}"), why, hour, 7 * DAY) => vec![from.clone(), into.clone()],
+            // THE GROUP HAS PRIORITY OVER RESHAPING (a live bed: the group held "to the next pass"
+            // 94 times because some army was reshaped in every pass; no group ever formed): a pass
+            // that forms a group forms it from the armies as they stand and sends no merge or
+            // detach touching those armies; reshaping (which the game allows inside a group) comes
+            // on a later pass. (A group naming an army merged away in the same pass was refused
+            // army_unknown: that merge is the one not sent.)
+            let grouping: BTreeSet<String> = sp.orders.iter().flat_map(|(o, _)| match o {
+                StructOrder::Group { armies } | StructOrder::Join { armies, .. } => armies.clone(),
                 _ => vec![],
             }).collect();
-            let mut held_group = false;
-            sp.orders.retain(|(o, why)| match o {
-                StructOrder::Group { armies } | StructOrder::Join { armies, .. } if armies.iter().any(|a| gone.contains(a)) => {
-                    self.mem.held_structure.push(format!("group of {} held to the next pass: an army of it is reshaped this pass ({why})", armies.join(", ")));
-                    held_group = true;
-                    false
+            if !grouping.is_empty() {
+                let before = sp.orders.len();
+                sp.orders.retain(|(o, why)| match o {
+                    StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } if grouping.contains(from) || grouping.contains(into) => {
+                        self.mem.held_structure.push(format!("{from} -> {into} held: the group of its armies forms first ({why})"));
+                        false
+                    }
+                    _ => true,
+                });
+                // the held reshaping goes on the pass after the read shows the group (the guards
+                // above wait for it), not a day later
+                if sp.orders.len() < before {
+                    self.mem.structure_day = None;
                 }
-                _ => true,
-            });
-            // the next pass comes as soon as the read shows the reshaping settled, not a day later
-            if held_group {
-                self.mem.structure_day = None;
             }
             for h in std::mem::take(&mut self.mem.held_structure) {
                 rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": "hold", "reason": h}));
@@ -706,6 +705,9 @@ impl UnitsLane {
                     },
                 );
                 rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": tool, "args": args, "reason": why}));
+                // the group goes before any other order on its armies in the hour (the core keeps
+                // the higher value when two orders name one army)
+                let value = if tool == "hoi4_army_group_create" { 5.0 } else { 1.0 };
                 rep.orders.push(Order {
                     id,
                     lane: control::LANE,
@@ -713,7 +715,7 @@ impl UnitsLane {
                     args,
                     objects: vec![],
                     cause: why,
-                    value: 1.0,
+                    value,
                     expect: None,
                     undoes: vec!["split".into()],
                 });
@@ -750,6 +752,29 @@ impl UnitsLane {
         let (go, gr) = super::lines::simple_war(&gp, &w, &mut self.mem.ledger, hour);
         rep.orders.extend(go);
         rep.records.extend(gr);
+        // the per-army form has the same daily attack read and faults (executing without battle,
+        // pace short): an operation at war with no group is judged on its own armies
+        if gp.is_empty() {
+            for op in self.mem.ops.iter().filter(|o| o.owns() && o.kind == super::ops::Kind::Land && o.enemies.iter().any(|e| w.enemies.contains(e))) {
+                let names: BTreeSet<String> = op.armies().into_iter().filter(|a| w.army_index.get(a).is_some_and(|i| !w.armies[*i].divs.is_empty())).collect();
+                if names.is_empty() {
+                    continue;
+                }
+                let border: BTreeSet<u32> = m.segments.iter().filter(|g| op.enemies.contains(&g.tag)).map(|g| g.own_state).collect();
+                let pp = super::lines::GroupPlan {
+                    op: op.id.clone(),
+                    group: format!("armies of {}", op.id),
+                    enemies: op.enemies.clone(),
+                    armies: names.clone(),
+                    border,
+                    objective: None,
+                    deadline: Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY),
+                };
+                let armies: Vec<&super::world::Army> = names.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
+                let executing = armies.iter().any(|a| a.executing);
+                super::lines::attack_read(&pp, &w, &mut self.mem.ledger, hour, &[], &armies, executing, &mut rep.records);
+            }
+        }
         // the operations running and the work this lane holds open, for the core's speed writer:
         // its fault rows this hour, an execute gate waiting, own states the enemy holds
         let lost = w.states.values().filter(|s| s.owner.is_some() && s.owner == w.player && !w.is_own(s.id)).count();

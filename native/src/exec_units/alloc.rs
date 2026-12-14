@@ -680,7 +680,14 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
         } else {
             // no neighbour has room (every other army at its limit): the remnant is filled to the
             // even share from the fullest armies instead, so no army stands with no weight
-            let even = divs.div_ceil(alive.len().max(1));
+            // the share every army can have at once (the floor: with the ceiling, 122 divisions in
+            // 6 armies made a share of 21 that one army always missed; a live bed sent 173
+            // detaches in 83 game days, one army filled from another and back): once every army
+            // stands at it, no order goes, the structure stands
+            let even = divs / alive.len().max(1);
+            if n >= even {
+                continue;
+            }
             let mut need = even.saturating_sub(n);
             let mut donors: Vec<usize> = alive.iter().copied().filter(|j| *j != i && !busy.contains(&w.armies[*j].name)).collect();
             donors.sort_by_key(|j| (std::cmp::Reverse(size[&w.armies[*j].name]), !shares_state(i, *j)));
