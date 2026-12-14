@@ -659,22 +659,66 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
             }
             sc > at
         };
-        let best = w
+        // EVERY GROUP STANDING ON THE OPERATION'S BORDER ATTACKS UNDER IT (a live war bed: three
+        // groups on one enemy's border, the plan given to one at a time as their divisions on the
+        // border changed; the group left behind kept a front and an offensive of 25 divisions
+        // that never executed for 30 days): each group whose home is this border takes a plan,
+        // the largest first; the border is shared out so their fronts adjoin (each state to the
+        // group with most divisions on it, the states no group stands on to the largest), and
+        // every group goes for the one objective that ends the war
+        let mut mine: Vec<(u32, &super::world::Group)> = w
             .groups
             .iter()
             .filter(|g| !taken.contains(&g.name) && home.get(&g.name) == Some(&op.id) && !screen(g))
             .map(|g| (on(g, &border), g))
             .filter(|(n, _)| *n > 0)
-            .max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name)));
-        let Some((_, g)) = best else { continue };
-        taken.insert(g.name.clone());
-        let armies: BTreeSet<String> =
-            g.armies.iter().filter(|a| w.army_index.get(*a).is_some_and(|i| !w.armies[*i].divs.is_empty())).cloned().collect();
-        if armies.is_empty() {
-            continue;
+            .collect();
+        mine.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+        let on_state = |g: &super::world::Group, s: StateId| -> u32 {
+            g.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).map(|a| a.states.get(&s).copied().unwrap_or(0)).sum()
+        };
+        let mut share: BTreeMap<String, BTreeSet<StateId>> = BTreeMap::new();
+        for s in &border {
+            let holder = mine
+                .iter()
+                .map(|(_, g)| (on_state(g, *s), *g))
+                .filter(|(n, _)| *n > 0)
+                .max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name)))
+                .map(|(_, g)| g)
+                .or(mine.first().map(|(_, g)| *g));
+            if let Some(g) = holder {
+                share.entry(g.name.clone()).or_default().insert(*s);
+            }
         }
+        // a group on the border that leads on no state of it takes the states it stands on from
+        // their holder while the holder keeps one
+        for (_, g) in &mine {
+            if share.contains_key(&g.name) {
+                continue;
+            }
+            let mut got = BTreeSet::new();
+            for s in border.iter().copied().filter(|s| on_state(g, *s) > 0) {
+                if let Some((_, from)) = share.iter_mut().find(|(_, v)| v.contains(&s) && v.len() > 1) {
+                    from.remove(&s);
+                    got.insert(s);
+                }
+            }
+            if !got.is_empty() {
+                share.insert(g.name.clone(), got);
+            }
+        }
+        let objective = war_objective(w, m, &enemies);
         let deadline = Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY);
-        out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective: war_objective(w, m, &enemies), enemies, armies, border, deadline, ahead: op.ahead });
+        for (_, g) in mine {
+            taken.insert(g.name.clone());
+            let armies: BTreeSet<String> =
+                g.armies.iter().filter(|a| w.army_index.get(*a).is_some_and(|i| !w.armies[*i].divs.is_empty())).cloned().collect();
+            let Some(own) = share.remove(&g.name) else { continue };
+            if armies.is_empty() {
+                continue;
+            }
+            out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective, enemies: enemies.clone(), armies, border: own, deadline, ahead: op.ahead });
+        }
     }
     out
 }
@@ -682,8 +726,17 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
 /// Whether the group's plan executes: its root front reads executing (a live bed: the armies'
 /// own flags stay false under an executing group root), or every army of the group does.
 pub fn group_executing(w: &World, p: &GroupPlan) -> bool {
-    w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).any(|o| o.kind == "front" && o.executing)
-        || p.armies.iter().all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
+    // a group with root fronts is judged by them alone (a live war bed: the group's root with its
+    // offensive never executed while each of its armies read executing its own front; the group
+    // was taken as executing and no execute was sent for 30 days): the roots that carry an
+    // offensive all execute, else (none carries one) any root executes
+    let roots: Vec<&super::world::PlanOrder> =
+        w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).filter(|o| o.kind == "front").collect();
+    if !roots.is_empty() {
+        let with_off: Vec<&&super::world::PlanOrder> = roots.iter().filter(|o| o.children.iter().any(|c| c.kind == "offensive")).collect();
+        return if with_off.is_empty() { roots.iter().any(|o| o.executing) } else { with_off.iter().all(|o| o.executing) };
+    }
+    p.armies.iter().all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
 }
 
 /// Whether the group holds a front on the target's border.
@@ -1088,37 +1141,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             ledger.gate.remove(g);
             continue;
         }
-        // THE EXECUTE GATE (the plan's first execute only): an offensive on every root front
-        // being drawn, divisions still reaching the line; never while an own border state was
-        // lost (delay then costs land). At war the date is due: planning is not waited for (the
-        // row says the planning the execute goes with)
-        if !ledger.attack_day.contains_key(g) && off.is_some() && !per_army_off {
-            let on: Option<u32> = roots.iter().filter_map(|r| r.on_line).reduce(|a, b| a + b);
-            let total: u32 = roots.iter().map(|r| r.divisions).sum();
-            let border = p.border.iter().filter(|s| w.is_own(**s)).count();
-            let before = ledger.gate.insert(g.clone(), (hour, on.unwrap_or(0), border));
-            let lost = before.is_some_and(|(_, _, b)| border < b);
-            let arriving = match (on, before) {
-                (Some(n), Some((h0, n0, _))) => h0 < hour && n < total && n > n0,
-                _ => false,
-            };
-            let mut waits: Vec<String> = Vec::new();
-            if !roots_waiting.is_empty() {
-                waits.push(format!("an offensive on root fronts {roots_waiting:?}"));
-            }
-            if arriving {
-                waits.push(format!("divisions still reaching the line ({} of {total} on it)", on.unwrap_or(0)));
-            }
-            if !waits.is_empty() && !lost {
-                let planning = planning_of(&armies);
-                let drawn = ledger.sent.get(&format!("{gobj}|front")).map(|sv| sv.hour);
-                records.push(json!({"kind": "execute_gate", "operation": p.op, "group": g, "hour": hour, "waits_for": waits,
-                    "divisions_on_line": on, "divisions": total, "planning": planning,
-                    "days_planned": drawn.map(|d| ((hour - d) as f64 / DAY as f64 * 10.0).round() / 10.0),
-                    "reason": "the plan executes once every root front carries its offensive and no division is still arriving; the planning builds meanwhile"}));
-                continue;
-            }
-        }
+        // NO EXECUTE GATE AT WAR (a live war bed: the first execute came 2 days and the main
+        // group's 5 days after the declaration while divisions were counted onto the line; the
+        // planning bonus is spent by the attack anyway): the war is read, the offensive stands,
+        // the plan executes in the same pass; divisions still arriving join the executing front
+        let _ = &roots_waiting;
         let since = *ledger.idle_since.entry(g.clone()).or_insert(hour);
         let idle_day = hour - since >= DAY;
         if off.is_some() && hour - since >= EXECUTE_SETTLE {
