@@ -179,7 +179,7 @@ res = json.load(open(os.path.join(d, 'stage1-result.json')))
 check('stage-1 procedure passes end to end against the mock (40 repetitions, read-backs, undo)', rc == 0 and res['pass_'] and len(res['repetitions']) == 40)
 open(sock + '.off', 'w').close(); p.wait(timeout=5)
 check('kill switch closes the channel and removes the socket', p.returncode == 0 and not os.path.exists(sock))
-# bridge c9: one connection per session; an idle connection makes way for another client (no client waits on an idle one)
+# bridge c9: one connection per session; a second client is served at once beside an idle first one
 if os.path.exists(sock + '.off'): os.unlink(sock + '.off')
 p = subprocess.Popen([os.path.join(build, 'ipc_selftest'), sock], stdout=subprocess.DEVNULL, stderr=open(os.path.join(d, 'log4'), 'w'))
 for _ in range(50):
@@ -190,10 +190,13 @@ first = Channel(sock)
 r = first.call('read'); check('session: the first client is served', r['ok'])
 t0 = time.time(); second = Channel(sock, timeout=3.0); r = second.call('read')
 check('session: a second client is served while the first sits idle (%.0f ms)' % ((time.time() - t0) * 1000), r['ok'] and time.time() - t0 < 2.0)
-try: gone = first.s.recv(10) == b''
-except OSError: gone = True
-check('session: the idle first connection was ended (it reconnects with a clean hello)', gone)
-first.s.close(); second.s.close()
+# several clients at once: no client is dropped for another (before: the idle one was ended, and clients that
+# alternated quickly lost their connection between hello and request: inproc_channel on live orders)
+ok_all = all(c.call('read')['ok'] for _ in range(50) for c in (first, second))
+third = Channel(sock, timeout=3.0)
+ok_all = ok_all and all(c.call('read')['ok'] for c in (third, first, second, third))
+check('session: three clients alternating 104 requests are all served, none dropped', ok_all)
+first.s.close(); second.s.close(); third.s.close()
 open(sock + '.off', 'w').close(); p.wait(timeout=5)
 # bridge c9: the module's own build gate: a build without verified bindings refuses every post, whatever the opt-in
 if os.path.exists(sock + '.off'): os.unlink(sock + '.off')

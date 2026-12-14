@@ -2,7 +2,8 @@
  *
  * A Unix-domain stream socket at a path the launcher chooses (inside the run folder, mode 0700), created mode 0600,
  * every peer checked to be this user (getpeereid) and then to present the token the module writes beside the socket
- * (<sock>.token, 0600, fresh random per game process). One client at a time; newline-delimited JSON, protocol v1:
+ * (<sock>.token, 0600, fresh random per game process). Several clients at once, each its own thread, their requests
+ * served one at a time in arrival order (none is dropped for another); newline-delimited JSON, protocol v1:
  *   {"v":1,"op":"hello","token":"..."}            -> capabilities, whether posting is enabled and why not, limits
  *   {"v":1,"op":"read"}                           -> date, speed, paused, player (the module's own reads)
  *   {"v":1,"op":"probe"}                          -> runs the main-thread checks without posting anything

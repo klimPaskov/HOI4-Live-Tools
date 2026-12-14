@@ -15,6 +15,7 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
 
 const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote", "railway",
     /* ---- seat T */
@@ -494,31 +495,32 @@ static const char *ipc_post_many(const char *name, const ipc_backend *b, ipc_pol
 
 int ipc_rb_once = 0;
 
-static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
-    static char line[20000]; size_t at = 0; int authed = 0; /* one request at a time per connection (one client) */
-    static char frag[IPC_FRAG_MAX], out[IPC_FRAG_MAX + 1024];
-    static ipc_member m[12];
+/* Several clients at once (each connection its own thread): their requests are served one at a time, in arrival
+ * order, under this lock (the backend, the policy, the rate limiter and the request-id table are shared). Before, a
+ * second client ended an idle first one (ipc_superseded); a client then lost its connection between its hello and its
+ * request when clients alternated quickly, and its call failed (live: a storm of supersedes in the same millisecond,
+ * the order answered inproc_channel). Now no client is ever dropped for another. */
+static pthread_mutex_t g_req_mu = PTHREAD_MUTEX_INITIALIZER;
+typedef struct { char line[20000]; char frag[IPC_FRAG_MAX], out[IPC_FRAG_MAX + 1024]; ipc_member m[12]; } conn_bufs;
+static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
+    conn_bufs *cb = (conn_bufs *)malloc(sizeof *cb);
+    if (!cb) return;
+    char *line = cb->line, *frag = cb->frag, *out = cb->out; ipc_member *m = cb->m;
+    size_t at = 0; int authed = 0; /* one request at a time per connection */
     for (;;) {
-        if (b->killed()) return;
-        struct pollfd pf[2] = {{fd, POLLIN, 0}, {lfd, POLLIN, 0}};
-        int pr = poll(pf, lfd >= 0 ? 2 : 1, 1000);
+        if (b->killed()) break;
+        struct pollfd pf = {fd, POLLIN, 0};
+        int pr = poll(&pf, 1, 1000);
         if (pr < 0 && errno == EINTR) continue;
-        if (pr < 0) return;
+        if (pr < 0) break;
         if (pr == 0) continue;
-        /* bridge c9: clients keep one connection per session. Another client knocking while this one is idle (no
-         * request half read, none in work) ends this one, so a second client never waits on an idle first; the first
-         * reconnects with a clean hello on its next request (its posts carry request ids: nothing is doubled). */
-        if (!(pf[0].revents & (POLLIN | POLLHUP | POLLERR)) && (pf[1].revents & POLLIN) && at == 0) {
-            b->log("\"event\":\"ipc_superseded\",\"reason\":\"another client connected while this one was idle\"");
-            return;
-        }
-        if (!(pf[0].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-        ssize_t r = recv(fd, line + at, sizeof line - 1 - at, 0);
-        if (r <= 0) return;
+        ssize_t r = recv(fd, line + at, sizeof cb->line - 1 - at, 0);
+        if (r <= 0) break;
         at += (size_t)r; line[at] = 0;
         char *nl;
         while ((nl = strchr(line, '\n'))) {
             *nl = 0;
+            pthread_mutex_lock(&g_req_mu);
             int nm = ipc_parse(line, m, 12);
             const ipc_member *v = nm > 0 ? get(m, nm, "v") : NULL, *op = nm > 0 ? get(m, nm, "op") : NULL;
             const ipc_member *idm = nm > 0 ? get(m, nm, "id") : NULL;
@@ -549,7 +551,7 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                         if (n < 0 || (size_t)n >= sizeof fams - fa) { fams[fa] = 0; break; }
                         fa += (size_t)n;
                     }
-                    snprintf(frag, sizeof frag,
+                    snprintf(frag, (size_t)IPC_FRAG_MAX,
                              "\"protocol\":%d,%s,\"build\":{\"verified\":%s,\"version\":\"%s\"},\"post\":{\"enabled\":%s,\"reason\":\"%s\",\"allow\":[%s],"
                              "\"min_interval_ms\":%ld,\"max_per_minute\":%d},\"families\":{%s},"
                              "\"stage2_limits\":{\"max_objects\":32,\"requests_per_minute\":%d,\"commands_per_minute\":%d,\"min_gap_ms\":%d}",
@@ -558,29 +560,29 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                     ok = 1;
                 }
             } else if (authed != 1) err = "hello first";
-            else if (!strcmp(op->str, "read")) ok = b->read(frag, sizeof frag);
-            else if (!strcmp(op->str, "probe")) ok = b->probe(frag, sizeof frag);
+            else if (!strcmp(op->str, "read")) ok = b->read(frag, (size_t)IPC_FRAG_MAX);
+            else if (!strcmp(op->str, "probe")) ok = b->probe(frag, (size_t)IPC_FRAG_MAX);
             else if (!strcmp(op->str, "orders")) {
                 const ipc_member *g = get(m, nm, "group");
                 if (!g || g->is_num || !g->str[0]) err = "group: the hex address of an own army or army group";
-                else ok = b->orders(g->str, frag, sizeof frag);
+                else ok = b->orders(g->str, frag, (size_t)IPC_FRAG_MAX);
             }
             else if (!strcmp(op->str, "fronts")) {
                 const ipc_member *g = get(m, nm, "group");
                 if (!g || g->is_num || !g->str[0]) err = "group: the hex address of an own army or army group";
-                else ok = b->fronts(g->str, frag, sizeof frag);
+                else ok = b->fronts(g->str, frag, (size_t)IPC_FRAG_MAX);
             }
-            else if (!strcmp(op->str, "mios")) ok = b->mios ? b->mios(frag, sizeof frag) : 0; /* engineer 84: a pure read */
-            else if (!strcmp(op->str, "decisions")) ok = b->decisions ? b->decisions(frag, sizeof frag) : 0; /* a pure read */
+            else if (!strcmp(op->str, "mios")) ok = b->mios ? b->mios(frag, (size_t)IPC_FRAG_MAX) : 0; /* engineer 84: a pure read */
+            else if (!strcmp(op->str, "decisions")) ok = b->decisions ? b->decisions(frag, (size_t)IPC_FRAG_MAX) : 0; /* a pure read */
             else if (!strcmp(op->str, "armies")) { /* bridge c9 slice 4: a pure read of the player's own armies */
                 const ipc_member *ep = get(m, nm, "epoch"), *sn = get(m, nm, "since");
                 if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";
-                else ok = b->armies ? b->armies(ep ? ep->str : "", sn ? sn->num : -1, frag, sizeof frag) : 0;
+                else ok = b->armies ? b->armies(ep ? ep->str : "", sn ? sn->num : -1, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             else if (!strcmp(op->str, "surrender")) { /* surrender progress and limit per country (a pure read) */
                 const ipc_member *tg = get(m, nm, "tags");
                 if (!tg || tg->is_num || !tg->str[0]) err = "surrender: tags, comma-separated decimal tag ids";
-                else ok = b->surrender ? b->surrender(tg->str, frag, sizeof frag) : 0;
+                else ok = b->surrender ? b->surrender(tg->str, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             else if (!strcmp(op->str, "post_many")) { /* c10 seat H: a batch of stage-2 orders in one main-thread job */
                 const ipc_member *sg = get(m, nm, "segment");
@@ -588,7 +590,7 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 else if (!p->build_verified) { snprintf(why, sizeof why, "unsupported_build: %.190s", p->post_off_reason); err = why; }
                 else if (!p->post_enabled) { snprintf(why, sizeof why, "posting off: %s", p->post_off_reason); err = why; }
                 else if (!b->post_many) err = "post_many: not in this module";
-                else err = ipc_post_many(sg->str, b, p, rs, id, frag, sizeof frag, why, sizeof why, &ok);
+                else err = ipc_post_many(sg->str, b, p, rs, id, frag, (size_t)IPC_FRAG_MAX, why, sizeof why, &ok);
             }
             else if (!strcmp(op->str, "produce")) { /* c10 seat H: the producer and its event ring (reads only) */
                 const ipc_member *on = get(m, nm, "on"), *rg = get(m, nm, "ring"), *wk = get(m, nm, "wake"), *sg = get(m, nm, "segment"),
@@ -597,68 +599,68 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                     (ev && !ev->is_num))
                     err = "produce: on (0 or 1), ring /hoi4e-..., optional wake /hoi4w-..., segment /hoi4c-..., every_ms";
                 else ok = b->produce ? b->produce((int)on->num, rg ? rg->str : "", wk ? wk->str : "", sg ? sg->str : "",
-                                                  ev ? ev->num : 5, frag, sizeof frag) : 0;
+                                                  ev ? ev->num : 5, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
-            else if (!strcmp(op->str, "produce_stats")) ok = b->produce_stats ? b->produce_stats(frag, sizeof frag) : 0;
+            else if (!strcmp(op->str, "produce_stats")) ok = b->produce_stats ? b->produce_stats(frag, (size_t)IPC_FRAG_MAX) : 0;
             /* ---- order readiness */
             else if (!strcmp(op->str, "order_ready")) { /* a pure read: the game's own readiness check of an own order */
                 const ipc_member *gr = get(m, nm, "group"), *oi = get(m, nm, "order_id");
                 if (!gr || gr->is_num || !gr->str[0]) err = "order_ready: group, the hex address of an own army or army group";
                 else if (!oi || !oi->is_num || oi->num < 1 || oi->num > 0x7fffffff) err = "order_ready: order_id, the order's id (from orders)";
-                else ok = b->order_ready ? b->order_ready(gr->str, oi->num, frag, sizeof frag) : 0;
+                else ok = b->order_ready ? b->order_ready(gr->str, oi->num, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             /* ---- test-bed save load */
             else if (!strcmp(op->str, "load_save")) { /* TESTS ONLY (core/testload.h): the module refuses unless launched for a test bed */
                 const ipc_member *nmb = get(m, nm, "name"), *tg = get(m, nm, "tag");
                 if (!nmb || nmb->is_num || !nmb->str[0]) err = "load_save: name, a .hoi4 file of the game's own save folder (6..22 bytes)";
                 else if (tg && (!tg->is_num || tg->num < 0 || tg->num > 4095)) err = "load_save: tag, a country tag id 1..4095 (0 or absent: the current player's)";
-                else ok = b->load_save ? b->load_save(nmb->str, tg ? tg->num : 0, frag, sizeof frag) : 0;
+                else ok = b->load_save ? b->load_save(nmb->str, tg ? tg->num : 0, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             else if (!strcmp(op->str, "capture")) { /* c10 seat H: the coherent image capture (a pure read) */
                 const ipc_member *sg = get(m, nm, "segment");
                 if (!sg || sg->is_num || !sg->str[0]) err = "capture: segment, the shared-memory name /hoi4c-...";
-                else ok = b->capture ? b->capture(sg->str, frag, sizeof frag) : 0;
+                else ok = b->capture ? b->capture(sg->str, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             else if (!strcmp(op->str, "dominance")) { /* naval dominance per strategic region (a pure read) */
                 const ipc_member *ob = get(m, nm, "objs");
                 if (!ob || ob->is_num || !ob->str[0]) err = "dominance: objs, comma-separated hex addresses of strategic regions";
-                else ok = b->dominance ? b->dominance(ob->str, frag, sizeof frag) : 0;
+                else ok = b->dominance ? b->dominance(ob->str, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             else if (!strcmp(op->str, "intel")) { /* bridge c9 F73: the ledger's own estimate (a pure read) */
                 const ipc_member *tg = get(m, nm, "target"), *ts = get(m, nm, "targets");
                 if (ts) {
                     if (tg || ts->is_num || !ts->str[0]) err = "intel: targets, comma-separated tag ids (or one target alone)";
                     else if (!b->intel_many) err = "intel: targets not served by this module";
-                    else ok = b->intel_many(ts->str, frag, sizeof frag);
+                    else ok = b->intel_many(ts->str, frag, (size_t)IPC_FRAG_MAX);
                 }
                 else if (!tg || !tg->is_num || tg->num <= 0 || tg->num > 100000) err = "intel: target is a country tag id (a positive integer)";
-                else ok = b->intel ? b->intel(tg->num, frag, sizeof frag) : 0;
+                else ok = b->intel ? b->intel(tg->num, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             /* ---- seat T */
-            else if (!strcmp(op->str, "raids")) ok = b->raids ? b->raids(frag, sizeof frag) : 0; /* seat T: a pure read of the own raids */
+            else if (!strcmp(op->str, "raids")) ok = b->raids ? b->raids(frag, (size_t)IPC_FRAG_MAX) : 0; /* seat T: a pure read of the own raids */
             else if (!strcmp(op->str, "typed_read")) { /* seat T: a typed op's read-back on own objects */
                 const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
                 if (!c || c->is_num || !o || o->is_num) err = "typed_read: cmd (a typed op) and objs (hex addresses)";
-                else ok = b->typed_read ? b->typed_read(c->str, o->str, frag, sizeof frag) : 0;
+                else ok = b->typed_read ? b->typed_read(c->str, o->str, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             else if (!strcmp(op->str, "typed_crews")) { /* seat T: the player's More Ground Crews per strategic region */
                 const ipc_member *s = get(m, nm, "regions");
                 if (!s || s->is_num) err = "typed_crews: regions (comma-separated strategic region ids)";
-                else ok = b->typed_crews ? b->typed_crews(s->str, frag, sizeof frag) : 0;
+                else ok = b->typed_crews ? b->typed_crews(s->str, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             /* ---- seat T3 */
             else if (!strcmp(op->str, "land_read")) { /* seat T3: a typed_land read-back on own objects (a pure read) */
                 const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
                 if (!c || c->is_num || (o && o->is_num)) err = "land_read: cmd (a typed_land op or typed_land.tactics) and objs (hex addresses)";
-                else ok = b->land_read ? b->land_read(c->str, o ? o->str : "", frag, sizeof frag) : 0;
+                else ok = b->land_read ? b->land_read(c->str, o ? o->str : "", frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             /* ---- seat T2 */
             else if (!strcmp(op->str, "navair_read")) { /* seat T2: a typed_navair op's read-back on own objects */
                 const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
                 if (!c || c->is_num || !o || o->is_num) err = "navair_read: cmd (a typed_navair op) and objs (hex addresses)";
-                else ok = b->navair_read ? b->navair_read(c->str, o->str, frag, sizeof frag) : 0;
+                else ok = b->navair_read ? b->navair_read(c->str, o->str, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
-            else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, sizeof frag) : 0; /* engineer 122: the scan's catalog */
+            else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, (size_t)IPC_FRAG_MAX) : 0; /* engineer 122: the scan's catalog */
             else if (!strcmp(op->str, "post")) {
                 const ipc_member *c = get(m, nm, "cmd"), *sp = get(m, nm, "speed"), *ridm = get(m, nm, "rid"),
                                  *pz = get(m, nm, "pause");
@@ -678,7 +680,7 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                     snprintf(why, sizeof why, "rid_conflict: request id %s was used for a different request; nothing was posted", ridm->str);
                     err = why;
                 } else if (seen) { /* the first receipt again; nothing is posted */
-                    snprintf(frag, sizeof frag, "%s,\"replayed\":true", seen->frag);
+                    snprintf(frag, (size_t)IPC_FRAG_MAX, "%s,\"replayed\":true", seen->frag);
                     ok = seen->ok;
                     char lg[300];
                     snprintf(lg, sizeof lg, "\"event\":\"post_replayed\",\"id\":%ld,\"rid\":\"%s\"", id, ridm->str);
@@ -704,7 +706,7 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                         rs->in_flight = 1;
                         long long t0 = mono_ms();
                         ok = b->post2(c->str, ob->str, va ? va->str : "", o2 ? o2->str : "", pv ? pv->str : "", dv ? dv->str : "",
-                                      fl ? fl->num : 0, id, frag, sizeof frag, &unexplained);
+                                      fl ? fl->num : 0, id, frag, (size_t)IPC_FRAG_MAX, &unexplained);
                         ipc_rb_once = 0;
                         reached = 1;
                         rs->in_flight = 0;
@@ -731,8 +733,8 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                     int unexplained = 0;
                     rs->in_flight = 1;
                     long long t0 = mono_ms();
-                    ok = pz ? b->post_pause(pz->num, id, frag, sizeof frag, &unexplained)
-                            : b->post_speed(sp->num, id, frag, sizeof frag, &unexplained);
+                    ok = pz ? b->post_pause(pz->num, id, frag, (size_t)IPC_FRAG_MAX, &unexplained)
+                            : b->post_speed(sp->num, id, frag, (size_t)IPC_FRAG_MAX, &unexplained);
                     reached = 1;
                     rs->in_flight = 0;
                     rs->last_post = t0;
@@ -748,11 +750,11 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 if (reached && ridm && !strstr(frag, "\"stage\":\"none\"")) rid_store(rt, ridm->str, rh, ok, frag);
                 if (err && !strstr(frag, "\"stage\":")) { /* a refusal before the game path: nothing was built */
                     size_t fl0 = strlen(frag);
-                    snprintf(frag + fl0, sizeof frag - fl0, "%s\"stage\":\"none\"", fl0 ? "," : "");
+                    snprintf(frag + fl0, (size_t)IPC_FRAG_MAX - fl0, "%s\"stage\":\"none\"", fl0 ? "," : "");
                 }
-                if (ridm && !ridm->is_num && ipc_rid_valid(ridm->str) && strlen(frag) + IPC_RID_MAX + 16 < sizeof frag) {
+                if (ridm && !ridm->is_num && ipc_rid_valid(ridm->str) && strlen(frag) + IPC_RID_MAX + 16 < (size_t)IPC_FRAG_MAX) {
                     size_t fl0 = strlen(frag);
-                    snprintf(frag + fl0, sizeof frag - fl0, "%s\"rid\":\"%s\"", fl0 ? "," : "", ridm->str);
+                    snprintf(frag + fl0, (size_t)IPC_FRAG_MAX - fl0, "%s\"rid\":\"%s\"", fl0 ? "," : "", ridm->str);
                 }
                 if (err) {
                     char lg[400];
@@ -761,16 +763,30 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                     b->log(lg);
                 }
             } else err = "unknown op";
-            int w = snprintf(out, sizeof out, "{\"v\":%d,\"id\":%ld,\"op\":\"%s\",\"ok\":%s%s%s%s%s%s}\n", IPC_PROTOCOL, id,
+            int w = snprintf(out, (size_t)(IPC_FRAG_MAX + 1024), "{\"v\":%d,\"id\":%ld,\"op\":\"%s\",\"ok\":%s%s%s%s%s%s}\n", IPC_PROTOCOL, id,
                              op && !op->is_num ? op->str : "", ok && !err ? "true" : "false", frag[0] ? "," : "", frag,
                              err ? ",\"error\":\"" : "", err ? err : "", err ? "\"" : "");
-            if (w <= 0 || w >= (int)sizeof out || !send_all(fd, out, (size_t)w)) return;
-            if (authed == -1) return; /* a wrong token ends the connection */
+            pthread_mutex_unlock(&g_req_mu);
+            if (w <= 0 || w >= (int)sizeof cb->out || !send_all(fd, out, (size_t)w)) { free(cb); return; }
+            if (authed == -1) { free(cb); return; } /* a wrong token ends the connection */
             size_t rest = at - (size_t)(nl + 1 - line);
             memmove(line, nl + 1, rest + 1); at = rest;
         }
-        if (at >= sizeof line - 1) return; /* a line longer than about 20 KB: drop the client (engineer 74: a fallback line with its divisions) */
+        if (at >= sizeof cb->line - 1) break; /* a line longer than about 20 KB: drop the client (engineer 74: a fallback line with its divisions) */
     }
+    free(cb);
+}
+
+#define IPC_CLIENTS_MAX 16
+static int g_clients;
+typedef struct { int fd; const ipc_backend *b; ipc_policy *p; rate_state *rs; rid_table *rt; const char *token; } client_arg;
+static void *client_thread(void *a) {
+    client_arg *ca = (client_arg *)a;
+    handle(ca->fd, ca->b, ca->p, ca->rs, ca->rt, ca->token);
+    close(ca->fd);
+    free(ca);
+    __atomic_sub_fetch(&g_clients, 1, __ATOMIC_ACQ_REL);
+    return NULL;
 }
 
 int ipc_serve(const char *sock, const ipc_backend *b, ipc_policy *p) {
@@ -796,7 +812,7 @@ int ipc_serve(const char *sock, const ipc_backend *b, ipc_policy *p) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) { b->log("\"event\":\"ipc_off\",\"reason\":\"socket()\""); return 0; }
     fcntl(fd, F_SETFD, FD_CLOEXEC);
-    if (bind(fd, (struct sockaddr *)&a, sizeof a) || chmod(sock, 0600) || listen(fd, 1)) {
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) || chmod(sock, 0600) || listen(fd, 16)) {
         snprintf(lg, sizeof lg, "\"event\":\"ipc_off\",\"reason\":\"bind/listen: %s\"", strerror(errno));
         b->log(lg); close(fd); return 0;
     }
@@ -816,10 +832,23 @@ int ipc_serve(const char *sock, const ipc_backend *b, ipc_policy *p) {
         int one = 1; setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
         if (!peer_is_us(c)) { b->log("\"event\":\"ipc_reject\",\"reason\":\"peer is another user\""); close(c); continue; }
-        b->log("\"event\":\"ipc_client\"");
-        handle(c, fd, b, p, &rs, &rt, token);
+        /* every client its own thread (IPC_CLIENTS_MAX at once); a client beyond that is told so and closed */
+        int busy = __atomic_load_n(&g_clients, __ATOMIC_ACQUIRE) >= IPC_CLIENTS_MAX;
+        client_arg *ca = busy ? NULL : (client_arg *)malloc(sizeof *ca);
+        pthread_t th;
+        if (ca) {
+            ca->fd = c; ca->b = b; ca->p = p; ca->rs = &rs; ca->rt = &rt; ca->token = token;
+            __atomic_add_fetch(&g_clients, 1, __ATOMIC_ACQ_REL);
+            if (pthread_create(&th, NULL, client_thread, ca) == 0) { pthread_detach(th); b->log("\"event\":\"ipc_client\""); continue; }
+            __atomic_sub_fetch(&g_clients, 1, __ATOMIC_ACQ_REL);
+            free(ca);
+        }
+        static const char full[] = "{\"v\":1,\"id\":0,\"op\":\"\",\"ok\":false,\"error\":\"too many clients at once\"}\n";
+        send_all(c, full, sizeof full - 1);
+        b->log("\"event\":\"ipc_reject\",\"reason\":\"too many clients at once\"");
         close(c);
     }
+    while (__atomic_load_n(&g_clients, __ATOMIC_ACQUIRE) > 0) usleep(10000); /* the kill switch ends every client within 1 s */
     close(fd); unlink(sock);
     b->log("\"event\":\"ipc_closed\"");
     return 1;

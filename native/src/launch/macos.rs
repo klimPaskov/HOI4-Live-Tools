@@ -2213,6 +2213,8 @@ impl MacClock {
                 "ms": started.elapsed().as_millis() as u64,
                 "ok": result.is_ok(),
                 "error": result.as_ref().err().map(|e| e.code),
+                // the error's own text (an inproc_channel or a refusal says why), cut to keep the row short
+                "error_message": result.as_ref().err().map(|e| e.message.chars().take(300).collect::<String>()),
                 "paused_before": verdict.before,
                 "paused_after": verdict.after,
                 "self_pause": verdict.ours,
@@ -10240,6 +10242,14 @@ impl MacClock {
             };
             // the states the new arrow must reach: the line's states, or the one target state
             let want: Vec<i32> = across.clone().unwrap_or_else(|| vec![state]);
+            // an army group's offensive toward these states already attached (with divisions) is answered as it stands,
+            // read back, never sent again (a re-send stood queued or failed on the channel)
+            if group_post && replace_order.is_none() {
+                if let Some(standing) = armies::group_offensive_standing(&plan_before, &want) {
+                    return Ok(json!({"result": "already_attached", "standing": standing, "army": army,
+                        "plan": plan_before, "reason": "an offensive of this army group toward these states already holds divisions: nothing was sent"}));
+                }
+            }
             let retry = actions.receipt_exists(id);
             // engineer 89: a plain new offensive is orders.new_front (family orders): COrderNewFrontCommand makes the
             // arrow and its target line under the parent front, exactly as the X stroke does (s89a: the same tree)
@@ -14487,6 +14497,9 @@ fn offensive_in_process(
     let reply = ch.orders_post(req)?;
     if inproc::game_refused(&reply) {
         return Err(inproc::refused_error("offensive"));
+    }
+    if let Some(e) = inproc_orders::line_source_refusal(&reply) {
+        return Err(e);
     }
     if !inproc::all_posted(&reply) {
         return Err(Error::new(
