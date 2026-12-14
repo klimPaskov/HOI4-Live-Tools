@@ -74,6 +74,13 @@ pub fn order(o: &core_draft::Order) -> exec_core::Order {
         if let Some(a) = o.args["army"].as_str().or(o.args["source"].as_str()) {
             c.objects.push(format!("army:{a}"));
         }
+        // a group's creation names its armies: two of them in one hour are two orders, never one
+        // key the core holds pending (a live bed: two group creations with no objects shared the
+        // core's unchanged-cause key; the first was refused army_unknown and every later one was
+        // refused "pending since" for 30 game days: no group formed)
+        for a in o.args["armies"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            c.objects.push(format!("army:{a}"));
+        }
     }
     c.cause = o.cause.clone();
     c.value = o.value;

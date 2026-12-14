@@ -208,7 +208,14 @@ fn first_hour_on_a_start_the_lane_has_never_seen_builds_the_command_structure() 
     });
     assert!(tools.contains(&"hoi4_army_assign"), "unassigned divisions folded into armies: {tools:?}");
     assert!(tools.contains(&"hoi4_army_detach"), "the over-limit army spills: {tools:?}");
-    assert!(tools.contains(&"hoi4_army_group_create"), "armies grouped: {tools:?}");
+    // the group names the armies as they will stand: in the hour the structure reshapes them it
+    // waits for the read that shows the reshaping (a live bed: a group of an army merged in the
+    // same pass was refused army_unknown); a group in this hour names no reshaped army
+    let reshaped: Vec<&str> = orders.iter().filter(|o| o["tool"] == "hoi4_army_merge" || o["tool"] == "hoi4_army_detach")
+        .flat_map(|o| ["army", "source", "target", "into"].map(|k| o["args"][k].as_str())).flatten().collect();
+    for o in orders.iter().filter(|o| o["tool"] == "hoi4_army_group_create") {
+        assert!(o["args"]["armies"].as_array().unwrap().iter().all(|a| !reshaped.contains(&a.as_str().unwrap())), "{o}");
+    }
     // the line's holders: in the first hour, or in the next when the structure reshapes the
     // armies first (a merged or filled army gets its orders once the reshaping is sent)
     game.hour.borrow_mut().0 += 1;
