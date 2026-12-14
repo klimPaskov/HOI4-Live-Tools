@@ -2598,3 +2598,50 @@ fn the_prepared_operation_executes_before_the_declaration_and_the_declaration_wa
     assert!(early.iter().all(|(_, v)| v["missing"].as_i64().unwrap_or(0) > 0), "{:?}", early.iter().find(|(_, v)| v["missing"] == 0));
 }
 
+
+/// EVERY ARMY ON THE ATTACKING SIDE ATTACKS: the recorded war bed of a dated declaration, whose
+/// live run kept a 20-division army on the target's border outside every group plan holding its
+/// share with fronts for the whole war (a third of the force executing from the sixth war day):
+/// at war, each army in no group plan and in no group with a front whose divisions stand mostly
+/// on the target's border gets an offensive toward the war's objective and executes it within
+/// the war's first day; no such army is given a bare hold front; a cover of another border is
+/// never one of them.
+#[test]
+fn an_army_on_the_attacking_side_outside_every_group_plan_attacks_and_executes() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_group_holding_another_border_s_cover.json")).unwrap();
+    let bed = &f["beds"][0];
+    let run = run_war_bed_gated(bed, &mut |_, _| None);
+    let reads = bed["reads"].as_array().unwrap();
+    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
+    let r = reads.iter().find(|r| r["hour"].as_i64() == Some(war)).unwrap();
+    let p = read_picture(war, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]));
+    let (w, m) = front(&p);
+    let sides = super::alloc::state_sides(&m, &BTreeSet::from(["POL".to_string()]));
+    let grouped_front = |a: &super::world::Army| a.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front")));
+    let outside: Vec<&super::world::Army> = w.armies.iter().filter(|a| !a.divs.is_empty() && a.group.is_none() && !grouped_front(a)
+        && super::alloc::army_side(&w, a, &sides) == super::alloc::Side::Attack).collect();
+    let names: Vec<&str> = outside.iter().map(|a| a.name.as_str()).collect();
+    eprintln!("war read {war}; ungrouped attacking armies {names:?}");
+    assert!(!names.is_empty(), "the bed holds an ungrouped army on the attacking side at war");
+    for a in &outside {
+        let off = run.sent.iter().find(|(h, o)| *h >= war && o.tool == "hoi4_army_offensive" && o.args["army"] == a.name.as_str()).map(|(h, o)| (*h, o.args.clone()));
+        let ex = run.sent.iter().find(|(h, o)| *h >= war && o.tool == "hoi4_army_plan" && o.args["army"] == a.name.as_str() && o.args["execute"] == true).map(|(h, _)| *h);
+        let hold = run.records.iter().find(|x| x["hold"] == true && x["args"]["army"] == a.name.as_str() && x["hour"].as_i64().is_some_and(|h| h >= war));
+        eprintln!("  {}: {} divisions, offensive {off:?}, execute {ex:?}", a.name, a.divs.len());
+        assert!(hold.is_none(), "{} given a hold front: {:?}", a.name, hold);
+        let (oh, args) = off.unwrap_or_else(|| panic!("{} gets an offensive", a.name));
+        assert!(oh - war < DAY_H, "{}: offensive within the war's first day ({oh})", a.name);
+        assert!(!w.is_own(args["state_id"].as_u64().unwrap() as u32), "the offensive aims at enemy land: {args}");
+        assert!(ex.is_some_and(|h| h >= oh && h - war < DAY_H), "{}: executes after its offensive in the first day: {ex:?}", a.name);
+    }
+    // a cover of another border is never made an attacker
+    for (h, o) in run.sent.iter().filter(|(h, o)| *h >= war && o.cause.ends_with(":attacker_execute")) {
+        let r = reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= *h).unwrap();
+        let p = read_picture(*h, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]));
+        let (w, m) = front(&p);
+        let sides = super::alloc::state_sides(&m, &BTreeSet::from(["POL".to_string()]));
+        let a = &w.armies[w.army_index[o.args["army"].as_str().unwrap()]];
+        assert_eq!(super::alloc::army_side(&w, a, &sides), super::alloc::Side::Attack, "hour {h}: {}", a.name);
+    }
+}
+const DAY_H: i64 = 24;

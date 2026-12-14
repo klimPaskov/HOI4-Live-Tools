@@ -220,6 +220,21 @@ pub fn draw(
     let at_war: BTreeSet<&String> = m.segments.iter().filter(|g| g.relation == Relation::War).map(|g| &g.tag).collect();
     let mut drawn: BTreeSet<String> = BTreeSet::new();
     for op in ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
+        // EVERY ARMY ON THE ATTACKING SIDE ATTACKS (a live war bed: a 20-division army on the
+        // target's border outside every group plan held its share with three fronts for the whole
+        // war while a third of the force executed): an army in no group plan and in no group
+        // with a front, whose divisions stand mostly on this operation's border (its side by its
+        // own divisions: a cover of another border keeps holding), takes its own front, its
+        // offensive along the axis to the war's objective and executes
+        let sides = super::alloc::state_sides(m, &op.enemies.iter().cloned().collect());
+        let attackers: BTreeSet<String> = w
+            .armies
+            .iter()
+            .filter(|a| !a.divs.is_empty() && !in_group.contains(&a.name) && share.get(&a.name).is_some_and(|f| !f.is_empty()))
+            .filter(|a| !a.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))))
+            .filter(|a| super::alloc::army_side(w, a, &sides) == super::alloc::Side::Attack)
+            .map(|a| a.name.clone())
+            .collect();
         let capital = w
             .states
             .values()
@@ -229,7 +244,9 @@ pub fn draw(
             .map(|s| s.id);
         // each axis its own objective: a state another army already aims at is taken last
         let mut claimed: BTreeSet<StateId> = BTreeSet::new();
-        for army in op.armies() {
+        let mut armies: Vec<String> = op.armies().into_iter().collect();
+        armies.extend(attackers.iter().filter(|a| !op.armies().contains(*a)).cloned());
+        for army in armies {
             let Some(&ai) = w.army_index.get(&army) else { continue };
             let a = &w.armies[ai];
             let Some(facing) = share.get(&army).filter(|f| !f.is_empty()).cloned() else { continue };
@@ -246,8 +263,9 @@ pub fn draw(
             if enemies.is_empty() || !enemies.iter().any(|e| op.enemies.contains(e)) {
                 continue;
             }
-            // with a group plan standing, the war is fought by it: armies outside it hold
-            if !plans.is_empty() {
+            // with a group plan standing, the war is fought by it and the attacking armies outside
+            // it; the others hold
+            if !plans.is_empty() && !attackers.contains(&army) {
                 continue;
             }
             drawn.insert(army.clone());
@@ -258,8 +276,12 @@ pub fn draw(
                 .find(|o| o.states.is_empty() || o.states.iter().any(|s| facing.contains(s) || m.segments.iter().any(|g| g.own_state == *s && op.enemies.contains(&g.tag))));
             // an offensive still has work while a state it aims at is not ours
             let live = |o: &super::world::PlanOrder| o.states.is_empty() || o.states.iter().any(|s| !w.is_own(*s));
+            // (an attacker's offensive read back counts as standing, as a group's does)
+            let applied_off = attackers.contains(&army) && ledger.sent.get(&format!("army:{army}|offensive")).is_some_and(|s| {
+                s.state == SentState::Applied && s.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok()).is_some_and(|o| !w.is_own(o))
+            });
             let mut offensive = a.orders.iter().any(|o| o.kind == "offensive" && live(o))
-                || front_here.is_some_and(|f| f.children.iter().any(live));
+                || front_here.is_some_and(|f| f.children.iter().any(live)) || applied_off;
             // a stalled axis: its objective not taken in the days the odds give it (one day per
             // even chance: 1/p days at the attacker's share p on the army's segments, at least
             // two); its objective is handed on (the neighbour may take it) and it draws the next
@@ -423,6 +445,21 @@ pub fn draw(
                 // its live line's targets are its own: no other army aims there
                 for o in a.orders.iter().filter(|o| o.kind == "offensive").chain(front_here.iter().flat_map(|f| f.children.iter())) {
                     claimed.extend(o.states.iter().copied());
+                }
+                // an attacker outside the group plans executes its own offensive at once (the
+                // control step's execute follows the allocation's attack tasks, which the group
+                // plans' armies take first)
+                if attackers.contains(&army) && !a.executing {
+                    let key = format!("army:{army}|execute");
+                    let cause = format!("{}:attacker_execute", op.id);
+                    if ledger.may_send_judged_by_world(&key, &cause, hour, EXECUTE_SETTLE) {
+                        let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
+                        ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
+                        let args = json!({"army": army, "execute": true});
+                        records.push(json!({"kind": "battle_line", "operation": op.id, "hour": hour, "chosen": "hoi4_army_plan", "args": args, "attacker": true,
+                            "reason": format!("{}: {army} stands on the attacking side outside every group plan: it executes its own offensive", op.id)}));
+                        orders.push(Order { id, lane: LANE, tool: "hoi4_army_plan".into(), args, objects: vec![format!("army:{army}")], cause, value: 4.0, expect: None, undoes: vec![] });
+                    }
                 }
                 continue;
             };
