@@ -1358,3 +1358,32 @@ fn a_never_taken_decision_is_named_and_one_short_of_power_is_valued() {
     assert!(!why.contains("d_gated"), "a decision the game's trigger holds is not weighed: {why}");
     assert!(!why.contains("none enabled is affordable and unheld"), "{why}");
 }
+
+/// A recorded 150-day war bed: the research lane sent one slot's technology every game hour after
+/// its route refused it (1,234 ui_route_only rows). A route refusal holds the technology like the
+/// game's refusal, until the researched set changes or a game day passes; input_busy (it never
+/// reached the game) holds nothing.
+#[test]
+fn a_route_refused_technology_is_held_a_day_not_resent_hourly() {
+    let plan = json!({"executor": {"core": true}});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h = 5000;
+    let pic = |h| {
+        let mut p = pic_of(h, &["research_slot_available"], &[]);
+        p.sections.insert("research".into(), crate::exec_core::Section { counter: 1, body: std::sync::Arc::new(json!({"slots": []})), hour: h, error: None });
+        p
+    };
+    let o = |r: Result_| Outcome { id: "research:0:x".into(), lane: "research", tool: "hoi4_research_start".into(), hour: h, result: r };
+    let mut l = ResearchLane::default();
+    l.sent.insert("research:0:x".into(), "x".into());
+    let d = l.decide(&pic(h), &mem, &plan, &[o(Result_::Refused("ui_route_only".into()))], &[]);
+    assert!(l.held.contains_key("x"), "{:?}", d.records);
+    l.decide(&pic(h + 1), &mem, &plan, &[], &[]);
+    assert!(l.held.contains_key("x"), "still held the next hour");
+    l.decide(&pic(h + DAY), &mem, &plan, &[], &[]);
+    assert!(!l.held.contains_key("x"), "asked again after a game day");
+    let mut l = ResearchLane::default();
+    l.sent.insert("research:0:x".into(), "x".into());
+    l.decide(&pic(h), &mem, &plan, &[o(Result_::Refused("input_busy".into()))], &[]);
+    assert!(!l.held.contains_key("x"), "input_busy never reached the game");
+}

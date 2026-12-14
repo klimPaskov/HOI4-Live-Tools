@@ -25,9 +25,9 @@
     },
     "camera": {
       "type": "boolean",
-      "default": true,
+      "default": false,
       "x-owner": "executor",
-      "description": "false switches off the spectator camera's step after every tick (plan_run.rs spectator_step; also HOI4_SPECTATOR_CAMERA=off)"
+      "description": "true runs the spectator camera's step after every tick (plan_run.rs spectator_step; filmed runs only: it decides nothing and holds the shared input); default off, also on with HOI4_SPECTATOR_CAMERA=on"
     },
     "_rules": {
       "x-owner": "executor",
@@ -1957,6 +1957,7 @@
         "quiet_rest": {"type": "boolean", "default": true, "description": "false: a lane whose last input turns found nothing does not rest (plan_run.rs quiet_rests)"},
         "war_floor": {"type": "boolean", "default": true, "description": "false: at war a lane past the fairness's promise gets no input turn of its own in a tick the fairness did not serve"},
         "sweep_while_declaring": {"type": "boolean", "default": true, "description": "false holds the sweep's command orders while a declaration waits"},
+        "command_round": {"type": "boolean", "description": "the command round (plan_run.rs command_round): after the tick's own turns every lane not judged in this game hour has a turn by command alone; an order that needs the input or a panel read is not sent and the lane is owed the input. Default: on under executor.core, off otherwise; true or false sets it either way"},
         "why": {
           "type": "string",
           "description": "Free text for people and the player; never read by the executor."

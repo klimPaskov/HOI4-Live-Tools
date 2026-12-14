@@ -102,6 +102,10 @@ const NOT_THE_GAMES_WORD: &[&str] = &[
     "timeout",
 ];
 
+/// Route refusals among them: the same order answers the same until the route changes (a
+/// module family switched on, a new build), so a lane holds it instead of sending it hourly.
+const ROUTE_REFUSALS: &[&str] = &["ui_route_only", "inproc_route_unavailable", "module_declined"];
+
 /// The game's own refusal code of an outcome, None for an applied, pending or deferred order and
 /// for an outcome that is not the game's word ([`NOT_THE_GAMES_WORD`]).
 pub(crate) fn games_refusal(result: &Result_) -> Option<&str> {
@@ -300,6 +304,9 @@ pub struct ResearchLane {
     goals: Vec<String>,
     /// slot -> hour of an order not yet judged (the slot is not ordered again meanwhile)
     waiting: HashMap<i64, GameHour>,
+    /// tech -> the hour its order's route refused it (the module declined, no in-process route):
+    /// held as the game's refusal is, until the researched set changes or a game day passes
+    route_held: HashMap<String, GameHour>,
     /// the slots read (hoi4_research) and its hour, when the image's research section has none
     slots: Option<(GameHour, Value)>,
     /// the hour the game's research_slot_available alert rose (the offer read before it is stale)
@@ -439,6 +446,18 @@ impl Lane for ResearchLane {
             if let Some(slot) = slot {
                 self.waiting.remove(&slot);
             }
+            // THE ROUTE'S REFUSAL IS NOT RESENT HOURLY: a module that declined the order, or a
+            // kind with no in-process route, answers the same next hour (a recorded 150-day bed:
+            // one slot's technology sent every hour, 1,234 ui_route_only and 3,836 input_busy
+            // rows); held like the game's refusal until the researched set changes or a day passes
+            if let (Some(why), Some(tech)) = (due_again(&o.result), self.sent.get(&o.id)) {
+                if ROUTE_REFUSALS.iter().any(|c| why.contains(c)) {
+                    self.held.insert(tech.clone(), sig);
+                    self.route_held.insert(tech.clone(), pic.hour);
+                    d.records.push(json!({"kind": "hold", "by": "pool:research", "chose": {"id": tech},
+                        "why": format!("its route refused it ({why}): held until the researched set changes or a game day passes")}));
+                }
+            }
             if let (Some(why), Some(tech)) = (not_taken, self.sent.get(&o.id).cloned()) {
                 self.held.insert(tech.clone(), sig);
                 d.records.push(json!({"kind": "hold", "by": "pool:research",
@@ -465,6 +484,12 @@ impl Lane for ResearchLane {
         // an order unjudged for a day no longer reserves its slot
         self.waiting.retain(|_, at| pic.hour - *at < DAY);
         self.held.retain(|_, at| *at == sig);
+        for (tech, at) in &self.route_held {
+            if pic.hour - *at >= DAY {
+                self.held.remove(tech);
+            }
+        }
+        self.route_held.retain(|t, _| self.held.contains_key(t));
         // the offer: this hour's read (with the plan's goals when the read carries them), else
         // the one kept
         self.goals = owners::tech_goals(plan);
@@ -3135,7 +3160,12 @@ impl Lane for OfficerCorpsLane {
                             continue;
                         }
                         let value = if stake > 0.0 { stake * points } else { points };
-                        (1, value / cost.max(1.0), format!(
+                        // a spirit whose script has an available/visible trigger the read does
+                        // not evaluate comes after every spirit without one: its pick was the
+                        // order the game ignored and polled 3 s for, again and again (a recorded
+                        // war bed: 15 officer corps orders, 42-55 s of the shared input)
+                        let rank = if o["conditional"] == json!(true) { 0 } else { 1 };
+                        (rank, value / cost.max(1.0), format!(
                             "by value: {points:.3} modifier points{} for {cost:.0} {branch} experience ({})",
                             if stake > 0.0 { format!(" x stake {stake:.3} of the targets the {branch} experience serves") } else { String::new() },
                             owners::DOCTRINE_SCALE))
@@ -3155,7 +3185,7 @@ impl Lane for OfficerCorpsLane {
         best.retain(|branch, (rank, score, spirit, _, _, cost, _)| {
             let doctrine = self.doctrines.as_ref().and_then(|r| owners::best_doctrine_per_xp(r, branch, plan, h));
             match doctrine {
-                Some((id, per, dcost)) if *rank == 1 && per > *score => {
+                Some((id, per, dcost)) if *rank <= 1 && per > *score => {
                     let line = format!("{branch}: the experience goes to the doctrine {id} ({per:.4} per point for {dcost:.0}) before the spirit {spirit} ({score:.4} per point for {cost:.0}; {})", owners::DOCTRINE_SCALE);
                     if self.saving_told.get(branch).is_none_or(|t| h - *t >= DAY) {
                         self.saving_told.insert(branch.clone(), h);
