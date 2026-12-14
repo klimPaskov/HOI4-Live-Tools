@@ -570,6 +570,8 @@ struct WarGame {
     /// the receipt is already final at the post (the live in-process tools read the game back at
     /// once: Verified at the post), so no verdict follows in a later picture
     final_receipt: bool,
+    /// the game's speed (internal 0..4): the core's clock writes set it, the module's answer reads it back
+    speed: RefCell<u8>,
 }
 
 impl WarGame {
@@ -583,6 +585,7 @@ impl WarGame {
             sent: RefCell::new(Vec::new()),
             next_order: RefCell::new(1),
             final_receipt: false,
+            speed: RefCell::new(4),
         }
     }
     fn apply(&self, tool: &str, args: &Value) -> bool {
@@ -641,7 +644,7 @@ impl Tools for WarGame {
         let h = *self.hour.borrow();
         match name {
             "hoi4_snapshot" => {
-                let secs = json!({"clock": {"player": "GER", "speed": 4, "paused": false},
+                let secs = json!({"clock": {"player": "GER", "speed": *self.speed.borrow(), "paused": false},
                     "armies": self.armies.borrow().clone(), "wars": self.f["wars"], "battles": {"list": []},
                     "divisions": self.f["divisions"],
                     "orders": {"verdicts": std::mem::take(&mut *self.verdicts.borrow_mut())}});
@@ -671,6 +674,11 @@ impl Tools for WarGame {
                     }
                 }
                 Ok(json!({"posted": results.len(), "results": results}))
+            }
+            "hoi4_time" if args.get("speed").is_some() => {
+                *self.speed.borrow_mut() = args["speed"].as_u64().unwrap_or(4) as u8;
+                Ok(json!({"receipt": {"status": "Verified"}, "route": "module",
+                    "clock": {"speed": *self.speed.borrow(), "paused": false}}))
             }
             _ => Ok(json!({"status": "Verified"})),
         }

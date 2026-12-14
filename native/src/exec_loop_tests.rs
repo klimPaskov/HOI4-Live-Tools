@@ -636,10 +636,14 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
     assert!(seen.iter().any(|o| o.tool == "hoi4_research_start" && matches!(o.result, Result_::Refused(_) | Result_::Diverged(_))), "{seen:?}");
 }
 
-/// The process's one input lane: reentrant on its own thread; the speed writer's try never waits
-/// behind an input order another thread runs (it writes the next hour instead).
+/// The process's one input lane: reentrant on its own thread; a try never waits behind an input
+/// order another thread runs.
+/// Tests that hold the process's one input lane run one at a time (the lane is process-wide).
+static LANE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn the_input_lane_is_one_lock_reentrant_and_the_writer_never_waits_on_it() {
+    let _serial = LANE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(with_input(|| with_input(|| 7)), 7, "reentrant");
     let (tx, rx) = std::sync::mpsc::channel();
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
@@ -653,11 +657,11 @@ fn the_input_lane_is_one_lock_reentrant_and_the_writer_never_waits_on_it() {
     assert!(try_with_input(|| ()).is_none(), "busy: the writer does not wait");
     go_tx.send(()).unwrap();
     t.join().unwrap();
-    assert!(try_with_input(|| ()).is_some());
+    assert_eq!(with_input(|| 1), 1, "released");
     assert!(is_input_call("hoi4_train", &json!({"lease_token": "L"})));
     assert!(!is_input_call("hoi4_orders", &json!({"lease_token": "L"})), "in-process batches never take it");
     assert!(!is_input_call("hoi4_time", &json!({"lease_token": "L"})), "a clock read never takes it");
-    assert!(is_input_call("hoi4_time", &json!({"lease_token": "L", "speed": 2})));
+    assert!(!is_input_call("hoi4_time", &json!({"lease_token": "L", "speed": 2})), "a clock write is the module's post, never the input lane");
 }
 
 /// THE INVARIANT: no order the core sent is left without an outcome when a run call ends, with
@@ -666,6 +670,7 @@ fn the_input_lane_is_one_lock_reentrant_and_the_writer_never_waits_on_it() {
 /// decision); nothing stays in flight, queued or running across calls.
 #[test]
 fn no_order_is_left_in_flight_without_an_outcome_at_a_stop_a_call_end_or_a_poster_failure() {
+    let _serial = LANE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
     struct Game {
@@ -777,4 +782,85 @@ fn no_order_is_left_in_flight_without_an_outcome_at_a_stop_a_call_end_or_a_poste
     let never_ran = seen.lock().unwrap().iter().chain(c.outcomes.values().flatten())
         .filter(|o| matches!(&o.result, Result_::Diverged(d) if d.starts_with("never_ran"))).count();
     eprintln!("sent {} never_ran {never_ran} inputs {} posts {}", sent.len(), game.inputs.load(Ordering::Relaxed), game.posts.load(Ordering::Relaxed));
+}
+
+/// THE WAR SPEED, HELD (a live war bed: 19 writes between the top and the slowest every 5 to 50
+/// game hours as orders waited and drained; the cycle 211-282 ms, a game hour at the top 81-232
+/// ms). While an operation runs: the fastest speed whose game hour holds the core's slowest hour
+/// of the day, the same speed however the waiting orders come and go; down at once only when unit
+/// orders wait at a speed the day's slowest hour does not fit; up only at the next game day, by
+/// that day's measurements.
+#[test]
+fn while_an_operation_runs_the_war_speed_is_held_from_the_measured_cycle_and_game_hour() {
+    let t0 = Instant::now();
+    let mut p = SpeedPolicy::default();
+    // a game hour at the top of 120 ms (240 at 3, 480 at 2 ... derived until measured)
+    for h in 0..10 {
+        p.observe(h, Some(4), false, 0.0, t0 + std::time::Duration::from_millis(h as u64 * 120));
+    }
+    for c in [211.0, 282.0, 230.0, 250.0] {
+        p.cycle(c);
+    }
+    p.operation = Some("op_poland".into());
+    let w = p.want(100, Some(4), false, None, false, t0);
+    assert_eq!(w, Some(json!({"speed": 2})), "282 ms fits 480 ms at the game's speed 3, not 240 at its speed 4: {}", p.last_reason);
+    assert!(p.last_reason.contains("op_poland") && p.last_reason.contains("282"), "{}", p.last_reason);
+    // the orders wait and drain for the rest of the day: no write, ever (no sawtooth)
+    let mut writes = 0;
+    for h in 101..124 {
+        let pressure = (h % 3 == 0).then(|| "at war 2 game hours went by unseen while 4 unit orders waited".to_string());
+        if pressure.is_none() {
+            p.clear();
+        }
+        p.cycle(240.0);
+        writes += usize::from(p.want(h, Some(2), false, pressure, false, t0).is_some());
+    }
+    assert_eq!(writes, 0, "held while the operation runs");
+    // a slow hour (an hour of 600 ms) with unit orders waiting: down at once, to the speed it fits
+    p.cycle(600.0);
+    let w = p.want(124, Some(2), false, Some("at war 3 hours unseen while 6 unit orders waited".into()), false, t0);
+    assert_eq!(w, Some(json!({"speed": 1})), "{}", p.last_reason);
+    // a quiet next day: the cycle back to 200 ms: decided again a game day later, up by that day
+    p.clear();
+    for _ in 0..SpeedPolicy::WINDOW {
+        p.cycle(200.0);
+    }
+    assert_eq!(p.want(140, Some(1), false, None, false, t0), None, "not before a game day has passed");
+    assert_eq!(p.want(124 + 24, Some(1), false, None, false, t0), Some(json!({"speed": 3})), "200 ms fits 240 at the game's speed 4: {}", p.last_reason);
+    // the operation over: the peace rule (the top when nothing waits)
+    p.operation = None;
+    assert_eq!(p.want(200, Some(2), false, None, false, t0), Some(json!({"speed": 4})));
+}
+
+/// The hours between two reads went at the clock the FIRST read showed (a live war bed counted
+/// 88 hours that ran at the top as paused, the harness having paused the game before the next
+/// read; summed over rows the counter read 4,757 "paused" hours of 778).
+#[test]
+fn the_speed_counter_gives_the_hours_to_the_clock_they_ran_at() {
+    let mut p = SpeedPolicy::default();
+    p.count(Some(4), false, 0);
+    p.count(Some(4), true, 88);
+    p.count(Some(4), true, 0);
+    p.count(Some(0), false, 3);
+    p.count(Some(0), false, 5);
+    assert_eq!(p.hours_at.get("paused").copied().unwrap_or(0), 0, "{:?}", p.hours_at);
+    assert_eq!(p.hours_at["speed 5"], 88);
+    // after a paused read the game was resumed: its hours went at the clock read then
+    assert_eq!(p.hours_at["speed 1"], 3 + 5);
+}
+
+/// The clock write's answer by the module route carries the clock as read back after the write:
+/// a write is taken only if that read shows the target, and the record keeps it.
+#[test]
+fn the_clock_write_is_taken_only_if_the_read_back_shows_the_target() {
+    let ok = json!({"receipt": {"status": "Verified"}, "route": "module", "clock": {"speed": 3, "paused": false}});
+    assert!(clock_read_back(&ok, Some(3)));
+    assert!(!clock_read_back(&ok, Some(4)), "the game shows another speed");
+    let paused = json!({"receipt": {"status": "Verified"}, "route": "module", "clock": {"speed": 3, "paused": true}});
+    assert!(!clock_read_back(&paused, Some(3)), "a speed write on a paused game is not taken");
+    assert_eq!(clock_of_answer(&ok), json!({"speed": 3, "paused": false}));
+    // the keys' answer without a clock read: the receipt decides, its detail is kept
+    let keys = json!({"receipt": {"status": "Verified", "detail": {"speed": 3}}, "route": "keys", "clock": {"speed": null, "paused": null}});
+    assert!(clock_read_back(&keys, Some(3)));
+    assert_eq!(clock_of_answer(&keys), json!({"speed": 3}));
 }

@@ -528,6 +528,9 @@ impl UnitsLane {
         // the active operations' group plans (one group front, one group offensive, executed);
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
         let gp = super::lines::group_plans(&self.mem.ops, &w, &m);
+        // the operations running, for the core's speed writer: a war speed is held while one runs
+        rep.writes.push(("units:operation".to_string(), json!({"hour": hour,
+            "ops": gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective})).collect::<Vec<_>>()})));
         // an order pending past its settle is judged from the armies read, never left for ever
         rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
         let mut cp = ControlParams::from_plan(plan);

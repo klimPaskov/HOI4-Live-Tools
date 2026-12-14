@@ -146,6 +146,15 @@ pub struct SpeedPolicy {
     /// game hours spent at each speed (0: paused)
     /// ("paused", or "speed N" on the game's own 1..5 scale)
     pub hours_at: BTreeMap<String, GameHour>,
+    /// the clock as the last read showed it: the hours up to the next read went at it
+    counted: Option<(Option<u8>, bool)>,
+    /// the core's work per game hour over the last game day (the war speed fits its peak)
+    cycles: VecDeque<f64>,
+    /// the operation running (set by the core from the units lane each hour): while one runs
+    /// the war speed is held
+    pub operation: Option<String>,
+    /// the war speed held while the operation runs: (internal speed, the hour it was set)
+    war: Option<(u8, GameHour)>,
 }
 
 impl Default for SpeedPolicy {
@@ -167,6 +176,10 @@ impl Default for SpeedPolicy {
             paused_since: None,
             resume_tried: None,
             hours_at: BTreeMap::new(),
+            counted: None,
+            cycles: VecDeque::new(),
+            operation: None,
+            war: None,
         }
     }
 }
@@ -209,6 +222,21 @@ impl SpeedPolicy {
         }
     }
 
+    /// One game hour's core work (ms): the smoothed cycle and the day's window the war speed
+    /// fits.
+    pub fn cycle(&mut self, c: f64) {
+        self.cycle_ms = if self.cycle_ms > 0.0 { 0.7 * self.cycle_ms + 0.3 * c } else { c };
+        self.cycles.push_back(c);
+        while self.cycles.len() > Self::WINDOW {
+            self.cycles.pop_front();
+        }
+    }
+
+    /// The fastest speed (at most `top`) whose game hour, measured or derived, holds `cycle` ms.
+    fn fits(&self, top: u8, cycle: f64) -> Option<u8> {
+        (0..=top).rev().find(|v| self.hour_ms_at(*v).is_some_and(|h| h >= cycle))
+    }
+
     /// The wall milliseconds of one game hour at `speed`: measured, or half the measured speed
     /// below it.
     pub fn hour_ms_at(&self, speed: u8) -> Option<f64> {
@@ -248,12 +276,49 @@ impl SpeedPolicy {
         if let Some(why) = pressure {
             self.pressure = Some(why);
         }
+        // WHILE AN OPERATION RUNS: ONE WAR SPEED, HELD. The fastest speed whose game hour
+        // holds the core's slowest hour of the last game day (a live war bed: the writer went
+        // between the top and the slowest every 5 to 50 game hours as orders waited and drained;
+        // 19 writes, the cycle 211-282 ms against a game hour at the top of 81-232 ms). It is
+        // decided again once a game day has passed (up or down, by that day's measurements), and
+        // at once only DOWN, when unit orders waited across an unseen hour at a speed the day's
+        // slowest hour does not fit. Input orders never move it: the input worker sets the speed
+        // its own order needs and the writer restores this one after it.
+        if let Some(op) = self.operation.clone() {
+            let peak = self.cycles.iter().cloned().fold(self.cycle_ms, f64::max);
+            let measured = peak > 0.0 && !self.hour_ms.is_empty();
+            let fit = if measured { self.fits(top, peak).unwrap_or(0) } else { top };
+            let decide = match self.war {
+                None => true,
+                Some((_, set)) if hour - set >= DAY => true,
+                Some((v, _)) => self.pressure.is_some() && fit < v,
+            };
+            if decide {
+                let why = if measured {
+                    format!("operation {op}: the war speed {} holds the core's slowest hour of the last day ({peak:.0} ms) in its game hour ({:.0} ms); held while the operation runs, decided again each game day",
+                        u32::from(fit) + 1, self.hour_ms_at(fit).unwrap_or(0.0))
+                } else {
+                    format!("operation {op}: the top speed until a game hour and the core's cycle are measured")
+                };
+                self.war = Some((fit, hour));
+                self.last_reason = why;
+            }
+            let (v, _) = self.war.unwrap_or((top, hour));
+            let v = v.min(top);
+            if s == v || self.asked.is_some_and(|(a, h)| a == v && hour - h < 6) {
+                return None;
+            }
+            self.asked = Some((v, hour));
+            self.last_change = Some(hour);
+            return Some(json!({"speed": v}));
+        }
+        self.war = None;
         // under pressure: the fastest speed whose measured game hour is no shorter than the
         // core's measured cycle (every hour with work seen); a speed never measured is assumed
         // to halve the hour of the one below it (hour_ms_at); with nothing measured, one step
         let (target, why) = match &self.pressure {
             Some(w) => {
-                let fits = (0..=top).rev().find(|v| self.hour_ms_at(*v).is_some_and(|h| h >= self.cycle_ms));
+                let fits = self.fits(top, self.cycle_ms);
                 match (fits, self.cycle_ms > 0.0) {
                     (Some(v), true) => (v, format!("{w}: the core's cycle {:.0} ms fits a game hour at speed {} ({:.0} ms)",
                         self.cycle_ms, u32::from(v) + 1, self.hour_ms_at(v).unwrap_or(0.0))),
@@ -285,8 +350,17 @@ impl SpeedPolicy {
         self.pressure = None;
     }
 
-    /// Game hours at each speed, for the row totals.
+    /// Game hours at each speed, for the row totals: the hours since the last read went at the
+    /// clock THAT read showed (a paused game passes no hours; a live war bed counted 88 hours
+    /// that ran at the top as "paused" because the harness had paused the game before the read
+    /// after them). The totals are the run's running sums: a row's figures are never summed
+    /// with the rows before it.
     pub fn count(&mut self, speed: Option<u8>, paused: bool, hours: GameHour) {
+        // (hours that passed after a paused read went at the clock read now: someone resumed it)
+        let (speed, paused) = match self.counted.replace((speed, paused)) {
+            Some((s0, false)) => (s0, false),
+            _ => (speed, paused),
+        };
         let k = match (paused, speed) {
             (true, _) => "paused".to_string(),
             (false, Some(v)) => format!("speed {}", u32::from(v) + 1),
@@ -325,11 +399,28 @@ pub fn write_clock(tools: &dyn Tools, args: &Value) -> Result<Value> {
 pub fn clock_read_back(a: &Value, want: Option<u8>) -> bool {
     let verified = |r: &Value| r["status"] == "Verified";
     if a.get("receipt").is_some() {
-        return verified(&a["receipt"]) && a.get("speed_receipt").is_none_or(verified);
+        let receipts = verified(&a["receipt"]) && a.get("speed_receipt").is_none_or(verified);
+        // the clock as the tool read it back after the write (the module route): it must show
+        // the target, and a running game for a speed write
+        return receipts
+            && match a.get("clock").filter(|c| !c["speed"].is_null() || !c["paused"].is_null()) {
+                Some(c) => want.is_none_or(|w| c["speed"].as_u64() == Some(u64::from(w)))
+                    && (want.is_none() || c["paused"] != json!(true)),
+                None => true,
+            };
     }
     match want {
         Some(w) => a["speed"].as_u64() == Some(u64::from(w)),
         None => a["paused"] == json!(false),
+    }
+}
+
+/// The clock as a write's answer read it back: the tool's `clock` (speed, paused), else the
+/// receipt's detail.
+pub fn clock_of_answer(a: &Value) -> Value {
+    match a.get("clock").filter(|c| !c["speed"].is_null() || !c["paused"].is_null()) {
+        Some(c) => c.clone(),
+        None => a["receipt"]["detail"].clone(),
     }
 }
 
@@ -466,9 +557,10 @@ pub fn try_with_input<T>(f: impl FnOnce() -> T) -> Option<T> {
 /// Whether a call takes the input lane: a lease-taking action, not an in-process batch, a
 /// snapshot, a plan run (its own calls take it one by one) or a pure read.
 pub fn is_input_call(name: &str, args: &Value) -> bool {
+    // the clock (read or write) is never an input-lane call: a write is the module's speed post,
+    // its keys' fallback is serialised by the server's own controller
     args.get("lease_token").is_some()
-        && !matches!(name, "hoi4_orders" | "hoi4_snapshot" | "hoi4_plan_run" | "hoi4_input_lease")
-        && !(name == "hoi4_time" && args.get("paused").is_none() && args.get("speed").is_none())
+        && !matches!(name, "hoi4_orders" | "hoi4_snapshot" | "hoi4_plan_run" | "hoi4_input_lease" | "hoi4_time")
 }
 
 /// The core is hosted by the server for the whole run (not inside a plan-run call): set while
@@ -1050,7 +1142,7 @@ impl Core {
         // a 2-3 s cycle, no speed "fitted" it, and the writer kept speed 1 for the whole bed)
         if self.last_hour.is_some() {
             let c = (self.last_loop_ms - self.last_speed_write_ms).max(0.0) + self.same_hour.1 + self.probes.1;
-            self.speed.cycle_ms = if self.speed.cycle_ms > 0.0 { 0.7 * self.speed.cycle_ms + 0.3 * c } else { c };
+            self.speed.cycle(c);
         }
         self.last_speed_write_ms = 0.0;
         // an order with ONLY an input route is work that does not fit the top speed: the writer
@@ -1095,13 +1187,20 @@ impl Core {
         // the plan's ceiling (speed.max, the game's 1..5; a test bed's or a host's wish): the
         // writer never asks above it
         self.speed.max = plan["speed"]["max"].as_u64().map_or(4, |m| (m.clamp(1, 5) - 1) as u8);
-        let wanted = self.speed.want(pic.hour, speed, paused, pressure, hold, Instant::now());
+        // the operation the units lane runs (its last word within a game day)
+        self.speed.operation = self.mem.get("units:operation").filter(|v| {
+            v["hour"].as_i64().is_some_and(|h| pic.hour - h <= DAY) && v["ops"].as_array().is_some_and(|a| !a.is_empty())
+        }).map(|v| v["ops"].as_array().into_iter().flatten().filter_map(|o| o["op"].as_str()).collect::<Vec<_>>().join(","));
+        // while the input worker runs an order the clock is its own (it set the speed the order
+        // needs): the writer neither writes nor counts a fault, and restores its speed after
+        let worker_owns_clock = self.input_running.is_some();
+        let wanted = if worker_owns_clock { None } else { self.speed.want(pic.hour, speed, paused, pressure, hold, Instant::now()) };
         // a write not read back is asked again every hour until the game shows it
-        let retry = self.speed_unwritten.as_ref().map(|(a, _)| a.clone()).filter(|a| match a["speed"].as_u64() {
+        let retry = self.speed_unwritten.as_ref().map(|(a, _)| a.clone()).filter(|a| !worker_owns_clock && match a["speed"].as_u64() {
             Some(w) => speed.map(u64::from) != Some(w) || paused,
             None => paused,
         });
-        if wanted.is_none() && retry.is_none() {
+        if wanted.is_none() && retry.is_none() && !worker_owns_clock {
             self.speed_unwritten = None;
         }
         if let Some(target) = wanted.or(retry) {
@@ -1110,14 +1209,14 @@ impl Core {
             // core order, and read back from the tool's receipt
             let args = speed_args(&target, &self.run, pic.hour, lease);
             let t = Instant::now();
-            // under the process's input lane: never interleaved with an input order (the input
-            // worker sets the speed its order needs itself); busy = written next hour
-            let answer = try_with_input(|| write_clock(tools, &args))
-                .unwrap_or_else(|| Err(crate::error::Error::new("input_busy", "an input order holds the input lane: written next hour")));
+            // the module's speed post (tens of ms); never in the input lane: the clock write is
+            // no click, and the keys' fallback is serialised by the server's own controller
+            // (input_busy: waited for within the hour by write_clock, else asked next hour)
+            let answer = write_clock(tools, &args);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             self.last_speed_write_ms = ms;
             let verdict = match &answer {
-                Ok(a) => json!({"ok": clock_read_back(a, want), "read_back": a["receipt"]["detail"].clone(), "ms": ms}),
+                Ok(a) => json!({"ok": clock_read_back(a, want), "read_back": clock_of_answer(a), "route": a["route"].clone(), "ms": ms}),
                 Err(e) => json!({"ok": false, "code": e.code, "message": e.message, "ms": ms}),
             };
             if verdict["ok"] == json!(true) {
