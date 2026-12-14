@@ -160,6 +160,16 @@ pub fn hours(w: &World, p: &MarchParams, m: &Mover, from: StateId, to: StateId) 
     None
 }
 
+/// Hours for the reserve at `from` to reach `to` in a straight line between the state centres at
+/// its march speed (strategic redeployment where offered): the estimate when the reads hold no
+/// own route between them (the province graph is read only for front states). None: a centre unread.
+pub fn straight_hours(w: &World, p: &MarchParams, m: &Mover, from: StateId, to: StateId) -> Option<f64> {
+    let (a, b) = (w.state_centre.get(&from)?, w.state_centre.get(&to)?);
+    let km = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt() * p.km_per_pixel;
+    let march = km / m.kmh.unwrap_or(if m.fast { p.fast_kmh } else { p.foot_kmh });
+    Some(if m.rail { march.min(km / p.strategic_kmh) } else { march })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
