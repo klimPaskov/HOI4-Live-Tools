@@ -31,6 +31,12 @@ typedef struct {
     uint32_t status_off;     /* the country's CDecisionStatus pointer */
     uint32_t taken_off;      /* status: CPdxArray<CDecision*> of the decisions in effect (count at +0xc) */
     uint32_t list_off[2];    /* status: the two object lists its writer saves after the first */
+    uint32_t allowed_off;    /* status: CPdxArray<CDecision*> of the decisions whose `allowed` passed for the country (count
+                              * at +0xc): the list the select-decision command's authorisation slot requires ("decision X
+                              * is not allowed for TAG") and the panel walks; never the whole database */
+    uint32_t allowed_slot;   /* the command vtable slot that reads it (evidence) */
+    uint64_t visible_fn;     /* unslid: bool (CDecision *, const CCountryTag *): the category's and the decision's `visible`
+                              * (the "should_show" scope) in the country's scope, as the panel's row state asks it */
 } dec_facts;
 
 /* select_vtable: CSelectDecisionCommand's primary vtable (unslid); valid_slot: the "can do" slot */

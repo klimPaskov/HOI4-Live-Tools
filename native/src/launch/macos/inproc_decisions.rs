@@ -137,6 +137,25 @@ pub(super) fn pointer(reply: &Value, key: &str) -> Option<(u64, bool)> {
     })
 }
 
+/// The module read against the panel listing taken at the same moment (pure): the keys each has that the other lacks.
+/// Equal when both lists are empty. A targeted decision's panel rows (one per target) count as its one key.
+pub(super) fn compare_with_panel(module: &Value, panel: &Value) -> Value {
+    let keys = |v: &Value, field: &str| -> std::collections::BTreeSet<String> {
+        v["decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d[field].as_str().map(str::to_string))
+            .collect()
+    };
+    let m = keys(module, "decision");
+    let p = keys(panel, "decision");
+    let only_module: Vec<_> = m.difference(&p).cloned().collect();
+    let only_panel: Vec<_> = p.difference(&m).cloned().collect();
+    json!({"equal": only_module.is_empty() && only_panel.is_empty(), "module": m.len(), "panel": p.len(),
+        "only_module": only_module, "only_panel": only_panel})
+}
+
 /// A channel to the module unless the session is in GUI mode.
 pub(super) fn channel() -> Option<Channel> {
     (inproc::mode() != Mode::Gui).then(Channel::connect).flatten()
@@ -160,7 +179,8 @@ pub(super) fn listed(process: &dyn Process) -> Result<Value> {
         r["effects"] = super::decisions::effects(process, &key).unwrap_or(Value::Null);
     }
     Ok(json!({"decisions": list, "political_power": pp, "source": "module",
-        "database": reply["database"], "unavailable": reply["unavailable"], "truncated": reply["truncated"],
+        "database": reply["database"], "allowed": reply["allowed"], "hidden": reply["hidden"],
+        "unavailable": reply["unavailable"], "truncated": reply["truncated"],
         "main_ms": reply["main_ms"], "read_ms": reply["read_ms"]}))
 }
 
@@ -175,13 +195,25 @@ pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<V
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name": TOOL, "description": "Read-only, no window, no input, no lease: the player's decisions from the in-process module in one main-thread job. Every decision the game's own availability function allows for the player's country: decision (key), category, enabled (the game's own \"can do\" of the select-decision command, nothing posted; false for a targeted decision), blocked (null when enabled, else the first of targeted, running, cooldown, in_effect, political_power, trigger), running (its timer runs; also active_timer), in_effect, cooldown_days (null: none), cost (the script's plain cost; null when scripted), targeted, mission and effects (valued from the scripts). Also political_power held and the module's main-thread time. Take one with hoi4_decision_take (alone or in hoi4_orders).",
+    json!({"name": TOOL, "description": "Read-only, no window, no input, no lease: the player's decisions from the in-process module in one main-thread job. Exactly the decisions the player's own panel lists: the country's allowed list (its `allowed` passed) kept when visible in its scope or in effect, running or cooling down (never the whole database; more than the module's cap is an explicit error, never a cut list): decision (key), category, enabled (the game's own \"can do\" of the select-decision command, nothing posted; false for a targeted decision), blocked (null when enabled, else the first of targeted, running, cooldown, in_effect, political_power, trigger), running (its timer runs; also active_timer), in_effect, cooldown_days (null: none), cost (the script's plain cost; null when scripted), targeted, mission and effects (valued from the scripts). Also political_power held and the module's main-thread time. Take one with hoi4_decision_take (alone or in hoi4_orders).",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_read_equals_the_panel_or_names_each_difference() {
+        let module = json!({"decisions": [{"decision": "a"}, {"decision": "b"}, {"decision": "GRE_x"}]});
+        let panel = json!({"decisions": [{"decision": "a"}, {"decision": "b"}, {"decision": "b"}, {"decision": "c"}]});
+        let c = compare_with_panel(&module, &panel);
+        assert_eq!(c["equal"], false);
+        assert_eq!(c["only_module"], json!(["GRE_x"]));
+        assert_eq!(c["only_panel"], json!(["c"]));
+        let same = compare_with_panel(&json!({"decisions": [{"decision": "a"}]}), &json!({"decisions": [{"decision": "a"}]}));
+        assert_eq!(same["equal"], true);
+    }
 
     fn meta_table() -> HashMap<String, Meta> {
         meta_from(&crate::script::parse(

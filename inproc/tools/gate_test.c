@@ -82,10 +82,10 @@ int main(int argc, char **argv) {
     check("events: FROM 0 is refused", policy_event_owner(10, 0, 0, 10, ew, sizeof ew) != NULL);
     check("events: a state-scoped event (recipient 0) is refused", policy_event_owner(0, 20, 20, 10, ew, sizeof ew) && strstr(ew, "state-scoped"));
     check("events: an unreadable player is refused", policy_event_owner(10, 10, 10, 0, ew, sizeof ew) != NULL);
-    /* the family stays OFF in auto: events is not live-passed (S8R-EVENTS not run) */
+    /* events passed live (34 answers executed on 1.20.2, window gate cleared): ON under auto */
     int ev = -1;
     for (int i = 0; i < IPC_ALLOWED_COUNT; i++) if (!strcmp(IPC_ALLOWED[i], "events")) ev = i;
-    check("events: not live-passed, so OFF under auto", ev > 0 && IPC_LIVE_PASSED[ev] == 0);
+    check("events: live-passed, so ON under auto", ev > 0 && IPC_LIVE_PASSED[ev] == 1);
     /* F92 (live J1, 10 Dec): every act of the field-built families (seats T, T3, T2) WITH its values, through the rule the
      * module's post applies (cmd2_fields_args, called from macos/module.c be_post2; tools/post_rules.py proves the call
      * comes before the generic "this op takes no vals" rule). On 8de65c5f the post fell to that rule and refused them all. */

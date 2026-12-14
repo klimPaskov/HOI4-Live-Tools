@@ -127,6 +127,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "dec_key")) got = t.dec.ok ? t.dec.key_off : 0;
         else if (!strcmp(argv[a], "dec_item")) got = t.dec.ok ? t.dec.item_dec_off : 0;
         else if (!strcmp(argv[a], "dec_cooldown")) got = t.dec.ok ? t.dec.cd_days_off : 0;
+        else if (!strcmp(argv[a], "dec_allowed")) got = t.dec.ok ? t.dec.allowed_off : 0;
+        else if (!strcmp(argv[a], "dec_visible")) got = t.dec.ok ? t.dec.visible_fn : 0;
         else if (!strcmp(argv[a], "dom_own")) got = t.dominance[0].ok ? t.dominance[0].value : 0;
         else if (!strcmp(argv[a], "dom_enemy")) got = t.dominance[1].ok ? t.dominance[1].value : 0;
         else if (!strcmp(argv[a], "dom_lookup")) got = t.dominance[2].ok ? t.dominance[2].value : 0;
