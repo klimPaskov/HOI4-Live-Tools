@@ -537,6 +537,8 @@ pub struct SectionKept {
     /// The reads of the last run and their fingerprint; None = must run again.
     pub input: Option<(Vec<(u64, u32)>, u64)>,
     pub generation: u64,
+    /// The game hour of the image the reader last ran on.
+    pub hour: i32,
 }
 
 /// Writes (orders, posts, any adapter call that may change the game) since start: a read shared within one game hour

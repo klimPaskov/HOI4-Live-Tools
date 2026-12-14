@@ -191,7 +191,11 @@ pub fn draw(
     ledger: &mut Ledger,
     hour: GameHour,
     reshaped: &BTreeSet<String>,
+    plans: &[GroupPlan],
 ) -> (Vec<Order>, Vec<Value>) {
+    // the armies of a group plan fight by the group's lines, not by their own
+    let in_group: BTreeSet<String> = plans.iter().flat_map(|p| p.armies.iter().cloned()).collect();
+    let group_border: BTreeSet<StateId> = plans.iter().flat_map(|p| p.border.iter().copied()).collect();
     let mut orders = Vec::new();
     let mut records = Vec::new();
     let day = hour.div_euclid(DAY);
@@ -227,7 +231,7 @@ pub fn draw(
             let Some(&ai) = w.army_index.get(&army) else { continue };
             let a = &w.armies[ai];
             let Some(facing) = share.get(&army).filter(|f| !f.is_empty()).cloned() else { continue };
-            if a.divs.is_empty() || reshaped.contains(&army) || drawn.contains(&army) {
+            if a.divs.is_empty() || reshaped.contains(&army) || drawn.contains(&army) || in_group.contains(&army) {
                 continue;
             }
             // the front holds its whole share against every enemy at war there; the offensive
@@ -238,6 +242,10 @@ pub fn draw(
                 .filter(|e| m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *e && facing.contains(&s.own_state)))
                 .collect();
             if enemies.is_empty() || !enemies.iter().any(|e| op.enemies.contains(e)) {
+                continue;
+            }
+            // with a group plan standing, the war is fought by it: armies outside it hold
+            if !plans.is_empty() {
                 continue;
             }
             drawn.insert(army.clone());
@@ -259,15 +267,27 @@ pub fn draw(
             };
             let allowed_h = ((1.0 / p_here.max(0.05)).ceil().max(2.0) * DAY as f64) as GameHour;
             let mut stalled: Option<StateId> = None;
-            if offensive {
+            // the stall clock runs only while the plan executes (an offensive that does not
+            // execute is re-executed by the control step, never a stall)
+            if a.executing {
+                ledger.executing_since.entry(army.clone()).or_insert(hour);
+            } else {
+                ledger.executing_since.remove(&army);
+                if offensive {
+                    records.push(json!({"kind": "fault", "fault": "offensive_not_executing", "code": "offensive_not_executing", "army": army,
+                        "operation": op.id, "hour": hour, "reason": "an offensive stands and the plan does not execute: executed again, not a stall"}));
+                }
+            }
+            if offensive && a.executing {
                 if let Some(sent) = ledger.sent.get(&format!("army:{army}|offensive")) {
                     let obj = sent.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok());
+                    let ran_from = ledger.executing_since.get(&army).copied().unwrap_or(hour).max(sent.hour);
                     if let Some(o) = obj.filter(|o| !w.is_own(*o)) {
-                        if hour - sent.hour >= allowed_h && sent.state != SentState::Pending {
+                        if hour - ran_from >= allowed_h && sent.state != SentState::Pending {
                             stalled = Some(o);
                             offensive = false;
                             records.push(json!({"kind": "axis_stalled", "army": army, "operation": op.id, "hour": hour, "objective": o,
-                                "days": (hour - sent.hour) as f64 / DAY as f64, "allowed_days": allowed_h as f64 / DAY as f64, "attack_p": p_here}));
+                                "days": (hour - ran_from) as f64 / DAY as f64, "allowed_days": allowed_h as f64 / DAY as f64, "attack_p": p_here}));
                         }
                     }
                 }
@@ -320,6 +340,15 @@ pub fn draw(
                 v / (1.0 + row as f64)
             };
             let mut cands: Vec<(StateId, usize)> = rows.iter().map(|(s, r)| (*s, *r)).filter(|(s, _)| Some(*s) != stalled).collect();
+            // dropping a stalled objective never leaves the army without one: the war's
+            // objective (the capital), else the stalled one again
+            let mut fallback_why = None;
+            if cands.is_empty() {
+                if let Some(o) = war_objective(w, m, &op.enemies).or(stalled) {
+                    fallback_why = Some(if stalled.is_some() { "its only objective was marked stalled: the war's objective instead" } else { "no state across its piece: the war's objective" });
+                    cands.push((o, rows.get(&o).copied().unwrap_or(0)));
+                }
+            }
             cands.sort_by(|x, y| {
                 (claimed.contains(&x.0), -score(x.0, x.1), x.1, x.0).partial_cmp(&(claimed.contains(&y.0), -score(y.0, y.1), y.1, y.0)).unwrap()
             });
@@ -333,11 +362,15 @@ pub fn draw(
                 )
             } else if !offensive {
                 let Some(&(obj, row)) = cands.first() else {
-                    // at war with a front and nothing to attack: a fault row (no named hold here)
-                    records.push(json!({"kind": "fault", "fault": "front_without_offensive", "army": army, "operation": op.id,
-                        "hour": hour, "share": facing, "reason": "no enemy state touches the army's piece of the border"}));
+                    // at war with a front and no enemy state known at all: a fault row
+                    records.push(json!({"kind": "fault", "fault": "front_without_offensive", "code": "front_without_offensive", "army": army,
+                        "operation": op.id, "hour": hour, "share": facing,
+                        "reason": if stalled.is_some() { "its only objective is marked stalled and no war objective is known" } else { "no enemy state across its piece of the border and no war objective known" }}));
                     continue;
                 };
+                if let Some(why) = fallback_why {
+                    records.push(json!({"kind": "objective_fallback", "army": army, "operation": op.id, "hour": hour, "objective": obj, "reason": why}));
+                }
                 // the line runs across the objective's row: the unclaimed states of that row
                 // (side by side, the way the game's AI draws its offensive), the objective in it
                 let mut line: Vec<StateId> = cands
@@ -401,6 +434,11 @@ pub fn draw(
         if drawn.contains(army) || reshaped.contains(army) || facing.is_empty() {
             continue;
         }
+        // a group army holds by its group's front on the operation's border; a share elsewhere
+        // (another enemy's border) still gets its own hold
+        if in_group.contains(army) && facing.is_subset(&group_border) {
+            continue;
+        }
         let Some(&ai) = w.army_index.get(army) else { continue };
         let a = &w.armies[ai];
         let enemies: Vec<&String> = at_war
@@ -432,7 +470,7 @@ pub fn draw(
     }
     // an army with divisions and no share at war (a reserve no plan names): a fault row
     if !at_war.is_empty() {
-        for a in w.armies.iter().filter(|a| !a.divs.is_empty() && !share.contains_key(&a.name) && !reshaped.contains(&a.name)) {
+        for a in w.armies.iter().filter(|a| !a.divs.is_empty() && !share.contains_key(&a.name) && !reshaped.contains(&a.name) && !in_group.contains(&a.name)) {
             if !a.orders.iter().any(|o| o.kind == "front") {
                 records.push(json!({"kind": "fault", "fault": "army_without_front", "army": a.name, "hour": hour,
                     "reason": "at war with divisions and no piece of the border"}));
@@ -441,3 +479,214 @@ pub fn draw(
     }
     (orders, records)
 }
+
+/// THE SIMPLE WAR PLAN of one active land operation (owner's standing guidance: few front lines,
+/// executed battle plans carry the war, one army-group front, extra lines only for spearheads
+/// and holds): the army group standing most on the target's border at war fights it with ONE
+/// group front along that whole border, ONE group offensive at the objective that ends the war
+/// (the target's capital state, then the next by value as each falls), executed and read back
+/// executing every game hour; a lapse is re-executed at once. The share and cover rules keep
+/// every other border; they never decide whether this war is fought.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupPlan {
+    pub op: String,
+    pub group: String,
+    /// the operation's enemies we are at war with on this border
+    pub enemies: Vec<String>,
+    pub armies: BTreeSet<String>,
+    /// the own states on the target's hostile border
+    pub border: BTreeSet<StateId>,
+    pub objective: Option<StateId>,
+}
+
+/// The objective that ends the war: the target's state of most victory points it still controls
+/// (its capital), else the enemy state across the border with the highest value.
+fn war_objective(w: &World, m: &FrontModel, enemies: &[String]) -> Option<StateId> {
+    let theirs = |s: &&super::world::StateInfo| s.owner.as_deref().is_some_and(|o| enemies.iter().any(|e| e == o)) && !w.is_own(s.id);
+    if let Some(s) = w.states.values().filter(theirs).filter(|s| s.vp > 0.0).max_by(|a, b| a.vp.total_cmp(&b.vp).then(b.id.cmp(&a.id))) {
+        return Some(s.id);
+    }
+    m.segments
+        .iter()
+        .filter(|g| g.relation == Relation::War && enemies.contains(&g.tag))
+        .flat_map(|g| g.enemy_states.iter().copied())
+        .filter(|s| !w.is_own(*s))
+        .max_by(|a, b| objective_value(w, *a, None).total_cmp(&objective_value(w, *b, None)).then(b.cmp(a)))
+}
+
+/// The active land operations' group plans: each operation at war with its target takes the army
+/// group with the most divisions standing on that border (one operation per group; the
+/// operation with the most own divisions on its border chooses first). An operation with no
+/// group left waits (its armies hold their borders).
+pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPlan> {
+    let mut cand: Vec<(u32, &Operation, Vec<String>, BTreeSet<StateId>)> = Vec::new();
+    for op in ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
+        let enemies: Vec<String> = op
+            .enemies
+            .iter()
+            .filter(|e| m.segments.iter().any(|g| g.relation == Relation::War && &g.tag == *e))
+            .cloned()
+            .collect();
+        if enemies.is_empty() {
+            continue;
+        }
+        let border: BTreeSet<StateId> =
+            m.segments.iter().filter(|g| g.relation == Relation::War && enemies.contains(&g.tag)).map(|g| g.own_state).collect();
+        let on: u32 = w.armies.iter().map(|a| a.states.iter().filter(|(s, _)| border.contains(s)).map(|(_, k)| *k).sum::<u32>()).sum();
+        cand.push((on, op, enemies, border));
+    }
+    cand.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+    // a group's divisions on a border; its home is the operation's border it stands on most (a
+    // group never leaves its home border for another operation's)
+    let on = |g: &super::world::Group, border: &BTreeSet<StateId>| -> u32 {
+        g.armies
+            .iter()
+            .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+            .map(|a| a.states.iter().filter(|(s, _)| border.contains(s)).map(|(_, k)| *k).sum::<u32>())
+            .sum()
+    };
+    let home: BTreeMap<String, String> = w
+        .groups
+        .iter()
+        .filter_map(|g| {
+            cand.iter()
+                .map(|c| (on(g, &c.3), &c.1.id))
+                .filter(|(n, _)| *n > 0)
+                .max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(a.1)))
+                .map(|(_, id)| (g.name.clone(), id.clone()))
+        })
+        .collect();
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    let mut out = Vec::new();
+    for (_, op, enemies, border) in cand {
+        let best = w
+            .groups
+            .iter()
+            .filter(|g| !taken.contains(&g.name) && home.get(&g.name) == Some(&op.id))
+            .map(|g| (on(g, &border), g))
+            .filter(|(n, _)| *n > 0)
+            .max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name)));
+        let Some((_, g)) = best else { continue };
+        taken.insert(g.name.clone());
+        let armies: BTreeSet<String> =
+            g.armies.iter().filter(|a| w.army_index.get(*a).is_some_and(|i| !w.armies[*i].divs.is_empty())).cloned().collect();
+        if armies.is_empty() {
+            continue;
+        }
+        out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective: war_objective(w, m, &enemies), enemies, armies, border });
+    }
+    out
+}
+
+/// Whether the group's plan executes: every army of the group with divisions reads executing.
+pub fn group_executing(w: &World, p: &GroupPlan) -> bool {
+    p.armies.iter().all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
+}
+
+/// Whether the group holds a front on the target's border.
+pub fn group_front(w: &World, p: &GroupPlan) -> bool {
+    w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).any(|o| o.kind == "front")
+}
+
+/// The group's live offensive targets (an offensive whose states are not all ours).
+pub fn group_offensive(w: &World, p: &GroupPlan) -> Option<Vec<StateId>> {
+    let live = |o: &super::world::PlanOrder| o.kind == "offensive" && !o.states.is_empty() && o.states.iter().any(|s| !w.is_own(*s));
+    let g: Vec<&super::world::PlanOrder> = w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).collect();
+    g.iter()
+        .flat_map(|o| std::iter::once(*o).chain(o.children.iter()))
+        .find(|o| live(o))
+        .map(|o| o.states.clone())
+}
+
+/// The simple plan's orders for this hour: the group front, the group offensive at the
+/// objective, the execute; a group not executing for a game day is a fault (it is re-executed
+/// at once whenever the lapse is seen).
+pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: GameHour) -> (Vec<Order>, Vec<Value>) {
+    let mut orders = Vec::new();
+    let mut records = Vec::new();
+    for p in plans {
+        let g = &p.group;
+        let front = group_front(w, p);
+        let off = group_offensive(w, p);
+        let executing = group_executing(w, p);
+        #[allow(clippy::too_many_arguments)]
+        let push = |ledger: &mut Ledger, kind: &str, tool: &str, args: Value, cause: String, value: f64, settle: GameHour, why: String| -> Option<(Order, Value)> {
+            let key = format!("group:{g}|{kind}");
+            let changed = ledger.sent.get(&key).is_some_and(|s| s.cause != cause);
+            if !changed && !ledger.may_send_after(&key, &cause, hour, settle) {
+                return None;
+            }
+            let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
+            ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
+            let rec = json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": tool, "args": args, "group_plan": true, "reason": why});
+            Some((Order { id, lane: LANE, tool: tool.into(), args, objects: vec![format!("army_group:{g}")], cause, value, expect: None, undoes: vec![] }, rec))
+        };
+        let against: Value = if p.enemies.len() == 1 { json!(p.enemies[0]) } else { json!(p.enemies) };
+        if !front {
+            if let Some((o, r)) = push(
+                ledger,
+                "front",
+                "hoi4_army_front",
+                json!({"army": g, "against": against, "own_states": p.border.iter().take(64).collect::<Vec<_>>()}),
+                format!("{}:group_front", p.op),
+                3.0,
+                SETTLE,
+                format!("{}: one army-group front along the whole border with {} ({} own states)", p.op, p.enemies.join(","), p.border.len()),
+            ) {
+                orders.push(o);
+                records.push(r);
+            }
+            continue;
+        }
+        if off.is_none() {
+            let Some(obj) = p.objective else {
+                records.push(json!({"kind": "fault", "fault": "group_without_objective", "code": "group_without_objective", "operation": p.op,
+                    "group": g, "hour": hour, "reason": "at war with a group front and no enemy state to attack"}));
+                continue;
+            };
+            if let Some((o, r)) = push(
+                ledger,
+                "offensive",
+                "hoi4_army_offensive",
+                json!({"army": g, "state_id": obj}),
+                format!("{}:offensive:{obj}", p.op),
+                3.0,
+                SETTLE,
+                format!("{}: one army-group offensive at state {obj}, the objective that ends the war", p.op),
+            ) {
+                orders.push(o);
+                records.push(r);
+            }
+        }
+        // the plan executes whenever a group offensive stands (or was just drawn); a lapse is
+        // a new cause: re-executed at once
+        if executing {
+            ledger.idle_since.remove(g);
+            continue;
+        }
+        let since = *ledger.idle_since.entry(g.clone()).or_insert(hour);
+        if hour - since >= DAY {
+            records.push(json!({"kind": "fault", "fault": "group_not_executing", "code": "group_not_executing", "operation": p.op, "group": g,
+                "hour": hour, "since": since, "reason": "at war in an active operation, the group's plan has not executed for a game day: executed again"}));
+        }
+        if off.is_some() {
+            if let Some((o, r)) = push(
+                ledger,
+                "execute",
+                "hoi4_army_plan",
+                json!({"army": g, "execute": true}),
+                format!("{}:execute:since{since}", p.op),
+                4.0,
+                EXECUTE_SETTLE,
+                format!("{}: the group's plan executes (not executing since hour {since})", p.op),
+            ) {
+                orders.push(o);
+                records.push(r);
+            }
+        }
+    }
+    (orders, records)
+}
+
+/// An execute not read back within this many game hours is judged from the armies read again.
+pub const EXECUTE_SETTLE: GameHour = 6;
