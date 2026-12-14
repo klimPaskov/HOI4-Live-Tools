@@ -75,7 +75,7 @@ pub(super) fn chunks(divs: &[u64]) -> impl Iterator<Item = &[u64]> {
 /// module could not explain was posted; the mouse path decides).
 pub(super) fn routed(reply: Value, what: &str) -> Routed {
     if game_refused(&reply) {
-        return Routed::Refused(what.to_string());
+        return Routed::Refused(super::inproc::refused_what(&reply, what));
     }
     if all_posted(&reply) {
         return Routed::Done(json!({"backend":"inprocess","module":reply}));

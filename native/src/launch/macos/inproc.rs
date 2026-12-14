@@ -255,10 +255,12 @@ impl Channel {
     ) -> Result<Value> {
         // bridge c9: the request id is chosen once, so the rate-limit retry and a resend after a re-hello carry the same
         let req = rb_once(super::inproc_session::with_rid(post_request(op, objs, vals, obj2, flag)?));
-        for attempt in 0..2 {
+        // a module-wide spacing refusal (another connection posted just before) is retried after the
+        // gap, up to RATE_RETRIES times: a refused spacing never sends the order to the mouse path
+        for attempt in 0..=RATE_RETRIES {
             space_posts();
             let reply = self.call(req.clone())?;
-            if attempt == 0 && rate_limited(&reply) {
+            if attempt < RATE_RETRIES && rate_limited(&reply) {
                 continue;
             }
             super::inproc_session::note_post(&reply);
@@ -289,10 +291,12 @@ impl Channel {
             );
         }
         let req = rb_once(super::inproc_session::with_rid(req));
-        for attempt in 0..2 {
+        // a module-wide spacing refusal (another connection posted just before) is retried after the
+        // gap, up to RATE_RETRIES times: a refused spacing never sends the order to the mouse path
+        for attempt in 0..=RATE_RETRIES {
             space_posts();
             let reply = self.call(req.clone())?;
-            if attempt == 0 && rate_limited(&reply) {
+            if attempt < RATE_RETRIES && rate_limited(&reply) {
                 continue;
             }
             super::inproc_session::note_post(&reply);
@@ -512,6 +516,10 @@ pub(super) fn note_write() {
 static LAST_POST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// Wait until `POST_GAP` has passed since the last request this process sent, and mark this one.
+/// Retries of a post the module refused for spacing (a training order's create refused for 42 ms
+/// since another connection's request went to the mouse path as ui_route_only).
+const RATE_RETRIES: usize = 4;
+
 fn space_posts() {
     let Ok(mut last) = LAST_POST.lock() else {
         return;
@@ -661,6 +669,19 @@ pub(super) fn game_refused(reply: &Value) -> bool {
         && objs.is_some_and(|o| {
             !o.is_empty() && o.iter().all(|x| x["result"] == "refused_by_game_check")
         })
+}
+
+/// What a game-check refusal names: the order, then the game's own reason when the module read one
+/// (a focus's missing prerequisite, a war goal), else that the command's validity check answered
+/// no, which carries no text in the game. Never an empty reason.
+pub(super) fn refused_what(reply: &Value, what: &str) -> String {
+    match reply["reason"].as_str().map(str::trim).filter(|r| !r.is_empty()) {
+        Some(why) => format!("{what}: {why}"),
+        None => format!(
+            "{what}: the game's validity check of the command ({}) answered no; the game gives no text for it",
+            reply["op"].as_str().unwrap_or("its command")
+        ),
+    }
 }
 
 /// The typed error for a game-check refusal; the journal reports it unless the read-back shows the change anyway.
@@ -1281,6 +1302,18 @@ pub(super) fn mouse_declined(what: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_game_check_refusal_always_names_a_reason() {
+        let with = json!({"op": "picks.focus", "reason": "FOCUS_CANNOT_START: prerequisites", "posted": 0});
+        assert_eq!(refused_what(&with, "this focus"), "this focus: FOCUS_CANNOT_START: prerequisites");
+        let bare = json!({"op": "training.create", "reason": "", "posted": 0});
+        let t = refused_what(&bare, "training this template now");
+        assert!(t.contains("training.create") && t.contains("validity check"), "{t}");
+        let e = refused_error(&t);
+        assert_eq!(e.code, "refused_by_game_check");
+        assert!(e.message.contains("validity check"));
+    }
+
     /// A war bed (1.20.2): 20 offensive posts and every army-group post held their caller 3 s for a read-back that a
     /// later picture repeats anyway. A post under a deferred verdict asks for the short read-back; the tool's own
     /// settle window and a check keep the module's full answer.
