@@ -221,9 +221,9 @@ pub(super) const END_SAVE_ROUNDS: usize = 4;
 /// (events_open), and a leg's close pauses the game first, so an event the executor would have
 /// answered after `wait_events_days` never lapses. Each refused round reads the open events and
 /// answers each once, listed last first as the tick does: the plan's `event_rules` (an option by
-/// its name; an unknown condition falls back), then `event_options` / `event_prefix_options`, else
-/// option 0, the choice the game itself takes when the event times out (the executor's choice for
-/// a lapsed event: the leg ends, so the event cannot wait). Then the save is tried again. A save
+/// its name; an unknown condition falls back), then `event_options` / `event_prefix_options`; an
+/// event with neither is never answered by a default for the save's sake: it is left to the events
+/// lane and the save waits for it. Then the save is tried again. A save
 /// still refused after END_SAVE_ROUNDS is the typed error `end_save_refused` naming every refusal
 /// and every answer: never a silent success, and the caller knows the continue file still names
 /// the last save the game wrote itself (an autosave).
@@ -265,17 +265,15 @@ pub fn end_save(
                 Some(Some((i, how))) => (i, how),
                 ruled => match planned_option(&plan, &key, top) {
                     Some(i) => (i, " (the plan's event_options)".to_string()),
-                    None => (
-                        0,
-                        format!(
-                            " (the game's own timeout choice: the leg ends{})",
-                            if ruled.is_some() {
-                                "; the plan's rule could not be judged"
-                            } else {
-                                ""
-                            }
-                        ),
-                    ),
+                    // MULTIPLAYER AND ONE OWNER: an event is answered by its owner's choice (the
+                    // plan's rule or option), never by a default for the save's sake: it is left
+                    // to the events lane's own turn and the save waits for it (end_save_refused
+                    // names it)
+                    None => {
+                        answered.push(json!({"event": key, "option": null, "ok": false,
+                            "result": if ruled.is_some() { "the plan's rule could not be judged: left to the events lane" } else { "no choice of its owner: left to the events lane" }}));
+                        continue;
+                    }
                 },
             };
             let (ok, why) = state.act(

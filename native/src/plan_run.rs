@@ -13,7 +13,8 @@
 //!                          request id; skipped when the overview already says paused), reports
 //!                          `stopped_on_date:true` with a `reason`, and takes no other action again. A refused or
 //!                          uncertain pause is reported in `stop_on_date_pause` and never retried. Alarm `target_date_reached`
-//!   stop_on_date_pause     false: only stop acting at stop_on_date, never pause (default true)
+//!   stop_on_date_pause     false: only stop acting at stop_on_date, never pause (default true;
+//!                          a pause only with speed.alone: otherwise the stop only stops acting)
 //!   stop_on_failure        true returns the first refused/diverged action instead of trying other work
 //!   (all timers are GAME time, measured in in-game hours from `hoi4_overview`'s date,
 //!   so a failed action is skipped for N game days whatever the speed, and nothing
@@ -5211,7 +5212,7 @@ fn tick_inner(
     // stop_on_date comes before everything, events included: once the date is
     // reached the runner pauses once (journal-safe) and then never acts again.
     if let Some((target, label)) = crate::alarms::stop_on_date(plan)? {
-        let pause = match plan.get("stop_on_date_pause") {
+        let asked = match plan.get("stop_on_date_pause") {
             None | Some(Value::Bool(true)) => true,
             Some(Value::Bool(false)) => false,
             _ => {
@@ -5221,6 +5222,9 @@ fn tick_inner(
                 ))
             }
         };
+        // MULTIPLAYER: the date stop pauses only when the plan says the agent is alone in the
+        // game (`speed.alone`); otherwise it only stops acting (the clock is not ours)
+        let pause = asked && plan["speed"]["alone"] == json!(true) && plan_speed::clock_owned(plan);
         let known = matches!(&state.date_stop, Some((t, _)) if *t == target);
         if known || now >= target {
             if !known {
@@ -19773,7 +19777,8 @@ mod tests {
     }
 
     #[test]
-    fn an_end_save_takes_the_timeout_choice_without_a_rule_and_follows_a_chain() {
+    fn an_end_save_never_answers_an_event_by_a_default_for_the_saves_sake() {
+        // an event its owner has no choice for is left to the events lane: the save waits for it
         let game = EndSaveGame {
             open: RefCell::new(vec!["germany.14"]),
             chain: RefCell::new(Some("germany.15")),
@@ -19781,16 +19786,21 @@ mod tests {
         };
         let path = end_save_plan(json!({}));
         let mut state = State::default();
+        let e = end_save(&mut state, &game, &path, "l", "end").unwrap_err();
+        assert_eq!(e.code, "end_save_refused");
+        assert!(answers(&game).is_empty(), "{:?}", answers(&game));
+        assert!(e.message.contains("left to the events lane"), "{}", e.message);
+        // the plan's own option is its owner's choice: answered, and the chain followed
+        let game = EndSaveGame {
+            open: RefCell::new(vec!["germany.14"]),
+            chain: RefCell::new(Some("germany.15")),
+            calls: RefCell::new(Vec::new()),
+        };
+        let path = end_save_plan(json!({"event_options": {"germany.14": 0, "germany.15": 0}}));
+        let mut state = State::default();
         let saved = end_save(&mut state, &game, &path, "l", "end").unwrap();
         assert_eq!(saved["save_rounds"], 3);
-        assert_eq!(
-            answers(&game),
-            vec![json!(["germany.14", 0]), json!(["germany.15", 0])]
-        );
-        assert!(saved["events_answered"][0]["how"]
-            .as_str()
-            .unwrap()
-            .contains("timeout choice"));
+        assert_eq!(answers(&game), vec![json!(["germany.14", 0]), json!(["germany.15", 0])]);
     }
 
     #[test]
@@ -19811,7 +19821,7 @@ mod tests {
                 }
             }
         }
-        let path = end_save_plan(json!({"auto_events": true}));
+        let path = end_save_plan(json!({"auto_events": true, "event_options": {"germany.14": 0}}));
         let mut state = State::default();
         let e = end_save(&mut state, &Stuck, &path, "l", "end").unwrap_err();
         assert_eq!(e.code, "end_save_refused");
@@ -30506,8 +30516,25 @@ mod tests {
             .map(|(_, a)| a.clone())
             .collect()
     }
+    /// The date stop of an agent alone in the game (`speed.alone`): only then does it pause.
     fn date_plan() -> Value {
-        json!({"stop_on_date": "1939.09.01", "research_priority": ["radio"], "focus_path": ["F"]})
+        json!({"stop_on_date": "1939.09.01", "research_priority": ["radio"], "focus_path": ["F"],
+            "speed": {"alone": true}})
+    }
+
+    /// MULTIPLAYER: not alone (or the clock not ours), the date stop only stops acting: no pause.
+    #[test]
+    fn a_date_stop_not_alone_only_stops_acting_and_never_pauses() {
+        for plan in [
+            json!({"stop_on_date": "1939.09.01", "focus_path": ["F"]}),
+            json!({"stop_on_date": "1939.09.01", "focus_path": ["F"], "speed": {"alone": true, "owner": "none"}}),
+        ] {
+            let tools = fake(vec![]);
+            let mut state = State::default();
+            let step = tick(&mut state, &tools, &plan, "l", date_hour("1939.9.2").unwrap()).unwrap();
+            assert!(matches!(step, Tick::DateStop(_)), "{step:?}");
+            assert!(!tools.calls.borrow().iter().any(|(n, a)| n == "hoi4_time" && a.get("paused").is_some()), "{plan}");
+        }
     }
 
     #[test]
