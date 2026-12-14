@@ -591,6 +591,168 @@ int ipc_pure_read_op(const char *op) {
         if (!strcmp(op, reads[i])) return 1;
     return 0;
 }
+/* The hour's bundle made ahead. At each new game hour the producer's safe point (main thread) calls ipc_bundle_hour,
+ * which only starts a worker thread: the bundle waits for its job on the main thread, so it can never run inside the
+ * hour handler (that would deadlock). The worker runs the bundle the client will ask next (its last request, with the
+ * armies tracker's epoch and generation it was last answered with) and keeps the answer with its hour; a client bundle
+ * request equal to it in that same live hour is answered at once, without waiting for a main-thread turn.
+ * Bounded: at most one worker at a time; an hour whose previous bundle took more than PB_BUDGET_MS of main-thread time
+ * is skipped (the next hour tries again); a worker that finds the read lock taken skips its hour; nothing here blocks
+ * or holds the game's tick. Armed only while a client asked a bundle within PB_ARMED_MS of wall time, so a session
+ * without a core pays nothing. Any op that may change the game drops the kept answer. */
+#define PB_BUDGET_MS 25.0
+#define PB_ARMED_MS 2000
+#define PB_MEMBERS 12
+static struct {
+    pthread_mutex_t mu;
+    const ipc_backend *b;
+    const ipc_policy *p;
+    ipc_member *req; int nreq;  /* the next request predicted (heap, PB_MEMBERS) */
+    long long last_req_ms;
+    char *ans; int ans_ok, valid; int32_t ans_hour, live_hour;
+    unsigned long long writes;
+    double last_main_ms;
+    int running;
+    unsigned long long made, served, missed, skipped_budget, skipped_busy, dropped;
+} g_pb = {PTHREAD_MUTEX_INITIALIZER, NULL, NULL, NULL, 0, 0, NULL, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0};
+
+/* The number after `"key":` at or after `from` in `s` (pure); -1 when absent. */
+static double pb_num_after(const char *s, const char *from, const char *key) {
+    const char *at = from ? strstr(s, from) : s;
+    if (!at) return -1;
+    char k[40]; snprintf(k, sizeof k, "\"%s\":", key);
+    const char *v = strstr(at, k);
+    return v ? strtod(v + strlen(k), NULL) : -1;
+}
+
+/* Whether two bundle requests ask the same reads (pure): every member but the request id equal. */
+int ipc_pb_same(const ipc_member *a, int na, const ipc_member *b, int nb) {
+    int ca = 0, cb = 0;
+    for (int i = 0; i < na; i++) {
+        if (!strcmp(a[i].key, "id")) continue;
+        ca++;
+        const ipc_member *o = get(b, nb, a[i].key);
+        if (!o || o->is_num != a[i].is_num || (a[i].is_num ? o->num != a[i].num : strcmp(o->str, a[i].str) != 0)) return 0;
+    }
+    for (int i = 0; i < nb; i++) if (strcmp(b[i].key, "id")) cb++;
+    return ca == cb;
+}
+
+/* The request the client sends next after `m` was answered with `ans` (pure): the same members with the armies
+ * tracker's epoch and generation from the answer (the client asks the rows changed since the answer it applied). */
+int ipc_pb_predict(const ipc_member *m, int nm, const char *ans, ipc_member *out, int cap) {
+    int n = 0;
+    for (int i = 0; i < nm && n < cap; i++) if (strcmp(m[i].key, "id")) out[n++] = m[i];
+    const char *ar = strstr(ans, "\"armies\":{\"ok\":true");
+    if (!ar || !get(out, n, "armies")) return n;
+    double gen = pb_num_after(ar, NULL, "gen");
+    const char *ep = strstr(ar, "\"epoch\":\"");
+    if (gen < 0 || !ep) return n;
+    ep += 9;
+    const char *end = strchr(ep, '"');
+    if (!end || end - ep >= (long)sizeof out[0].str) return n;
+    ipc_member *e = (ipc_member *)get(out, n, "epoch"), *sn = (ipc_member *)get(out, n, "since");
+    if (!e && n < cap) { e = &out[n++]; memset(e, 0, sizeof *e); snprintf(e->key, sizeof e->key, "epoch"); }
+    if (!sn && n < cap) { sn = &out[n++]; memset(sn, 0, sizeof *sn); snprintf(sn->key, sizeof sn->key, "since"); }
+    if (!e || !sn) return n;
+    e->is_num = 0; memcpy(e->str, ep, (size_t)(end - ep)); e->str[end - ep] = 0;
+    sn->is_num = 1; sn->num = (int64_t)gen;
+    return n;
+}
+
+static void pb_note_write(void) {
+    pthread_mutex_lock(&g_pb.mu);
+    g_pb.writes++;
+    if (g_pb.valid) g_pb.dropped++;
+    g_pb.valid = 0;
+    pthread_mutex_unlock(&g_pb.mu);
+}
+
+/* A client's bundle: answered from the kept one when it is of the live hour and asks the same reads. */
+static int pb_serve(const ipc_member *m, int nm, char *out, size_t n, int *ok) {
+    int hit = 0;
+    pthread_mutex_lock(&g_pb.mu);
+    g_pb.last_req_ms = mono_ms();
+    if (g_pb.valid && g_pb.req && ipc_pb_same(m, nm, g_pb.req, g_pb.nreq)) {
+        if (g_pb.ans_hour == g_pb.live_hour && strlen(g_pb.ans) < n) {
+            snprintf(out, n, "%s", g_pb.ans);
+            *ok = g_pb.ans_ok; hit = 1; g_pb.served++;
+        } else g_pb.missed++;
+        g_pb.valid = 0;
+    }
+    pthread_mutex_unlock(&g_pb.mu);
+    return hit;
+}
+
+/* After every client bundle answer: the next request predicted, the main-thread time, the counters in the answer. */
+static void pb_answered(const ipc_member *m, int nm, char *out, size_t n, int from_store) {
+    pthread_mutex_lock(&g_pb.mu);
+    if (!g_pb.req) g_pb.req = (ipc_member *)calloc(PB_MEMBERS, sizeof *g_pb.req);
+    if (g_pb.req) g_pb.nreq = ipc_pb_predict(m, nm, out, g_pb.req, PB_MEMBERS);
+    if (!from_store) { double ms = pb_num_after(out, NULL, "main_ms"); if (ms >= 0) g_pb.last_main_ms = ms; }
+    size_t at = strlen(out);
+    if (at + 200 < n)
+        snprintf(out + at, n - at, ",\"prefetch\":{\"answered\":%s,\"made\":%llu,\"served\":%llu,\"missed\":%llu,\"dropped\":%llu,"
+                 "\"skipped_budget\":%llu,\"skipped_busy\":%llu}", from_store ? "true" : "false", g_pb.made, g_pb.served,
+                 g_pb.missed, g_pb.dropped, g_pb.skipped_budget, g_pb.skipped_busy);
+    pthread_mutex_unlock(&g_pb.mu);
+}
+
+static void *pb_worker(void *arg) {
+    int32_t hour = (int32_t)(intptr_t)arg;
+    ipc_member *req = (ipc_member *)calloc(PB_MEMBERS, sizeof *req);
+    char *buf = (char *)malloc(IPC_FRAG_MAX);
+    int nreq = 0; unsigned long long w0 = 0;
+    const ipc_backend *b = NULL; pthread_mutex_t *rl = &g_req_mu;
+    pthread_mutex_lock(&g_pb.mu);
+    if (req && buf && g_pb.req) { memcpy(req, g_pb.req, sizeof *req * (size_t)g_pb.nreq); nreq = g_pb.nreq; }
+    w0 = g_pb.writes; b = g_pb.b;
+    if (g_pb.p && g_pb.p->reads_beside_posts) rl = &g_read_mu;
+    pthread_mutex_unlock(&g_pb.mu);
+    int made = 0, ok = 0; double main_ms = -1;
+    if (nreq && b) {
+        if (pthread_mutex_trylock(rl) == 0) {
+            buf[0] = 0;
+            const char *err = ipc_bundle(b, req, nreq, buf, (size_t)IPC_FRAG_MAX, &ok);
+            pthread_mutex_unlock(rl);
+            made = !err;
+            main_ms = pb_num_after(buf, NULL, "main_ms");
+        }
+    }
+    pthread_mutex_lock(&g_pb.mu);
+    if (!made) g_pb.skipped_busy += nreq && b ? 1 : 0;
+    if (main_ms >= 0) g_pb.last_main_ms = main_ms;
+    if (made && g_pb.writes == w0 && g_pb.live_hour == hour) {
+        char *old = g_pb.ans; g_pb.ans = buf; buf = old;
+        g_pb.ans_ok = ok; g_pb.ans_hour = hour; g_pb.valid = 1; g_pb.made++;
+    }
+    g_pb.running = 0;
+    pthread_mutex_unlock(&g_pb.mu);
+    free(buf); free(req);
+    return NULL;
+}
+
+/* The producer's new hour (main thread): starts the worker when armed and within budget; never waits. */
+void ipc_bundle_hour(int32_t hour) {
+    pthread_mutex_lock(&g_pb.mu);
+    g_pb.live_hour = hour;
+    g_pb.valid = g_pb.valid && g_pb.ans_hour == hour;
+    int armed = g_pb.b && g_pb.req && g_pb.nreq && g_pb.last_req_ms && mono_ms() - g_pb.last_req_ms < PB_ARMED_MS;
+    int start = 0;
+    if (armed && !g_pb.running) {
+        if (g_pb.last_main_ms > PB_BUDGET_MS) { g_pb.skipped_budget++; g_pb.last_main_ms = 0; }
+        else start = g_pb.running = 1;
+    }
+    pthread_mutex_unlock(&g_pb.mu);
+    if (!start) return;
+    pthread_t t; pthread_attr_t at;
+    pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t, &at, pb_worker, (void *)(intptr_t)hour) != 0) {
+        pthread_mutex_lock(&g_pb.mu); g_pb.running = 0; pthread_mutex_unlock(&g_pb.mu);
+    }
+    pthread_attr_destroy(&at);
+}
+
 typedef struct { char line[20000]; char frag[IPC_FRAG_MAX], out[IPC_FRAG_MAX + 1024]; ipc_member m[12]; } conn_bufs;
 static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
     conn_bufs *cb = (conn_bufs *)malloc(sizeof *cb);
@@ -618,6 +780,10 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
             const ipc_member *idm = nm > 0 ? get(m, nm, "id") : NULL;
             long id = idm && idm->is_num ? (long)idm->num : 0;
             int ok = 0; const char *err = NULL; char why[220] = ""; frag[0] = 0;
+            /* an op that may change the game drops the bundle made ahead for this hour */
+            if (authed == 1 && op && !op->is_num && !ipc_pure_read_op(op->str) && strcmp(op->str, "hello") &&
+                strcmp(op->str, "produce_stats"))
+                pb_note_write();
             if (nm <= 0 || !v || !v->is_num || !op || op->is_num) err = "malformed request";
             else if (v->num != IPC_PROTOCOL) err = "unsupported protocol version";
             else if (!strcmp(op->str, "hello")) {
@@ -666,7 +832,11 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
             }
             else if (!strcmp(op->str, "mios")) ok = b->mios ? b->mios(frag, (size_t)IPC_FRAG_MAX) : 0; /* engineer 84: a pure read */
             else if (!strcmp(op->str, "decisions")) ok = b->decisions ? b->decisions(frag, (size_t)IPC_FRAG_MAX) : 0; /* a pure read */
-            else if (!strcmp(op->str, "bundle")) err = ipc_bundle(b, m, nm, frag, (size_t)IPC_FRAG_MAX, &ok); /* the hourly reads, one main-thread job */
+            else if (!strcmp(op->str, "bundle")) { /* the hourly reads, one main-thread job (or the one made ahead) */
+                int stored = pb_serve(m, nm, frag, (size_t)IPC_FRAG_MAX, &ok);
+                if (!stored) err = ipc_bundle(b, m, nm, frag, (size_t)IPC_FRAG_MAX, &ok);
+                if (!err) pb_answered(m, nm, frag, (size_t)IPC_FRAG_MAX, stored);
+            }
             else if (!strcmp(op->str, "armies")) { /* bridge c9 slice 4: a pure read of the player's own armies */
                 const ipc_member *ep = get(m, nm, "epoch"), *sn = get(m, nm, "since");
                 if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";
@@ -884,6 +1054,7 @@ static void *client_thread(void *a) {
 
 int ipc_serve(const char *sock, const ipc_backend *b, ipc_policy *p) {
     char lg[600];
+    pthread_mutex_lock(&g_pb.mu); g_pb.b = b; g_pb.p = p; pthread_mutex_unlock(&g_pb.mu);
     struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX;
     if (!sock || strlen(sock) >= sizeof a.sun_path) { b->log("\"event\":\"ipc_off\",\"reason\":\"socket path missing or too long\""); return 0; }
     snprintf(a.sun_path, sizeof a.sun_path, "%s", sock);
