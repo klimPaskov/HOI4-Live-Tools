@@ -2421,3 +2421,40 @@ fn a_due_dated_row_takes_the_first_lane_turn_and_a_blocked_turn_does_not_count()
     assert!(!state.sched.events_blocked);
 }
 
+#[test]
+fn under_the_hosted_core_the_ticks_army_orders_of_the_q68_bed_are_refused_and_never_sent() {
+    // q68 war bed (14 Dec 2026, R39W): the tick's own-soil and operation steps sent these orders
+    // (tool, step tag) while the units lane held the group's front; the group's divisions on its
+    // front fell from 48 to 0 and no province was taken
+    let bed: [(&str, &str); 10] = [
+        ("hoi4_army_move", "so"),
+        ("hoi4_army_merge", "st"),
+        ("hoi4_army_front", "of"),
+        ("hoi4_army_offensive", "oo"),
+        ("hoi4_army_plan", "ox"),
+        ("hoi4_army_front", "of"),
+        ("hoi4_army_offensive", "oo"),
+        ("hoi4_army_plan", "ox"),
+        ("hoi4_army_move", "so"),
+        ("hoi4_army_detach", "obliged"),
+    ];
+    let game = Game::new(true);
+    let mut state = State { war_active: true, ..Default::default() };
+    UNITS_HOSTED_TEST.with(|c| c.set(true));
+    for (tool, tag) in bed {
+        let (ok, why) = state
+            .act(&game, "l", tool, json!({"army": "Army 1", "states": [10]}), tag)
+            .unwrap();
+        assert!(!ok && why.starts_with("tick_army_order_blocked"), "{tool} {tag}: {why}");
+    }
+    assert_eq!(game.orders(), 0, "{:?}", game.calls.borrow());
+    // a war exercise is the units lane's too; a commander and a template stay the tick's
+    let (ok, _) = state.act(&game, "l", "hoi4_army_exercise", json!({"army": "Army 1"}), "ex").unwrap();
+    assert!(!ok);
+    let (ok, why) = state.act(&game, "l", "hoi4_army_commander", json!({"army": "Army 1", "commander": "x"}), "st").unwrap();
+    assert!(!why.starts_with("tick_army_order_blocked"), "{ok} {why}");
+    // without the hosted units lane the tick orders as before
+    UNITS_HOSTED_TEST.with(|c| c.set(false));
+    let (_, why) = state.act(&game, "l", "hoi4_army_move", json!({"army": "Army 2", "state": 10}), "so").unwrap();
+    assert!(!why.starts_with("tick_army_order_blocked"), "{why}");
+}

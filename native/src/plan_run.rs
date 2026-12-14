@@ -740,6 +740,49 @@ pub const RECEIPT_TOOLS: &[&str] = &[
     "hoi4_train",
 ];
 
+/// The army orders the core's units lane sends (exec_units: fronts, offensives, plans and
+/// executes, moves, merges, detaches, splits, groups, fallback and area lines, gathers, new armies
+/// and loose divisions, landings, paradrops): while it is hosted, the tick never sends them
+/// (`State::army_order_blocked`). Commanders, traits, templates, disbands, motorisation, renames
+/// and exercises in peace stay the tick's: the units lane does not send them.
+pub(crate) const UNITS_LANE_ORDERS: [&str; 15] = [
+    "hoi4_army_front",
+    "hoi4_army_offensive",
+    "hoi4_army_plan",
+    "hoi4_army_move",
+    "hoi4_army_merge",
+    "hoi4_army_detach",
+    "hoi4_army_split",
+    "hoi4_army_group_create",
+    "hoi4_army_fallback",
+    "hoi4_army_area_defense",
+    "hoi4_army_gather",
+    "hoi4_army_create",
+    "hoi4_army_assign",
+    "hoi4_naval_invasion",
+    "hoi4_paradrop",
+];
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the units lane counts as hosted on this thread (the process flags are shared by
+    /// parallel tests).
+    static UNITS_HOSTED_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the core's units lane runs (hosted by the server, or beside the tick).
+fn units_lane_hosted() -> bool {
+    #[cfg(test)]
+    {
+        UNITS_HOSTED_TEST.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        crate::exec_loop::CORE_HOSTED.load(std::sync::atomic::Ordering::Relaxed)
+            || CORE_BESIDE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// One tool call by name (a read, or an action with its own request id).
 /// Tools the run never orders: decision loops replaced by the executor's own lanes.
 pub(crate) const RETIRED_TOOLS: [&str; 1] = ["hoi4_daily_governor"];
@@ -3526,6 +3569,39 @@ impl State {
         Ok(out)
     }
 
+    /// The tick's army order the core's units lane owns (see [`UNITS_LANE_ORDERS`]), refused
+    /// while that lane is hosted or runs beside the tick: why, with one fault row
+    /// `tick_army_order_blocked` a game day per lane and tool (stderr and the feed) saying what the
+    /// step wanted. q68 war bed (14 Dec 2026): the own-soil chain and the operation steps of the
+    /// tick (tags of, oo, ox, so, st) sent one army of a group ten fronts by state, offensives,
+    /// executes, moves and a merge while the units lane held the group's front: 48, then 24, then
+    /// 0 divisions on it, no province taken.
+    fn army_order_blocked(&mut self, name: &str, args: &Value, tag: &str) -> Option<String> {
+        let units_hosted = units_lane_hosted();
+        let at_war_exercise = name == "hoi4_army_exercise" && self.war_active;
+        if !units_hosted || !(UNITS_LANE_ORDERS.contains(&name) || at_war_exercise) {
+            return None;
+        }
+        let lane = if self.sched.cur_lane.is_empty() { "war" } else { self.sched.cur_lane };
+        let why = format!(
+            "tick_army_order_blocked: {name} from the tick's {lane} lane (step tag {tag}) is not sent: the core's units lane owns the armies' fronts, plans, moves and groups"
+        );
+        let told = format!("armyblk:{lane}:{name}");
+        if self.done.get(&told).is_none_or(|t| self.clock.saturating_sub(*t) >= DAY) {
+            self.done.insert(told, self.clock);
+            let mut shown = args.clone();
+            if let Some(o) = shown.as_object_mut() {
+                o.remove("request_id");
+                o.remove("lease_token");
+            }
+            let row = json!({"fault": "tick_army_order_blocked", "lane": lane, "tag": tag, "tool": name,
+                "wanted": shown, "hour": self.clock, "why": why});
+            eprintln!("[tick_army_order_blocked] {row}");
+            crate::watch::feed().note("tick_army_order_blocked", true, row);
+        }
+        Some(why)
+    }
+
     fn act_inner(
         &mut self,
         tools: &dyn Tools,
@@ -3542,6 +3618,14 @@ impl State {
                      answer with a terminal receipt (a reply without one is resent)"
                 ),
             ));
+        }
+        // ONE OWNER OF ARMY ORDERS: under the hosted core its units lane fronts, plans, moves,
+        // merges, detaches, groups and executes the armies; the tick's order of those kinds is
+        // refused here, the one exit of its orders, with a fault row naming the lane and the step
+        if let Some(why) = self.army_order_blocked(name, &args, tag) {
+            self.last_ok = Some(false);
+            self.last_answer = json!({"code": "tick_army_order_blocked"});
+            return Ok((false, why));
         }
         // A6: an order that turns a setting back to the value our last change of it left, within
         // plan_flip::REVERSAL_DAYS and on the same basis, is held (film179: motorisation 1 <-> 2
