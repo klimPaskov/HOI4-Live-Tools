@@ -5962,6 +5962,9 @@ fn convoy_rule(
     now: GameHour,
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
+    if crate::exec_owner_lanes::owned_by_core(plan, "dockyards") {
+        return Ok(None);
+    }
     if !m.is_object() || off(plan, "convoys") || state.skipped(now, "mconvoy", "x") {
         return Ok(None);
     }
@@ -11727,7 +11730,7 @@ fn archetype_row(read: &Value, key: &str) -> Option<String> {
 /// live 17 Nov 2026).
 /// The game's dockyard cap of a naval line (00_defines NProduction: capital ships 5, convoys 15,
 /// the rest 10), from the hull's equipment key.
-fn dockyard_cap(equipment: &str) -> i64 {
+pub(crate) fn dockyard_cap(equipment: &str) -> i64 {
     if equipment.starts_with("convoy") {
         15
     } else if equipment.contains("heavy") || equipment.contains("carrier") {
@@ -11739,7 +11742,7 @@ fn dockyard_cap(equipment: &str) -> i64 {
 
 /// What the dockyard rule does with idle dockyards.
 #[derive(Debug, PartialEq)]
-enum DockAct {
+pub(crate) enum DockAct {
     /// Raise a naval line (entry index, equipment, new requested dockyards).
     Set(i64, String, i64),
     /// Start a line of this equipment with this many dockyards, of this design
@@ -11749,24 +11752,24 @@ enum DockAct {
 
 /// A ship or convoy design the Production panel can build (hoi4_naval_production_options).
 #[derive(Clone, Debug, PartialEq)]
-struct Offered {
-    equipment: String,
-    design: Option<i64>,
-    name: String,
+pub(crate) struct Offered {
+    pub(crate) equipment: String,
+    pub(crate) design: Option<i64>,
+    pub(crate) name: String,
 }
 
 /// One family of ship or convoy the dockyards are asked to build, in the plan's order.
 #[derive(Clone, Debug, PartialEq)]
-struct DockWant {
+pub(crate) struct DockWant {
     /// The equipment family (`family` of the key: ship_hull_submarine for ship_hull_submarine_1).
-    family: String,
+    pub(crate) family: String,
     /// Dockyards the plan wants on the family (production[].factories, the programme's
     /// `dockyards`): above one line's cap a second line is started. None: one line.
-    target: Option<i64>,
+    pub(crate) target: Option<i64>,
     /// A design the plan names (design id or name); else the newest the panel offers.
-    design: Option<String>,
+    pub(crate) design: Option<String>,
     /// Where the want comes from, for the notes ("production[]", "programme raid: why").
-    source: String,
+    pub(crate) source: String,
 }
 
 /// The generation of an equipment key: its trailing number (ship_hull_submarine_2 -> 2; none 0).
@@ -11818,7 +11821,7 @@ fn offered_for<'a>(offered: &'a [Offered], want: &DockWant) -> Option<&'a Offere
 /// convoy rule's, by need). Free dockyards stood open 300+ days in gr1-gr6 while the plan's own
 /// ship lines ran on one dockyard each, and all of g17n/g17o while ship_hull_submarine_1 was asked
 /// 13 times and never offered.
-fn dockyard_decide(
+pub(crate) fn dockyard_decide(
     lines: &[(i64, String, i64)],
     wants: &[DockWant],
     offered: &[Offered],
@@ -11917,7 +11920,7 @@ fn dockyard_decide(
 /// destroyers cover the own convoys; control: destroyers then cruisers patrol for dominance (an
 /// invasion route, home waters); capital and carrier: the battle line; convoy: convoys for trade,
 /// sea supply and landings.
-fn role_families(role: &str) -> &'static [&'static str] {
+pub(crate) fn role_families(role: &str) -> &'static [&'static str] {
     match role {
         "raid" => &["ship_hull_submarine"],
         "escort" => &["ship_hull_light"],
@@ -12251,6 +12254,10 @@ fn dockyard_rule(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // one writer per pool: the core's dockyards lane owns a pool the plan gives no rows
+    if crate::exec_owner_lanes::owned_by_core(plan, "dockyards") {
+        return Ok(None);
+    }
     if off(plan, "dockyards") || state.skipped(now, "mdock", "x") {
         return Ok(None);
     }
@@ -12408,7 +12415,7 @@ pub(super) fn all_lines(tools: &dyn Tools) -> Result<Vec<Value>> {
 
 /// The equipment family of a key: the key without a trailing `_<number>` (infantry_equipment_1
 /// and infantry_equipment_2 are one family).
-pub(super) fn family(key: &str) -> &str {
+pub(crate) fn family(key: &str) -> &str {
     match key.rsplit_once('_') {
         Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => head,
         _ => key,

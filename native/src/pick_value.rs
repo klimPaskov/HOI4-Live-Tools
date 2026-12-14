@@ -49,6 +49,11 @@ pub(crate) struct Ctx {
     pub research_slots: f64,
     /// Game days a held effect counts for.
     pub horizon_days: f64,
+    /// The country's own states and their free shared building slots (the state table), for
+    /// effects scoped to some states: a state's construction speed counts for its share of
+    /// the country's states; an extra slot counts only while slots bind.
+    pub states: Option<f64>,
+    pub free_slots: Option<f64>,
 }
 
 impl Ctx {
@@ -64,9 +69,25 @@ impl Ctx {
                 .as_f64()
                 .filter(|d| *d > 0.0)
                 .unwrap_or(HORIZON_DAYS),
+            states: None,
+            free_slots: None,
         }
     }
+
+    /// The own states read (hoi4_states rows with `slots.free`).
+    pub(crate) fn with_states(mut self, rows: &[Value]) -> Ctx {
+        if !rows.is_empty() {
+            self.states = Some(rows.len() as f64);
+            self.free_slots = Some(rows.iter().filter_map(|r| r["slots"]["free"].as_f64()).sum());
+        }
+        self
+    }
 }
+
+/// The game's own construction numbers: what a civilian factory builds a day (base output) and
+/// what a factory costs, so a horizon's construction is civilian x output x days / cost.
+const CIV_OUTPUT_PER_DAY: f64 = 5.0;
+const FACTORY_COST: f64 = 10800.0;
 
 /// The default horizon a held effect is counted for (a year of output): the value model's.
 const HORIZON_DAYS: f64 = 365.0;
@@ -189,16 +210,57 @@ const NOT_EFFECTS: &[&str] = &[
     "trigger",
     "modifier",
     "tooltip",
+    // what the player is shown, or a flag a later script reads: no effect of their own (an
+    // `effect_tooltip` lists effects without running them)
+    "custom_effect_tooltip",
+    "effect_tooltip",
+    "set_country_flag",
+    "clr_country_flag",
+    "set_global_flag",
+    "set_state_flag",
+    "clr_state_flag",
+    "log",
 ];
 
 /// Whether an effect block's key opens a scope or a condition whose effects run (`if`,
 /// `every_owned_state`, `random_owned_controlled_state`, a country tag, a state id, ROOT), not an
 /// effect of its own (`add_to_variable = { .. }` is an effect this reader does not value).
+/// How many states a state scope covers: a state id is one, the capital one, `every_*state`
+/// as many as its limit names (`state = N`), else one; None for a scope that is no state's.
+fn state_scope(key: &str, block: &[Entry]) -> Option<f64> {
+    fn named(block: &[Entry]) -> usize {
+        block
+            .iter()
+            .map(|e| match &e.val {
+                Val::Block(b) => named(b),
+                _ => usize::from(e.key == "state"),
+            })
+            .sum()
+    }
+    if key.bytes().all(|b| b.is_ascii_digit()) || key == "capital_scope" {
+        return Some(1.0);
+    }
+    if ["every_", "random_"].iter().any(|p| key.starts_with(p)) && key.ends_with("state") {
+        if key.starts_with("random_") {
+            return Some(1.0);
+        }
+        let n = block
+            .iter()
+            .find(|e| e.key == "limit")
+            .map_or(0, |e| named(e.val.block()));
+        return Some(n.max(1) as f64);
+    }
+    None
+}
+
 fn is_scope(key: &str) -> bool {
     matches!(
         key,
         "if" | "else"
             | "else_if"
+            | "IF"
+            | "ELSE"
+            | "ELSE_IF"
             | "hidden_effect"
             | "ROOT"
             | "FROM"
@@ -236,7 +298,24 @@ fn add(map: &mut BTreeMap<String, f64>, key: &str, v: f64) {
 
 /// The effects of a scripted effect block into `item`; `ideas` gives an added idea's (and a
 /// dynamic modifier's) modifiers.
-fn effects(block: &[Entry], ideas: &HashMap<String, BTreeMap<String, f64>>, item: &mut Item) {
+/// What an effect script refers to: ideas and dynamic modifiers by name, the scripted effects
+/// (common/scripted_effects, run by `<name> = yes`) and the variables a dynamic modifier reads
+/// (`<modifier> = <variable>`: an `add_to_variable` on it moves that modifier).
+pub(crate) struct Lookup<'a> {
+    pub ideas: &'a HashMap<String, BTreeMap<String, f64>>,
+    pub scripted: HashMap<&'a str, &'a [Entry]>,
+    pub vars: HashMap<String, String>,
+}
+
+/// How deep scripted effects are followed (they call each other).
+const SCRIPTED_DEPTH: usize = 4;
+
+fn effects(block: &[Entry], lk: &Lookup, item: &mut Item) {
+    effects_at(block, lk, item, 0)
+}
+
+fn effects_at(block: &[Entry], lk: &Lookup, item: &mut Item, depth: usize) {
+    let ideas = lk.ideas;
     for e in block {
         let key = e.key.as_str();
         let num = e.val.scalar().and_then(|s| s.trim().parse::<f64>().ok());
@@ -300,10 +379,49 @@ fn effects(block: &[Entry], ideas: &HashMap<String, BTreeMap<String, f64>>, item
                 "research_bonus",
                 b.number("bonus").unwrap_or(0.0) * b.number("uses").unwrap_or(1.0),
             ),
+            (k, Val::Block(b)) if state_scope(k, b).is_some() => {
+                // effects in some states: their modifiers are the states' own (`state:` keys,
+                // summed over the states the limit names), their buildings and slots per state
+                let n = state_scope(k, b).unwrap_or(1.0);
+                let mut sub = Item::default();
+                effects_at(b, lk, &mut sub, depth);
+                for mut part in sub.parts {
+                    part.modifiers = part
+                        .modifiers
+                        .into_iter()
+                        .map(|(m, v)| (if m.starts_with("state:") { m } else { format!("state:{m}") }, v * n))
+                        .collect();
+                    item.parts.push(part);
+                }
+                for (m, v) in sub.once {
+                    let per_state = m.starts_with("building:") || m == "state_shared_slots";
+                    add(&mut item.once, &m, if per_state { v * n } else { v });
+                }
+                for u in sub.unread {
+                    if !item.unread.contains(&u) {
+                        item.unread.push(u);
+                    }
+                }
+            }
+            ("add_extra_state_shared_building_slots", _) if num.is_some() => {
+                add(&mut item.once, "state_shared_slots", num.unwrap_or(0.0))
+            }
             (k, Val::Block(b)) if is_scope(k) => {
                 // a scope (a state, every owned state, a country) or a condition: its effects
                 // count
-                effects(b, ideas, item)
+                effects_at(b, lk, item, depth)
+            }
+            // a scripted effect: its body counts (to a bounded depth)
+            (k, Val::Scalar(s)) if s == "yes" && lk.scripted.contains_key(k) && depth < SCRIPTED_DEPTH => {
+                effects_at(lk.scripted[k], lk, item, depth + 1)
+            }
+            // a variable a dynamic modifier reads: the modifier moves while it is held
+            ("add_to_variable", Val::Block(b)) if b.iter().any(|v| lk.vars.contains_key(&v.key)) => {
+                for v in b {
+                    if let (Some(m), Some(x)) = (lk.vars.get(&v.key), v.val.scalar().and_then(|s| s.trim().parse::<f64>().ok())) {
+                        item.parts.push(Part { modifiers: BTreeMap::from([(m.clone(), x)]), days: None });
+                    }
+                }
             }
             (k, _) if NOT_EFFECTS.contains(&k) => {}
             (k, _) => {
@@ -392,10 +510,28 @@ pub(crate) fn catalog_of(
     characters: &[Entry],
     traits: &[Entry],
     dynamic: &[Entry],
+    scripted: &[Entry],
 ) -> Catalog {
     let (idea_mods, idea_costs) = ideas_of(ideas);
     let mut effect_mods = idea_mods.clone();
     dynamic_of(dynamic, &mut effect_mods);
+    let mut vars: HashMap<String, String> = HashMap::new();
+    for d in dynamic {
+        for m in d.val.block() {
+            if let Some(s) = m.val.scalar() {
+                let s = s.trim();
+                if s.parse::<f64>().is_err() && !NOT_MODIFIERS.contains(&m.key.as_str()) && !["icon", "enable", "remove_trigger", "attacker_modifier"].contains(&m.key.as_str())
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && s.contains('_') {
+                    vars.entry(s.to_string()).or_insert_with(|| m.key.clone());
+                }
+            }
+        }
+    }
+    let lk = Lookup {
+        ideas: &effect_mods,
+        scripted: scripted.iter().filter(|e| !e.val.block().is_empty()).map(|e| (e.key.as_str(), e.val.block())).collect(),
+        vars,
+    };
     let trait_mods = traits_of(traits);
     let mut items: HashMap<String, Item> = HashMap::new();
     for (key, m) in &idea_mods {
@@ -469,7 +605,7 @@ pub(crate) fn catalog_of(
             }
             for k in ["complete_effect", "remove_effect"] {
                 if let Some(e) = b.find_val(k) {
-                    effects(e.block(), &effect_mods, &mut item);
+                    effects(e.block(), &lk, &mut item);
                 }
             }
             items.insert(d.key.clone(), item);
@@ -487,6 +623,7 @@ pub(crate) fn load(dir: &Path) -> Catalog {
         &p("common/characters"),
         &p("common/country_leader"),
         &p("common/dynamic_modifiers"),
+        &p("common/scripted_effects"),
     )
 }
 
@@ -588,9 +725,26 @@ pub(crate) fn value(
             } else {
                 days / 365.0
             };
-            match weight(key, ctx, plan) {
+            // a modifier of some states counts for their share of the country's states (the
+            // amount is already summed over them)
+            let (key, share) = match key.strip_prefix("state:") {
+                Some(m) => match ctx.states.filter(|s| *s > 0.0) {
+                    Some(s) => (m, 1.0 / s),
+                    None => {
+                        unvalued.push(format!("{k} {x:+} (the own states are not read)"));
+                        continue;
+                    }
+                },
+                None => (key, 1.0),
+            };
+            // a state modifier is the country one in that state (state_production_speed_* is
+            // production_speed_* where it is held)
+            let w = weight(key, ctx, plan).or_else(|| {
+                (share < 1.0).then(|| key.strip_prefix("state_")).flatten().and_then(|c| weight(c, ctx, plan))
+            });
+            match w {
                 Some(w) => {
-                    let t = w * amount * years;
+                    let t = w * amount * share * years;
                     total += t;
                     any = true;
                     terms.push((t, format!("{k} {x:+} for {days:.0} days")));
@@ -612,6 +766,12 @@ pub(crate) fn value(
                 Some(x * ((ctx.horizon_days - 180.0) / 365.0).max(0.0))
             }
             "building:dockyard" => Some(x * ((ctx.horizon_days - 180.0) / 365.0).max(0.0)),
+            // an extra slot is a factory more only where slots bind: the horizon's construction
+            // (civilian x output x days / a factory's cost) beyond the free slots
+            "state_shared_slots" => ctx.free_slots.map(|free| {
+                let need = ctx.civilian * CIV_OUTPUT_PER_DAY * ctx.horizon_days / FACTORY_COST;
+                x.min((need - free).max(0.0)) * ((ctx.horizon_days - 180.0) / 365.0).max(0.0)
+            }),
             _ => None,
         };
         match t {
@@ -646,6 +806,8 @@ mod tests {
             dockyards: 10.0,
             research_slots: 4.0,
             horizon_days: 365.0,
+            states: None,
+            free_slots: None,
         }
     }
 
@@ -680,7 +842,7 @@ mod tests {
 
     fn cat() -> Catalog {
         let p = crate::script::parse;
-        catalog_of(&p(DECISIONS), &p(IDEAS), &p(CHARS), &p(TRAITS), &[])
+        catalog_of(&p(DECISIONS), &p(IDEAS), &p(CHARS), &p(TRAITS), &[], &[])
     }
 
     #[test]
@@ -738,17 +900,98 @@ mod tests {
             remove_trigger = { always = no }
             state_production_speed_buildings_factor = 0.1
         }"#);
-        let c = catalog_of(&dec, &[], &[], &[], &dynamic);
+        let c = catalog_of(&dec, &[], &[], &[], &dynamic, &[]);
         let item = &c.items["dev_north"];
         let json = item_json(item);
+        // the states the limit names: two slots, the speed in each of the two states
+        assert_eq!(item.once.get("state_shared_slots"), Some(&2.0), "{item:?}");
         let (v, terms, unvalued) = value(&json, &ctx(), &json!({})).unwrap();
-        // 3 factories for 30 days: -3 x 30/365
+        // without the own states read: 3 factories for 30 days only (-3 x 30/365), the rest named
         assert!((v + 3.0 * 30.0 / 365.0).abs() < 1e-9, "{v} {terms:?}");
-        assert!(unvalued.iter().any(|u| u.starts_with("state_production_speed_buildings_factor")), "{unvalued:?}");
-        assert!(unvalued.iter().any(|u| u == "add_extra_state_shared_building_slots"), "{unvalued:?}");
+        assert!(unvalued.iter().any(|u| u.starts_with("state:state_production_speed_buildings_factor") && u.contains("not read")), "{unvalued:?}");
+        assert!(unvalued.iter().any(|u| u.starts_with("state_shared_slots")), "{unvalued:?}");
+        // 20 own states with 1 free slot in all: the year's construction (35 x 5 x 365 / 10800 =
+        // 5.9 factories) needs the two slots (half a year after building); the speed counts for
+        // 2 of 20 states: 0.9 x 35 x 0.2 / 20 for the year
+        let rows: Vec<Value> = (0..20).map(|i| json!({"state_id": i, "slots": {"free": if i == 0 { 1 } else { 0 }}})).collect();
+        let c2 = ctx().with_states(&rows);
+        let (v, terms, unvalued) = value(&json, &c2, &json!({})).unwrap();
+        let want = -3.0 * 30.0 / 365.0 + 2.0 * (185.0 / 365.0) + 0.9 * 35.0 * 0.2 / 20.0;
+        assert!((v - want).abs() < 1e-9, "{v} {want} {terms:?}");
+        assert!(unvalued.is_empty(), "{unvalued:?}");
+        // slots to spare: an extra slot is worth nothing, and it is priced (not unvalued)
+        let rows: Vec<Value> = (0..20).map(|i| json!({"state_id": i, "slots": {"free": 3}})).collect();
+        let (v, _, unvalued) = value(&json, &ctx().with_states(&rows), &json!({})).unwrap();
+        assert!((v - (-3.0 * 30.0 / 365.0 + 0.9 * 35.0 * 0.2 / 20.0)).abs() < 1e-9, "{v}");
+        assert!(unvalued.is_empty(), "{unvalued:?}");
         let names = named(&json);
         assert!(names.iter().any(|n| n.starts_with("civilian_factory_use 3") && n.ends_with("for 30 days")), "{names:?}");
         assert!(names.iter().any(|n| n.contains("for 545 days")), "{names:?}");
+    }
+
+    /// Diagnostic over an installed game (HOI4_GAME_DIR): the effect kinds that keep decisions
+    /// unpriced, most frequent first.
+    #[test]
+    #[ignore]
+    fn unpriced_effect_kinds_of_an_installed_game() {
+        let Ok(dir) = std::env::var("HOI4_GAME_DIR") else { return };
+        let c = load(Path::new(&dir));
+        let mut count: BTreeMap<String, usize> = BTreeMap::new();
+        let mut unpriced = 0;
+        for item in c.items.values() {
+            if item.unread.is_empty() {
+                continue;
+            }
+            unpriced += 1;
+            for u in &item.unread {
+                *count.entry(u.split_whitespace().next().unwrap_or("").to_string()).or_default() += 1;
+            }
+        }
+        let mut v: Vec<_> = count.into_iter().collect();
+        v.sort_by_key(|a| std::cmp::Reverse(a.1));
+        eprintln!("[unpriced] {unpriced} of {} items; kinds: {:?}", c.items.len(), &v[..v.len().min(40)]);
+        if let Ok(keys) = std::env::var("HOI4_SHOW") {
+            for k in keys.split(',') {
+                if let Some(i) = c.items.get(k) {
+                    eprintln!("[item] {k}: {}", item_json(i));
+                }
+            }
+        }
+    }
+
+    /// A decision whose worth is in a scripted effect that moves the variables a dynamic modifier
+    /// reads: the scripted body is followed, the variable is the modifier's, tooltips and flags
+    /// are no effects.
+    #[test]
+    fn scripted_effects_and_the_variables_a_dynamic_modifier_reads_are_priced() {
+        let dec = crate::script::parse(r#"
+        cat = {
+            plan_b = {
+                cost = 25
+                complete_effect = { boost_arms = yes custom_effect_tooltip = x_tt set_country_flag = done
+                    effect_tooltip = { add_stability = 0.5 } }
+            }
+        }"#);
+        let dynamic = crate::script::parse(r#"
+        econ_mod = {
+            enable = { always = yes }
+            icon = GFX_x
+            production_speed_arms_factory_factor = econ_arms_speed
+            consumer_goods_factor = econ_cg
+        }"#);
+        let scripted = crate::script::parse(r#"
+        boost_arms = {
+            add_to_variable = { econ_arms_speed = 0.1 tooltip = arms_tt }
+            add_to_variable = { econ_cg = -0.05 }
+        }"#);
+        let c = catalog_of(&dec, &[], &[], &[], &dynamic, &scripted);
+        let item = &c.items["plan_b"];
+        assert!(item.unread.is_empty(), "{item:?}");
+        let (v, terms, unvalued) = value(&item_json(item), &ctx(), &json!({})).unwrap();
+        // 0.3 x 35 x 0.1 (arms speed) + (-1 x 63) x -0.05 (consumer goods) for the year
+        let want = 0.3 * 35.0 * 0.1 + 63.0 * 0.05;
+        assert!((v - want).abs() < 1e-9, "{v} {want} {terms:?}");
+        assert!(unvalued.is_empty(), "{unvalued:?}");
     }
 
     #[test]
