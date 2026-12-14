@@ -463,13 +463,18 @@ impl Env for Live {
             return classify(&e);
         }
         let epoch = guard.epoch.clone();
-        let mut backend = ClockBackend {
-            process: self.process.as_ref(),
-            keys: &self.keys,
-            guard,
-            authority,
-            token: &token,
-        };
+        // the module's pause when it serves (no key, no window), else the keys as before
+        let module = super::super::module_clock_channel(&[(id.to_string(), Action::SetPaused(true))]);
+        let mut backend = super::super::ClockWriter::new(
+            ClockBackend {
+                process: self.process.as_ref(),
+                keys: &self.keys,
+                guard,
+                authority,
+                token: &token,
+            },
+            module,
+        );
         match journal.execute(
             id,
             &epoch,
