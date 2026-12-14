@@ -102,7 +102,12 @@ pub(super) fn doctrine_fill(
             } else {
                 0.0
             };
-            let r = plan["manage"]["xp_reserve"][kind].as_f64().unwrap_or(0.0) + ahead;
+            // the spirit the core's experience lane valued above every doctrine per point
+            let spirit = state.xp_spirit_first.get(kind).cloned();
+            if let Some((name, cost)) = &spirit {
+                lines.push(format!("{kind} experience: {cost:.0} kept for the officer corps spirit {name} (worth more per point than the doctrines offered)"));
+            }
+            let r = plan["manage"]["xp_reserve"][kind].as_f64().unwrap_or(0.0) + ahead + spirit.map_or(0.0, |s| s.1);
             reserve.insert(kind.to_string(), r);
         }
         let pool = plan_sinks::xp_pool(kind);
