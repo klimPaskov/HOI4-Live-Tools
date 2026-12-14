@@ -500,13 +500,16 @@ impl UnitsLane {
         }
         let t_ops = t0.elapsed().as_secs_f64() * 1e3;
         // allocation: re-run on a material change, a changed claim set, new divisions or a day
-        let ap = AllocParams::from_plan(plan);
+        let mut ap = AllocParams::from_plan(plan);
+        // the operation's enemies (preparing or running): their borders get what the objective needs
+        ap.focus = self.mem.ops.iter().filter(|o| o.owns() && o.kind == super::ops::Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
         let rerun = match &self.mem.alloc {
             None => true,
             Some(a) => {
                 a.front_signature != m.signature
                     || w.divs.len() != self.mem.last_divs
                     || hour - a.made_at >= DAY
+                    || a.focus != ap.focus
                     || a.task.values().filter(|t| matches!(t, Task::Op(..))).count() != out.claims.len()
             }
         };
@@ -514,8 +517,13 @@ impl UnitsLane {
             let a = alloc::allocate(&w, &m, &fp, &self.rules, &ap, &out.claims, self.mem.alloc.as_ref(), hour);
             rep.records.push(json!({"kind": "allocation", "hour": hour, "chosen": a.objective,
                 "value": a.hold_shortfall, "reason": "re-run: front changed materially, new divisions, claims changed or a day passed",
-                "moved": a.moved, "assumptions": {"hold_confidence": fp.hold_confidence, "quota_hysteresis": ap.quota_hysteresis,
+                "moved": a.moved, "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
+                "assumptions": {"hold_confidence": fp.hold_confidence, "quota_hysteresis": ap.quota_hysteresis,
                 "threat_from_enemy_reader": !w.threat.is_empty(), "caps": caps.as_ref().map(|c| c.len())}}));
+            for r in &a.raised {
+                rep.records.push(json!({"kind": "screen_raised", "hour": hour, "border": r["key"], "tag": r["tag"], "keeps": r["keeps"], "was": r["was"],
+                    "enemy": r["enemy"], "reason": "the threat on a screened border grew: it pulls back what it needs from the operation"}));
+            }
             self.mem.alloc = Some(a);
             self.mem.last_divs = w.divs.len();
         }
@@ -537,8 +545,7 @@ impl UnitsLane {
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
         let gp = super::lines::group_plans(&self.mem.ops, &w, &m);
         // the operations running, for the core's speed writer: a war speed is held while one runs
-        rep.writes.push(("units:operation".to_string(), json!({"hour": hour,
-            "ops": gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective})).collect::<Vec<_>>()})));
+        let ops_now: Vec<Value> = gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective})).collect();
         // an order pending past its settle is judged from the armies read, never left for ever
         rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
         let mut cp = ControlParams::from_plan(plan);
@@ -743,6 +750,13 @@ impl UnitsLane {
         let (go, gr) = super::lines::simple_war(&gp, &w, &mut self.mem.ledger, hour);
         rep.orders.extend(go);
         rep.records.extend(gr);
+        // the operations running and the work this lane holds open, for the core's speed writer:
+        // its fault rows this hour, an execute gate waiting, own states the enemy holds
+        let lost = w.states.values().filter(|s| s.owner.is_some() && s.owner == w.player && !w.is_own(s.id)).count();
+        let faults = rep.records.iter().filter(|r| r["kind"] == "fault").count();
+        let gates = rep.records.iter().filter(|r| r["kind"] == "execute_gate").count();
+        rep.writes.push(("units:operation".to_string(), json!({"hour": hour, "ops": ops_now,
+            "open": faults + gates + lost, "faults": faults, "gates": gates, "own_states_lost": lost})));
         let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &reshaped, &gp);
         rep.orders.extend(lo);
         rep.records.extend(lr);

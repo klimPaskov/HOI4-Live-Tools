@@ -65,6 +65,16 @@ pub struct Allocation {
     pub front_signature: u64,
     /// divisions whose task changed against the previous allocation
     pub moved: usize,
+    /// with an operation: own divisions on its borders (hold + attack quotas) over the enemy's
+    pub attack_ratio: Option<f64>,
+    /// with an operation: what each other border keeps and why ({key, tag, keeps, enemy, why})
+    pub screens: Vec<Value>,
+    /// screens whose quota rose against the previous allocation (a growing threat pulls back)
+    pub raised: Vec<Value>,
+    /// the operation's enemies it was made for
+    pub focus: BTreeSet<String>,
+    /// with an operation: each stretch of its border, own (hold, attack) against the enemy seen
+    pub stretches: Vec<Value>,
 }
 
 impl Allocation {
@@ -80,7 +90,8 @@ impl Allocation {
             *by.entry(k.into()).or_default() += 1;
         }
         json!({"tasks": by, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
-               "hold_shortfall": self.hold_shortfall, "moved": self.moved,
+               "hold_shortfall": self.hold_shortfall, "moved": self.moved, "attack_ratio": self.attack_ratio,
+               "screens": self.screens, "raised": self.raised, "stretches": self.stretches,
                "quota": self.quota.iter().filter(|(_, q)| q.0 + q.1 > 0).map(|(k, q)| json!([k, q.0, q.1])).collect::<Vec<_>>()})
     }
 }
@@ -93,6 +104,9 @@ pub struct AllocParams {
     /// player keeps a counter-attack force; 0 when the plan wants everything in)
     pub reserve_share: f64,
     pub attack_cap: usize,
+    /// the enemies of the running (or preparing) land operation: their borders get what the
+    /// objective needs, every other border what its enemy actually threatens
+    pub focus: BTreeSet<String>,
 }
 
 impl Default for AllocParams {
@@ -101,6 +115,7 @@ impl Default for AllocParams {
             quota_hysteresis: 0.15,
             reserve_share: 0.1,
             attack_cap: 64,
+            focus: BTreeSet::new(),
         }
     }
 }
@@ -113,6 +128,7 @@ impl AllocParams {
             quota_hysteresis: a["quota_hysteresis"].as_f64().unwrap_or(d.quota_hysteresis),
             reserve_share: a["reserve_share"].as_f64().unwrap_or(d.reserve_share),
             attack_cap: a["attack_cap"].as_u64().map(|x| x as usize).unwrap_or(d.attack_cap),
+            focus: BTreeSet::new(),
         }
     }
 }
@@ -205,25 +221,62 @@ pub fn allocate(
     // ---- quotas
     let material = prev.is_none_or(|p| p.front_signature != m.signature);
     let mut quota: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let must: Vec<usize> = (0..m.segments.len()).filter(|i| m.segments[*i].relation != Relation::Peace).collect();
-    let mut left = free.len();
-    // holds first, the most threatened (largest gap) first
-    let mut order = must.clone();
-    order.sort_by_key(|i| std::cmp::Reverse(m.segments[*i].need.saturating_sub(m.segments[*i].own.len())));
-    for &i in &order {
-        let s = &m.segments[i];
-        let q = s.need.min(left);
-        left -= q;
-        out.hold_shortfall += s.need - q;
-        quota.insert(s.key.clone(), (q, 0));
-    }
-    // attack packages
-    let reserve_keep = ((left as f64) * ap.reserve_share).floor() as usize;
-    let mut attackable = left.saturating_sub(reserve_keep);
+    // THE OPERATION GETS WHAT ITS OBJECTIVE NEEDS (a live bed: 53 of 122 divisions on the Polish
+    // border against 48, about 1.1 to 1, the rest held against a France that never attacked):
+    // with an operation, its enemy's borders are worked from its preparation on (peace segments
+    // too: divisions need days to arrive); every other border keeps what its enemy actually
+    // threatens: the defenders the odds need against the divisions seen next to it, on our
+    // forts and rivers, with no per-province line while that enemy has not attacked there (a
+    // screen); an enemy that attacks there is held in full. No reserve is kept back: the rest
+    // goes to the operation
+    out.focus = ap.focus.clone();
+    let focus = |s: &super::front::Segment| ap.focus.contains(&s.tag);
+    let focused = !ap.focus.is_empty() && m.segments.iter().any(focus);
+    let must: Vec<usize> = (0..m.segments.len()).filter(|i| m.segments[*i].relation != Relation::Peace || (focused && focus(&m.segments[*i]))).collect();
     let foe = Fighter {
         class: fp.enemy_class,
         ..Fighter::infantry()
     };
+    let hold_need = |s: &super::front::Segment| -> (usize, &'static str) {
+        if !focused || focus(s) {
+            return (if s.relation == Relation::Peace { s.need_if_war } else { s.need }, if focus(s) { "operation" } else { "hold" });
+        }
+        if s.battles.iter().any(|(we_attack, _)| !we_attack) {
+            return (s.need, "its enemy attacks here: held in full");
+        }
+        // what is seen there, not the enemy reader's worst case (a live bed: hold needs of 337
+        // divisions against expectations on every hostile border left nothing to attack with)
+        let foes = vec![foe; s.enemy_seen.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize];
+        let g_def = Ground {
+            terrain: s.terrain,
+            river: s.river,
+            forts: s.own_forts,
+            planning: 0.0,
+            air_share: s.air_share.map(|x| 1.0 - x),
+            weather: s.weather,
+            frontage: s.frontage,
+            entrenched: true,
+        };
+        (odds::defenders_needed(&foes, Fighter::infantry(), &g_def, gr, fp.hold_confidence, 96).min(s.need), "a screen: the defenders the odds need against the enemy seen, on our forts and rivers; it has not attacked here")
+    };
+    let mut left = free.len();
+    // holds first, the most threatened (largest gap) first
+    let mut order = must.clone();
+    order.sort_by_key(|i| std::cmp::Reverse(hold_need(&m.segments[*i]).0.saturating_sub(m.segments[*i].own.len())));
+    for &i in &order {
+        let s = &m.segments[i];
+        let (need, why) = hold_need(s);
+        let q = need.min(left);
+        left -= q;
+        out.hold_shortfall += need - q;
+        quota.insert(s.key.clone(), (q, 0));
+        if focused && !focus(s) {
+            out.screens.push(json!({"key": s.key, "tag": s.tag, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
+        }
+    }
+    // attack packages
+    let reserve_keep = if focused { 0 } else { ((left as f64) * ap.reserve_share).floor() as usize };
+    let mut attackable = left.saturating_sub(reserve_keep);
     struct Pkg {
         seg: usize,
         n: usize,
@@ -242,7 +295,9 @@ pub fn allocate(
     let mut pkgs: Vec<Pkg> = Vec::new();
     for &i in &must {
         let s = &m.segments[i];
-        if s.relation != Relation::War {
+        // with an operation only its enemy's borders take attack packages (one offensive war at a
+        // time), its peace borders too while it prepares
+        if if focused { !focus(s) } else { s.relation != Relation::War } {
             continue;
         }
         let foes = vec![foe; s.enemy.unwrap_or(0.0).round().max(0.0) as usize];
@@ -305,6 +360,28 @@ pub fn allocate(
                 if close(q.1, pq.1) {
                     q.1 = pq.1;
                 }
+            }
+        }
+    }
+    if focused {
+        let (own, enemy) = m.segments.iter().filter(|s| focus(s)).fold((0usize, 0.0f64), |(o, e), s| {
+            let q = quota.get(&s.key).copied().unwrap_or((0, 0));
+            (o + q.0 + q.1, e + s.enemy.unwrap_or(0.0))
+        });
+        out.attack_ratio = (enemy > 0.0).then(|| (own as f64 / enemy * 100.0).round() / 100.0);
+        // every stretch that touches the enemy holds first (its hold need against what is next
+        // to it), so concentration never uncovers one (a live bed lost the exclave's southern
+        // state on the operation's own border)
+        out.stretches = m.segments.iter().filter(|s| focus(s)).map(|s| {
+            let q = quota.get(&s.key).copied().unwrap_or((0, 0));
+            json!({"key": s.key, "hold": q.0, "attack": q.1, "need": hold_need(s).0, "enemy_seen": s.enemy_seen, "enemy": s.enemy})
+        }).collect();
+        for sc in &out.screens {
+            let k = sc["key"].as_str().unwrap_or("");
+            let now = quota.get(k).map_or(0, |q| q.0);
+            let before = prev.and_then(|p| p.screens.iter().find(|x| x["key"] == k)).and_then(|x| x["keeps"].as_u64());
+            if before.is_some_and(|b| (now as u64) > b) {
+                out.raised.push(json!({"key": k, "tag": sc["tag"], "keeps": now, "was": before, "enemy": sc["enemy"], "why": sc["why"]}));
             }
         }
     }

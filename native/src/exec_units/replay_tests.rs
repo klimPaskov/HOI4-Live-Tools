@@ -1086,3 +1086,48 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
     assert!(group_at.is_some_and(|h| h < 24), "the group is created within the first war day: {group_at:?}");
     assert!(not_formed, "at war a day with no group is a fault row naming what the structure waits for");
 }
+
+/// THE OPERATION GETS WHAT ITS OBJECTIVE NEEDS, on the declaration bed's first war read (122
+/// divisions; 48 Polish next to the Polish border, 27 French next to the French one; France at
+/// war and never attacking). The live bed's allocation rows show a hold shortfall of 337
+/// divisions and no attack at all: the enemy reader's expectation on the hostile borders made
+/// every hold need exceed the army. Here the reader expects four times the French divisions
+/// seen; with the operation against Poland the French border keeps a screen judged on what is
+/// seen there (on our forts and rivers; France has not attacked), the rest goes to Poland, the
+/// row states the ratio it attacks with (2.33 to 1 on this read, against the bed's 1.1) and what
+/// each other border keeps and why. (On this read the plain allocation already gives Poland
+/// 112: the bed's 53 on the border is the gap between the allocation and where the divisions
+/// stood, which the next bed's ratio rows measure.)
+#[test]
+fn the_operation_takes_what_the_screens_leave_on_the_bed_read() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/decl_group_1939.json")).unwrap();
+    let plain = read_picture(60_791_152, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+    let (w0, m0) = front(&plain);
+    let segs: Vec<Value> = m0.segments.iter().filter(|s| s.tag == "FRA")
+        .map(|s| json!({"key": format!("{}:FRA", s.own_state), "expected": s.enemy.unwrap_or(0.0) * 4.0, "worst": s.enemy.unwrap_or(0.0) * 4.0, "horizon_h": 24}))
+        .collect();
+    drop(w0);
+    let mut pic = plain.clone();
+    pic.extra.insert("enemy_estimate {}".into(), std::sync::Arc::new(json!({"segments": segs})));
+    let (w, m) = front(&pic);
+    let on = |a: &super::alloc::Allocation, tag: &str| -> usize {
+        m.segments.iter().filter(|s| s.tag == tag).map(|s| a.quota.get(&s.key).map_or(0, |q| q.0 + q.1)).sum()
+    };
+    let seen = |tag: &str| -> f64 { m.segments.iter().filter(|s| s.tag == tag).map(|s| s.enemy_seen.unwrap_or(0.0)).sum() };
+    let base = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &Default::default(), None, 1);
+    let ap = AllocParams { focus: ["POL".to_string()].into_iter().collect(), ..Default::default() };
+    let op = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &ap, &Default::default(), None, 1);
+    eprintln!("[allocation] divisions {} | no operation: POL {} vs {:.0} seen, FRA {} vs {:.0} seen (shortfall {}) | operation POL: POL {} (ratio {:?}), FRA {}",
+        w.divs.len(), on(&base, "POL"), seen("POL"), on(&base, "FRA"), seen("FRA"), base.hold_shortfall, on(&op, "POL"), op.attack_ratio, on(&op, "FRA"));
+    for s in &op.screens {
+        eprintln!("  screen {s}");
+    }
+    assert!(on(&op, "POL") >= on(&base, "POL"), "the operation never takes less than the spread");
+    for sc in op.screens.iter().filter(|s| s["tag"] == "FRA") {
+        assert!(sc["keeps"].as_u64().unwrap() <= sc["full_need"].as_u64().unwrap(), "a screen keeps no more than the full hold: {sc}");
+        assert!(sc["enemy_seen"].as_f64().unwrap() < sc["enemy_expected"].as_f64().unwrap(), "judged on what is seen: {sc}");
+    }
+    let r = op.attack_ratio.expect("the ratio it attacks with");
+    assert!(r > 53.0 / 48.0, "{r} against the bed's 1.1");
+    assert!(op.screens.iter().any(|s| s["tag"] == "FRA" && s["why"].as_str().unwrap().contains("screen")));
+}
