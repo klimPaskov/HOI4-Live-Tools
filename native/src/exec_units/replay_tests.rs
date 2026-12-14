@@ -941,6 +941,13 @@ fn read_picture_supplied(hour: i64, armies: &Value, wars: &Value, states: Option
             }
         }
     }
+    // divisions outside every army, by the state they stand in (the read's unassigned_by_state)
+    for u in armies["unassigned_by_state"].as_array().into_iter().flatten() {
+        for id in u["division_ids"].as_array().into_iter().flatten() {
+            rows.push(json!({"id": id, "army": null, "state": u["state_id"], "strength": 1.0,
+                "organisation_ratio": 1.0, "supply_percent": supply * 100.0, "supply_ratio": supply}));
+        }
+    }
     let extra: Vec<(&str, Value, Value)> = states.map(|s| vec![("hoi4_states", json!({"query": "POL"}), s.clone())]).unwrap_or_default();
     Picture::from_bodies(
         hour,
@@ -1325,6 +1332,26 @@ struct GatedRun {
     gate: Vec<(i64, String, String)>,
 }
 
+/// The lane's own extra reads of this hour answered from the bed, as the loop answers them live:
+/// the bed's states read for a query of its owner, the own states (the bed's, else none) for the
+/// owned-only query; any other read stays unanswered.
+fn answer_asked(lane: &UnitsLane, pic: &mut Picture, bed: &Value) {
+    let owner = bed["states"]["states"].as_array().and_then(|s| s.first()).and_then(|s| s["owner"].as_str()).unwrap_or("").to_string();
+    for (tool, args) in lane.extra_reads(pic) {
+        if tool != "hoi4_states" {
+            continue;
+        }
+        let body = if args["owned_only"].as_bool() == Some(true) {
+            bed.get("own_states").cloned().unwrap_or_else(|| json!({"states": []}))
+        } else if args["query"].as_str() == Some(owner.as_str()) {
+            bed["states"].clone()
+        } else {
+            continue;
+        };
+        pic.extra.insert(super::core_draft::extra_key(&tool, &args), std::sync::Arc::new(body));
+    }
+}
+
 /// One bed run hour by hour through the lane over every armies read in order (each read stands
 /// until the next one's hour), every order through the core's own gate (its same-cause and
 /// undo rules on the core's ledger, as the hosted core runs them), answered by `answer` (a
@@ -1345,7 +1372,13 @@ fn run_war_bed_gated(bed: &Value, answer: &mut dyn FnMut(i64, &super::core_draft
         let to = reads.get(i + 1).and_then(|r| r["hour"].as_i64()).unwrap_or(from + 24).max(from + 1);
         let wars = &bed["wars"][read["wars"].as_u64().unwrap() as usize];
         for hour in from..to {
-            let mut pic = read_picture(hour, &read["armies"], wars, Some(&bed["states"]));
+            // a bed whose reads answer only what the lane asks (reads_on_ask): the target's
+            // states read is in the picture only in an hour the lane asks for it, as live
+            let on_ask = bed["reads_on_ask"].as_bool().unwrap_or(false);
+            let mut pic = read_picture(hour, &read["armies"], wars, if on_ask { None } else { Some(&bed["states"]) });
+            if on_ask {
+                answer_asked(&lane, &mut pic, bed);
+            }
             // a bed may carry the province graph and the own states read (the land links of our
             // territory): given as the reads of the bed's first hour
             if i == 0 && hour == from {
@@ -2022,4 +2055,31 @@ fn a_front_whose_receipt_was_lost_is_judged_by_the_read_not_re_sent_blind() {
         }
         assert!(run.gate.iter().all(|(_, _, why)| !why.contains("no_receipt")), "{:?}", run.gate);
     }
+}
+
+/// THE TARGET OF AN OPERATION PREPARED IN PEACE IS READ: on a bed of a war prepared ahead and
+/// never begun (its reads answer only what the lane asks), the lane asked the states read only for
+/// enemies already at war, so the prepared group had no objective, never got its offensive and
+/// the fault group_without_objective was written every hour. Over the bed through the core's gate:
+/// the target's states are asked before any war, no group_without_objective row is written, and an
+/// offensive goes to an army group of ours (prepared before the declaration).
+#[test]
+fn the_target_of_an_operation_prepared_in_peace_is_read() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/prepared_war_armed_neighbours.json")).unwrap();
+    let bed = &f["beds"][0];
+    assert_eq!(bed["reads_on_ask"].as_bool(), Some(true));
+    assert!(bed["wars"].as_array().unwrap().iter().all(|w| w["wars"]["enemies"].as_array().is_none_or(|e| e.is_empty())), "the bed is at peace");
+    let run = run_war_bed_gated(bed, &mut |_, _| None);
+    let faults = run.records.iter().filter(|r| r["fault"] == "group_without_objective").count();
+    assert_eq!(faults, 0, "group_without_objective rows: {faults}");
+    let groups: BTreeSet<String> = bed["reads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| r["armies"]["armies"].as_array().cloned().unwrap_or_default())
+        .filter_map(|a| a["army_group"].as_str().map(str::to_string))
+        .chain(run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_group_create").filter_map(|(_, o)| o.args["name"].as_str().map(str::to_string)))
+        .collect();
+    let offensive = run.sent.iter().find(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|a| groups.contains(a)));
+    assert!(offensive.is_some(), "no offensive to a group of {groups:?}; offensives {:?}", run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive").map(|(_, o)| o.args.to_string()).take(5).collect::<Vec<_>>());
 }
