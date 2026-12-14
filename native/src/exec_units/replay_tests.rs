@@ -1126,7 +1126,8 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
 /// every hold need exceed the army. Here the reader expects four times the French divisions
 /// seen; with the operation against Poland the French border keeps a screen judged on what is
 /// seen there (on our forts and rivers; France has not attacked), the rest goes to Poland, the
-/// row states the ratio it attacks with (2.33 to 1 on this read, against the bed's 1.1) and what
+/// row states the ratio it attacks with (1.69 to 1 on this read, with every other border's screen
+/// served first; 2.33 when the operation's holds came first; the bed's 1.1) and what
 /// each other border keeps and why. (On this read the plain allocation already gives Poland
 /// 112: the bed's 53 on the border is the gap between the allocation and where the divisions
 /// stood, which the next bed's ratio rows measure.)
@@ -1154,7 +1155,15 @@ fn the_operation_takes_what_the_screens_leave_on_the_bed_read() {
     for s in &op.screens {
         eprintln!("  screen {s}");
     }
-    assert!(on(&op, "POL") >= on(&base, "POL"), "the operation never takes less than the spread");
+    // the operation takes every division the screens leave (no reserve is kept back), and no
+    // screen toward a neighbour with divisions there stands empty: the other borders are served
+    // first, so the operation may take less than the plain spread (an operation never uncovers
+    // another border)
+    let kept: usize = op.screens.iter().map(|s| s["keeps"].as_u64().unwrap() as usize).sum();
+    assert_eq!(on(&op, "POL") + kept, w.divs.len(), "the operation takes what the screens leave");
+    for sc in &op.screens {
+        assert!(sc["enemy_seen"].as_f64().unwrap_or(0.0) <= 0.0 || sc["keeps"].as_u64().unwrap() >= 1, "a screen toward divisions stands empty: {sc}");
+    }
     for sc in op.screens.iter().filter(|s| s["tag"] == "FRA") {
         assert!(sc["keeps"].as_u64().unwrap() <= sc["full_need"].as_u64().unwrap(), "a screen keeps no more than the full hold: {sc}");
         assert!(sc["enemy_seen"].as_f64().unwrap() < sc["enemy_expected"].as_f64().unwrap(), "judged on what is seen: {sc}");
@@ -1168,8 +1177,10 @@ fn the_operation_takes_what_the_screens_leave_on_the_bed_read() {
 /// (no army group ever formed: the group held "to the next pass" 94 times because some army was
 /// reshaped in every pass; 173 detaches in 83 game days, one army filled from another and back
 /// at a share the whole army could not give every army at once). Each read stands for a game
-/// day of the lane's hours, our orders answered. The group goes within the first war day; from
-/// the third day on the lane sends no merge or detach on a read that is only its own answer.
+/// day of the lane's hours, our orders answered. The group goes within the first two war days
+/// (the divisions on another border's side leave their army first); from the fourth day on the
+/// structure sends no merge or detach on a read that is only its own answer (the allocation's
+/// transfers are counted apart: the recorded reads never show them applied).
 #[test]
 fn the_group_forms_first_and_the_structure_stands_on_the_bed_reads() {
     use crate::exec_units::core_draft::{Outcome, OutcomeResult};
@@ -1180,6 +1191,7 @@ fn the_group_forms_first_and_the_structure_stands_on_the_bed_reads() {
     let mut outcomes: Vec<Outcome> = Vec::new();
     let mut group_at: Option<i64> = None;
     let mut reshaping_by_day: Vec<usize> = Vec::new();
+    let mut transfers = 0;
     for (d, read) in reads.iter().enumerate().skip(1) {
         let mut n = 0;
         for h in 0..24 {
@@ -1192,6 +1204,9 @@ fn the_group_forms_first_and_the_structure_stands_on_the_bed_reads() {
                     "hoi4_army_group_create" => {
                         group_at.get_or_insert((d as i64 - 1) * 24 + h);
                     }
+                    // (a transfer the allocation gives a screen or a segment is the allocation's;
+                    // the bed's recorded reads never show it applied, so it goes again daily)
+                    "hoi4_army_detach" if o.cause.starts_with("allocated_to:") => transfers += 1,
                     "hoi4_army_merge" | "hoi4_army_detach" => n += 1,
                     _ => {}
                 }
@@ -1200,9 +1215,13 @@ fn the_group_forms_first_and_the_structure_stands_on_the_bed_reads() {
         }
         reshaping_by_day.push(n);
     }
-    eprintln!("[structure] group at war hour {group_at:?}; merges and detaches by day {reshaping_by_day:?}");
-    assert!(group_at.is_some_and(|h| h < 24), "the group goes within the first war day: {group_at:?}");
-    assert!(reshaping_by_day.iter().skip(2).all(|n| *n == 0), "the structure stands: {reshaping_by_day:?}");
+    eprintln!("[structure] group at war hour {group_at:?}; merges and detaches by day {reshaping_by_day:?}; allocation transfers {transfers}");
+    // (one pass after the first: the divisions standing on another border's side leave their
+    // army before the group is formed of the armies on the operation's side)
+    assert!(group_at.is_some_and(|h| h < 48), "the group goes within the first two war days: {group_at:?}");
+    // (from the fourth day: the first pass detaches the divisions on another border's side, the
+    // group and its last joins follow a pass later)
+    assert!(reshaping_by_day.iter().skip(3).all(|n| *n == 0), "the structure stands: {reshaping_by_day:?}");
 }
 
 /// An army that executes stays executing until its offensive is done or replaced: a live bed's
@@ -2082,4 +2101,127 @@ fn the_target_of_an_operation_prepared_in_peace_is_read() {
         .collect();
     let offensive = run.sent.iter().find(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|a| groups.contains(a)));
     assert!(offensive.is_some(), "no offensive to a group of {groups:?}; offensives {:?}", run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive").map(|(_, o)| o.args.to_string()).take(5).collect::<Vec<_>>());
+}
+
+/// Each division's state in an armies read (as `read_picture` places them) and its army.
+fn division_places(armies: &Value) -> std::collections::BTreeMap<String, (u64, String)> {
+    let mut out = std::collections::BTreeMap::new();
+    for a in armies["armies"].as_array().into_iter().flatten() {
+        let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
+        for (st, n) in a["states"].as_object().into_iter().flatten() {
+            for _ in 0..n.as_u64().unwrap_or(0) {
+                if let Some(id) = ids.next().and_then(|x| x.as_str().map(str::to_string)) {
+                    out.insert(id, (st.parse::<u64>().unwrap_or(0), a["army"].as_str().unwrap_or("").to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// AN OPERATION NEVER UNCOVERS ANOTHER BORDER, on a bed's first 40 game days (a war
+/// prepared ahead and never begun): the lane made one army per state, then filled the armies of
+/// the target's border from the west and grouped armies of both borders; the group front marched
+/// an army of 24 (23 on the western border) to the target and a border state toward an armed
+/// neighbour stood empty for the whole bed. Over the full read sequence through the core's gate:
+/// (a) no read's orders move every division out of a state on the border of a neighbour with
+/// divisions across that is not the target (the cover); (b) no group is created of armies whose
+/// divisions stand on the target's border and armies whose divisions cover another; (c) an army
+/// whose border divisions mostly cover another border is never one of the operation's armies;
+/// (d) before a group's front is sent, every cover division in an army of that group (as read)
+/// was detached out of it.
+#[test]
+fn an_operation_never_uncovers_another_border() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/prepared_war_armed_neighbours.json")).unwrap();
+    let bed = &f["beds"][0];
+    let target = super::ops::declared_enemies(&bed["plan"]).first().cloned().unwrap();
+    let reads = bed["reads"].as_array().unwrap();
+    let run = run_war_bed_gated(bed, &mut |_, _| None);
+    let at = |h: i64| reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= h).unwrap();
+    // the read's sides: own states on the target's border; own states covering another armed
+    // neighbour (and not on the target's border)
+    let sides = |r: &Value| -> (BTreeSet<u64>, BTreeSet<u64>) {
+        let wars = &bed["wars"][r["wars"].as_u64().unwrap() as usize];
+        let (mut att, mut cov) = (BTreeSet::new(), BTreeSet::new());
+        for b in wars["borders"].as_array().into_iter().flatten() {
+            let own = b["own_border_states"].as_array().into_iter().flatten().filter_map(Value::as_u64);
+            if b["neighbour_tag"] == target.as_str() {
+                att.extend(own);
+            } else if b["neighbour_divisions_in_border_states"].as_f64().unwrap_or(0.0) > 0.0 {
+                cov.extend(own);
+            }
+        }
+        let cov = cov.difference(&att).copied().collect();
+        (att, cov)
+    };
+    let majority = |r: &Value, army: &str| -> &'static str {
+        let (att, cov) = sides(r);
+        let places = division_places(&r["armies"]);
+        let a = places.values().filter(|(s, x)| x == army && att.contains(s)).count();
+        let c = places.values().filter(|(s, x)| x == army && cov.contains(s)).count();
+        if a == 0 && c == 0 { "interior" } else if a > c { "attack" } else { "cover" }
+    };
+    // (a) per read: divisions moved out of each cover state into armies of the attack
+    // (an order sent again while the read still shows it not applied, as the bed's read stands
+    // a game day, is counted once)
+    let mut moved: std::collections::BTreeMap<(i64, u64), usize> = Default::default();
+    let mut seen: BTreeSet<(i64, String)> = BTreeSet::new();
+    for (h, o) in &run.sent {
+        let r = at(*h);
+        if !seen.insert((r["hour"].as_i64().unwrap(), format!("{} {}", o.tool, o.args))) {
+            continue;
+        }
+        let (_, cov) = sides(r);
+        let places = division_places(&r["armies"]);
+        let into = o.args["into"].as_str().or(o.args["target"].as_str()).unwrap_or("");
+        if into.is_empty() || majority(r, into) != "attack" {
+            continue;
+        }
+        let ids: Vec<String> = match o.tool.as_str() {
+            "hoi4_army_detach" => o.args["divisions"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect(),
+            "hoi4_army_merge" => places.iter().filter(|(_, (_, a))| o.args["source"] == a.as_str()).map(|(d, _)| d.clone()).collect(),
+            _ => continue,
+        };
+        for d in ids {
+            if let Some((s, _)) = places.get(&d).filter(|(s, _)| cov.contains(s)) {
+                *moved.entry((r["hour"].as_i64().unwrap(), *s)).or_default() += 1;
+            }
+        }
+    }
+    for ((rh, s), n) in &moved {
+        let r = at(*rh);
+        let there = division_places(&r["armies"]).values().filter(|(x, _)| x == s).count();
+        eprintln!("[cover] read {rh}: {n} of {there} moved out of cover state {s} to the attack");
+        assert!(*n < there, "read {rh}: every division of cover state {s} moved to the attack");
+    }
+    // (b) groups of one side
+    for (h, o) in run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_group_create") {
+        let r = at(*h);
+        let kinds: BTreeSet<&str> = o.args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).map(|a| majority(r, a)).collect();
+        assert!(!(kinds.contains("attack") && kinds.contains("cover")), "hour {h}: a group of both sides {}", o.args);
+    }
+    // (c) the operation's armies
+    for rec in run.records.iter().filter(|x| x["kind"] == "operation") {
+        let r = at(rec["hour"].as_i64().unwrap());
+        for a in rec["value"]["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str()) {
+            assert_ne!(majority(r, a), "cover", "{a} covers another border and was taken into {}", rec["operation"]);
+        }
+    }
+    // (d) cover detached before the group's front
+    let mut fronts = 0;
+    for (h, o) in run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group"))) {
+        fronts += 1;
+        let r = at(*h);
+        let (_, cov) = sides(r);
+        let places = division_places(&r["armies"]);
+        let members: Vec<&str> = r["armies"]["armies"].as_array().into_iter().flatten().filter(|a| a["army_group"] == o.args["army"]).filter_map(|a| a["army"].as_str()).collect();
+        for m in members {
+            let cover: BTreeSet<&String> = places.iter().filter(|(_, (s, a))| a == m && cov.contains(s)).map(|(d, _)| d).collect();
+            let out: BTreeSet<String> = run.sent.iter().filter(|(t, x)| t <= h && x.tool == "hoi4_army_detach" && x.args["army"] == m && x.args["into"].is_null())
+                .flat_map(|(_, x)| x.args["divisions"].as_array().cloned().unwrap_or_default()).filter_map(|d| d.as_str().map(str::to_string)).collect();
+            let left: Vec<&&String> = cover.iter().filter(|d| !out.contains(d.as_str())).collect();
+            assert!(left.is_empty(), "hour {h}: {} front sent with {} cover divisions of {m} still in it", o.args["army"], left.len());
+        }
+    }
+    eprintln!("[cover] group fronts {fronts}; orders {}", run.sent.len());
 }

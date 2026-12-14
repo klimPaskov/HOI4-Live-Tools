@@ -232,7 +232,13 @@ pub fn allocate(
     out.focus = ap.focus.clone();
     let focus = |s: &super::front::Segment| ap.focus.contains(&s.tag);
     let focused = !ap.focus.is_empty() && m.segments.iter().any(focus);
-    let must: Vec<usize> = (0..m.segments.len()).filter(|i| m.segments[*i].relation != Relation::Peace || (focused && focus(&m.segments[*i]))).collect();
+    // (with an operation, every other neighbour with divisions across keeps a screen, at peace
+    // too: an operation never uncovers another border; a live bed's group front marched the
+    // whole western cover east and a border toward an armed neighbour stood empty)
+    let armed = |s: &super::front::Segment| s.enemy_seen.or(s.enemy).unwrap_or(0.0) > 0.0;
+    let must: Vec<usize> = (0..m.segments.len())
+        .filter(|i| m.segments[*i].relation != Relation::Peace || (focused && (focus(&m.segments[*i]) || armed(&m.segments[*i]))))
+        .collect();
     let foe = Fighter {
         class: fp.enemy_class,
         ..Fighter::infantry()
@@ -257,19 +263,45 @@ pub fn allocate(
             frontage: s.frontage,
             entrenched: true,
         };
-        (odds::defenders_needed(&foes, Fighter::infantry(), &g_def, gr, fp.hold_confidence, 96).min(s.need), "a screen: the defenders the odds need against the enemy seen, on our forts and rivers; it has not attacked here")
+        // capped by the full hold (at peace: the hold if war came); never zero while the
+        // neighbour has divisions there
+        let floor = usize::from(armed(s));
+        (odds::defenders_needed(&foes, Fighter::infantry(), &g_def, gr, fp.hold_confidence, 96).min(s.need.max(s.need_if_war)).max(floor),
+            "a screen: the defenders the odds need against the enemy seen, on our forts and rivers; it has not attacked here")
     };
     let mut left = free.len();
-    // holds first, the most threatened (largest gap) first
+    // holds first, the most threatened (largest gap) first. With an operation, in three passes
+    // so that it never uncovers another border and is never starved by screens at peace: (1)
+    // every other border at war or hostile its screen in full, every other border at peace its
+    // floor (a division while the neighbour has divisions there); (2) the operation's own
+    // holds; (3) the peace screens up to what the odds need. (A replayed bed: with the
+    // operation's holds first every screen kept 0 against 5 to 7 divisions seen across; with all
+    // screens first the operation's border kept 0.)
     let mut order = must.clone();
     order.sort_by_key(|i| std::cmp::Reverse(hold_need(&m.segments[*i]).0.saturating_sub(m.segments[*i].own.len())));
+    let screen_at_peace = |s: &super::front::Segment| focused && !focus(s) && s.relation == Relation::Peace;
+    let mut need_of: BTreeMap<usize, (usize, &'static str)> = BTreeMap::new();
+    for pass in 0..3 {
+        for &i in &order {
+            let s = &m.segments[i];
+            let (need, _) = *need_of.entry(i).or_insert_with(|| hold_need(s));
+            let want = match pass {
+                0 if !focused || !focus(s) => if screen_at_peace(s) { need.min(usize::from(armed(s))) } else { need },
+                1 if focused && focus(s) => need,
+                2 if screen_at_peace(s) => need,
+                _ => continue,
+            };
+            let had = quota.get(&s.key).map_or(0, |q| q.0);
+            let q = want.saturating_sub(had).min(left);
+            left -= q;
+            quota.insert(s.key.clone(), (had + q, 0));
+        }
+    }
     for &i in &order {
         let s = &m.segments[i];
-        let (need, why) = hold_need(s);
-        let q = need.min(left);
-        left -= q;
-        out.hold_shortfall += need - q;
-        quota.insert(s.key.clone(), (q, 0));
+        let (need, why) = need_of[&i];
+        let q = quota.get(&s.key).map_or(0, |q| q.0);
+        out.hold_shortfall += need.saturating_sub(q);
         if focused && !focus(s) {
             out.screens.push(json!({"key": s.key, "tag": s.tag, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
         }
@@ -418,8 +450,13 @@ pub fn allocate(
             }
         }
     }
-    // holds: segments by threat; candidates nearest first, infantry before fast
-    for &si in &order {
+    // holds: segments by threat, with an operation the other borders' screens first (they take
+    // the divisions standing on them before the operation's holds take the nearest of the
+    // rest: a replayed bed without known distances gave a screened state's every division to
+    // the operation's holds); candidates nearest first, infantry before fast
+    let mut by_screen = order.clone();
+    by_screen.sort_by_key(|i| focused && focus(&m.segments[*i]));
+    for &si in &by_screen {
         let s = &m.segments[si];
         let mut room = room_hold.get(&s.key).copied().unwrap_or(0);
         if room == 0 {
@@ -568,9 +605,101 @@ pub fn hold_needs(w: &World, m: &crate::exec_units::front::FrontModel) -> BTreeM
         .collect()
 }
 
+/// What an own state's border asks of the divisions standing in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Side {
+    /// no neighbour with divisions across, and no target
+    Interior,
+    /// the border of a neighbour with divisions across that no operation attacks: its cover
+    Screen,
+    /// the border of an operation's target (or an enemy at war it attacks)
+    Attack,
+}
+
+/// Each own border state's side: Attack where a segment faces one of `targets`, else Screen where
+/// a segment faces a neighbour with divisions across it (seen, or expected), else nothing (interior).
+pub fn state_sides(m: &FrontModel, targets: &BTreeSet<String>) -> BTreeMap<u32, Side> {
+    let mut out: BTreeMap<u32, Side> = BTreeMap::new();
+    for s in &m.segments {
+        let side = if targets.contains(&s.tag) {
+            Side::Attack
+        } else if s.enemy_seen.or(s.enemy).unwrap_or(0.0) > 0.0 {
+            Side::Screen
+        } else {
+            continue;
+        };
+        let e = out.entry(s.own_state).or_insert(side);
+        *e = (*e).max(side);
+    }
+    out
+}
+
+/// An army's divisions by the side of the state each stands in.
+pub fn army_side_divs(w: &World, a: &crate::exec_units::world::Army, sides: &BTreeMap<u32, Side>) -> BTreeMap<Side, Vec<usize>> {
+    let mut out: BTreeMap<Side, Vec<usize>> = BTreeMap::new();
+    for &d in &a.divs {
+        let s = w.divs[d].state.and_then(|s| sides.get(&s).copied()).unwrap_or(Side::Interior);
+        out.entry(s).or_default().push(d);
+    }
+    out
+}
+
+/// An army's home side: the side most of its border divisions stand on (a tie is the screen's:
+/// a border is never uncovered on a tie); interior when none stands on a border.
+pub fn army_side(w: &World, a: &crate::exec_units::world::Army, sides: &BTreeMap<u32, Side>) -> Side {
+    let by = army_side_divs(w, a, sides);
+    let n = |s: Side| by.get(&s).map_or(0, Vec::len);
+    match (n(Side::Attack), n(Side::Screen)) {
+        (0, 0) => Side::Interior,
+        (a, s) if a > s => Side::Attack,
+        _ => Side::Screen,
+    }
+}
+
+/// Every army's home side; an army in a group takes its group's (the side most of the group's
+/// border divisions stand on), so a group never mixes an attack with a cover.
+pub fn army_sides(w: &World, sides: &BTreeMap<u32, Side>) -> BTreeMap<String, Side> {
+    let mut out: BTreeMap<String, Side> = BTreeMap::new();
+    let mut per_group: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for a in &w.armies {
+        let by = army_side_divs(w, a, sides);
+        if let Some(g) = &a.group {
+            let e = per_group.entry(g.clone()).or_default();
+            e.0 += by.get(&Side::Attack).map_or(0, Vec::len);
+            e.1 += by.get(&Side::Screen).map_or(0, Vec::len);
+        }
+        out.insert(a.name.clone(), army_side(w, a, sides));
+    }
+    for a in &w.armies {
+        if let Some((at, sc)) = a.group.as_ref().and_then(|g| per_group.get(g)) {
+            out.insert(a.name.clone(), match (at, sc) {
+                (0, 0) => Side::Interior,
+                (x, y) if x > y => Side::Attack,
+                _ => Side::Screen,
+            });
+        }
+    }
+    out
+}
+
+/// Two sides one army or group may join: the same, or one of them interior.
+pub fn sides_join(a: Side, b: Side) -> bool {
+    a == b || a == Side::Interior || b == Side::Interior
+}
+
 /// `structure` with each army's hold need (`hold_needs`): an army smaller than the need of its
 /// piece of the border is a remnant.
 pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<String>, hold: &BTreeMap<String, usize>) -> StructPlan {
+    structure_sided(w, task_armies, busy, hold, &BTreeMap::new())
+}
+
+/// `structure_with` by border and role (`state_sides`): AN OPERATION NEVER UNCOVERS ANOTHER BORDER.
+/// First, the divisions of an army that stand on the other side from its home (a cover in an
+/// attacking army, an attacker in a cover) leave it: into an army of their side with room outside
+/// any group of the other side, else into a new army (no `into`). Then merges, transfers and
+/// groups only join armies of one side (or interior ones), so an army or a group the operation's
+/// front takes holds no cover of another border. With no sides every army is interior (as before).
+pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<String>, hold: &BTreeMap<String, usize>, sides: &BTreeMap<u32, Side>) -> StructPlan {
     let mut plan = StructPlan {
         potential_before: potential(w, task_armies),
         ..Default::default()
@@ -588,6 +717,45 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
     let mut size: HashMap<String, usize> = w.armies.iter().map(|a| (a.name.clone(), a.divs.len())).collect();
     let room = |size: &HashMap<String, usize>, i: usize| (w.armies[i].limit as usize).saturating_sub(size[&w.armies[i].name]);
     let shares_state = |a: usize, b: usize| w.armies[a].states.keys().any(|s| w.armies[b].states.contains_key(s));
+    let home = army_sides(w, sides);
+    let side_of = |i: usize| home.get(&w.armies[i].name).copied().unwrap_or(Side::Interior);
+    let joins = |i: usize, j: usize| sides_join(side_of(i), side_of(j));
+    // 0. divisions on the other side from their army's home leave it first (detached to their
+    // side before anything joins): the cover of another border stays on it
+    let mut splitting: BTreeSet<String> = BTreeSet::new();
+    for &i in &line {
+        let a = &w.armies[i];
+        let h = side_of(i);
+        if h == Side::Interior || busy.contains(&a.name) {
+            continue;
+        }
+        let other = if h == Side::Attack { Side::Screen } else { Side::Attack };
+        let by = army_side_divs(w, a, sides);
+        let Some(away) = by.get(&other).filter(|v| !v.is_empty() && v.len() < size[&a.name]) else { continue };
+        let n = away.len();
+        let target = line
+            .iter()
+            .copied()
+            .filter(|j| *j != i && side_of(*j) == other && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= n)
+            .max_by_key(|j| (shares_state(i, *j), room(&size, *j)));
+        let into = target.map(|j| w.armies[j].name.clone()).unwrap_or_default();
+        let ids: Vec<String> = away.iter().map(|d| w.divs[*d].id.clone()).collect();
+        *size.get_mut(&a.name).unwrap() -= n;
+        if let Some(j) = target {
+            *size.get_mut(&w.armies[j].name).unwrap() += n;
+            splitting.insert(w.armies[j].name.clone());
+        }
+        splitting.insert(a.name.clone());
+        let whose = if other == Side::Screen { "the cover of another border" } else { "on the operation's border" };
+        for chunk in ids.chunks(18) {
+            plan.orders.push((
+                StructOrder::Detach { from: a.name.clone(), into: into.clone(), divisions: chunk.to_vec() },
+                format!("{} of {} stand {whose}, away from its side: they leave it for {} first", n, a.name, if into.is_empty() { "a new army" } else { into.as_str() }),
+            ));
+        }
+    }
+    let busy: BTreeSet<String> = busy.iter().cloned().chain(splitting.iter().cloned()).collect();
+    let busy = &busy;
     // 1. over-limit armies give their excess to a neighbour with room (never a new army)
     for &i in &line {
         let a = &w.armies[i];
@@ -598,7 +766,7 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
         let target = line
             .iter()
             .copied()
-            .filter(|j| *j != i && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= over)
+            .filter(|j| *j != i && joins(i, *j) && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= over)
             .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == a.group, room(&size, *j)));
         if let Some(j) = target {
             let ids: Vec<String> = a.divs.iter().rev().take(over).map(|d| w.divs[*d].id.clone()).collect();
@@ -628,7 +796,7 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
             let target = alive
                 .iter()
                 .copied()
-                .filter(|j| *j != i && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= n)
+                .filter(|j| *j != i && joins(i, *j) && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= n)
                 .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == w.armies[i].group, size[&w.armies[*j].name]));
             if let Some(j) = target {
                 let (from, into) = (w.armies[i].name.clone(), w.armies[j].name.clone());
@@ -666,7 +834,7 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
         let target = alive
             .iter()
             .copied()
-            .filter(|j| *j != i && !busy.contains(&w.armies[*j].name) && size[&w.armies[*j].name] >= n && room(&size, *j) >= n)
+            .filter(|j| *j != i && joins(i, *j) && !busy.contains(&w.armies[*j].name) && size[&w.armies[*j].name] >= n && room(&size, *j) >= n)
             .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == w.armies[i].group, room(&size, *j)));
         if let Some(j) = target {
             let (from, into) = (w.armies[i].name.clone(), w.armies[j].name.clone());
@@ -689,7 +857,7 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
                 continue;
             }
             let mut need = even.saturating_sub(n);
-            let mut donors: Vec<usize> = alive.iter().copied().filter(|j| *j != i && !busy.contains(&w.armies[*j].name)).collect();
+            let mut donors: Vec<usize> = alive.iter().copied().filter(|j| *j != i && joins(i, *j) && !busy.contains(&w.armies[*j].name)).collect();
             donors.sort_by_key(|j| (std::cmp::Reverse(size[&w.armies[*j].name]), !shares_state(i, *j)));
             for j in donors {
                 if need == 0 {
@@ -715,7 +883,7 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
     let glimit = w.groups.iter().map(|g| g.limit as usize).max().unwrap_or(5).max(2);
     let ungrouped: Vec<String> = alive
         .iter()
-        .filter(|i| w.armies[**i].group.is_none())
+        .filter(|i| w.armies[**i].group.is_none() && !splitting.contains(&w.armies[**i].name))
         .map(|i| w.armies[*i].name.clone())
         .collect();
     let all_line = alive.len();
@@ -732,13 +900,15 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
             (g.name.clone(), (g.limit.max(1) as usize).saturating_sub(n))
         })
         .collect();
-    let mut joins: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut group_joins: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let group_side = |g: &str| w.armies.iter().find(|x| x.group.as_deref() == Some(g)).and_then(|x| home.get(&x.name).copied()).unwrap_or(Side::Interior);
     for a in &ungrouped {
-        // the group whose armies stand nearest (a shared state), else the one with most room
+        // the group whose armies stand nearest (a shared state), else the one with most room;
+        // only a group of the army's side
         let ai = w.army_index[a];
         let best = room
             .iter_mut()
-            .filter(|(_, r)| *r > 0)
+            .filter(|(g, r)| *r > 0 && sides_join(side_of(ai), group_side(g)))
             .max_by_key(|(g, r)| {
                 let near = w.armies.iter().any(|b| {
                     b.group.as_deref() == Some(g.as_str()) && b.states.keys().any(|s| w.armies[ai].states.contains_key(s))
@@ -748,17 +918,27 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
         match best {
             Some((g, r)) => {
                 *r -= 1;
-                joins.entry(g.clone()).or_default().push(a.clone());
+                group_joins.entry(g.clone()).or_default().push(a.clone());
             }
             _ => rest.push(a.clone()),
         }
     }
-    for (group, armies) in joins {
+    for (group, armies) in group_joins {
         plan.orders.push((
             StructOrder::Join { armies: armies.clone(), group: group.clone() },
             format!("{} without a field marshal joins {group} (room under its limit)", armies.join(", ")),
         ));
     }
+    // new groups one side at a time (interior armies go with the attack, else the screen)
+    let mut by_side: BTreeMap<Side, Vec<String>> = BTreeMap::new();
+    for a in rest {
+        by_side.entry(side_of(w.army_index[&a])).or_default().push(a);
+    }
+    if let Some(inner) = by_side.remove(&Side::Interior) {
+        let to = if by_side.contains_key(&Side::Attack) { Side::Attack } else { Side::Screen };
+        by_side.entry(to).or_default().extend(inner);
+    }
+    for rest in by_side.into_values() {
     if rest.len() >= 2 {
         let n = rest.len().div_ceil(glimit);
         let size = rest.len().div_ceil(n);
@@ -777,7 +957,7 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
             let donor = alive
                 .iter()
                 .map(|i| &w.armies[*i])
-                .filter(|b| b.name != a && b.group.is_some() && !busy.contains(&b.name) && !b.divs.is_empty())
+                .filter(|b| b.name != a && b.group.is_some() && !busy.contains(&b.name) && !b.divs.is_empty() && sides_join(side_of(ai), home.get(&b.name).copied().unwrap_or(Side::Interior)))
                 .max_by_key(|b| (b.states.keys().any(|s| w.armies[ai].states.contains_key(s)), std::cmp::Reverse(b.divs.len())));
             match donor {
                 Some(b) => plan.orders.push((
@@ -787,6 +967,7 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
                 None => plan.kept.push((a, "alone without a group and no grouped army to pair with".into())),
             }
         }
+    }
     }
     plan
 }
