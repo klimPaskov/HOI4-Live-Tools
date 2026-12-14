@@ -5968,7 +5968,7 @@ fn convoy_rule(
     if crate::exec_owner_lanes::owned_by_core(plan, "dockyards") {
         return Ok(None);
     }
-    if !m.is_object() || off(plan, "convoys") || state.skipped(now, "mconvoy", "x") {
+    if *m == json!(false) || off(plan, "convoys") || state.skipped(now, "mconvoy", "x") {
         return Ok(None);
     }
     state.skip(now, "mconvoy", "x", 3 * DAY);
@@ -7685,7 +7685,7 @@ fn air_idle_step(
     now: GameHour,
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
-    if !m.is_object() || off(plan, "air_idle") || state.skipped(now, "mairidle", "x") {
+    if *m == json!(false) || off(plan, "air_idle") || state.skipped(now, "mairidle", "x") {
         return Ok(None);
     }
     let Ok(air) = tools.call("hoi4_air", &json!({})) else {
@@ -11270,7 +11270,7 @@ fn stockpile_rule(
     }
     let m = &plan["manage"];
     let (stock_on, trucks_on) = (!off(plan, "stockpile"), !off(plan, "trucks"));
-    if !m.is_object() || !(stock_on || trucks_on) || state.skipped(now, "mstock", "x") {
+    if *m == json!(false) || !(stock_on || trucks_on) || state.skipped(now, "mstock", "x") {
         return Ok(None);
     }
     state.skip(now, "mstock", "x", DAY);
@@ -11323,7 +11323,7 @@ fn stockpile_rule(
             let stock = t.get("stockpile").and_then(Value::as_f64).unwrap_or(0.0);
             let fielded = t.get("fielded_need").and_then(Value::as_f64).unwrap_or(0.0);
             // the hubs' wanted motorisation takes trucks from the same stock (plan_logistics.rs)
-            let hubs = (if plan["logistics"]["hubs"] == json!(true) {
+            let hubs = (if super::plan_logistics::hubs_on(plan) {
                 match (
                     tools.call("hoi4_armies", &json!({"threat": false})).ok(),
                     supply(state, tools, now),
