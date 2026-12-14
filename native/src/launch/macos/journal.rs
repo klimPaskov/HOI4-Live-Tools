@@ -827,10 +827,10 @@ impl GameJournal {
                     }
                 }
                 let now = Instant::now();
-                if now >= end {
+                if now >= end && polls >= crate::stage_settle::MIN_READS {
                     break None;
                 }
-                crate::phase::sleep(self.poll.min(end - now));
+                crate::phase::sleep(self.poll.min(end.saturating_duration_since(now)));
             }
         };
         let (status, detail) = match outcome {
