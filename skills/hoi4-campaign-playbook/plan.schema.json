@@ -2226,6 +2226,16 @@
         "diagnostic_group_only": {"type": "boolean", "default": false, "description": "DIAGNOSTIC, off by default (the full lane is the war path): when true the units lane sends only the group's war path (the structure that forms the one army group, its group front, whole-group offensive and execute, the disconnected stretch's holder) and every other rule's order becomes a silenced row counting what it wanted; for running one bed both ways from one build and attributing the difference"},
         "planning_cap": {"type": "number", "description": "the planning bonus cap the declared war is prepared ahead for (default the game define PLANNING_MAX 0.3; the lead is the cap over PLANNING_GAIN a day)"},
         "assess": {"type": "object", "description": "the units lane's assessment of an operation", "properties": {"deadline_days": {"type": "number", "exclusiveMinimum": 0, "description": "the game days within which an operation is expected to reach its objective, used by the units lane's assessment and by the air lane's fuel planning for training"}}, "additionalProperties": false},
+        "control": {"type": "object", "description": "the units lane's control parameters (ControlParams::from_plan in native/src/exec_units/control.rs); each key is optional and falls back to the lane's default", "properties": {
+          "withdraw_org": {"type": "number", "minimum": 0, "default": 0.2, "description": "a division in a losing battle leaves the line below this organisation share (about to break: the game removes it from the line at 0 and it retreats with losses)"},
+          "withdraw_strength": {"type": "number", "minimum": 0, "default": 0.4, "description": "the strength share below which a division in a losing battle is withdrawn"},
+          "resume_org": {"type": "number", "minimum": 0, "default": 0.8, "description": "a withdrawn division rejoins at this organisation share"},
+          "stop_odds": {"type": "number", "minimum": 0, "default": 0.35, "description": "an army's plan stops when its segments' mean attack odds fall below this, and resumes above it plus band"},
+          "band": {"type": "number", "minimum": 0, "default": 0.1, "description": "the margin above stop_odds the attack odds must reach before a stopped army's plan resumes"},
+          "stop_supply": {"type": "number", "minimum": 0, "default": 0.35, "description": "the supply share below which an army does not attack (attacking out of supply loses divisions)"},
+          "rail_hops": {"type": "integer", "minimum": 0, "default": 6, "description": "the number of hops beyond which a move of a division between fronts goes by rail"},
+          "settle_hours": {"type": "integer", "minimum": 0, "default": 24, "description": "the game hours an applied order settles before its cause may order the same object again"}
+        }, "additionalProperties": false},
         "front": {"type": "object", "description": "FrontParams: hold_confidence, per_province, frontage_default, enemy_class, attack_confidence, terrain_attack"},
         "templates": {"type": "object", "additionalProperties": {"type": "object"}},
         "air_share": {},
