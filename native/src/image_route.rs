@@ -183,9 +183,12 @@ pub fn read(
     let began = Instant::now();
     let p = ImageProcess::new(&img, live);
     let p = if in_snapshot { p.traced() } else { p };
+    let _ = image::take_bypass();
     let out = image::with_image_mark(|| call(&p));
+    let bypassed = image::take_bypass();
     if in_snapshot {
-        let t = p.take_trace();
+        // a reader that read the live process instead of the image leaves no proof of its input
+        let t = p.take_trace().filter(|_| !bypassed);
         TRACE.with(|c| *c.borrow_mut() = t);
     }
     if !in_snapshot {
@@ -253,6 +256,31 @@ fn timing_row(hour: i32, total: f64, capture: f64, sec: &Map<String, Value>, how
         .map(|(k, v)| (k.clone(), json!({"ms": r2(v), "how": how.get(k).cloned().unwrap_or(json!("ran"))})))
         .collect();
     json!({"hour": hour, "ms": r2(&json!(total)), "capture_ms": r2(&json!(capture)), "sections": sections, "between": between})
+}
+
+/// Whether the picture of game hour `hour` is the first of its game day this process has seen (one `[sections]`
+/// row a day).
+fn day_turned(hour: i32) -> bool {
+    static LAST_DAY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
+    let day = hour.div_euclid(24);
+    LAST_DAY.swap(day, std::sync::atomic::Ordering::Relaxed) != day
+}
+
+/// The daily `[sections]` row (pure): per section how this picture answered it (ran, kept, shared, error) and its
+/// age in game hours since its reader last ran (`ran_at`: the hour of the image the reader last ran on; a section
+/// re-read now is 0). `held` lists the sections answered from a kept body.
+fn section_ages(hour: i32, how: &Map<String, Value>, ran_at: &BTreeMap<String, i32>) -> Value {
+    let mut out = Map::new();
+    let mut held = Vec::new();
+    for (k, h) in how {
+        let kept = h == "kept";
+        if kept {
+            held.push(k.clone());
+        }
+        let age = if kept { ran_at.get(k).map(|r| hour - r) } else { Some(0) };
+        out.insert(k.clone(), json!({"how": h, "age_hours": age}));
+    }
+    json!({"hour": hour, "day": hour.div_euclid(24), "sections": out, "held": held})
 }
 
 fn is_structural(e: &Error) -> bool {
@@ -614,6 +642,20 @@ pub fn snapshot(
         "[snapshot] {}",
         timing_row(img.date_raw, total_ms, capture_ms, &sec_ms, &how, take_between())
     );
+    // once per game day: every section's age (game hours since its reader last ran) and whether it was re-read or
+    // held, so a section held stale is read in the log, never guessed
+    if day_turned(img.date_raw) {
+        let answered: Map<String, Value> = sec_ms
+            .keys()
+            .filter(|k| *k != "bundle")
+            .map(|k| (k.clone(), how.get(k).cloned().unwrap_or_else(|| json!("ran"))))
+            .collect();
+        let ran_at: BTreeMap<String, i32> = answered
+            .keys()
+            .filter_map(|k| image::store().section(k).map(|s| (k.clone(), s.hour)))
+            .collect();
+        eprintln!("[sections] {}", section_ages(img.date_raw, &answered, &ran_at));
+    }
     let clock_fields = &clock_body;
     Ok(json!({
         "schema": 1,
@@ -1417,4 +1459,58 @@ mod tests {
         assert!(take_between().get("hoi4_x_test").is_none());
     }
 
+    /// A flat live memory for the image reads below.
+    struct Flat;
+    impl crate::memory::ReadMemory for Flat {
+        fn read(&self, _: u64, n: usize) -> Result<Vec<u8>> {
+            Ok(vec![1; n])
+        }
+    }
+    impl Process for Flat {
+        fn check(&self) -> Result<()> {
+            Ok(())
+        }
+        fn image_base(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn a_section_whose_reader_went_around_the_image_is_never_kept_on_its_trace() {
+        // recorded war bed: the battles, country, research and stockpile sections ran once and were kept on 785
+        // pictures (the macOS adapter reads its own live process, the trace held nothing that moved)
+        let img = Arc::new(image::Image::from_chunks(1, 100, vec![(0x1000, vec![7; 64])]));
+        SNAP.with(|s| *s.borrow_mut() = Some(img));
+        let through = read(&Flat, "hoi4_x_section", &json!({}), &|p| {
+            p.read(0x1008, 8)?;
+            Ok(json!({}))
+        });
+        assert!(through.is_ok());
+        let t = TRACE.with(|c| c.borrow_mut().take()).and_then(image::Trace::into_reads);
+        assert_eq!(t, Some(vec![(0x1008, 8)]), "a read through the image is its input");
+        let around = read(&Flat, "hoi4_x_section", &json!({}), &|p| {
+            p.read(0x1008, 8)?;
+            image::note_bypass();
+            Ok(json!({}))
+        });
+        assert!(around.is_ok());
+        assert!(TRACE.with(|c| c.borrow_mut().take()).is_none(), "a read around the image proves nothing");
+        SNAP.with(|s| *s.borrow_mut() = None);
+    }
+
+    #[test]
+    fn once_a_game_day_each_section_states_its_age_and_whether_it_was_held() {
+        let mut how = Map::new();
+        how.insert("battles".into(), json!("kept"));
+        how.insert("armies".into(), json!("ran"));
+        let ran_at: BTreeMap<String, i32> = [("battles".to_string(), 100), ("armies".to_string(), 172)].into_iter().collect();
+        let row = section_ages(172, &how, &ran_at);
+        assert_eq!(row["sections"]["battles"], json!({"how": "kept", "age_hours": 72}));
+        assert_eq!(row["sections"]["armies"], json!({"how": "ran", "age_hours": 0}));
+        assert_eq!(row["held"], json!(["battles"]));
+        assert_eq!(row["day"], json!(7));
+        assert!(day_turned(24 * 9_000));
+        assert!(!day_turned(24 * 9_000 + 5), "one row a game day");
+        assert!(day_turned(24 * 9_001));
+    }
 }
