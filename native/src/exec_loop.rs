@@ -753,6 +753,10 @@ pub fn run_core(
     let (post_tx, post_rx) = std::sync::mpsc::channel::<PostBatch>();
     let (ans_tx, ans_rx) = std::sync::mpsc::channel::<PostAnswer>();
     let mut ans_rx = Some(ans_rx);
+    // the newest game hour known (the hour ring's, else the newest picture's): the post's
+    // staleness check reads it
+    let newest = std::sync::atomic::AtomicI64::new(0);
+    let newest = &newest;
     std::thread::scope(|scope| {
         scope.spawn(move || {
             while let Ok(mut b) = post_rx.recv() {
@@ -760,27 +764,34 @@ pub fn run_core(
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
+                let now = newest.load(std::sync::atomic::Ordering::Relaxed);
+                let (mut stale, mut lags) = cut_stale(&mut b, now);
                 // batches queued behind a slow post go out together as one (a live 1939 war bed: 41 batches,
                 // 23 answered by the bed's end, the rest waiting behind posts of 5 and 16 s)
-                for more in post_rx.try_iter() {
+                for mut more in post_rx.try_iter() {
+                    let (s, l) = cut_stale(&mut more, now);
+                    stale.extend(s);
+                    lags.extend(l);
                     if let (Some(a), Some(m)) = (b.args["orders"].as_array_mut(), more.args["orders"].as_array()) {
                         a.extend(m.iter().cloned());
                     }
                     b.ids.extend(more.ids);
                 }
                 let t = Instant::now();
-                let answer = tools.call("hoi4_orders", &b.args);
+                let answer = if b.ids.is_empty() { Ok(json!({"results": []})) } else { tools.call("hoi4_orders", &b.args) };
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
-                if ans_tx.send(PostAnswer { ids: b.ids, hour: b.hour, answer, ms }).is_err() {
+                if ans_tx.send(PostAnswer { ids: b.ids, hour: b.hour, answer, ms, stale, lags }).is_err() {
                     break;
                 }
             }
         });
         if input_worker {
-            scope.spawn(move || input_loop(cores, key, tools, lease, stop));
+            scope.spawn(move || input_loop(cores, key, tools, lease, stop, newest));
         }
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = signal.wait(std::time::Duration::from_millis(100));
+            if let Some(h) = signal.wait(std::time::Duration::from_millis(100)) {
+                newest.fetch_max(h, std::sync::atomic::Ordering::Relaxed);
+            }
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
@@ -795,7 +806,11 @@ pub fn run_core(
                 c.post = Some(post_tx.clone());
                 c.answers = Some(rx);
             }
-            match c.hour(tools, &plan, &lease) {
+            let out = c.hour(tools, &plan, &lease);
+            if let Some(h) = c.last_hour {
+                newest.fetch_max(h, std::sync::atomic::Ordering::Relaxed);
+            }
+            match out {
                 Ok(Some(rep)) => {
                     hours += 1;
                     eprintln!("[core] {}", rep.json());
@@ -844,6 +859,7 @@ fn input_loop(
     tools: &(dyn Tools + Sync),
     lease: &(dyn Fn() -> Option<String> + Sync),
     stop: &std::sync::atomic::AtomicBool,
+    newest: &std::sync::atomic::AtomicI64,
 ) {
     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -858,6 +874,11 @@ fn input_loop(
                 let mut guard = cores.lock().unwrap_or_else(|e| e.into_inner());
                 let Some(c) = guard.get_mut(key) else { break };
                 let Some((o, h)) = c.take_ui_first() else { break };
+                // a decision older than its kind's tolerance is not run: its lane decides again
+                let now = newest.load(std::sync::atomic::Ordering::Relaxed).max(c.last_hour.unwrap_or(0));
+                if !c.post_check(&o, now) {
+                    continue;
+                }
                 let a = c.ui_args(&o, h, &lease);
                 c.input_running = Some(o.tool.clone());
                 (o, h, a)
@@ -910,6 +931,61 @@ fn verdict(v: &Value) -> Option<Result_> {
     }
 }
 
+/// HOW OLD A DECISION MAY BE WHEN ITS ORDER IS POSTED, by the order's kind (its ownership family,
+/// crate::ownership::family_of), in game hours, with why. An order is posted by the poster thread
+/// or the input queue, possibly many game hours after the picture it was decided on; older than
+/// its tolerance it is dropped and its lane decides again on the current picture.
+pub const POST_TOLERANCE: &[(&str, GameHour, &str)] = &[
+    ("army", 6, "a front's divisions move and fight by the hour: an order a quarter day old may meet positions that are gone"),
+    ("fleets", 6, "fleets move by the hour: a mission or region chosen a quarter day ago may meet a fleet already elsewhere"),
+    ("air", 12, "wings rebase and missions change with the front, slower than divisions: half a game day"),
+];
+/// Every other kind (the economy's orders: research, construction, production, training, decisions,
+/// politics, trade, events): its pools, slots and queues change at the daily tick.
+pub const POST_TOLERANCE_OTHER: (GameHour, &str) =
+    (DAY, "pools, slots and queues change at the game's daily tick: an order a game day old may spend what is gone");
+
+/// The kind of an order for its post tolerance, the tolerance and why.
+pub fn post_tolerance(tool: &str) -> (&'static str, GameHour, &'static str) {
+    let kind = crate::ownership::family_of(tool).map_or("other", |f| f.name);
+    POST_TOLERANCE.iter().find(|(k, _, _)| *k == kind).map_or((kind, POST_TOLERANCE_OTHER.0, POST_TOLERANCE_OTHER.1), |(k, t, w)| (k, *t, w))
+}
+
+/// An order dropped at its post because its decision was older than its kind's tolerance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaleOrder {
+    pub id: String,
+    pub tool: String,
+    pub kind: &'static str,
+    pub decided: GameHour,
+    pub now: GameHour,
+    pub tolerance: GameHour,
+}
+
+/// THE STALENESS CHECK AT POST TIME for one batch: `now` is the newest game hour known (the hour
+/// ring's, else the newest picture's; 0: unknown, nothing is cut). Orders older than their kind's
+/// tolerance leave the batch; returns them and the picture-to-post lag of every order kept (kind,
+/// game hours). Pure.
+pub fn cut_stale(b: &mut PostBatch, now: GameHour) -> (Vec<StaleOrder>, Vec<(&'static str, GameHour)>) {
+    let (mut stale, mut lags) = (Vec::new(), Vec::new());
+    let lag = if now > 0 { (now - b.hour).max(0) } else { 0 };
+    let Some(list) = b.args["orders"].as_array_mut() else { return (stale, lags) };
+    let mut keep = Vec::new();
+    for o in list.drain(..) {
+        let tool = o["tool"].as_str().unwrap_or_default().to_string();
+        let (kind, tolerance, _) = post_tolerance(&tool);
+        if lag > tolerance {
+            stale.push(StaleOrder { id: o["id"].as_str().unwrap_or_default().to_string(), tool, kind, decided: b.hour, now, tolerance });
+        } else {
+            lags.push((kind, lag));
+            keep.push(o);
+        }
+    }
+    *list = keep;
+    b.ids.retain(|id| !stale.iter().any(|s| s.id == *id));
+    (stale, lags)
+}
+
 /// One batch for the poster thread (the core hour posts it and moves on).
 pub struct PostBatch {
     pub args: Value,
@@ -923,6 +999,9 @@ pub struct PostAnswer {
     pub hour: GameHour,
     pub answer: Result<Value>,
     pub ms: f64,
+    /// orders dropped at the post as stale (never posted), and the lag of those posted
+    pub stale: Vec<StaleOrder>,
+    pub lags: Vec<(&'static str, GameHour)>,
 }
 
 /// What one send gave back: receipts, how many went alone, and the orders without a receipt.
@@ -1034,6 +1113,10 @@ pub struct Core {
     lane_cost: BTreeMap<&'static str, f64>,
     shed_hours: BTreeMap<&'static str, GameHour>,
     lane_due: BTreeMap<&'static str, (GameHour, GameHour)>,
+    /// the game hour each order waiting in the input queue was decided on (its post's staleness)
+    decided: BTreeMap<String, GameHour>,
+    /// picture-to-post lag in game hours by kind since the last row (lag -> orders)
+    post_lag: BTreeMap<&'static str, BTreeMap<GameHour, u32>>,
     /// the game's refusals at the post (tool, code, hour)
     refusals: Vec<Value>,
     /// verdict records of the judging (written with the hour's records)
@@ -1082,6 +1165,8 @@ impl Core {
             lane_cost: BTreeMap::new(),
             shed_hours: BTreeMap::new(),
             lane_due: BTreeMap::new(),
+            decided: BTreeMap::new(),
+            post_lag: BTreeMap::new(),
             refusals: Vec::new(),
             judge_records: Vec::new(),
             pause: PauseWatch::default(),
@@ -1261,6 +1346,13 @@ impl Core {
         let t = Instant::now();
         let mut orders: Vec<Order> = Vec::new();
         let mut records: Vec<Value> = std::mem::take(&mut self.judge_records);
+        // once a game day: the picture-to-post lag in game hours by kind
+        if self.last_hour.is_some_and(|h| h / DAY != pic.hour / DAY) && !self.post_lag.is_empty() {
+            let lag: BTreeMap<&str, BTreeMap<String, u32>> = std::mem::take(&mut self.post_lag).into_iter()
+                .map(|(k, m)| (k, m.into_iter().map(|(l, n)| (l.to_string(), n)).collect())).collect();
+            records.push(json!({"v": 1, "hour": pic.hour, "by": "core:post", "kind": "post_lag", "lag_hours_by_kind": lag,
+                "tolerance_hours": POST_TOLERANCE.iter().map(|(k, t, _)| (k.to_string(), json!(t))).chain([("other".to_string(), json!(POST_TOLERANCE_OTHER.0))]).collect::<serde_json::Map<_, _>>()}));
+        }
         let mem_view = self.mem.clone();
         // LOAD SHEDDING: the hour's work must fit before the next game hour comes (its wall ms at
         // the speed the game runs, measured); what does not is skipped lowest urgency first
@@ -1744,6 +1836,7 @@ impl Core {
         }
         if self.beside {
             rep.queued = alone.len();
+            self.decided.extend(alone.iter().map(|o| (o.id.clone(), hour)));
             self.ui_queue.extend(alone.into_iter().map(|o| (o, hour)));
             return Ok(rep);
         }
@@ -1822,12 +1915,21 @@ impl Core {
             rep.answers += 1;
             rep.answered_orders += a.ids.len();
             rep.ms_max = rep.ms_max.max(a.ms);
+            for (kind, lag) in &a.lags {
+                *self.post_lag.entry(kind).or_default().entry(*lag).or_insert(0) += 1;
+            }
+            for st in &a.stale {
+                if let Some((o, _)) = self.in_flight.remove(&st.id) {
+                    self.stale_out(&o, st);
+                }
+            }
             let orders: Vec<Order> = a.ids.iter().filter_map(|id| self.in_flight.remove(id).map(|x| x.0)).collect();
             match a.answer {
                 Ok(ans) => {
                     self.batch = Some(true);
                     let alone = self.take_batch(orders, a.hour, &ans, &mut rep);
                     rep.queued += alone.len();
+                    self.decided.extend(alone.iter().map(|o| (o.id.clone(), a.hour)));
                     self.ui_queue.extend(alone.into_iter().map(|o| (o, now)));
                 }
                 Err(e) => {
@@ -1911,8 +2013,36 @@ impl Core {
         Some(self.ui_queue.remove(i))
     }
 
+    /// The whole input queue, taken out; decisions older than their kind's tolerance at the
+    /// newest picture's hour are dropped there (their lanes decide again).
     pub fn take_ui_queue(&mut self) -> Vec<(Order, GameHour)> {
-        std::mem::take(&mut self.ui_queue)
+        let now = self.last_hour.unwrap_or(0);
+        std::mem::take(&mut self.ui_queue).into_iter().filter(|(o, _)| self.post_check(o, now)).collect()
+    }
+
+    /// THE STALENESS CHECK of one input-queue order before it runs: false (with its outcome and
+    /// row) when its decision is older than its kind's tolerance at `now` (0: unknown, it runs);
+    /// else its lag is counted and it runs.
+    pub fn post_check(&mut self, o: &Order, now: GameHour) -> bool {
+        let Some(decided) = self.decided.remove(&o.id) else { return true };
+        let (kind, tolerance, _) = post_tolerance(&o.tool);
+        let lag = if now > 0 { (now - decided).max(0) } else { 0 };
+        if lag > tolerance {
+            let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided, now, tolerance };
+            self.stale_out(o, &st);
+            return false;
+        }
+        *self.post_lag.entry(kind).or_default().entry(lag).or_insert(0) += 1;
+        true
+    }
+
+    /// A stale order's end: Diverged (its lane decides again on the current picture) and its row.
+    fn stale_out(&mut self, o: &Order, st: &StaleOrder) {
+        let why = post_tolerance(&o.tool).2;
+        self.judge_records.push(json!({"v": 1, "hour": st.now, "by": "core:post", "kind": "stale_at_post", "lane": o.lane, "id": o.id,
+            "tool": o.tool, "order_kind": st.kind, "decided_hour": st.decided, "post_hour": st.now, "tolerance_hours": st.tolerance,
+            "why": format!("decided {} game hours before its post, over its kind's {}: {why}; its lane decides again", st.now - st.decided, st.tolerance)}));
+        self.outcome(o, st.now, Result_::Diverged(format!("stale_at_post:{}:{}", st.decided, st.now)));
     }
 
     /// The slow path ran a queued order: its tool's answer becomes its receipt and outcome.
