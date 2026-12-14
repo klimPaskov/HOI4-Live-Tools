@@ -56,6 +56,16 @@ struct Order {
 
 thread_local! {
     static ORDER: RefCell<Option<Order>> = const { RefCell::new(None) };
+    /// how long this thread's last controller wait lasted (turn and lock), held or refused
+    static WAITED: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long this thread waited for the controller since the last take (None: it never asked for it, a read).
+pub(crate) fn take_waited() -> Option<Duration> {
+    WAITED.with(|w| w.take())
+}
+fn note_waited(d: Duration) {
+    WAITED.with(|w| w.set(Some(w.get().unwrap_or_default() + d)));
 }
 
 /// Run `f` with this thread's next controller waits at `priority` until `deadline` (the caller's: an order's game
@@ -215,15 +225,20 @@ impl Gate {
         priority: Priority,
         deadline: Instant,
     ) -> Result<Controlled<'a, T>> {
-        let turn = self.turn(tool, priority, deadline)?;
+        let asked = Instant::now();
+        let turn = self.turn(tool, priority, deadline).inspect_err(|_| note_waited(asked.elapsed()))?;
         let started = Instant::now();
         loop {
             match state.try_lock() {
-                Ok(guard) => return Ok(Controlled { guard, _turn: turn }),
+                Ok(guard) => {
+                    note_waited(asked.elapsed());
+                    return Ok(Controlled { guard, _turn: turn });
+                }
                 Err(TryLockError::Poisoned(_)) => {
                     return Err(Error::new("action_uncertain", "Shared controller is poisoned"))
                 }
                 Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                    note_waited(asked.elapsed());
                     return Err(busy(Some(("a call outside the queue", started.elapsed())), started.elapsed()))
                 }
                 Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),

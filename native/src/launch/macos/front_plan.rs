@@ -1741,17 +1741,18 @@ fn tag_ok(t: &str) -> bool {
         || (t.starts_with('?') && super::volunteers::valid_tag(t))
 }
 
-/// `enemy` (or `enemies`): one tag, a comma separated list or an array.
+/// `enemy` (or `enemies`): one tag, a comma separated list or an array, of any length (a war with
+/// a whole alliance names every member). Empty (left out, null or an empty list): every country the
+/// player is at war with, filled in by `enemies_or_at_war`. Each enemy costs one pass over the own
+/// border states in memory (the graph is read once whatever the count), so no cap is needed.
 pub(super) fn parse_enemies(args: &Map<String, Value>) -> Result<BTreeSet<String>> {
-    let v = args
+    let Some(v) = args
         .get("enemy")
         .or_else(|| args.get("enemies"))
-        .ok_or_else(|| {
-            Error::new(
-                "invalid_arguments",
-                "enemy is required (a tag or a list of tags)",
-            )
-        })?;
+        .filter(|v| !v.is_null())
+    else {
+        return Ok(BTreeSet::new());
+    };
     let raw: Vec<String> = match v {
         Value::String(s) => s
             .split(|c: char| c == ',' || c.is_whitespace())
@@ -1773,12 +1774,6 @@ pub(super) fn parse_enemies(args: &Map<String, Value>) -> Result<BTreeSet<String
             ))
         }
     };
-    if raw.is_empty() || raw.len() > 8 {
-        return Err(Error::new(
-            "invalid_arguments",
-            "Name one to eight enemy tags",
-        ));
-    }
     let mut out = BTreeSet::new();
     for t in raw {
         if !tag_ok(&t) {
@@ -1807,6 +1802,21 @@ fn bounded(
             .map(|n| n as usize)
             .ok_or_else(|| Error::new("invalid_arguments", format!("{key} must be {lo}..{hi}"))),
     }
+}
+
+/// The enemies named, or (none named) every country the player is at war with now.
+fn enemies_or_at_war(process: &dyn Process, named: BTreeSet<String>) -> Result<BTreeSet<String>> {
+    if !named.is_empty() {
+        return Ok(named);
+    }
+    let at_war = super::diplomacy_state::player_wars(process)?.enemies;
+    if at_war.is_empty() {
+        return Err(Error::new(
+            "not_at_war",
+            "No enemy named and the player is at war with no one: name the enemy tags",
+        ));
+    }
+    Ok(at_war)
 }
 
 /// Live graph: install map facts plus the player's current state ownership.
@@ -1952,7 +1962,7 @@ pub(super) fn front_plan_tool(
     dir: &Path,
     args: &Map<String, Value>,
 ) -> Result<Value> {
-    let enemies = parse_enemies(args)?;
+    let enemies = enemies_or_at_war(process, parse_enemies(args)?)?;
     let max_axes = bounded(args, "max_axes", 3, 1, 6)?;
     let g = live_graph(process, dir, enemies)?;
     Ok(finish(front_plan(&g, &armies_of(process), max_axes)))
@@ -1963,7 +1973,7 @@ pub(super) fn encirclement_tool(
     dir: &Path,
     args: &Map<String, Value>,
 ) -> Result<Value> {
-    let enemies = parse_enemies(args)?;
+    let enemies = enemies_or_at_war(process, parse_enemies(args)?)?;
     let max_gap = bounded(args, "max_gap", 2, 0, 3)?;
     let limit = bounded(args, "limit", 6, 1, 20)?;
     let mut g = live_graph(process, dir, enemies)?;
@@ -1995,7 +2005,7 @@ pub(super) fn war_goal_tool(
     dir: &Path,
     args: &Map<String, Value>,
 ) -> Result<Value> {
-    let enemies = parse_enemies(args)?;
+    let enemies = enemies_or_at_war(process, parse_enemies(args)?)?;
     let limit = bounded(args, "limit", 25, 1, 100)?;
     let g = live_graph(process, dir, enemies)?;
     Ok(finish(war_goal_targets(&g, limit)))
