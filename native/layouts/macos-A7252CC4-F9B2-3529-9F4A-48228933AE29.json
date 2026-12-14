@@ -2459,8 +2459,8 @@
     "0x1c": "high",
     "0x20": "high",
     "0x28": "high",
-    "0x2d8": "filled",
-    "0x318": "filled",
+    "0x2d8": "medium",
+    "0x318": "medium",
     "0x360": "medium",
     "0x370": "high",
     "0x378": "high",
@@ -3147,7 +3147,7 @@
     "0x2df8": "medium",
     "0x2e00": "medium",
     "0x2e10": "high",
-    "0x2e34": "filled",
+    "0x2e34": "medium",
     "0x2e40": "high",
     "0x2e50": "medium",
     "0x2e70": "high",
@@ -4337,9 +4337,9 @@
     "0x10": "high",
     "0x20": "medium",
     "0x208": "medium",
-    "0x270": "filled",
+    "0x270": "medium",
     "0x30": "high",
-    "0x300": "filled",
+    "0x300": "medium",
     "0x3f8": "high",
     "0x408": "high",
     "0x48": "medium",
@@ -4362,8 +4362,8 @@
     "0x554": "medium",
     "0x558": "high",
     "0x560": "high",
-    "0x568": "filled",
-    "0x56c": "filled",
+    "0x568": "medium",
+    "0x56c": "medium",
     "0x570": "high",
     "0x57e": "high",
     "0x586": "high",
@@ -4399,13 +4399,13 @@
     "0xc": "high",
     "0xe0": "medium",
     "0xe8": "medium",
-    "0x268": "filled",
+    "0x268": "medium",
     "0x278": "filled",
-    "0x280": "filled",
-    "0x288": "filled",
+    "0x280": "medium",
+    "0x288": "medium",
     "0x290": "filled",
     "0x298": "filled",
-    "0x2a0": "filled",
+    "0x2a0": "medium",
     "0x2a8": "filled"
    },
    "CSubjectRelation": {
@@ -6193,6 +6193,9 @@
    },
    "supply_state.size": {
     "0x28": "filled"
+   },
+   "CTradeOfferWindow": {
+    "0xd60": "medium"
    }
   },
   "image": {
@@ -12609,6 +12612,9 @@
   },
   "supply_state.size": {
    "0x28": "0x28"
+  },
+  "CTradeOfferWindow": {
+   "0xd60": "0xd60"
   }
  },
  "game_version": "1.20.3.0",
