@@ -188,7 +188,7 @@ pub(crate) fn from_reader(r: &Reader<'_>, base: u64) -> Result<Geometry> {
         r.u64(idler)? == base + 0x35089d8,
         "In-game Mac idler required",
     )?;
-    let gui = pointer(r.u64(idler + 0x4c0)?)?;
+    let gui = pointer(r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)?)?;
     let canvas = canvas_from_reader(r, base, gui)?;
     let graphics = canvas.object;
     let video = pointer(r.u64(base + 0x384b480)?)?;

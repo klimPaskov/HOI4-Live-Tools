@@ -769,9 +769,10 @@ impl MacClock {
     /// Bind to the owned process already opened from the session manifest.
     #[cfg(target_os = "macos")]
     pub fn bind(process: Arc<dyn Process + Send + Sync>, directory: &Path) -> Result<Self> {
-        let keys = Arc::new(crate::platform::macos_input::MacKeys::bind_owned(
-            process.clone(),
-        )?);
+        let keys = Arc::new(
+            crate::platform::macos_input::MacKeys::bind_owned(process.clone())
+                .map_err(|e| e.during("input binding (window geometry from the in-game idler)"))?,
+        );
         Self::bind_with_input(process, directory, keys)
     }
     /// Bind with an already-verified platform input binding for the same process (macOS
@@ -816,7 +817,8 @@ impl MacClock {
             .identity()
             .cloned()
             .ok_or_else(|| Error::new("input_unavailable", "Owned process identity required"))?;
-        let context = game::clock_context(process.as_ref())?;
+        let context = game::clock_context(process.as_ref())
+            .map_err(|e| e.during("clock context (game state, idler, playthrough, date)"))?;
         if context.player != config.player {
             return Err(Error::new(
                 "invalid_input_binding",
@@ -848,7 +850,8 @@ impl MacClock {
         let epoch = persisted.epoch()?;
         let journal = Arc::new(Mutex::new(Journal::open(&directory.join("clock-actions.jsonl"))?));
         let actions = journal::GameJournal::open(&directory.join("game-actions.jsonl"))?;
-        let (_, own) = crate::research::owned_snapshot(process.as_ref())?;
+        let (_, own) = crate::research::owned_snapshot(process.as_ref())
+            .map_err(|e| e.during("own-country snapshot"))?;
         persisted.observe(&epoch, &own.campaign)?;
         let scope = crate::daily_governor::Scope {
             epoch: epoch.clone(),
@@ -856,7 +859,8 @@ impl MacClock {
             own_country: own.own[0],
             own_status: own.own[1],
         };
-        let daily = daily::Controller::bind(directory, &config, scope, own.campaign.date_raw)?;
+        let daily = daily::Controller::bind(directory, &config, scope, own.campaign.date_raw)
+            .map_err(|e| e.during("daily controller"))?;
         let receipts = actions.share();
         // hoi4_logs' default mark: the logs as they stood when this server bound the game
         let _ = crate::game_logs::mark(

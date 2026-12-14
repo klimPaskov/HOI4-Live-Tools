@@ -610,6 +610,14 @@ type BuildKeyHasher = std::hash::BuildHasherDefault<KeyHasher>;
 /// Resolved keys per (build, class name, key): how the key reads and the table it came from.
 type Resolved = HashMap<(usize, usize, u64), (Carry, &'static Table), BuildKeyHasher>;
 
+/// CInGameIdler on macOS (the key build's vtable; the build variant rewrites it).
+pub(crate) const MAC_IDLER: Class = Class::new("CInGameIdler", 0x35089d8);
+/// Offset of CInGameIdler field `mac` (a key-build offset) on the running macOS build, through its table: every
+/// read off the idler goes through here or `fld`, never a raw literal (the idler moved by 24 bytes in 1.20.3.0).
+pub(crate) fn mac_idler(mac: u64) -> Result<u64> {
+    macos_field(crate::builds::READER_BUILD, &MAC_IDLER, mac)
+}
+
 /// Field offset of `class`+`mac` (a key-build offset) on macOS build `build`.
 pub(crate) fn macos_field(build: &str, class: &Class, mac: u64) -> Result<u64> {
     if build == MACOS_KEY_BUILD {

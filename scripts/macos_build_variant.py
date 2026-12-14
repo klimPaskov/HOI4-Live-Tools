@@ -207,6 +207,63 @@ def carry(fields, conf, cls, key):
     return 'refused', None
 
 
+CLASS_CONST = re.compile(r'const\s+([A-Z0-9_]+)\s*:\s*(?:\w+::)*Class\s*=\s*(?:\w+::)*Class::new\(\s*"(\w+)"')
+U64_CONST = re.compile(r'const\s+([A-Z0-9_]+)\s*:\s*u64\s*=\s*(0x[0-9a-fA-F_]+)\s*;')
+# Pointer variables named for their class where no Class constant names them (game.rs reads `gs` and `idler`).
+RAW_ALIASES = {'idler': 'CInGameIdler', 'gs': 'CCurrentGameState'}
+
+
+def raw_reads(src_root, tf, conf):
+    """Problems for struct fields the runtime reads with a raw offset where the build's table moves them.
+
+    A field read through xlayout (fld, macos_field, mac_idler) is classed by field_check; a raw `idler + 0x4c0`
+    is invisible there and never rewritten (field offsets are not image literals), so it reads the key build's
+    offset on every build. On macOS production lines (a macOS path, a Mac-named item, or game.rs) a pointer
+    variable named for a class (`idler`, or a Class constant's name in lower case, e.g. `wing` for WING) plus a
+    hex literal, a u64 constant of the same file, or game.rs's `l.<field>` of its MACOS layout is looked up in the
+    build's table; a key the build reads elsewhere is a problem naming file and line."""
+    src = pathlib.Path(src_root)
+    alias = {}
+    for f in sorted((src / 'src').rglob('*.rs')):
+        for m in CLASS_CONST.finditer(read(f)):
+            alias.setdefault(m.group(1).lower(), set()).add(m.group(2))
+    names = {a: next(iter(c)) for a, c in alias.items() if len(c) == 1}
+    names.update(RAW_ALIASES)
+    pat = re.compile(r'\b(' + '|'.join(sorted(map(re.escape, names), key=len, reverse=True))
+                     + r')\s*\+\s*(0x[0-9a-fA-F_]+|[A-Z][A-Z0-9_]+|l\.[a-z_]+)\b')
+    mac_layout = {}
+    game = src / 'src' / 'game.rs'
+    if game.exists():
+        m = re.search(r'const MACOS: Layout = Layout \{(.*?)\n\};', read(game), re.S)
+        if m:
+            mac_layout = {k: v for k, v in re.findall(r'\b([a-z_]+): (0x[0-9a-fA-F]+),', m.group(1))}
+    out, consts = [], {}
+    for f, rel, lines, i in production_lines(src_root):
+        mac_path = bool(MAC_PATH.search(rel))
+        if not (mac_path or rel.endswith('src/game.rs') or mac_block(lines, i)):
+            continue
+        if not mac_path and other_platform_block(lines, i):
+            continue
+        if f not in consts:
+            consts[f] = {m.group(1): m.group(2) for m in U64_CONST.finditer(read(f))}
+        for m in pat.finditer(code_only(lines[i])):
+            cls, off = names[m.group(1)], m.group(2)
+            if off.startswith('l.'):
+                off = mac_layout.get(off[2:]) if rel.endswith('src/game.rs') else None
+            else:
+                off = consts[f].get(off, off)
+            if not off or not off.startswith('0x'):
+                continue
+            key = hex(int(off.replace('_', ''), 16))
+            if cls not in tf:
+                continue
+            st, val = carry(tf, conf, cls, key)
+            if val != key:
+                out.append(f'{rel}:{i + 1}: raw read {m.group(0)} = {cls}+{key}, which this build reads at '
+                           f'{val} ({st}): read it through the table (xlayout::fld / mac_idler)')
+    return out
+
+
 def field_check(mapping, src_root, sites=(), keys=None):
     """(problems, summary): the target build's fields as the runtime will read them (see the module help)."""
     to = mapping['to']['build_id']
@@ -234,6 +291,7 @@ def field_check(mapping, src_root, sites=(), keys=None):
     if mapping.get('fields_default') == 'identity':
         problems.append('the map\'s fields_default is "identity": unmapped fields are claimed unchanged without '
                         'evidence; the build\'s table decides')
+    problems.extend(raw_reads(src_root, tf, conf))
     if keys is None:
         gen = _load_script('gen_linux_layout', 'gen_linux_layout.py')
         keys = gen.keys_document(gen.scan(str(src / 'src')))

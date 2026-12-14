@@ -259,18 +259,18 @@ pub(crate) fn from_reader(
             "Only reviewed canonical-province map modes 0/27 supported",
         ));
     }
-    let gui = edge(r, idler + 0x4c0, original.map(|b| b.gui))?;
+    let gui = edge(r, idler + crate::xlayout::mac_idler(0x4c0)?, original.map(|b| b.gui))?;
     exact(r, base, gui, 0x36a5810)?;
     let graphics = edge(r, gui + 0x98, original.map(|b| b.graphics))?;
     exact(r, base, graphics, 0x35e5b58)?;
-    let resource = edge(r, idler + 0x4f8, original.map(|b| b.resource))?;
+    let resource = edge(r, idler + crate::xlayout::mac_idler(0x4f8)?, original.map(|b| b.resource))?;
     if r.u64(resource + 0x300)? != graphics || r.u64(resource + 0x308)? != gui {
         return Err(invalid("Own resource GUI/graphics backlinks required"));
     }
     let map = edge(r, resource + 0x310, original.map(|b| b.map))?;
     exact(r, base, map, 0x35e5478)?;
     exact(r, base, map + 8, 0x35e54b0)?;
-    let camera = edge(r, idler + 0x718, original.map(|b| b.camera))?;
+    let camera = edge(r, idler + crate::xlayout::mac_idler(0x718)?, original.map(|b| b.camera))?;
     let data = edge(r, base + 0x372b328, original.map(|b| b.data))?;
     exact(r, base, data, 0x350ae90)?;
     if r.u64(map + 0x18)? != graphics

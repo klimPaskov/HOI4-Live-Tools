@@ -280,7 +280,7 @@ fn context_fields(r: &Reader<'_>, base: u64) -> Result<(SnapshotFields, ClockCon
         || r.i32(gs + l.historical)? != historical_raw
         || r.i32(gs + l.date)? != date_raw
         || r.i32(gs + l.speed)? != observed.speed
-        || r.byte(idler + l.paused)? != u8::from(observed.paused)
+        || r.byte(idler + paused_offset(r, l)?)? != u8::from(observed.paused)
         || r.i32(gs + l.difficulty)? != observed.difficulty
         || r.i32(gs + l.player_tag)? != observed.tag_id
     {
@@ -310,6 +310,15 @@ fn pointer(reader: &Reader<'_>, address: u64) -> Result<u64> {
         ));
     }
     Ok(value)
+}
+/// The idler's pause byte: on macOS through the build's field table (the idler moved in 1.20.3.0); the other
+/// platforms' layouts hold their own offset.
+fn paused_offset(r: &Reader<'_>, l: &Layout) -> Result<u64> {
+    if r.string_abi() == crate::memory::StringAbi::LibCxx {
+        crate::xlayout::mac_idler(l.paused)
+    } else {
+        Ok(l.paused)
+    }
 }
 fn roots(reader: &Reader<'_>, base: u64) -> Result<[u64; 3]> {
     let l = layout(reader);
@@ -386,7 +395,7 @@ fn snapshot_fields(r: &Reader<'_>, base: u64) -> Result<SnapshotFields> {
     let date = calendar::decode(raw)?;
     let controls = r.read(gs + l.speed, 4)?;
     let speed = integer(controls);
-    let paused = r.byte(idler + l.paused)?;
+    let paused = r.byte(idler + paused_offset(r, l)?)?;
     if !(0..=4).contains(&speed) || paused > 1 {
         return Err(Error::new(
             "invalid_clock",
@@ -504,7 +513,7 @@ fn snapshot_fields(r: &Reader<'_>, base: u64) -> Result<SnapshotFields> {
         || r.u64(progress + 0x10)? != current
         || slots_changed
         || r.i32(gs + l.speed)? != speed
-        || r.byte(idler + l.paused)? != paused
+        || r.byte(idler + paused_offset(r, l)?)? != paused
         || integer(r.array_entry(gs + l.tag_country_index, tag_id as usize, 4)?) != country_index
         || address(r.array_entry(gs + l.countries, country_index as usize, 8)?)? != country
         || pointer(r, country + l.country_focus_progress)? != progress

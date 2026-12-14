@@ -192,7 +192,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ));
                     None
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    // the start fails by name: which step, which address, which code (never a bare Debug line)
+                    eprintln!("{}", launch::macos::menu::start_failure_line(&e));
+                    std::process::exit(1);
+                }
             }
         }
         (Some(_), None) => return Err("--mac-input requires an open owned session".into()),

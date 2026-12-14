@@ -274,11 +274,11 @@ fn from_reader(
     }
     // Main-frame routing reaches the ordinary GUI path only through this
     // byte gate; the alternate path is outside this narrow qualification.
-    if r.byte(idler + 0x7e1)? != 1 || r.byte(base + 0x372b2b8)? != 0 {
+    if r.byte(idler + crate::xlayout::mac_idler(0x7e1)?)? != 1 || r.byte(base + 0x372b2b8)? != 0 {
         return Err(changed("Ordinary owned main-frame GUI dispatch required"));
     }
     let mut edges = Vec::new();
-    let gui = edge(r, idler + 0x4c0, &mut edges)?;
+    let gui = edge(r, idler + crate::xlayout::mac_idler(0x4c0)?, &mut edges)?;
     exact(r, base, gui, 0x36a5810)?;
     owned(r, base + 0x37eda08, gui, &mut edges)?;
     // No focused receiver is followed; lifetime windows use a separate typed guard.
@@ -302,7 +302,7 @@ fn from_reader(
     let popup_windows = hidden_lifetimes(r, base, gui, &mut edges)?;
     let gfx = edge(r, gui + 0x98, &mut edges)?;
     exact(r, base, gfx, 0x35e5b58)?;
-    let application = edge(r, idler + 0x4f8, &mut edges)?;
+    let application = edge(r, idler + crate::xlayout::mac_idler(0x4f8)?, &mut edges)?;
     pointer(application)?;
     // Proven resource/application path; no polymorphic first-word inference.
     owned(r, application + 0x300, gfx, &mut edges)?;
@@ -324,7 +324,7 @@ fn from_reader(
             "Current unmodified released SDL Escape mapping required",
         ));
     }
-    let manager = edge(r, idler + 0x670, &mut edges)?;
+    let manager = edge(r, idler + crate::xlayout::mac_idler(0x670)?, &mut edges)?;
     pointer(manager)?;
     owned(r, manager + 0x180, idler, &mut edges)?;
     if r.i32(manager + 0x3a8)? != 17
