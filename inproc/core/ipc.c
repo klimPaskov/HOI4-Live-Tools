@@ -3,6 +3,7 @@
 #define _GNU_SOURCE /* SO_PEERCRED, struct ucred */
 #endif
 #include "ipc.h"
+#include "mainjob.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -291,6 +292,82 @@ static const ipc_member *get(const ipc_member *m, int n, const char *key) {
     return NULL;
 }
 
+/* {"op":"bundle", ...}: the picture's hourly main-thread reads in ONE main-thread job (core/mainjob.h). Members name
+ * the parts: "armies":1 (with the armies read's own "epoch" and "since"), "targets" (the intel read for those tag
+ * ids), "tags" (the surrender read for those tag ids), "decisions":1. Each part is the very read its own op serves,
+ * answered as "parts":{"<part>":{"ok":...,<its members>}}; a part that does not fit the answer, or that this module
+ * does not serve, answers ok false with a reason, never a cut list. */
+enum { BP_ARMIES, BP_INTEL, BP_SURRENDER, BP_DECISIONS, BP_COUNT };
+static const char *const BP_NAMES[BP_COUNT] = {"armies", "intel", "surrender", "decisions"};
+typedef struct {
+    const ipc_backend *b;
+    const char *epoch, *targets, *tags;
+    int64_t since;
+    int kind[BP_COUNT], ok[BP_COUNT], served[BP_COUNT];
+    char *buf[BP_COUNT];
+    size_t cap;
+} bundle_req;
+static void bundle_part(int i, void *arg) {
+    bundle_req *q = (bundle_req *)arg;
+    int k = q->kind[i];
+    char *o = q->buf[i];
+    const ipc_backend *b = q->b;
+    o[0] = 0;
+    q->served[i] = 1;
+    if (k == BP_ARMIES && b->armies) q->ok[i] = b->armies(q->epoch, q->since, o, q->cap);
+    else if (k == BP_INTEL && b->intel_many) q->ok[i] = b->intel_many(q->targets, o, q->cap);
+    else if (k == BP_SURRENDER && b->surrender) q->ok[i] = b->surrender(q->tags, o, q->cap);
+    else if (k == BP_DECISIONS && b->decisions) q->ok[i] = b->decisions(o, q->cap);
+    else q->served[i] = 0;
+}
+static const char *ipc_bundle(const ipc_backend *b, const ipc_member *m, int nm, char *out, size_t n, int *ok) {
+    const ipc_member *ar = get(m, nm, "armies"), *ep = get(m, nm, "epoch"), *sn = get(m, nm, "since"),
+                     *tg = get(m, nm, "targets"), *ts = get(m, nm, "tags"), *dc = get(m, nm, "decisions");
+    if ((ar && !ar->is_num) || (ep && ep->is_num) || (sn && !sn->is_num) || (tg && (tg->is_num || !tg->str[0])) ||
+        (ts && (ts->is_num || !ts->str[0])) || (dc && !dc->is_num))
+        return "bundle: armies 0|1 (epoch, since), targets and tags comma-separated tag ids, decisions 0|1";
+    bundle_req q;
+    memset(&q, 0, sizeof q);
+    q.b = b; q.epoch = ep ? ep->str : ""; q.since = sn ? sn->num : -1; q.targets = tg ? tg->str : ""; q.tags = ts ? ts->str : "";
+    int np = 0;
+    if (ar && ar->num) q.kind[np++] = BP_ARMIES;
+    if (tg) q.kind[np++] = BP_INTEL;
+    if (ts) q.kind[np++] = BP_SURRENDER;
+    if (dc && dc->num) q.kind[np++] = BP_DECISIONS;
+    if (!np) return "bundle: name at least one part (armies, targets, tags, decisions)";
+    q.cap = IPC_FRAG_MAX;
+    for (int i = 0; i < np; i++)
+        if (!(q.buf[i] = (char *)malloc(q.cap))) {
+            for (int j = 0; j < i; j++) free(q.buf[j]);
+            return "bundle: out of memory";
+        }
+    mj_stats st;
+    int all = mj_bundle(np, bundle_part, &q, 1500, &st);
+    size_t at = (size_t)snprintf(out, n, "\"parts\":{");
+    for (int i = 0; i < np && at < n; i++) {
+        const char *name = BP_NAMES[q.kind[i]];
+        size_t len = strlen(q.buf[i]), room = n - at;
+        if (!q.served[i])
+            at += (size_t)snprintf(out + at, room, "%s\"%s\":{\"ok\":false,\"reason\":\"not served by this module\"}", i ? "," : "", name);
+        else if (len + strlen(name) + 64 + 256 >= room) /* 256: the rest of the answer */
+            at += (size_t)snprintf(out + at, room, "%s\"%s\":{\"ok\":false,\"reason\":\"the part does not fit the bundle's answer (%zu bytes): ask it alone\"}",
+                                   i ? "," : "", name, len);
+        else
+            at += (size_t)snprintf(out + at, room, "%s\"%s\":{\"ok\":%s%s%s}", i ? "," : "", name, q.ok[i] ? "true" : "false",
+                                   len ? "," : "", q.buf[i]);
+    }
+    if (at < n)
+        snprintf(out + at, n - at, "},\"jobs\":%d,\"queued\":%d,\"ran\":%s,\"gather_ms\":%.2f,\"main_ms\":%.2f", st.jobs, st.queued,
+                 st.ran ? "true" : "false", st.gather_ms, st.main_ms);
+    for (int i = 0; i < np; i++) free(q.buf[i]);
+    *ok = all;
+    char lg[200];
+    snprintf(lg, sizeof lg, "\"event\":\"bundle_read\",\"parts\":%d,\"queued\":%d,\"jobs\":%d,\"gather_ms\":%.2f,\"main_ms\":%.2f", np, st.queued,
+             st.jobs, st.gather_ms, st.main_ms);
+    b->log(lg);
+    return NULL;
+}
+
 static int send_all(int fd, const char *s, size_t n) {
     while (n) {
 #ifdef MSG_NOSIGNAL
@@ -574,6 +651,7 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
             }
             else if (!strcmp(op->str, "mios")) ok = b->mios ? b->mios(frag, (size_t)IPC_FRAG_MAX) : 0; /* engineer 84: a pure read */
             else if (!strcmp(op->str, "decisions")) ok = b->decisions ? b->decisions(frag, (size_t)IPC_FRAG_MAX) : 0; /* a pure read */
+            else if (!strcmp(op->str, "bundle")) err = ipc_bundle(b, m, nm, frag, (size_t)IPC_FRAG_MAX, &ok); /* the hourly reads, one main-thread job */
             else if (!strcmp(op->str, "armies")) { /* bridge c9 slice 4: a pure read of the player's own armies */
                 const ipc_member *ep = get(m, nm, "epoch"), *sn = get(m, nm, "since");
                 if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";

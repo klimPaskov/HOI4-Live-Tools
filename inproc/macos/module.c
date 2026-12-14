@@ -30,6 +30,7 @@
 #include "../core/oready.h" /* order readiness */
 #include "../core/capture.h"
 #include "../core/clock.h"
+#include "../core/mainjob.h" /* the hourly reads in one main-thread job */
 #include <sys/mman.h>
 #include <semaphore.h>
 #include <dispatch/dispatch.h>
@@ -368,7 +369,7 @@ static int be_hello(char *out, size_t n) {
         at += (size_t)snprintf(out + at, n - at, "%s\"%s\":%s", i ? "," : "", g_t.cap[i].name, g_t.cap[i].ok ? "true" : "false");
     if (at < n)
         snprintf(out + at, n - at, "},\"speed\":{\"type_id\":%u,\"payload_off\":%u,\"range_max\":%u,\"field_id\":%u,\"speed_field\":%u},"
-                 "\"game_loaded\":%s,\"armies_read\":%s,\"raids_read\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
+                 "\"game_loaded\":%s,\"armies_read\":%s,\"raids_read\":%s,\"bundle\":true", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
                  g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false", g_t.st2.army.ok ? "true" : "false",
                  g_t.st2.raids.ok ? "true" : "false");
     /* the clock controls (core/clock.h): the pause the module can set, the byte every job waits out */
@@ -3957,7 +3958,7 @@ static int be_armies(const char *epoch, int64_t since, char *out, size_t n) {
     if (!j || !(j->r = (army_read *)calloc(1, sizeof *j->r))) { if (j) free(j); return 0; }
     j->refs = 2; j->done = dispatch_semaphore_create(0);
     long long t0 = mono_us();
-    dispatch_async_f(dispatch_get_main_queue(), j, run_joba);
+    mj_async(j, run_joba);
     if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
         snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
         joba_release(j); return 0;
@@ -4086,7 +4087,7 @@ static int be_intel_many(const char *targets, char *out, size_t n) {
     if (!j->n) { free(j); snprintf(out, n, "\"reason\":\"targets: 1..64 comma-separated tag ids\""); return 0; }
     j->refs = 2; j->done = dispatch_semaphore_create(0);
     long long t0 = mono_us();
-    dispatch_async_f(dispatch_get_main_queue(), j, run_jobim);
+    mj_async(j, run_jobim);
     if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
         snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
         jobim_release(j); return 0;
@@ -4153,7 +4154,7 @@ static int be_surrender(const char *tags, char *out, size_t n) {
     }
     j->refs = 2; j->done = dispatch_semaphore_create(0);
     long long t0 = mono_us();
-    dispatch_async_f(dispatch_get_main_queue(), j, run_jobs);
+    mj_async(j, run_jobs);
     if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
         snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
         jobs_release(j); return 0;
@@ -4625,6 +4626,8 @@ static int be_capture(const char *name, char *out, size_t n) {
 #include "orderready.inc" /* order readiness */
 #include "decisions.inc" /* the decisions read without the view */
 
+/* the main thread of the game: every main-thread read queues through mj_async (core/mainjob.h) */
+static void mj_main(void *ctx, mj_fn fn) { dispatch_async_f(dispatch_get_main_queue(), ctx, fn); }
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
     static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_surrender,
@@ -4644,6 +4647,7 @@ static void *ipc_thread(void *arg) {
         be_post_pause, be_intel_many,
         /* ---- the decisions read */
         be_decisions};
+    mj_set_dispatch(mj_main);
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

@@ -224,6 +224,16 @@ pub(super) fn current(ch: &mut Channel) -> Result<Snapshot> {
     Ok(snap)
 }
 
+/// The armies request `current` would send now (the kept tracker's epoch and generation, or every row): the
+/// picture's bundle carries it (inproc_bundle.rs).
+pub(super) fn next_request() -> Value {
+    let cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    match cache.as_ref().filter(|s| !s.epoch.is_empty()) {
+        Some(s) => request(Some(&s.epoch), Some(s.gen)),
+        None => request(None, None),
+    }
+}
+
 /// What `hoi4_armies` takes from the module when it is used: None (the memory reads run) without the route or on
 /// any refusal.
 pub(super) fn prefetch(hour: Option<i32>) -> Option<Snapshot> {

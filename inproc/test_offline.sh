@@ -369,6 +369,9 @@ OR=()
 echo "== the channel and the posting policy against a mock game (stage 1)"
 python3 -I tools/ipc_test.py build | grep -E "FAIL|ALL PASS|FAILED" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
+echo "== the hourly reads in one main-thread job (core/mainjob.c), against a stand-in main thread"
+./build/mainjob_test | grep -E "FAIL|MAINJOB|serial" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
 echo "== main-thread queue inside an SDL-style Cocoa event pump (the route the module uses to reach the UI's thread)"
 ./build/pump_host || fail=1
 [ $fail = 0 ] && echo "ALL PASS" || echo "FAILED"

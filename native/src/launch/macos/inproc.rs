@@ -233,6 +233,9 @@ impl Channel {
     fn call(&mut self, req: Value) -> Result<Value> {
         if !is_read_op(req["op"].as_str().unwrap_or("")) {
             note_write();
+        } else if let Some(kept) = super::inproc_bundle::serve(&req) {
+            // the picture's bundle read it in its one main-thread job (inproc_bundle.rs)
+            return Ok(kept);
         }
         let v = self.lease.call(req)?;
         let hello = self.lease.hello();
@@ -493,7 +496,7 @@ const POST_GAP: Duration = Duration::from_millis(60);
 const READ_OPS: &[&str] = &[
     "armies", "intel", "read", "raids", "hello", "typed_read", "typed_crews", "status", "navair_read",
     "land_read", "capture", "produce_stats", "orders", "mios", "fronts", "dominance", "diplomacy_actions",
-    "surrender", "decisions",
+    "surrender", "decisions", "bundle",
 ];
 
 pub(super) fn is_read_op(op: &str) -> bool {
@@ -1406,7 +1409,7 @@ mod tests {
             missing.is_empty(),
             "hello paths read but not in native/src/launch/macos/hello_fields.txt: {missing:?}"
         );
-        let ok = serde_json::json!({"ok": true, "post": {"enabled": true}, "families": {}, "armies_read": true,
+        let ok = serde_json::json!({"ok": true, "post": {"enabled": true}, "families": {}, "armies_read": true, "bundle": true,
             "stage2": {"common": {"handle_off": 8}}});
         assert!(hello_missing(&ok).is_empty());
         let mut old = ok.clone();

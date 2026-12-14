@@ -53,6 +53,12 @@ r = ch.call('order_ready', order_id=1); check('order_ready: no group refused by 
 r = ch.call('order_ready', group='0x1'); check('order_ready: no order id refused by the channel', 'order_ready: order_id' in r.get('error', ''))
 r = ch.call('order_ready', group='0x1', order_id=0); check('order_ready: order id 0 refused by the channel', 'order_ready: order_id' in r.get('error', ''))
 # ---- test-bed save load (TESTS ONLY): arguments checked by the channel; a valid request is not ok without the test-bed lock
+r = ch.call('bundle'); check('bundle: no part refused by the channel', 'name at least one part' in r.get('error', ''))
+r = ch.call('bundle', targets=7); check('bundle: a number for targets refused by the channel', 'bundle: armies' in r.get('error', ''))
+r = ch.call('bundle', armies=1, targets='7,25', tags='7', decisions=1)
+check('bundle: every named part answered in its own member (the mock serves none of them: each says so)',
+      r.get('ok') is True and sorted(r.get('parts', {})) == ['armies', 'decisions', 'intel', 'surrender'] and
+      all(v == {'ok': False, 'reason': 'not served by this module'} for v in r['parts'].values()) and r.get('jobs') == 0)
 r = ch.call('load_save'); check('load_save: no name refused by the channel', 'load_save: name' in r.get('error', ''))
 r = ch.call('load_save', name=5); check('load_save: a number for a name refused by the channel', 'load_save: name' in r.get('error', ''))
 r = ch.call('load_save', name='bed.hoi4', tag=5000); check('load_save: a tag above 4095 refused by the channel', 'load_save: tag' in r.get('error', ''))

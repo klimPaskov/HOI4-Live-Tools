@@ -27,6 +27,7 @@ mod fair_facts;
 pub mod hour_ring;
 mod inproc;
 mod inproc_armies;
+mod inproc_bundle;
 mod inproc_capture;
 mod inproc_cfocus;
 mod inproc_construction;

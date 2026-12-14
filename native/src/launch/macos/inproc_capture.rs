@@ -323,6 +323,7 @@ pub(super) fn install() {
     crate::image::set_capturer(capture);
     crate::image::set_flusher(super::inproc::post_many);
     crate::image::set_stepper(accel_step);
+    crate::image::set_picture_hook(super::inproc_bundle::prefetch);
 }
 
 /// The lockstep step (module op accel, seat A's; refused by the module without its test-bed lock).
