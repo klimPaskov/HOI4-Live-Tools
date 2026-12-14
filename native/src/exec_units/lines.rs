@@ -833,19 +833,83 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             Some((Order { id, lane: LANE, tool: tool.into(), args, objects: vec![object], cause, value, expect: None, undoes: vec![] }, rec))
         };
         let against: Value = if p.enemies.len() == 1 { json!(p.enemies[0]) } else { json!(p.enemies) };
+        // a group root front already standing in the read on a group with a cover (drawn before the
+        // split, or by another hand) is never redrawn by us: the group plan goes on over it (its
+        // armies are the guard's), one fault row a day names the covers it holds
+        let front = front || (!p.covers.is_empty() && group_front(w, p) && {
+            let day = hour.div_euclid(DAY);
+            if ledger.gate.get(&format!("covers_root:{g}")).is_none_or(|d| d.0 != day) {
+                ledger.gate.insert(format!("covers_root:{g}"), (day, 0, 0));
+                records.push(json!({"kind": "fault", "fault": "group_root_holds_cover", "code": "group_root_holds_cover", "operation": p.op, "group": g,
+                    "hour": hour, "covers": p.covers,
+                    "reason": "a group root front stands on a group holding the cover of another border: never redrawn by us; the structure splits the group"}));
+            }
+            true
+        });
         if !front {
             // A GROUP FRONT TAKES EVERY ARMY OF THE GROUP: never posted while an army of the group
             // covers another border (a live war bed: the front drawn on the target's border took
             // the western cover with it); the structure splits the group first (one row a day)
             if !p.covers.is_empty() {
                 let day = hour.div_euclid(DAY);
+                // the hour the hold began (kept while the group stays mixed in the reads)
+                let since = ledger.gate.entry(format!("covers_since:{g}")).or_insert((hour, 0, 0)).0;
+                let attackers: Vec<&super::world::Army> = p
+                    .armies
+                    .iter()
+                    .filter(|a| !p.covers.contains(a))
+                    .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+                    .filter(|a| !a.divs.is_empty())
+                    .collect();
+                // THE SPLIT NOT SHOWN WITHIN ITS SETTLE (ordered and not read, refused, or not to
+                // be had): the attackers attack by fronts of their own under the same operation,
+                // the covers keep standing; the group front stays held
+                let by_army = hour - since >= SETTLE;
                 if ledger.gate.get(&format!("covers:{g}")).is_none_or(|d| d.0 != day) {
                     ledger.gate.insert(format!("covers:{g}"), (day, 0, 0));
-                    records.push(json!({"kind": "group_front_held", "operation": p.op, "group": g, "hour": hour, "covers": p.covers,
-                        "reason": "the group holds armies covering another border: a group front would take them off it; the group is split first"}));
+                    records.push(json!({"kind": "group_front_held", "operation": p.op, "group": g, "hour": hour, "covers": p.covers, "since": since,
+                        "attackers": attackers.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), "by_army_fronts": by_army,
+                        "reason": if by_army { "the group holds armies covering another border and its split is not shown within a settle: its attacking armies attack by fronts of their own, the covers stand" }
+                            else { "the group holds armies covering another border: a group front would take them off it; the group is split first" }}));
+                }
+                if by_army {
+                    for a in attackers {
+                        let aobj = format!("army:{}", a.name);
+                        // (an order of this hold read back counts as the read showing it, as the
+                        // group's root does)
+                        let applied = |k: &str| ledger.sent.get(&format!("{aobj}|{k}")).is_some_and(|s| s.state == SentState::Applied && s.cause.contains(":held_group_"));
+                        if !a.orders.iter().any(|o| o.kind == "front") && !applied("front") {
+                            let own: Vec<StateId> = a.states.keys().copied().filter(|s| p.border.contains(s)).collect();
+                            if own.is_empty() {
+                                continue;
+                            }
+                            if let Some((o, r)) = push(ledger, &aobj, "front", "hoi4_army_front", json!({"army": a.name, "against": against, "own_states": own}),
+                                format!("{}:held_group_front", p.op), 3.0, SETTLE,
+                                format!("{}: {g} holds the cover of another border: {} draws its own front on the border it stands on", p.op, a.name)) {
+                                orders.push(o);
+                                records.push(r);
+                            }
+                        } else if !army_offensive(w, a) && !applied("offensive") {
+                            let Some(obj) = p.objective else { continue };
+                            if let Some((o, r)) = push(ledger, &aobj, "offensive", "hoi4_army_offensive", json!({"army": a.name, "state_id": obj}),
+                                format!("{}:held_group_offensive", p.op), 3.0, SETTLE,
+                                format!("{}: {g} holds the cover of another border: {} attacks the war's objective from its own front", p.op, a.name)) {
+                                orders.push(o);
+                                records.push(r);
+                            }
+                        } else if !a.executing && !p.ahead {
+                            if let Some((o, r)) = push(ledger, &aobj, "execute", "hoi4_army_plan", json!({"army": a.name, "execute": true}),
+                                format!("{}:held_group_execute", p.op), 4.0, EXECUTE_SETTLE,
+                                format!("{}: {g} holds the cover of another border: {} executes its own offensive", p.op, a.name)) {
+                                orders.push(o);
+                                records.push(r);
+                            }
+                        }
+                    }
                 }
                 continue;
             }
+            ledger.gate.remove(&format!("covers_since:{g}"));
             if let Some((o, r)) = push(
                 ledger,
                 &gobj,
