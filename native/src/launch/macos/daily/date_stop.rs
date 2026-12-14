@@ -453,6 +453,11 @@ impl Env for Live {
             journal,
             actions,
         } = &mut *control;
+        // the clock journal is shared with the module's clock lane (its own short lock, taken after Control)
+        let Ok(mut journal) = journal.lock() else {
+            return Pause::Retry("clock journal lock poisoned".into());
+        };
+        let journal = &mut *journal;
         if let Some(receipt) = journal.receipt(id) {
             return Pause::Final {
                 text: format!("pause receipt exists ({:?}); not re-issued", receipt.status),

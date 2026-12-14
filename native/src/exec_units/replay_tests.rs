@@ -644,6 +644,13 @@ enum GroupAnswers {
     /// as `OffensiveAttachedUnread`, a group army (Army 1) already on a per-army front of its own
     /// on the group's border (the short war bed's second group had four)
     AttachedWithPerArmyFront,
+    /// the group offensive refused group_front_divided (the parent front divided into parts,
+    /// none the group's: nothing posted)
+    OffensiveFrontDivided,
+    /// as `OffensiveAttachedUnread`, the root front read at 0 divisions from hour 6
+    RootEmptied,
+    /// the group offensive refused input_busy every time (a lock: never reached the game)
+    OffensiveInputBusy,
 }
 
 /// Runs the lane over the first war days of the 30-day bed with the game's real answers to the
@@ -676,7 +683,8 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
         for g in armies["army_groups"].as_array_mut().unwrap() {
             if let Some((name, ex)) = &root {
                 if g["army_group"] == name.as_str() {
-                    g["plan"] = json!([{"id": 1, "kind": "front", "executing": ex, "line": {"states": []}, "offensives": null}]);
+                    let divs = if mode == GroupAnswers::RootEmptied && k >= 6 { 0 } else { 26 };
+                    g["plan"] = json!([{"id": 1, "kind": "front", "executing": ex, "divisions": divs, "line": {"states": []}, "offensives": null}]);
                 }
             }
         }
@@ -715,7 +723,9 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
                     objective = o.args["state_id"].as_u64();
                     match mode {
                         GroupAnswers::OffensiveNotApplied => OutcomeResult::Refused("action_not_applied".into()),
-                        GroupAnswers::OffensiveAttachedUnread | GroupAnswers::AttachedWithPerArmyFront => OutcomeResult::Applied,
+                        GroupAnswers::OffensiveFrontDivided => OutcomeResult::Refused("group_front_divided".into()),
+                        GroupAnswers::OffensiveInputBusy => OutcomeResult::Refused("input_busy".into()),
+                        GroupAnswers::OffensiveAttachedUnread | GroupAnswers::AttachedWithPerArmyFront | GroupAnswers::RootEmptied => OutcomeResult::Applied,
                     }
                 }
                 "hoi4_army_plan" if is_group && o.args["execute"] == true => {
@@ -826,4 +836,86 @@ fn a_group_army_on_its_own_front_on_the_group_border_has_it_removed_once() {
     assert!(dels[0].0 > front_at, "removed only after the group root's read-back");
     assert!(!plans.contains_key("Army 1"), "and not redrawn");
     assert!(root_exec);
+}
+
+/// The group offensive refused group_front_divided (nothing posted: the parent front is divided
+/// into parts, none the group's): not tried again; per-army offensives at the objective follow
+/// in the next hour.
+#[test]
+fn a_divided_group_front_sends_the_offensive_down_the_ladder_at_once() {
+    let (sent, recs, group, objective, _, _, _) = run_group_answers(GroupAnswers::OffensiveFrontDivided, 24);
+    let group = group.unwrap();
+    let tries: Vec<i64> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).map(|x| x.0).collect();
+    assert_eq!(tries.len(), 1, "{tries:?}");
+    let rep = recs.iter().find(|r| r["fault"] == "order_form_replaced" && r["code"] == "group_front_divided").expect("the replacement names the code");
+    assert!(rep["at"].as_i64().unwrap() - tries[0] <= 1, "{rep}");
+    assert!(sent.iter().any(|(k, t, a)| t == "hoi4_army_offensive" && a["army"] != group.as_str() && a["state_id"].as_u64() == objective && *k > tries[0]));
+}
+
+/// THE ROOT KEEPS ITS DIVISIONS: a group root front read at 0 divisions is a fault row in that
+/// same hour (naming our orders on the group's armies since the last read); a root that keeps
+/// its divisions gives none.
+#[test]
+fn a_group_root_front_at_zero_divisions_is_a_fault_in_the_same_hour() {
+    let (_, recs, _, _, _, _, _) = run_group_answers(GroupAnswers::RootEmptied, 12);
+    let f = recs.iter().find(|r| r["fault"] == "group_root_emptied").expect("a fault row");
+    assert_eq!(f["at"], json!(6), "{f}");
+    assert_eq!(f["was"], json!(26));
+    assert!(f["orders"].is_array());
+    let (_, recs, _, _, _, _, _) = run_group_answers(GroupAnswers::OffensiveAttachedUnread, 24);
+    assert!(!recs.iter().any(|r| r["fault"] == "group_root_emptied" || r["fault"] == "group_root_shrank"));
+}
+
+/// Command structure is decided only from a read that shows the last structure orders settled
+/// (live beds: 12 and 14 merges refused army_unknown, 4 over_cap, decided on a read from before
+/// the previous merges took effect): a merge applied while the read still lists its source with
+/// divisions holds every structure order, with a record saying which.
+#[test]
+fn structure_waits_for_the_read_to_show_the_last_merge() {
+    let hour = 60_791_157;
+    let pic = poland_war(hour);
+    let src = pic.body("armies").unwrap()["armies"].as_array().unwrap().iter()
+        .find(|a| a["divisions"].as_array().is_some_and(|d| !d.is_empty())).unwrap()["army"].as_str().unwrap().to_string();
+    let mut lane = UnitsLane::default();
+    lane.mem.ledger.sent.insert(format!("army:{src}|merge|Army 99"), crate::exec_units::control::Sent { hour: hour - 2,
+        cause: "c".into(), state: crate::exec_units::control::SentState::Applied, order_id: "u:x".into() });
+    let r = lane.decide(&pic, &json!({}), &[]);
+    assert!(r.records.iter().any(|x| x["kind"] == "command_structure" && x["chosen"] == "wait" && x["reason"].as_str().is_some_and(|s| s.contains(&src))), "a wait record");
+    assert!(!r.orders.iter().any(|o| o.tool == "hoi4_army_merge" || o.tool == "hoi4_army_detach" || o.tool == "hoi4_army_group_create"));
+}
+
+/// AT WAR WITH TWO ENEMIES, ONE OPERATION (live beds: the Polish group drew offensives at
+/// Alsace-Lorraine, state 28, under a computed operation against France started an hour after
+/// Poland's): over 30 days of the bed's reads (at war with France and Poland from the first
+/// day) no operation is started against France, and every offensive aims at a Polish state; the
+/// French border is held.
+#[test]
+fn at_war_with_two_enemies_one_operation_never_attacks_the_other_in_30_days() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_30_days_1939.json")).unwrap();
+    let polish: BTreeSet<u64> = f["days"].as_array().unwrap().iter()
+        .flat_map(|d| d["states"]["states"].as_array().unwrap().iter())
+        .filter(|s| s["owner"] == "POL" || s["controller"] == "POL")
+        .filter_map(|s| s["state_id"].as_u64())
+        .collect();
+    assert!(f["days"][1]["wars"]["wars"]["enemies"].as_array().unwrap().iter().any(|e| e == "FRA"), "at war with France");
+    let (sent, recs, _, _, _, _, _) = run_group_answers(GroupAnswers::OffensiveAttachedUnread, 30 * 24);
+    let started: Vec<&Value> = recs.iter().filter(|r| r["kind"] == "operation" && r["chosen"] == "start").collect();
+    assert!(started.iter().all(|r| r["operation"] != "computed:FRA"), "{started:?}");
+    let wrong: Vec<&(i64, String, Value)> = sent.iter()
+        .filter(|(_, t, a)| t == "hoi4_army_offensive" && !a["state_id"].as_u64().is_some_and(|s| polish.contains(&s)))
+        .collect();
+    assert!(wrong.is_empty(), "an offensive at a state of an enemy no operation targets: {wrong:?}");
+    assert!(sent.iter().any(|(_, t, _)| t == "hoi4_army_offensive"), "Poland is attacked");
+}
+
+/// Only the game's answer counts against a form: an offensive refused input_busy (a lock, never
+/// the game) goes again in its own form and never moves the ladder (a live bed left the group
+/// form on input_busy and the core's own unchanged_cause).
+#[test]
+fn a_refusal_that_never_reached_the_game_does_not_move_the_ladder() {
+    let (sent, recs, group, _, _, _, _) = run_group_answers(GroupAnswers::OffensiveInputBusy, 24);
+    let group = group.unwrap();
+    assert!(!recs.iter().any(|r| r["fault"] == "order_form_replaced"), "no replacement");
+    assert!(sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).count() >= 2, "the group form goes again");
+    assert!(!sent.iter().any(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] != group.as_str()));
 }

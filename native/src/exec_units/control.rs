@@ -182,6 +182,10 @@ pub struct Ledger {
     /// an order form the game did not apply, by its ledger key: (failures, the last code). Two
     /// failures, or one route failure, replace the form by the next that gives the same effect
     pub form_fails: BTreeMap<String, (u32, String)>,
+    /// each group root front's divisions as last read ("<group>|<front id>" -> (divisions, hour))
+    pub root_divs: BTreeMap<String, (u32, GameHour)>,
+    /// group army -> the hour it was first seen executing a front with no offensive
+    pub bare_since: BTreeMap<String, GameHour>,
 }
 
 impl Ledger {
@@ -297,7 +301,20 @@ impl Ledger {
                 self.sent.remove(key);
                 return self.form_fails.get(key).cloned().unwrap_or((0, String::new()));
             }
-            let route = c.contains("channel") || c.contains("route");
+            // a route failure, or the game's own "this form cannot work here" (a group offensive on
+            // a parent front divided into parts, none the group's: nothing is posted), replaces the
+            // form at once
+            let route = c.contains("channel") || c.contains("route") || c == "group_front_divided";
+            // ONLY THE GAME'S ANSWER counts against a form: a refusal by the core's own rules
+            // (unchanged_cause, stale_fact ...), a busy lock (input_busy) or any other code that
+            // never reached the game takes the row off and the same form goes again (a live
+            // bed: the ladder left the group form on input_busy and unchanged_cause)
+            let game = route || matches!(c.as_str(), "action_not_applied" | "action_diverged" | "not_applied" | "army_group_not_army")
+                || c.starts_with("diverged:");
+            if !game {
+                self.sent.remove(key);
+                return self.form_fails.get(key).cloned().unwrap_or((0, String::new()));
+            }
             let f = self.form_fails.entry(key.to_string()).or_insert((0, String::new()));
             f.0 += if route { 2 } else { 1 };
             f.1 = c;
