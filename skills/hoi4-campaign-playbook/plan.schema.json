@@ -2254,8 +2254,9 @@
     "value": {
       "type": "object",
       "x-owner": "executor",
-      "description": "Owner valuation weights: doctrine_weights and tech_weights ({modifier: weight}) for owners::doctrine_strength and owners::tech_value.",
-      "properties": {"doctrine_weights": {"type": "object"}, "tech_weights": {"type": "object"}}
+      "description": "Owner valuation weights: doctrine_weights and tech_weights ({modifier: weight}) for owners::doctrine_strength and owners::tech_value; weights ({factories, vp, war, manpower, equipment}: multiplier) a prior on the value function's computed weights (exec_value).",
+      "properties": {"doctrine_weights": {"type": "object"}, "tech_weights": {"type": "object"},
+        "weights": {"type": "object", "properties": {"factories": {"type": "number"}, "vp": {"type": "number"}, "war": {"type": "number"}, "manpower": {"type": "number"}, "equipment": {"type": "number"}}}}
     },
     "construction_costs": {
       "type": "object",
