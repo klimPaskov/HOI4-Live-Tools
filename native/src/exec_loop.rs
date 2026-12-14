@@ -143,7 +143,6 @@ pub struct SpeedPolicy {
     pub cycle_ms: f64,
     asked: Option<(u8, GameHour)>,
     paused_since: Option<Instant>,
-    resume_tried: Option<Instant>,
     /// game hours spent at each speed (0: paused)
     /// ("paused", or "speed N" on the game's own 1..5 scale)
     pub hours_at: BTreeMap<String, GameHour>,
@@ -178,7 +177,6 @@ impl Default for SpeedPolicy {
             cycle_ms: 0.0,
             asked: None,
             paused_since: None,
-            resume_tried: None,
             hours_at: BTreeMap::new(),
             counted: None,
             operation: None,
@@ -192,8 +190,6 @@ impl Default for SpeedPolicy {
 impl SpeedPolicy {
     /// The window: one game day of hours.
     pub const WINDOW: usize = DAY as usize;
-    /// Wall seconds an unmarked pause stands before the core resumes it.
-    pub const PAUSE_GRACE_S: u64 = 45;
 
     /// Feeds one picture: its hour, the game speed and pause, the loop's milliseconds for the
     /// previous hour. `now` is the wall clock of the picture.
@@ -257,20 +253,17 @@ impl SpeedPolicy {
     /// always"). The target is the game's top speed (`max`). The core lowers it by ONE step only
     /// while a lane has work it cannot fit (`pressure`: at war, an hour went by unseen while
     /// orders waited for their judgement), and raises it back to the top as soon as nothing
-    /// waits. Hours missed with nothing due never count. A pause nobody marked (the game's own,
-    /// at an autosave) is resumed after `PAUSE_GRACE_S` wall seconds unless `hold` is set (the
-    /// plan's speed.hold_pause or a HOLD file). Returns the order's args and records the reason.
+    /// waits. Hours missed with nothing due never count. A paused game gets no order here: the
+    /// core's PauseWatch undoes a pause our own order made and leaves anyone else's. Returns the
+    /// order's args and records the reason.
     pub fn want(&mut self, hour: GameHour, speed: Option<u8>, paused: bool, pressure: Option<String>, hold: bool, now: Instant) -> Option<Value> {
         let s = speed?;
         if paused {
-            let since = *self.paused_since.get_or_insert(now);
-            let stood = now.duration_since(since).as_secs();
-            if hold || stood < Self::PAUSE_GRACE_S || self.resume_tried.is_some_and(|t| now.duration_since(t).as_secs() < Self::PAUSE_GRACE_S) {
-                return None;
-            }
-            self.resume_tried = Some(now);
-            self.last_reason = format!("the game stood paused {stood} s with no owner or host marker: resumed");
-            return Some(json!({"paused": false}));
+            // a pause is undone only when an order of ours began it (PauseWatch); one nobody of
+            // ours made is left alone: the speed writer neither resumes it nor writes over it
+            let _ = (hold, now);
+            self.paused_since.get_or_insert(now);
+            return None;
         }
         self.paused_since = None;
         let top = self.max;
@@ -381,6 +374,110 @@ impl SpeedPolicy {
 
 /// The exact arguments of the core's clock write: the target, a request id unique to the run and
 /// hour, and the run's lease token (the tool refuses a write without one).
+/// Orders of this process that left the game paused: the tool layer notes every order (a call
+/// with a request id) whose pause read went from running before it to paused after it; the core
+/// takes the notes at its next look at the clock.
+static LEFT_PAUSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Noted where every tool call ends (the `[action]` row): `order` when the call carried a request
+/// id; a read that saw the game paused under it is no cause (someone paused during the read).
+pub fn note_action_pause(tool: &str, order: bool, before: Option<bool>, after: Option<bool>) {
+    if let Some(t) = left_paused(tool, order, before, after) {
+        if let Ok(mut v) = LEFT_PAUSED.lock() {
+            v.push(t);
+        }
+    }
+}
+
+/// The order that left the game paused, from one action's pause read.
+pub fn left_paused(tool: &str, order: bool, before: Option<bool>, after: Option<bool>) -> Option<String> {
+    (order && before == Some(false) && after == Some(true)).then(|| tool.to_string())
+}
+
+fn take_left_paused() -> Vec<String> {
+    LEFT_PAUSED.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+}
+
+/// What the core does about the pause at one look at the clock.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PauseAct {
+    Nothing,
+    /// our own order paused the game: unpause now (the try's number)
+    Unpause(u32),
+}
+
+/// THE PAUSE IS TOLD APART BY WHAT BEGAN IT (the owner: the agent never pauses the game, and
+/// never fights a human's pause; a live game stood paused 50 minutes after a save order left it
+/// paused: the core looked only at new game hours, and a paused game has none). A pause that
+/// begins with an order of ours (an order of ours that read the clock running before it and paused
+/// after it, or, with the clock running at the look before, one of ours in flight across it) is ours: undone at once, again at every
+/// look until the clock runs, a fault row when it happens (the tool is to be fixed) and a louder
+/// one when the unpause has not taken after `LOUD` looks; a pause with no order of ours around it
+/// is someone else's: one row, left alone.
+#[derive(Clone, Debug, Default)]
+pub struct PauseWatch {
+    /// the clock at the last look: running (true) or paused (false)
+    running: Option<bool>,
+    /// our pause standing: (the orders that began it, unpause tries)
+    ours: Option<(String, u32)>,
+    theirs: bool,
+}
+
+impl PauseWatch {
+    /// The clock ran at the last look (or none was taken yet).
+    pub fn running_now(&self) -> bool {
+        self.running != Some(false)
+    }
+
+    /// Unpause tries after which a pause of ours still standing is the louder fault.
+    pub const LOUD: u32 = 3;
+
+    /// One look at the clock: `paused` as read, `orders` of ours around the change (noted as
+    /// leaving it paused, or in flight). Rows for the record, faults for the hour's report.
+    pub fn look(&mut self, hour: GameHour, paused: bool, orders: &[String], rows: &mut Vec<Value>, faults: &mut Vec<String>) -> PauseAct {
+        self.running = Some(!paused);
+        if !paused {
+            if let Some((cause, tries)) = self.ours.take() {
+                rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_undone", "cause": cause, "tries": tries,
+                    "why": "our own order left the game paused: unpaused; the clock runs again"}));
+            }
+            if std::mem::take(&mut self.theirs) {
+                rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_ended_by_someone_else",
+                    "why": "the pause someone else made ended: the clock runs"}));
+            }
+            return PauseAct::Nothing;
+        }
+        if let Some((cause, tries)) = self.ours.as_mut() {
+            *tries += 1;
+            if *tries == Self::LOUD + 1 {
+                faults.push(format!("pause_not_undone:{cause}:{}", *tries - 1));
+                rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_not_undone", "cause": cause, "tries": *tries - 1,
+                    "why": "our own order's pause stands after the unpause was asked at every look: asked again"}));
+            }
+            return PauseAct::Unpause(*tries);
+        }
+        // an order of ours read running before it and paused after it is the cause, whatever
+        // pause stood before (a live game: a host paused, then saved; the save read the clock
+        // running and left it paused, and the host left the unpause to the core)
+        if !orders.is_empty() {
+            self.theirs = false;
+            let cause = orders.join(",");
+            faults.push(format!("pause_by_our_order:{cause}"));
+            rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_ours", "cause": cause,
+                "why": "the clock ran at the last look and an order of ours left it paused: unpaused at once (the order's tool is to be fixed)"}));
+            self.ours = Some((cause, 1));
+            return PauseAct::Unpause(1);
+        }
+        if self.theirs {
+            return PauseAct::Nothing;
+        }
+        self.theirs = true;
+        rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "paused_by_someone_else",
+            "why": "the game was paused with no order of ours around it: left alone; the core keeps judging"}));
+        PauseAct::Nothing
+    }
+}
+
 pub fn speed_args(target: &Value, run: &str, hour: GameHour, lease: &str) -> Value {
     let mut args = target.clone();
     args["request_id"] = json!(format!("{run}:speed:{hour}"));
@@ -903,6 +1000,9 @@ pub struct Core {
     refusals: Vec<Value>,
     /// verdict records of the judging (written with the hour's records)
     judge_records: Vec<Value>,
+    /// the pause told apart by what began it (see [`PauseWatch`]), and its faults for the next row
+    pub pause: PauseWatch,
+    pause_faults: Vec<String>,
 }
 
 impl Core {
@@ -940,7 +1040,37 @@ impl Core {
             input_ms: BTreeMap::new(),
             refusals: Vec::new(),
             judge_records: Vec::new(),
+            pause: PauseWatch::default(),
+            pause_faults: Vec::new(),
         }
+    }
+
+    /// One look at the pause (every picture and every clock probe, new hour or not): a pause of
+    /// our own order is undone at once; someone else's is left alone (see [`PauseWatch`]).
+    fn pause_look(&mut self, tools: &dyn Tools, hour: GameHour, paused: bool, lease: &str) {
+        let mut orders = take_left_paused();
+        if paused && orders.is_empty() && self.pause.running_now() {
+            orders.extend(self.in_flight.values().map(|(o, _)| o.tool.clone()));
+            orders.extend(self.input_running.iter().cloned());
+        }
+        let mut rows = Vec::new();
+        if let PauseAct::Unpause(n) = self.pause.look(hour, paused, &orders, &mut rows, &mut self.pause_faults) {
+            let mut args = json!({"paused": false});
+            args["request_id"] = json!(format!("{}:unpause:{hour}:{n}", self.run));
+            args["lease_token"] = json!(lease);
+            let t = Instant::now();
+            let verdict = match write_clock(tools, &args) {
+                Ok(a) => json!({"ok": clock_read_back(&a, None), "read_back": clock_of_answer(&a), "route": a["route"].clone(),
+                    "ms": t.elapsed().as_secs_f64() * 1000.0}),
+                Err(e) => json!({"ok": false, "code": e.code, "message": e.message}),
+            };
+            rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "unpause", "try": n,
+                "chose": {"order": "hoi4_time", "args": args}, "verdict": verdict}));
+        }
+        for r in &rows {
+            eprintln!("[pause] {r}");
+        }
+        self.judge_records.extend(rows);
     }
 
     pub fn add_lane(&mut self, lane: Box<dyn Lane>) {
@@ -983,6 +1113,7 @@ impl Core {
             if self.in_flight.is_empty() && self.pending.is_empty() {
                 if let Ok(t) = tools.call("hoi4_time", &json!({})) {
                     if t["date"]["raw"].as_i64() == Some(last) {
+                        self.pause_look(tools, last, clock_of(&t).1, lease);
                         self.probes.0 += 1;
                         self.probes.1 += began.elapsed().as_secs_f64() * 1000.0;
                         return Ok(None);
@@ -1000,6 +1131,9 @@ impl Core {
             // them (a poll between hours took them and they were lost)
             let n = self.judge(&pic, false).0;
             self.judged_between += n;
+            if pic.hour != 0 {
+                self.pause_look(tools, pic.hour, clock_speed(&pic).1, lease);
+            }
             return Ok(None);
         }
         let mut rep = HourReport {
@@ -1011,6 +1145,8 @@ impl Core {
         let (speed, paused) = clock_speed(&pic);
         self.speed
             .observe(pic.hour, speed, paused, self.last_loop_ms, began);
+        self.pause_look(tools, pic.hour, paused, lease);
+        rep.faults.append(&mut self.pause_faults);
         // extra reads: every lane's (and the guard's), each made once
         let mut extra: Vec<(String, Value)> = Vec::new();
         for l in &self.lanes {
@@ -1216,7 +1352,7 @@ impl Core {
         let worker_owns_clock = self.input_running.is_some();
         let wanted = if worker_owns_clock { None } else { self.speed.want(pic.hour, speed, paused, pressure, hold, Instant::now()) };
         // a write not read back is asked again every hour until the game shows it
-        let retry = self.speed_unwritten.as_ref().map(|(a, _)| a.clone()).filter(|a| !worker_owns_clock && match a["speed"].as_u64() {
+        let retry = self.speed_unwritten.as_ref().map(|(a, _)| a.clone()).filter(|a| !worker_owns_clock && !paused && match a["speed"].as_u64() {
             Some(w) => speed.map(u64::from) != Some(w) || paused,
             None => paused,
         });
