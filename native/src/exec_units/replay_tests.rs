@@ -999,7 +999,7 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
             let (w, m) = front(&pic);
             let g = w.groups.iter().find(|g| g.name == "Army Group 1").expect("the probe's group");
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
-            let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, armies: g.armies.iter().cloned().collect(),
+            let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: g.armies.iter().cloned().collect(),
                 border, objective: Some(10), deadline: Some(t0 + 35 * 24) };
             let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
             if k == "A" && n == 0 {
@@ -1335,7 +1335,7 @@ fn the_attack_read_counts_the_battles_the_probe_reads() {
         let pic = Picture::from_bodies(t0 + h, &[("clock", json!({"player": "GER"})), ("armies", f["armies"].clone()), ("wars", f["wars"].clone()), ("battles", f["battles"].clone())], &[]);
         let (w, _m) = front(&pic);
         let g = w.groups.first().expect("the probe's group");
-        let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, armies: g.armies.iter().cloned().collect(),
+        let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: g.armies.iter().cloned().collect(),
             border: BTreeSet::new(), objective: Some(10), deadline: Some(t0 + 35 * 24) };
         let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
         attack_read(&p, &w, &mut ledger, t0 + h, &[], &armies, true, &mut rows);
@@ -1589,7 +1589,7 @@ fn an_ended_offensive_is_followed_by_one_group_offensive_at_the_next_objective()
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
             let obj = war_objective(&w, &m, &["POL".to_string()]);
             picked.get_or_insert(obj);
-            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, armies: grp.armies.iter().cloned().collect(),
+            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: grp.armies.iter().cloned().collect(),
                 border, objective: obj, deadline: Some(t1 + 10 * 24) };
             let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour);
             faults_not_attached += recs.iter().filter(|r| r["fault"] == "group_offensive_not_attached").count();
@@ -1724,7 +1724,7 @@ fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
             let (w, m) = front(&pic);
             let grp = w.groups.iter().find(|x| x.name == g).unwrap();
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
-            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, armies: grp.armies.iter().cloned().collect(),
+            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: grp.armies.iter().cloned().collect(),
                 border, objective: war_objective(&w, &m, &["POL".to_string()]), deadline: Some(t0 + 10 * 24) };
             rows.extend(simple_war(std::slice::from_ref(&p), &w, &mut ledger, t0 + h).1);
         }
@@ -2361,5 +2361,56 @@ fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
         let second = offs.iter().find(|(h, a)| *h >= h1 && a["army"] == g.as_str()).expect("the second re-plan");
         let stalled_obj = offs.first().and_then(|(_, a)| a["state_id"].as_u64());
         assert_ne!(second.1["state_id"].as_u64(), stalled_obj, "the next objective: {}", second.1);
+    }
+}
+
+/// A GROUP NEVER CARRIES ANOTHER BORDER'S COVER INTO THE ATTACK: a declared war from 18 game days
+/// before it to 16 days into it (a group formed before the operation existed held the cover of
+/// another hostile border beside two attacking armies; by the group's majority it got no plan for
+/// ten war days, then its group front on the target's border took the cover with it): the mixed
+/// group is split by whole armies in peace, and no group front goes to a group the read shows
+/// holding an army whose divisions stand mostly on another hostile border.
+#[test]
+fn a_group_holding_another_border_s_cover_is_split_and_never_given_the_group_front() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_group_holding_another_border_s_cover.json")).unwrap();
+    let bed = &f["beds"][0];
+    let run = run_war_bed_gated(bed, &mut |_, _| None);
+    let reads = bed["reads"].as_array().unwrap();
+    let at = |h: i64| reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= h).unwrap();
+    let world_at = |h: i64| {
+        let r = at(h);
+        let p = read_picture(h, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]));
+        front(&p)
+    };
+    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
+    let count = |tool: &str, peace: bool| run.sent.iter().filter(|(h, o)| o.tool == tool && (*h < war) == peace).count();
+    eprintln!("peace: creates {} merges {} detaches {} groups {}; war: merges {} detaches {} groups {}",
+        count("hoi4_army_create", true), count("hoi4_army_merge", true), count("hoi4_army_detach", true), count("hoi4_army_group_create", true),
+        count("hoi4_army_merge", false), count("hoi4_army_detach", false), count("hoi4_army_group_create", false));
+    // the split: a group order in peace naming armies of a group the read shows mixed
+    let mut split = None;
+    for (h, o) in run.sent.iter().filter(|(h, o)| *h < war && o.tool == "hoi4_army_group_create") {
+        let (w, m) = world_at(*h);
+        let sides = super::alloc::state_sides(&m, &BTreeSet::from(["POL".to_string()]));
+        let mixed = super::alloc::mixed_groups(&w, &sides);
+        let named: Vec<&str> = o.args["armies"].as_array().unwrap().iter().filter_map(|a| a.as_str()).collect();
+        if named.iter().any(|a| w.army_index.get(*a).and_then(|i| w.armies[*i].group.as_ref()).is_some_and(|g| mixed.contains(g))) {
+            split = Some((*h, o.args.clone()));
+            break;
+        }
+    }
+    eprintln!("war read {war}; split {split:?}");
+    assert!(split.is_some(), "the mixed group is split in peace");
+    // no group front on a group holding a cover
+    for (h, o) in run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group"))) {
+        let (w, m) = world_at(*h);
+        let targets: BTreeSet<String> = match &o.args["against"] {
+            Value::String(s) => BTreeSet::from([s.clone()]),
+            v => v.as_array().unwrap().iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        };
+        let sides = super::alloc::state_sides(&m, &targets);
+        let g = o.args["army"].as_str().unwrap();
+        let covers: Vec<&str> = w.armies.iter().filter(|a| a.group.as_deref() == Some(g) && !a.divs.is_empty() && super::alloc::army_side(&w, a, &sides) == super::alloc::Side::Screen).map(|a| a.name.as_str()).collect();
+        assert!(covers.is_empty(), "hour {h}: group front on {g} while {covers:?} cover another border");
     }
 }

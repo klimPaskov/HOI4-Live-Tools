@@ -788,7 +788,9 @@ impl UnitsLane {
         // an order pending past its settle is judged from the armies read, never left for ever
         rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
         let mut cp = ControlParams::from_plan(plan);
-        let now_grouped: BTreeSet<String> = gp.iter().flat_map(|p| p.armies.iter().cloned()).collect();
+        // (a group holding a cover takes no group order until it is split: its armies stay free
+        // for the structure to split it)
+        let now_grouped: BTreeSet<String> = gp.iter().filter(|p| p.covers.is_empty()).flat_map(|p| p.armies.iter().cloned()).collect();
         cp.never_stop = now_grouped.union(&self.mem.group_armies).cloned().collect();
         // the armies of a group whose plan stands (its front read, or ours sent and not refused):
         // no rule of this lane moves or re-plans them; the group's own orders do (the emit guard
@@ -1129,6 +1131,7 @@ impl UnitsLane {
                     border,
                     objective: None,
                     ahead: false,
+                    covers: Vec::new(),
                     deadline: Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY),
                 };
                 let armies: Vec<&super::world::Army> = names.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();

@@ -537,6 +537,9 @@ pub struct GroupPlan {
     pub deadline: Option<GameHour>,
     /// prepared ahead of a dated declaration: no war yet, nothing executes
     pub ahead: bool,
+    /// the armies of the group that cover another border (their own divisions stand mostly
+    /// on a screen): while any, no group order goes (a group front takes every army)
+    pub covers: Vec<String>,
 }
 
 /// The objective that ends the war: the target's state of most victory points it still controls
@@ -650,14 +653,28 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
         // a group most of whose border divisions cover another neighbour with divisions across
         // is that border's screen, never the operation's group
         let sides = super::alloc::state_sides(m, &enemies.iter().cloned().collect());
-        let screen = |g: &super::world::Group| {
-            let (mut at, mut sc) = (0usize, 0usize);
-            for a in g.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])) {
-                let by = super::alloc::army_side_divs(w, a, &sides);
-                at += by.get(&super::alloc::Side::Attack).map_or(0, Vec::len);
-                sc += by.get(&super::alloc::Side::Screen).map_or(0, Vec::len);
-            }
-            sc > at
+        // (each army by its own divisions: a group holding a cover beside its attackers is in the
+        // operation, its covers named, and takes no group order until the structure splits it)
+        let side_armies = |g: &super::world::Group, side: super::alloc::Side| -> Vec<String> {
+            g.armies
+                .iter()
+                .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+                .filter(|a| !a.divs.is_empty() && super::alloc::army_side(w, a, &sides) == side)
+                .map(|a| a.name.clone())
+                .collect()
+        };
+        let screen = |g: &super::world::Group| side_armies(g, super::alloc::Side::Attack).is_empty();
+        // the covers that hold the group's front: armies standing mostly on another neighbour's
+        // border with divisions across, war or not (a live bed: at the war's first read the
+        // second enemy had not declared yet; a front then would have taken its cover)
+        let hot = &sides;
+        let covers_of = |g: &super::world::Group| -> Vec<String> {
+            g.armies
+                .iter()
+                .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+                .filter(|a| !a.divs.is_empty() && super::alloc::army_side(w, a, hot) == super::alloc::Side::Screen)
+                .map(|a| a.name.clone())
+                .collect()
         };
         // EVERY GROUP STANDING ON THE OPERATION'S BORDER ATTACKS UNDER IT (a live war bed: three
         // groups on one enemy's border, the plan given to one at a time as their divisions on the
@@ -717,7 +734,7 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
             if armies.is_empty() {
                 continue;
             }
-            out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective, enemies: enemies.clone(), armies, border: own, deadline, ahead: op.ahead });
+            out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective, enemies: enemies.clone(), armies, border: own, deadline, ahead: op.ahead, covers: covers_of(g) });
         }
     }
     out
@@ -817,6 +834,18 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         };
         let against: Value = if p.enemies.len() == 1 { json!(p.enemies[0]) } else { json!(p.enemies) };
         if !front {
+            // A GROUP FRONT TAKES EVERY ARMY OF THE GROUP: never posted while an army of the group
+            // covers another border (a live war bed: the front drawn on the target's border took
+            // the western cover with it); the structure splits the group first (one row a day)
+            if !p.covers.is_empty() {
+                let day = hour.div_euclid(DAY);
+                if ledger.gate.get(&format!("covers:{g}")).is_none_or(|d| d.0 != day) {
+                    ledger.gate.insert(format!("covers:{g}"), (day, 0, 0));
+                    records.push(json!({"kind": "group_front_held", "operation": p.op, "group": g, "hour": hour, "covers": p.covers,
+                        "reason": "the group holds armies covering another border: a group front would take them off it; the group is split first"}));
+                }
+                continue;
+            }
             if let Some((o, r)) = push(
                 ledger,
                 &gobj,
