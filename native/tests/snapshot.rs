@@ -1452,8 +1452,17 @@ fn research_pages_sorted_membership_and_distinguishes_known_empty() {
         research::page(&f, 2, 1).unwrap()["researched"],
         serde_json::json!([])
     );
+    // an empty membership array: technologies whose own level reached their threshold are still completed
     f.array(0x28040, 0, 0);
-    assert_eq!(research::snapshot(&f).unwrap()["researched_count"], 0);
+    let by_level = research::snapshot(&f).unwrap();
+    assert_eq!(by_level["researched_count"], 2);
+    assert_eq!(by_level["completed_by_level"], 2);
+    // known empty: no membership and no level reached answers zero, not an error
+    f.number(0x80174, 0);
+    f.number(0x81174, 0);
+    let empty = research::snapshot(&f).unwrap();
+    assert_eq!(empty["researched_count"], 0);
+    assert_eq!(empty["researched"], serde_json::json!([]));
 }
 #[test]
 fn research_refuses_foreign_owners_and_inconsistent_canonical_joins() {

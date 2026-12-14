@@ -157,6 +157,27 @@ struct Technology {
     threshold: i32,
     progress: i64,
 }
+/// An own technology's validated numbers before its key string is followed (the key is read only for a
+/// technology that is reported).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Head {
+    id: usize,
+    template: u64,
+    level: i32,
+    threshold: i32,
+    progress: i64,
+}
+impl Technology {
+    fn head(&self) -> Head {
+        Head {
+            id: self.id,
+            template: self.template,
+            level: self.level,
+            threshold: self.threshold,
+            progress: self.progress,
+        }
+    }
+}
 struct Model<'a, 'b> {
     r: &'a Reader<'b>,
     base: u64,
@@ -166,6 +187,12 @@ struct Model<'a, 'b> {
 }
 impl Model<'_, '_> {
     fn technology(&self, pointer: u64) -> Result<Technology> {
+        let head = self.head(pointer)?;
+        self.keyed(head)
+    }
+    /// Every check of an own technology (its class, owner, template and canonical join) and its numbers, without
+    /// following the template's key payload.
+    fn head(&self, pointer: u64) -> Result<Head> {
         let r = self.r;
         let l = layout(r);
         exact(r, pointer, self.base + l.technology_vtable)?;
@@ -187,7 +214,16 @@ impl Model<'_, '_> {
                 "Canonical own technology join required",
             ));
         }
-        let key = r.string_bounded(template + 8, 256)?;
+        Ok(Head {
+            id: id as usize,
+            template,
+            level: r.i32(pointer + 0x174)?,
+            threshold: r.i32(template + l.template_threshold)?,
+            progress: i64::from_le_bytes(r.read(pointer + 0x198, 8)?.try_into().unwrap()),
+        })
+    }
+    fn keyed(&self, head: Head) -> Result<Technology> {
+        let key = self.r.string_bounded(head.template + 8, 256)?;
         if key.is_empty() || key.chars().any(char::is_control) {
             return Err(Error::new(
                 "invalid_research_id",
@@ -195,12 +231,12 @@ impl Model<'_, '_> {
             ));
         }
         Ok(Technology {
-            id: id as usize,
-            template,
+            id: head.id,
+            template: head.template,
             key,
-            level: r.i32(pointer + 0x174)?,
-            threshold: r.i32(template + l.template_threshold)?,
-            progress: i64::from_le_bytes(r.read(pointer + 0x198, 8)?.try_into().unwrap()),
+            level: head.level,
+            threshold: head.threshold,
+            progress: head.progress,
         })
     }
 }
@@ -427,16 +463,21 @@ fn observe_model_from_reader(
     // missing. Every own technology (+0x88, one per template) whose level reached its threshold is completed too;
     // those not in the membership array are added and counted (completed_by_level).
     let mut by_level = 0usize;
+    // the technologies scanned for their level and not reported: an active one read again in its slot must agree
+    let mut scanned = BTreeMap::new();
     for pointer in &own.pointers {
         if *pointer == 0 || witnesses.contains_key(pointer) {
             continue;
         }
-        let tech = model.technology(*pointer)?;
-        if is_completed_by_level(tech.level, tech.threshold) && ids.insert(tech.id) {
+        let head = model.head(*pointer)?;
+        if is_completed_by_level(head.level, head.threshold) && ids.insert(head.id) {
+            let tech = model.keyed(head)?;
             completed_output.push(json!({"id":tech.key, "level_raw":tech.level,
                 "completion_threshold_raw":tech.threshold, "by_level":true}));
             by_level += 1;
             witnesses.insert(*pointer, tech);
+        } else {
+            scanned.insert(*pointer, head);
         }
     }
     let mut slot_output = Vec::new();
@@ -467,13 +508,16 @@ fn observe_model_from_reader(
             }
             researching.push(Some(tech.key.clone()));
             slot_output.push(json!({"slot":index,"researching":tech.key,"progress_raw":tech.progress,"progress":null,"days_remaining":null}));
-            if let Some(prior) = witnesses.get(&current) {
-                if prior != &tech {
-                    return Err(Error::new(
-                        "torn_read",
-                        "Technology changed across membership/slot reads",
-                    ));
-                }
+            let changed = match (witnesses.get(&current), scanned.get(&current)) {
+                (Some(prior), _) => prior != &tech,
+                (None, Some(head)) => *head != tech.head(),
+                (None, None) => false,
+            };
+            if changed {
+                return Err(Error::new(
+                    "torn_read",
+                    "Technology changed across membership/slot reads",
+                ));
             }
             witnesses.insert(current, tech);
         }
