@@ -331,7 +331,10 @@ pub(super) fn prefetch(hour: Option<i32>) {
         "[bundle] {}",
         json!({"hour": hour, "ms": (began.elapsed().as_secs_f64() * 10000.0).round() / 10.0,
             "parts": parts, "jobs": reply["jobs"], "main_ms": reply["main_ms"], "gather_ms": reply["gather_ms"],
-            "last_picture": {"served": served, "alone": alone}, "decisions_held": held, "ok": reply["ok"], "reason": reply["error"]})
+            "last_picture": {"served": served, "alone": alone}, "decisions_held": held, "ok": reply["ok"], "reason": reply["error"],
+            // the module's worker bundle made ahead at the new hour: answered from it (true) or by a main-thread job
+            // now, and its counters (made, served, missed for another request, dropped by a write, skipped)
+            "prefetch": reply["prefetch"]})
     );
     state().kept = Some((Instant::now(), kept));
 }
