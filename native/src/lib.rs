@@ -40,6 +40,7 @@ pub mod memory;
 pub mod operation_rules;
 pub mod own_focus;
 pub mod owners;
+pub mod ownership;
 pub mod exec_owner_lanes;
 pub(crate) mod pause_guard;
 pub(crate) mod phase;
