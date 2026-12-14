@@ -1216,11 +1216,20 @@ fn the_reserve_is_a_delay_weighed_by_value_and_a_declined_decision_is_no_fault()
         let d = lane.decide(&pic_of(h0 + 25, &a, &[("hoi4_economy", econ(30.0)), ("hoi4_decisions_state", read(30.0, rows))]), &mem, &plan, &[], &[]);
         (lane, d)
     };
-    // the picks' value unread: taken, the row naming the delay (25 of the 550, 12 days at 2 a day)
+    // the picks' value unread is not zero: the decision waits for the read, the row says so
     let (_, d) = run(json!({"pp": 550.0, "picks": ["law holds 550"]}), vec![good.clone()]);
+    assert!(d.orders.iter().all(|o| o.tool != "hoi4_decision_take"), "{:?}", d.records);
+    let quiet = format!("{:?}", d.records);
+    assert!(quiet.contains("the picks' value is being read"), "{quiet}");
+    // the picks worth 1 factory-year: 12 days of them (0.03) are less than two factories: taken,
+    // the row naming the delay (25 of the 550, 12 days at 2 a day, measured)
+    let (_, d) = run(json!({"pp": 550.0, "picks": ["law holds 550"], "value": 1.0}), vec![good.clone()]);
     let c = d.records.iter().find(|r| r["kind"] == "choose").unwrap_or_else(|| panic!("{:?}", d.records));
     let why = c["why"].as_str().unwrap();
-    assert!(why.contains("delays the plan's picks by 12 days"), "{why}");
+    assert!(why.contains("delays the plan's picks by 12 days at 2.00 a day, income measured between reads"), "{why}");
+    // a decision the free power pays without touching the reserve is not affected by it
+    let (_, d) = run(json!({"pp": 0.0, "picks": []}), vec![good.clone()]);
+    assert!(d.orders.iter().any(|o| o.tool == "hoi4_decision_take"), "{:?}", d.records);
     // picks worth 100 factory-years: 12 days of them (3.4) outweigh two factories (1.0): held,
     // and that untaken worthwhile decision is what the fault row is for
     let (lane, d) = run(json!({"pp": 550.0, "picks": ["law holds 550"], "value": 100.0}), vec![good.clone()]);
@@ -1235,4 +1244,43 @@ fn the_reserve_is_a_delay_weighed_by_value_and_a_declined_decision_is_no_fault()
     let mem: std::collections::BTreeMap<String, Value> = Default::default();
     let d = lane.decide(&pic_of(h0 + 26, &a, &[("hoi4_economy", econ(30.0)), ("hoi4_decisions_state", read(30.0, vec![bad]))]), &mem, &plan, &[], &[]);
     assert!(d.records.iter().all(|r| r["kind"] != "decline"), "once per change of the rows");
+}
+
+/// The read of the plan's picks' value that does not answer: the decision that would eat into
+/// the reserve waits a game day, then the plan stands as the prior (still waiting) and a fault
+/// row names the read; with no income measured, a daily gain an economy read carries is used and
+/// named.
+#[test]
+fn an_unanswered_picks_value_read_holds_then_faults_and_an_unmeasured_income_comes_from_a_read() {
+    let plan = json!({"executor": {"core": true}});
+    let econ = |pp: f64, gain: Value| json!({"player": "ZZA", "political_power": {"raw_signed": pp * 100_000.0},
+        "political_power_daily_gain": gain, "factory_trigger_count": {"civilian": 30, "military": 20}});
+    let good = json!({"decision": "d_good", "enabled": true, "blocked": null, "cost": 25.0, "active_timer": false,
+        "effects": {"once": {"building:arms_factory": 2.0}}});
+    let a = ["decisions_available"];
+    let h0 = crate::plan_predicate::date_hour("1936.3.1").unwrap();
+    let read = |pp: f64, rows: Vec<Value>| json!({"political_power": pp, "player_only": true, "decisions": rows});
+    let mut mem: std::collections::BTreeMap<String, Value> = Default::default();
+    mem.insert("politics:reserve".into(), json!({"pp": 550.0, "picks": ["law holds 550"], "value": null,
+        "value_read_failed": "hoi4_politics_options government for law: timeout"}));
+    let mut lane = DecisionsLane::default();
+    let pic = |h, pp| pic_of(h, &a, &[("hoi4_economy", econ(pp, Value::Null)), ("hoi4_decisions_state", read(pp, vec![good.clone()]))]);
+    let d = lane.decide(&pic(h0, 30.0), &mem, &plan, &[], &[]);
+    assert!(d.orders.is_empty() && d.records.iter().all(|r| r["kind"] != "fault"), "{:?}", d.records);
+    assert!(format!("{:?}", d.records).contains("read again next hour"));
+    let d = lane.decide(&pic(h0 + 25, 30.0), &mem, &plan, &[], &[]);
+    assert!(d.orders.is_empty(), "the plan stands as the prior: {:?}", d.records);
+    let f = d.records.iter().find(|r| r["kind"] == "fault").unwrap_or_else(|| panic!("{:?}", d.records));
+    assert_eq!(f["fault"], "picks_value_read_unanswered");
+    assert!(f["reason"].as_str().unwrap().contains("hoi4_politics_options government for law: timeout"));
+    // the value read, the income not yet measured (one read): an economy read's gain is used
+    mem.insert("politics:reserve".into(), json!({"pp": 550.0, "picks": ["law holds 550"], "value": 1.0}));
+    let mut lane = DecisionsLane::default();
+    let d = lane.decide(&pic_of(h0, &a, &[("hoi4_economy", econ(30.0, Value::Null)), ("hoi4_decisions_state", read(30.0, vec![good.clone()]))]), &mem, &plan, &[], &[]);
+    assert!(d.orders.is_empty(), "income unmeasured holds: {:?}", d.records);
+    assert!(format!("{:?}", d.records).contains("the power income is unmeasured"));
+    let mut lane = DecisionsLane::default();
+    let d = lane.decide(&pic_of(h0, &a, &[("hoi4_economy", econ(30.0, json!({"value": 2.0}))), ("hoi4_decisions_state", read(30.0, vec![good]))]), &mem, &plan, &[], &[]);
+    let c = d.records.iter().find(|r| r["kind"] == "choose").unwrap_or_else(|| panic!("{:?}", d.records));
+    assert!(c["why"].as_str().unwrap().contains("income the economy read's daily gain"), "{}", c["why"]);
 }

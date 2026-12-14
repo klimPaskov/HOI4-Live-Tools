@@ -9644,19 +9644,36 @@ pub(super) fn politics_reserve(
     plan: &Value,
     now: GameHour,
 ) -> (f64, Vec<String>) {
-    let (reserve, lines, _) = politics_reserve_valued(state, tools, plan, now, false);
-    (reserve, lines)
+    let r = politics_reserve_valued(state, tools, plan, now, None);
+    (r.pp, r.lines)
 }
 
-/// [`politics_reserve`] with the held picks' value in factory-years (`valued`): what a take of
-/// other power delays, weighed by the decisions lane against its own value.
+/// The power the plan's pending picks hold, with what they are worth.
+pub(super) struct Reserve {
+    pub(super) pp: f64,
+    pub(super) lines: Vec<String>,
+    /// the held picks' value in factory-years; None while one is unread or unpriced
+    pub(super) value: Option<f64>,
+    /// held picks whose effects were read and price nothing (the plan is the prior for them)
+    pub(super) unpriced: Vec<String>,
+    /// the read of a held pick's effects that did not answer, with its error
+    pub(super) read_failed: Option<String>,
+}
+
+/// [`politics_reserve`] with the held picks' value in factory-years (with a `lease`): what a take
+/// of other power delays, weighed by the decisions lane against its own value. A held pick whose
+/// idea no politics read has listed yet is read in this hour, without a window
+/// (hoi4_politics_options slots_only with the idea: its effects from the game's scripts).
 pub(super) fn politics_reserve_valued(
     state: &mut State,
     tools: &dyn Tools,
     plan: &Value,
     now: GameHour,
-    valued: bool,
-) -> (f64, Vec<String>, Option<f64>) {
+    lease: Option<&str>,
+) -> Reserve {
+    let valued = lease.is_some();
+    let mut unpriced = Vec::new();
+    let mut read_failed = None;
     let mut reserve = 0.0;
     let mut lines = Vec::new();
     // the held picks' value in factory-years, from their ideas' effects a politics read listed;
@@ -9728,20 +9745,42 @@ pub(super) fn politics_reserve_valued(
                 }
                 reserve += cost;
                 lines.push(format!("{idea} holds {cost}"));
-                let v = state.manage.pp_effects.get(&idea).cloned().filter(|_| valued).and_then(|e| {
+                if let Some(lease) = lease.filter(|_| !state.manage.pp_effects.contains_key(&idea)) {
+                    let category = text(&pick["category"]).to_string();
+                    let args = json!({"category": category, "slot": pick["slot"].as_u64().unwrap_or(0),
+                        "slots_only": true, "ideas": [idea], "lease_token": lease});
+                    match tools.call("hoi4_politics_options", &args) {
+                        Ok(read) if list(&read, "options").iter().any(|o| text(&o["idea"]) == idea && !o["effects"].is_null()) => {
+                            politics_listed(state, &category, &read, now);
+                        }
+                        Ok(_) => read_failed = Some(format!("hoi4_politics_options {category} listed no effects for {idea}")),
+                        Err(e) => read_failed = Some(format!("hoi4_politics_options {category} for {idea}: {e}")),
+                    }
+                }
+                let effects = state.manage.pp_effects.get(&idea).cloned().filter(|_| valued);
+                let v = effects.as_ref().and_then(|e| {
                     let ctx = ctx.get_or_insert_with(|| {
                         let economy = tools.call("hoi4_economy", &json!({})).unwrap_or_default();
                         crate::pick_value::Ctx::from_reads(&economy, None, plan)
                     });
-                    crate::pick_value::value(&e, ctx, plan).map(|(v, _, _)| v)
+                    crate::pick_value::value(e, ctx, plan).map(|(v, _, _)| v)
                 });
+                if effects.is_some() && v.is_none() {
+                    unpriced.push(idea.clone());
+                }
                 value = value.zip(v).map(|(a, b)| a + b);
             }
             Truth::False => lines.push(format!("{idea} not held (its when does not hold)")),
             Truth::Unknown => lines.push(format!("{idea} not held (its when cannot be read)")),
         }
     }
-    (reserve, lines, value)
+    Reserve {
+        pp: reserve,
+        lines,
+        value: if valued { value } else { None },
+        unpriced,
+        read_failed,
+    }
 }
 
 /// `politics_auto` (default on): political power at or above `threshold` (0; a plan's own number
@@ -15021,13 +15060,22 @@ mod tests {
         let mut state = State::default();
         let effects = json!({"parts": [{"modifiers": {"production_speed_buildings_factor": 0.1}, "days": null}], "once": {}, "unread": []});
         politics_listed(&mut state, "government", &json!({"options": [{"idea": "law_a", "effects": effects}]}), START);
-        let (reserve, _, value) = politics_reserve_valued(&mut state, &tools, &plan, START, true);
-        assert_eq!(reserve, 250.0);
-        assert_eq!(value, None, "law_b unread");
-        politics_listed(&mut state, "government", &json!({"options": [{"idea": "law_b", "effects": effects}]}), START);
-        let (_, _, value) = politics_reserve_valued(&mut state, &tools, &plan, START, true);
-        assert!(value.is_some_and(|v| v > 0.0), "{value:?}");
-        assert_eq!(politics_reserve_valued(&mut state, &tools, &plan, START, false).2, None);
+        // law_b unread: read in this hour without a window; the read does not answer here
+        let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
+        assert_eq!(r.pp, 250.0);
+        assert_eq!(r.value, None, "law_b unread");
+        assert!(r.read_failed.as_deref().is_some_and(|f| f.contains("law_b")), "{:?}", r.read_failed);
+        let asked = tools.calls.borrow().iter().filter(|(n, a)| n == "hoi4_politics_options" && a["ideas"] == json!(["law_b"]) && a["slots_only"] == json!(true)).count();
+        assert_eq!(asked, 1, "law_a was listed, only law_b is read");
+        // the read answers: both priced
+        let tools = fake(vec![
+            ("hoi4_economy", json!({"political_power": {"raw_signed": 10.0 * 100_000.0},
+                "factory_trigger_count": {"civilian": 30, "military": 20}})),
+            ("hoi4_politics_options", json!({"slots_only": true, "slots": [], "options": [{"idea": "law_b", "effects": effects}]})),
+        ]);
+        let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
+        assert!(r.value.is_some_and(|v| v > 0.0) && r.read_failed.is_none(), "{:?} {:?}", r.value, r.read_failed);
+        assert_eq!(politics_reserve_valued(&mut state, &tools, &plan, START, None).value, None);
     }
 
     #[test]

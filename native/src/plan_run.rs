@@ -17757,7 +17757,8 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
     // the political power the plan's own picks hold (the politics lane's reserve): the core's
     // decisions lane spends only what is above it (read before the core's lock is taken)
     let now = state.clock;
-    let (reserve, reserve_picks, reserve_value) = plan_manage::politics_reserve_valued(state, tools, plan, now, true);
+    let held = plan_manage::politics_reserve_valued(state, tools, plan, now, Some(lease));
+    let (reserve, reserve_picks) = (held.pp, held.lines.clone());
     // the experience the tick's own spends hold back (templates, designs, its own rows): the
     // core's experience lane spends only what is above it
     let xp_reserve = if crate::exec_owner_lanes::owned_by_core(plan, "officer_corps") {
@@ -17796,7 +17797,7 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
             .or_insert_with(|| new_core(plan_path));
         c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
         // the picks the tick's politics lane holds the power for, named in the decisions' rows
-        c.mem.insert("politics:reserve".into(), json!({"pp": reserve, "picks": reserve_picks, "value": reserve_value, "writer": "tick:politics"}));
+        c.mem.insert("politics:reserve".into(), json!({"pp": reserve, "picks": reserve_picks, "value": held.value, "unpriced": held.unpriced, "value_read_failed": held.read_failed, "writer": "tick:politics"}));
         if let Some(w) = &whens {
             c.mem.insert(crate::exec_owner_lanes::WHEN_ROW.into(), w.clone());
         }

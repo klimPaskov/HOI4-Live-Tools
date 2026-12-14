@@ -495,6 +495,22 @@ pub(super) fn list(
         .collect::<Vec<_>>()))
 }
 
+/// `ideas` with their cost and effects from the running game's scripts (crate::pick_value), read
+/// without a window; enabled is not read (null). An idea the scripts do not hold has no effects.
+pub(super) fn priced(process: &dyn Process, ideas: &[String]) -> Vec<Value> {
+    let catalog = super::mgmt::game_dir(process)
+        .ok()
+        .map(|d| crate::script::cached(&d, "pick_values", crate::pick_value::load));
+    ideas
+        .iter()
+        .map(|key| {
+            let item = catalog.as_ref().and_then(|c| c.items.get(key));
+            json!({"idea": key, "enabled": null, "cost": item.and_then(|i| i.cost),
+                "effects": item.map(crate::pick_value::item_json)})
+        })
+        .collect()
+}
+
 /// Choose `idea` for the slot; the caller has journaled intent.
 pub(super) fn choose(
     process: &dyn Process,
