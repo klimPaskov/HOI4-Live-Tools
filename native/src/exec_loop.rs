@@ -608,37 +608,28 @@ pub fn speed_args(target: &Value, run: &str, hour: GameHour, lease: &str) -> Val
     args
 }
 
-/// The clock write: while another input action holds the shared controller (`input_busy`) the
-/// writer waits for it, up to two seconds within the hour, and the hour after asks again.
+/// The clock write, through the controller's queue (crate::controller_queue): while another
+/// input action holds the shared controller it waits there at the economy's priority until the
+/// priority's deadline, served when the holder lets go; input_busy only at the deadline (the
+/// hour after asks again). The daily stop's own pause is answered at once by the queue.
 pub fn write_clock(tools: &dyn Tools, args: &Value) -> Result<Value> {
-    let mut tries = 0;
-    loop {
-        match tools.call("hoi4_time", args) {
-            Err(e) if e.code == "input_busy" && tries < 8 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-            other => return other,
-        }
-    }
+    queued(tools, "hoi4_time", args, crate::controller_queue::Priority::Economy)
 }
 
-/// An order's call that waits for the shared input within its hour: while another input action
-/// holds the shared controller (`input_busy`: nothing was sent) it waits, up to two seconds, then
-/// answers as the tool did. (A live bed: the war's group front was refused input_busy in 6 ms
-/// while the old tick's air mission held the controller for 1.35 s scrolling the camera; no order
-/// waited, and the refusal was then held for its cause four months.)
-pub fn call_waiting_route(tools: &dyn Tools, tool: &str, args: &Value) -> Result<Value> {
-    let mut tries = 0;
-    loop {
-        match tools.call(tool, args) {
-            Err(e) if e.code == "input_busy" && tries < 8 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-            other => return other,
-        }
-    }
+/// An order's call through the controller's queue: while another input action holds the shared
+/// controller it waits there by its priority (unit orders and event answers first: `input_rank`
+/// 0) until the priority's deadline, served when the holder lets go, then answers as the tool
+/// did. (Live: the old loop of eight 250 ms retries on input_busy served 3 orders and failed
+/// 4,197 times, taking the game from 1.6 to 7.5 s a game day; the queue serves the order the
+/// moment the holder lets go, and the tool runs on this thread, where the queue reads the
+/// order's priority and deadline.)
+pub fn call_waiting_route(tools: &dyn Tools, tool: &str, args: &Value, rank: u8) -> Result<Value> {
+    let p = if rank == 0 { crate::controller_queue::Priority::Urgent } else { crate::controller_queue::Priority::Economy };
+    queued(tools, tool, args, p)
+}
+
+fn queued(tools: &dyn Tools, tool: &str, args: &Value, p: crate::controller_queue::Priority) -> Result<Value> {
+    crate::controller_queue::with_order(p, Some(Instant::now() + p.default_wait()), || tools.call(tool, args))
 }
 
 /// The order of the shared input within an hour: 0 for unit orders (the units lane) and event
@@ -981,7 +972,7 @@ fn input_loop(
                     let r = write_clock(tools, &json!({"speed": v, "lease_token": lease, "request_id": format!("input-speed:{h}:{}", o.id)}));
                     eprintln!("[core] {}", json!({"input_speed": v, "for": o.tool, "why": why, "ok": r.is_ok()}));
                 }
-                call_waiting_route(tools, &o.tool, &args)
+                call_waiting_route(tools, &o.tool, &args, input_rank(&o))
             });
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             eprintln!("[core] {}", json!({"input_order": o.tool, "ms": ms, "ok": out.is_ok()}));
@@ -1858,7 +1849,7 @@ impl Core {
                 m.insert("lease_token".into(), json!(lease));
                 m.insert("request_id".into(), json!(crate::exec_core::request_id(&format!("{rid}:{}", o.id))));
             }
-            let answer = call_waiting_route(tools, &o.tool, &args);
+            let answer = call_waiting_route(tools, &o.tool, &args, input_rank(&o));
             let r = self.receipt_of(&o, answer);
             rep.receipts += 1;
             rep.alone += 1;
@@ -1889,7 +1880,7 @@ impl Core {
                 Some(r) if r["code"] == "ui_route_only"
                     && (NO_INPUT_FALLBACK.contains(&o.tool.as_str())
                         // every pool owner's kind with an in-process route
-                        || crate::exec_owner_lanes::no_input_fallback(o.lane, &o.tool)) => {
+                        || crate::exec_owner_lanes::no_input_fallback_of(&o)) => {
                     rep.refused += 1;
                     self.refusals.push(json!({"tool": o.tool, "code": "inproc_route_unavailable", "hour": hour}));
                     self.outcome(&o, hour, Result_::Diverged("never_ran:inproc_route_unavailable".into()));

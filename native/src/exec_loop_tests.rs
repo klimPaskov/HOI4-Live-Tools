@@ -489,7 +489,7 @@ fn real_clock(busy: u32) -> (RealClock, String) {
 /// THE CORE'S CLOCK WRITE THROUGH THE REAL TOOL PATH (a live war bed: seven writes, none taken:
 /// one input_busy, six "lease_token must be a string", then silence while the game ran at speed 1
 /// all bed). The exact arguments pass the server's argument code and the lease; a busy controller
-/// is waited for and asked again; a write not read back is asked again every hour with a fault
+/// is waited for in its queue, inside the tool; a write not read back is asked again every hour with a fault
 /// each hour; the game read at the slowest speed is raised to the top.
 #[cfg(target_os = "macos")]
 #[test]
@@ -502,14 +502,16 @@ fn the_core_clock_write_passes_the_real_argument_and_lease_code_and_retries_unti
     // the live miss: no lease token is refused by the same code
     let e = crate::launch::macos::clock_request(json!({"speed": 4, "request_id": "x"}).as_object().unwrap()).unwrap_err();
     assert_eq!(e.message, "lease_token must be a string");
-    // a busy controller for two calls: the write waits and is taken in the same hour
-    let (c, lease) = real_clock(2);
+    // the write is one call: a busy controller is waited for in the controller's queue inside
+    // the tool (crate::controller_queue), never by retries here; an input_busy answer is the
+    // queue's deadline passed, asked again the next hour (below)
+    let (c, lease) = real_clock(0);
     let mut core = Core::new("run", None);
     let plan = json!({});
     c.inner.at(100, 0, json!({}));
     let rep = core.hour(&c, &plan, &lease).unwrap().expect("an hour");
     assert_eq!(rep.speed_verdict.as_ref().map(|v| v["ok"].clone()), Some(json!(true)), "{:?}", rep.speed_verdict);
-    assert_eq!(c.writes.borrow().len(), 3, "two busy answers, then taken");
+    assert_eq!(c.writes.borrow().len(), 1, "one call, taken");
     assert_eq!(c.speed.get(), 4);
     // busy longer than the hour's wait: refused this hour, asked again EVERY hour with a fault
     let (c, lease) = real_clock(1000);
@@ -1066,4 +1068,49 @@ fn the_input_takes_unit_orders_first_and_a_busy_route_is_never_held_for_its_caus
     ledger.record(&f, &Outcome { id: "b".into(), lane: "units", tool: f.tool.clone(), hour: 11, result: Result_::Refused("action_not_applied".into()) });
     let (_, no) = check_all(vec![f], &pic, &ledger, &rules);
     assert!(no[0].1.starts_with("unchanged_cause"));
+}
+
+/// A BUSY CONTROLLER COSTS THE CORE'S HOUR NOTHING BEYOND THE QUEUE'S DEADLINE, AND NO RETRY: an
+/// order's call and the clock write go through the controller's queue once (live, the old eight
+/// 250 ms retries on input_busy served 3 orders and failed 4,197 times). With the controller held
+/// by another call for a moment, the order waits in the queue on this thread and is served when
+/// the holder lets go, in one call, by its priority (unit orders and event answers before the
+/// economy) and well inside its deadline.
+#[test]
+fn an_order_waits_at_the_controller_queue_once_and_is_served() {
+    use crate::controller_queue::{hold_current, Gate, Priority};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    static GATE: Gate = Gate::new();
+    static STATE: Mutex<()> = Mutex::new(());
+    struct Queued {
+        calls: AtomicUsize,
+    }
+    impl Tools for Queued {
+        fn call(&self, name: &str, _: &Value) -> Result<Value> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let _calling = crate::controller_queue::calling(name);
+            let _held = hold_current(&GATE, &STATE)?;
+            Ok(json!({"ok": true}))
+        }
+    }
+    let hold = std::time::Duration::from_millis(300);
+    for (tool, rank) in [("hoi4_army_front", 0u8), ("hoi4_production_add", 1), ("hoi4_time", 1)] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _t = GATE.turn("hoi4_officer_corps_set", Priority::Economy, Instant::now() + std::time::Duration::from_secs(1)).unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(hold);
+        });
+        rx.recv().unwrap();
+        let tools = Queued { calls: AtomicUsize::new(0) };
+        let t = Instant::now();
+        let out = if tool == "hoi4_time" { write_clock(&tools, &json!({"speed": 3})) } else { call_waiting_route(&tools, tool, &json!({}), rank) };
+        let took = t.elapsed();
+        holder.join().unwrap();
+        assert!(out.is_ok(), "{tool}: {out:?}");
+        assert_eq!(tools.calls.load(Ordering::SeqCst), 1, "{tool}: one call, no retry");
+        let p = if rank == 0 { Priority::Urgent } else { Priority::Economy };
+        assert!(took + std::time::Duration::from_millis(50) >= hold && took < p.default_wait(), "{tool}: served after the holder, inside the deadline: {took:?}");
+    }
 }
