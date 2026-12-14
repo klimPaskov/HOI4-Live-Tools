@@ -251,6 +251,33 @@ static void gate_reason(uint64_t gs, uint64_t idler, int b, char *out, size_t n)
     }
 }
 
+/* The session's type, read from the server class on the session both module stages post to: the single player
+ * dummy server, a hosting server (network or dedicated) or a client's proxy of the remote host. Written on the main
+ * thread (each stage's job, each armies read), read by the hello and the armies answer. A multiplayer session never
+ * posts (both stages refuse it); the type tells the runtime whether it owns the clock. */
+static char g_session_server[48]; /* the class name as read; "" until the first main-thread read */
+static const char *session_kind(const char *server) {
+    if (!server[0]) return "unknown";
+    if (!strcmp(server, "12CDummyServer")) return "single_player";
+    if (!strcmp(server, "14CNetworkServer") || !strcmp(server, "16CDedicatedServer")) return "host";
+    if (!strcmp(server, "12CProxyServer")) return "client";
+    return "unknown";
+}
+static void session_note(const char *server) {
+    if (strcmp(g_session_server, server)) snprintf(g_session_server, sizeof g_session_server, "%s", server);
+}
+/* main thread only: the same idler -> queue getter -> session -> server read the stages make before a post */
+static void session_refresh_main(void) {
+    uint64_t idler, vp, getter, q, server;
+    char type[48];
+    if (!g_idler_glob || !g_t.post.server_off || !sq(g_idler_glob + (uint64_t)g_slide, &idler) || !sq(idler, &vp) ||
+        vp != g_vt_idler || !sq(vp + g_t.cap[CAP_QUEUE_ROOT].extra, &getter) || !code_ptr(getter))
+        return;
+    q = (uint64_t)(uintptr_t)((getq_fn)(uintptr_t)getter)((void *)(uintptr_t)idler);
+    if (!dyn_type(q, type, sizeof type) || strcmp(type, "8CSession")) return;
+    if (sq(q + g_t.post.server_off, &server) && dyn_type(server, type, sizeof type)) session_note(type);
+}
+
 static void run_job(void *ctx) {
     job_t *j = (job_t *)ctx;
     long long now = mono_us();
@@ -294,6 +321,7 @@ static void run_job(void *ctx) {
     if (!sq(q + g_t.post.server_off, &server) || !dyn_type(server, j->server_type, sizeof j->server_type)) {
         snprintf(j->reason, sizeof j->reason, "no server on the session"); j->unexplained = 1; finish(j); return;
     }
+    session_note(j->server_type);
     if (strcmp(j->server_type, "12CDummyServer")) { /* stage 1: single player only */
         snprintf(j->reason, sizeof j->reason, "not single player (server %s): stage 1 never posts in multiplayer", j->server_type);
         finish(j); return;
@@ -408,6 +436,10 @@ static int be_hello(char *out, size_t n) {
     at = strlen(out);
     if (at < n && g_t.st2.common.ok)
         snprintf(out + at, n - at, ",\"stage2\":{\"common\":{\"handle_off\":%u}}", g_t.st2.common.cref_handle_off);
+    /* the session's type as last read on the main thread (unknown before the first read; optional for the runtime) */
+    at = strlen(out);
+    if (at < n)
+        snprintf(out + at, n - at, ",\"session\":{\"type\":\"%s\",\"server\":\"%s\"}", session_kind(g_session_server), g_session_server);
     return 1;
 }
 
@@ -1683,6 +1715,7 @@ static void run_job2(void *ctx) {
         finish2(j); return;
     }
     if (!sq(q + g_t.post.server_off, &server) || !dyn_type(server, j->server_type, sizeof j->server_type)) { snprintf(j->reason, sizeof j->reason, "no server on the session"); j->unexplained = 1; finish2(j); return; }
+    session_note(j->server_type);
     if (strcmp(j->server_type, "12CDummyServer")) { snprintf(j->reason, sizeof j->reason, "not single player (server %s): stage 2 never posts in multiplayer", j->server_type); finish2(j); return; }
     if (!gate) { snprintf(j->reason, sizeof j->reason, "the session's command gate is closed (no country played): Post would drop"); finish2(j); return; }
     if (!sread(gs + c->player_tag_off, &j->player_tag, 4) || j->player_tag <= 0) { snprintf(j->reason, sizeof j->reason, "no player country"); finish2(j); return; }
@@ -3948,6 +3981,7 @@ static void run_joba(void *ctx) {
         j->ok = j->n >= 0;
         if (!j->ok) snprintf(j->reason, sizeof j->reason, "the player's division list is unreadable");
     }
+    session_refresh_main();
     j->main_us = mono_us() - t0;
     dispatch_semaphore_signal(j->done);
     joba_release(j);
@@ -3973,7 +4007,8 @@ static int be_armies(const char *epoch, int64_t since, char *out, size_t n) {
         armies_track_update(&g_armies_track, j->r);
         uint64_t ep = epoch && *epoch ? strtoull(epoch, NULL, 16) : 0;
         char facts[1200]; army_facts_json(&g_t.st2.army, facts, sizeof facts);
-        int head = snprintf(out, n, "\"facts\":%s,\"player_tag_id\":%d,\"main_ms\":%.2f,", facts, j->tag, j->main_us / 1000.0);
+        int head = snprintf(out, n, "\"facts\":%s,\"player_tag_id\":%d,\"main_ms\":%.2f,\"session\":\"%s\",", facts, j->tag, j->main_us / 1000.0,
+                            session_kind(g_session_server));
         if (head > 0 && (size_t)head < n) w = armies_json(&g_t.st2.army, &g_armies_track, j->r, ep, since, out + head, n - (size_t)head - 32);
         if (w < 0) { ok = 0; snprintf(out, n, "\"reason\":\"the answer does not fit the channel (%d divisions): ask with since\"", j->r->nd); }
         else snprintf(out + head + w, n - (size_t)(head + w), ",\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);

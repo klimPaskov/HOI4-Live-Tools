@@ -105,6 +105,29 @@ pub fn note_call(name: &str) {
 const SHARED_READS: &[&str] = &["hoi4_armies", "hoi4_supply", "hoi4_battles", "hoi4_province_controllers"];
 
 /// key -> (game hour, write epoch, body). Bounded: one game hour's reads.
+/// The game session's type as the in-process module last read it on the main thread (the server class of the
+/// session it posts to): single_player, host or client; "" before a read or without the module (answered unknown).
+/// The runtime owns the game's clock only in single player: in a multiplayer session the host's clock runs.
+static SESSION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Keep the session type a module answer states (`"session"`: a type string, or {type, server}).
+pub fn note_session(answer: &Value) {
+    let kind = answer["session"]["type"].as_str().or_else(|| answer["session"].as_str());
+    if let Some(kind) = kind.filter(|k| matches!(*k, "single_player" | "host" | "client" | "unknown")) {
+        let mut s = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        if *s != kind {
+            eprintln!("[session] {}", json!({"type": kind, "was": if s.is_empty() { "unknown" } else { s.as_str() }}));
+            *s = kind.to_string();
+        }
+    }
+}
+
+/// The session type for the picture's header (unknown before the module read it).
+pub fn session() -> String {
+    let s = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+    if s.is_empty() { "unknown".into() } else { s.clone() }
+}
+
 static SHARED: std::sync::Mutex<BTreeMap<String, (i32, u64, Value)>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn shared_get(k: &str, hour: i32, epoch: u64) -> Option<Value> {
@@ -843,6 +866,8 @@ pub fn snapshot(
         "speed": clock_fields.get("speed").cloned().unwrap_or(Value::Null),
         "paused": clock_fields.get("paused").cloned().unwrap_or(Value::Null),
         "image": img.summary(),
+        // single_player, host, client or unknown: whether the runtime owns the clock (only in single player)
+        "session": session(),
         "ms": {"total": total_ms, "capture": capture_ms, "sections": sec_ms},
         "sections": sections,
     }))
@@ -1404,6 +1429,19 @@ pub fn step(
 mod tests {
     /// A war bed (1.20.2): the picture's armies and divisions reads were made again by tool calls of the same game hour.
     /// One read is shared in its hour while nothing is written; a new hour or a write reads again.
+    #[test]
+    fn the_session_type_is_kept_from_a_hello_or_an_armies_answer() {
+        // before any module read: unknown (the core then cannot assume it owns the clock)
+        note_session(&json!({"ok": true}));
+        note_session(&json!({"session": {"type": "host", "server": "14CNetworkServer"}}));
+        assert_eq!(session(), "host");
+        note_session(&json!({"session": "single_player"}));
+        assert_eq!(session(), "single_player");
+        // a value the module never states is not kept
+        note_session(&json!({"session": "sideways"}));
+        assert_eq!(session(), "single_player");
+    }
+
     #[test]
     fn a_read_is_shared_within_its_hour_until_a_write() {
         let k = key("hoi4_armies", &json!({"threat": false, "t": "share-test"}));

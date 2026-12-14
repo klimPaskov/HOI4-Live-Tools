@@ -106,6 +106,7 @@ impl Conn {
             ));
         }
         note_locks(&hello);
+        crate::image_route::note_session(&hello);
         self.hello = hello;
         self.hello_at = Instant::now();
         Ok(())

@@ -45,6 +45,9 @@ pub struct Picture {
     pub build_ms: f64,
     /// the snapshot's own timing (its `ms`: total, capture and per section), for the hour row
     pub server_ms: Value,
+    /// the game session's type the snapshot states: single_player, host, client or unknown ("" from single
+    /// reads). Outside single player the core does not own the clock: the host's runs.
+    pub session: String,
 }
 
 impl Picture {
@@ -314,6 +317,7 @@ impl PictureBuilder {
     fn take_snapshot(&mut self, ans: &Value, want: &BTreeSet<String>, pic: &mut Picture) {
         pic.hour = ans["date_raw"].as_i64().unwrap_or(0);
         pic.server_ms = ans["ms"].clone();
+        pic.session = ans["session"].as_str().unwrap_or_default().to_string();
         pic.generation = ans["image"]["generation"].as_u64().unwrap_or(0);
         for name in want {
             let row = &ans["sections"][name];

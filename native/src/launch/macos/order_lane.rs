@@ -234,59 +234,62 @@ mod tests {
 
     /// A recorded war bed's burst: an input order (the officer corps) took the controller and held it 6,974 ms; in the
     /// next 160 ms ten orders came and every one was refused input_busy (two of them the army-group fronts). Replayed
-    /// at a twentieth of the time: the module's kinds take no controller, every input order waits and is served in
-    /// order of priority then arrival, none refused.
+    /// in the recorded arrival order, each order entering the queue before the next is sent (a barrier on the queue's
+    /// own count, no sleeps): the module's kinds take no controller, every input order waits and is served in order
+    /// of priority then arrival, none refused.
     #[test]
     fn the_recorded_burst_is_served_in_priority_order_and_none_refused() {
         use crate::controller_queue::{Gate, Priority};
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
         use std::sync::{Arc, Mutex};
-        // (ms after the holder took the controller, tool), as recorded
-        const BURST: [(u64, &str); 10] = [
-            (7, "hoi4_train"),
-            (8, "hoi4_decision_take"),
-            (9, "hoi4_decision_take"),
-            (107, "hoi4_army_merge"),
-            (117, "hoi4_army_merge"),
-            (127, "hoi4_army_front"),
-            (128, "hoi4_decision_take"),
-            (128, "hoi4_decision_take"),
-            (157, "hoi4_army_front"),
-            (157, "hoi4_research_start"),
+        // the tools in their recorded arrival order (7 ms to 157 ms after the holder took the controller)
+        const BURST: [&str; 10] = [
+            "hoi4_train",
+            "hoi4_decision_take",
+            "hoi4_decision_take",
+            "hoi4_army_merge",
+            "hoi4_army_merge",
+            "hoi4_army_front",
+            "hoi4_decision_take",
+            "hoi4_decision_take",
+            "hoi4_army_front",
+            "hoi4_research_start",
         ];
-        const HELD_MS: u64 = 6974;
-        let scale = |ms: u64| Duration::from_micros(ms * 1000 / 20);
+        // the recorded hold fits in every waiting order's default wait: none of them is refused for it
+        const HELD: Duration = Duration::from_millis(6974);
+        assert!(HELD < Priority::Urgent.default_wait());
         let gate = Arc::new(Gate::new());
         let control = Arc::new(Mutex::new(Vec::<(&'static str, bool)>::new()));
-        let lane = Arc::new(Mutex::new(Vec::<&'static str>::new()));
-        let order = json!({"request_id": "r", "lease_token": "t"});
-        let order = args(order);
-        let t0 = Instant::now();
-        let holder = gate.hold(&control, "hoi4_officer_corps", Priority::Economy, t0 + scale(60_000)).unwrap();
+        let released = Arc::new(AtomicBool::new(false));
+        let mut lane = Vec::new();
+        let order = args(json!({"request_id": "r", "lease_token": "t"}));
+        let holder = gate.hold(&control, "hoi4_officer_corps", Priority::Economy, Instant::now() + HELD).unwrap();
         let mut joins = Vec::new();
-        for (at, tool) in BURST {
-            let (g, c, l, o) = (gate.clone(), control.clone(), lane.clone(), order.clone());
+        for tool in BURST {
+            if family(tool, &order).is_some() {
+                // the module lane: served at once, beside the holder
+                lane.push(tool);
+                continue;
+            }
+            let queued = gate.waiting();
+            let (g, c, r) = (gate.clone(), control.clone(), released.clone());
             joins.push(std::thread::spawn(move || {
-                std::thread::sleep(scale(at).saturating_sub(t0.elapsed()));
-                if family(tool, &o).is_some() {
-                    // the module lane: served at once, beside the holder
-                    l.lock().unwrap().push(tool);
-                    return Ok(());
-                }
                 let p = Priority::of_tool(tool);
-                // the order's deadline: its default wait for its priority, scaled as the replay is
-                let deadline = Instant::now() + p.default_wait() / 20;
-                let mut held = g.hold(&c, tool, p, deadline)?;
-                let still_held = t0.elapsed() < scale(HELD_MS);
-                held.push((tool, still_held));
+                let mut held = g.hold(&c, tool, p, Instant::now() + p.default_wait())?;
+                let during = !r.load(Relaxed);
+                held.push((tool, during));
                 Ok::<(), crate::error::Error>(())
             }));
+            // the barrier: this order is in the queue before the next one arrives
+            while gate.waiting() == queued {
+                std::thread::yield_now();
+            }
         }
-        std::thread::sleep(scale(HELD_MS).saturating_sub(t0.elapsed()));
+        released.store(true, Relaxed);
         drop(holder);
         for j in joins {
             j.join().unwrap().unwrap();
         }
-        let lane = lane.lock().unwrap().clone();
         assert_eq!(lane.len(), 5, "{lane:?}");
         assert!(lane.iter().all(|t| matches!(*t, "hoi4_decision_take" | "hoi4_research_start")));
         let served = control.lock().unwrap().clone();
