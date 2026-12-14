@@ -1608,7 +1608,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         railway::tool(),
         json!({"name":"hoi4_army_attack","description":"Front line, offensive line and execute for one army in one call (the same steps as hoi4_army_front, hoi4_army_offensive and hoi4_army_plan execute:true, each verified and journalled as <request_id>:front, :offensive, :execute). Skip a step with front:false (the army already holds a front), offensive:false or execute:false. Stops at the first failing step and says which steps were done.","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"state_id":{"type":"integer","minimum":1,"maximum":4095},"front":{"type":"boolean"},"offensive":{"type":"boolean"},"execute":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","state_id","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_construction_order","description":"Reorder or remove one own construction line with its row buttons in the construction panel: action top (Shift+Click on the up arrow), up, down, bottom or remove (the row's close button). `line` is the 0-based index as hoi4_construction_queue lists the lines; the first lines get the civilian factories (15 per line), so put the supply hub or railway the front needs first. Verified by the line's new position in the own queue (or its absence after remove).","inputSchema":{"type":"object","properties":{"line":{"type":"integer","minimum":0,"maximum":127},"action":{"type":"string","enum":["top","up","down","bottom","remove"]},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["line","action","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_save","description":"Save the running game with the game's own Save dialog (Escape, Save, Save) under the name the game proposes (country and date), overwriting a save of the same name, and verify that a save file was written in the run's userdata/save games. Use it at the end of a campaign segment so the next launch continues exactly from this point (no turns are replayed). The game stays paused if it was paused; a game that was running is unpaused again after the save (resumed:true). A save never answers an event (not even one-option news): with one of our own event windows open it is refused events_open, naming the events, for the player or the plan's event rules to answer first; another country's window left alone is foreign_event_open. answer_events is accepted and ignored.","inputSchema":{"type":"object","properties":{"answer_events":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_save","description":"Save the running game with the game's own Save dialog (Escape, Save, Save) under the name the game proposes (country and date), overwriting a save of the same name, and verify that a save file was written in the run's userdata/save games. Use it at the end of a campaign segment so the next launch continues exactly from this point (no turns are replayed). The game stays paused if it was paused; a game that was running runs again after the save (resumed:true, resume_route key or module; running is proven by the game hour moving), and if it cannot be restarted the call answers the error left_paused (the file was written; data.left_paused true): never a quiet success. A save never answers an event (not even one-option news): with one of our own event windows open it is refused events_open, naming the events, for the player or the plan's event rules to answer first; another country's window left alone is foreign_event_open. answer_events is accepted and ignored.","inputSchema":{"type":"object","properties":{"answer_events":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_war_risk","description":"Read-only, before justifying or declaring war on `country`: which countries would join that war on its side (its faction, every country guaranteeing it, its overlord and subjects) and which of our borders with them are not held (need a division in every border state and two per state). hoi4_diplomacy_act declare_war refuses with war_would_widen in that case unless accept_widening:true. Memory and map files only; no input.","inputSchema":{"type":"object","properties":{"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"}},"required":["country"],"additionalProperties":false}}),
         json!({"name":"hoi4_diplomacy_act","description":"Take ONE diplomatic action toward a country with the ordinary diplomacy view. Address it by `country` (tag, e.g. POL) or `state_id`. `action` is a canonical key (improve_relations, guarantee, revoke_guarantee, non_aggression_pact, ask_military_access, offer_military_access, revoke_military_access, ask_docking_rights, offer_docking_rights, send_attache, invite_to_faction, join_faction, kick_from_faction, call_to_arms, request_licence_production, start_lend_lease, request_lend_lease, send_volunteers, expeditionary_force, return_expeditions, boost_party_popularity, stage_coup, embargo, justify_war_goal, add_war_goal, cancel_war_goal, declare_war, ...) or an exact row name from hoi4_diplomacy. justify_war_goal / add_war_goal also need `war_goal` (type, e.g. Conquer) and 1..5 `states` by name (preview them first with hoi4_diplomacy). declare_war needs `confirm:\"declare_war\"` and a completed war goal; without one the call is refused with war_goal_required and nothing is sent. Typed refusals before any input: action_not_offered (lists the offered rows), action_disabled, war_goal_required, ai_would_refuse (the game's red cross on the row; pass try_anyway:true to send anyway), nothing_to_change, confirmation_required, dialog_unsupported (dialogs that need choices the tool cannot make yet), war_would_widen (declare_war: the target's faction, guarantors or overlord/subjects border us where the border is not held; lists them; accept_widening:true overrides). The receipt is settled from memory by the one relation, war goal, war or faction membership the action can create or remove (see hoi4_diplomacy_state); an AI refusal is a NotApplied receipt. send_volunteers / recall_volunteers carry `army` (the army whose divisions go) and optionally `division_ids` within it, and go through the in-process module's diplomacy family (the view's own action; HOI4_BACKEND=inprocess until S25-VOLUNTEERS): the game's own check decides (volunteer cap, divisions required, recall lock, war and ideology gates; refused_by_game posts nothing). Air volunteers are a rebase of wings to the receiver's air base (hoi4_air_rebase), asked for with the land send (air:true ticks the dialog's Send Air Volunteers box). Any other key that hoi4_diplomacy catalog:true lists with route in_process (a game action class with no view row the tool reads: air_base_access, offer_air_base_access, naval_blockade, peace_proposal, reduce_autonomy, increase_autonomy, request_access_to_license_production, cancel_licensed_production, or one a later game adds) takes `country` only and goes through the module's diplomacy2 family (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY); a key whose shape the module cannot build is refused dialog_unsupported and nothing is sent. justify_war_goal may instead carry `war_goal_key` (the game's own key from common/wargoals, e.g. take_state, annex_everything, topple_government) and `state_ids` (the states a take-state goal names; none for a goal on the whole country): the module's diplomacy2 family then builds the justification by the action's own constructor and the game's own check decides (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY). expeditionary_force with `army` (and optionally `division_ids`) goes the same way as send_volunteers, through the diplomacy2 family. request_licence_production with `equipment` (1..16 of the licensor's design names or equipment type keys, as the licence dialog lists the licensor's designs; a type key picks its newest design) and call_to_arms / join_allies with `enemy` (the tag whose war the ally is called into or joins) go through the diplomacy2 family too (HOI4_BACKEND=inprocess until their live step passes): the game's own check decides. start_lend_lease with `lend_lease` (1..16 rows of {equipment: one of our design names or an equipment type key, amount, per: month (whole units each month, the default), share (a percentage of our production of it) or once (whole units once)}) fills the lend-lease dialog's rows and goes through the module's diplomacy family (HOI4_BACKEND=inprocess until its live step passes): the game's own check decides (stock, relations); fuel rows are not built. action faction_goal sets a goal of our faction (we lead it): `faction_goal` is the goal's key or localised name from common/factions/goals (so mods work; list:true lists key, name, category, group and available (the game's own check for setting it now, asked through the faction family without posting; null without it), available goals first, and changes nothing); action become_spymaster makes us the faction's spymaster. Both go only through the in-process module's faction family (no mouse path; HOI4_BACKEND=inprocess until S32-FACTION): the game's own check decides (a faction, the goal available to it, a free slot of its category, the initiative; an empty spymaster slot), refused_by_game_check posts nothing and is the reply (never action_unconfirmed); faction_goal_unknown names the closest keys; goal_in_list is the module's read-back of the faction's goal list. action faction_intel_slot puts one of our political advisors into a slot of the faction's intelligence: `intel_slot` (spymaster, head_of_cryptology, head_of_counter_intelligence, head_of_operations) and `advisor` (the character's key; only a political advisor with a trait the defines list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT, from the game files, so mods work; list:true lists them, advisor_not_allowed otherwise); action faction_program adds our special project `facility` (its id from hoi4_special_projects) to the faction's joint research; action faction_attach_scientist attaches our `scientist` (character id) to our joint research `facility`. These go only through the module's faction2 family (no mouse path; HOI4_BACKEND=inprocess until S36-FACTION2): the game's own check decides (a faction, the slot free or ours, the faction initiative), refused_by_game_check posts nothing; read_back is the module's read of the slot record or the joint research list.","inputSchema":{"type":"object","properties":{"faction_goal":{"type":"string","maxLength":128},"list":{"type":"boolean"},"intel_slot":{"type":"string","enum":["spymaster","head_of_cryptology","head_of_counter_intelligence","head_of_operations"]},"advisor":{"type":"string","pattern":"^[A-Za-z0-9_]{1,63}$"},"facility":{"type":"integer","minimum":0},"scientist":{"type":"integer","minimum":0},"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"equipment":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":16},"lend_lease":{"type":"array","items":{"type":"object","properties":{"equipment":{"type":"string","minLength":1,"maxLength":128},"amount":{"type":"number","exclusiveMinimum":0},"per":{"type":"string","enum":["month","share","once"]}},"required":["equipment","amount"],"additionalProperties":false},"minItems":1,"maxItems":16},"enemy":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"army":{"type":"string"},"air":{"type":"boolean","description":"send_volunteers: tick the send dialog's Send Air Volunteers box (the permission to rebase our air wings to the receiver's bases; the wings then go with hoi4_air_rebase host). In-process only: the box is the byte the action's own serializer writes, found per build by the module's scan (air_off); without it on this build the send is refused and nothing is posted"},"division_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"state_id":{"type":"integer","minimum":1,"maximum":4095},"action":{"type":"string"},"war_goal":{"type":"string"},"war_goal_key":{"type":"string","pattern":"^[A-Za-z0-9_]{1,39}$"},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":100000},"maxItems":64},"states":{"type":"array","items":{"type":"string"},"maxItems":5},"try_anyway":{"type":"boolean"},"accept_widening":{"type":"boolean"},"confirm":{"type":"string"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["action","request_id","lease_token"],"additionalProperties":false}}),
         commanders::tool(),
@@ -2266,13 +2266,29 @@ impl MacClock {
             return result;
         };
         let sent = crate::pause_guard::sent_on_this_thread() != sent_before;
-        let verdict = crate::call_ms::part("pause_end", || {
+        let mut verdict = crate::call_ms::part("pause_end", || {
             if !sent {
                 scope.untouched()
             } else {
                 end_pause_scope(self.process.as_ref(), &*self.keys, scope, menus_before)
             }
         });
+        // A pause of ours on a game found running that the pause key did not undo: the fallback route (the
+        // module's clock write, proven by the hour moving); still paused, the call answers left_paused, never a
+        // quiet success (bed logs: hoi4_army_group_create and hoi4_research_start answered ok with restored false).
+        let mut left_paused = None;
+        if let Some(why) = pause_left_by_us(&verdict) {
+            match restore_running(&mut LiveResume {
+                process: self.process.as_ref(),
+                keys: &*self.keys,
+            }) {
+                Resume::Running { .. } => {
+                    verdict.restored = Some(true);
+                    verdict.after = Some(false);
+                }
+                Resume::LeftPaused { why: more } => left_paused = Some(format!("{why}; {more}")),
+            }
+        }
         let health = health_before.or_else(|| {
             sent.then(|| menu_guard::check(process, &*self.keys, &self.pause))
                 .flatten()
@@ -2308,6 +2324,9 @@ impl MacClock {
             }),
             None => result,
         };
+        if let Some(why) = left_paused {
+            return Err(left_paused_error(name, result, &why));
+        }
         if !verdict.ours {
             return result;
         }
@@ -2481,32 +2500,172 @@ pub(super) fn end_pause_scope(
         keys.press_clock(Key::Pause)
     })
 }
-/// Unpause a game the save left paused: one clock key, read back within 1.5 s. True when it
-/// runs again (or was never paused by the save).
-fn resume_after_save(process: &dyn Process, keys: &dyn GameInput) -> bool {
-    let paused = || crate::game::clock_context(process).map(|c| c.paused).ok();
-    let settle = std::time::Instant::now() + std::time::Duration::from_millis(600);
-    while std::time::Instant::now() < settle {
-        if paused() == Some(true) {
+/// The clock as a tool reads it around its own UI run: (paused, game hour), a torn read retried (a busy game day
+/// tears reads; a single torn read used to count as "not running" and the save then left a running game paused for
+/// 50 minutes). None: no clean read in five tries.
+fn clock_now(process: &dyn Process) -> Option<(bool, i32)> {
+    for _ in 0..5 {
+        match crate::game::clock_context(process) {
+            Ok(c) => return Some((c.paused, c.date_raw)),
+            Err(e) if e.code == "torn_read" => crate::phase::sleep(std::time::Duration::from_millis(3)),
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// What restoring a running game needs: the clock read, the clock key, and the module's clock write (the fallback
+/// route; None when the module does not serve the clock).
+trait ResumeIo {
+    fn clock(&mut self) -> Option<(bool, i32)>;
+    fn key(&mut self) -> Result<()>;
+    fn module(&mut self) -> Option<Result<()>>;
+    fn wait(&mut self, ms: u64);
+}
+
+/// How a game the tool found running was left.
+#[derive(Debug, PartialEq, Eq)]
+enum Resume {
+    /// it runs: the clock read unpaused and the game hour moved; `route` is what unpaused it ("none": the tool's
+    /// run never paused it)
+    Running { route: &'static str },
+    /// still paused (or not proven running) after the key and the fallback; `why` says what was seen
+    LeftPaused { why: String },
+}
+
+/// A tool that found the game running leaves it running: wait for the pause its menu may still bring (600 ms),
+/// unpause by the clock key, and if that does not take, by the module's clock write; running is proven by the
+/// clock reading unpaused AND the game hour moving (an unpaused flag on a stalled clock is not running).
+fn restore_running(io: &mut dyn ResumeIo) -> Resume {
+    // the save's menu may pause a moment after the dialog closes
+    let mut seen = None;
+    for _ in 0..12 {
+        seen = io.clock();
+        if seen.is_some_and(|(p, _)| p) {
             break;
         }
-        crate::phase::sleep(std::time::Duration::from_millis(50));
+        io.wait(50);
     }
-    if paused() != Some(true) {
-        return true;
-    }
-    if keys.press_clock(Key::Pause).is_err() {
-        return false;
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    while std::time::Instant::now() < deadline {
-        if paused() == Some(false) {
-            return true;
+    let moving = |io: &mut dyn ResumeIo, from: Option<i32>| -> bool {
+        // up to 3 s for an unpaused read whose hour passes the hour first seen unpaused
+        let mut base = from;
+        for _ in 0..60 {
+            match io.clock() {
+                Some((false, h)) => match base {
+                    Some(b) if h > b => return true,
+                    None => base = Some(h),
+                    _ => {}
+                },
+                Some((true, _)) => base = None,
+                None => {}
+            }
+            io.wait(50);
         }
-        crate::phase::sleep(std::time::Duration::from_millis(50));
+        false
+    };
+    if let Some((false, h)) = seen {
+        if moving(io, Some(h)) {
+            return Resume::Running { route: "none" };
+        }
     }
-    false
+    let mut why = Vec::new();
+    match io.key() {
+        Ok(()) if moving(io, None) => return Resume::Running { route: "key" },
+        Ok(()) => why.push("the clock key did not set the clock moving within 3 s".to_string()),
+        Err(e) => why.push(format!("the clock key failed: {}", e.code)),
+    }
+    // the key may have toggled it to paused again or been swallowed: the module writes the target, not a toggle
+    match io.module() {
+        Some(Ok(())) if moving(io, None) => return Resume::Running { route: "module" },
+        Some(Ok(())) => why.push("the module's unpause did not set the clock moving within 3 s".to_string()),
+        Some(Err(e)) => why.push(format!("the module's unpause failed: {}", e.code)),
+        None => why.push("the module does not serve the clock".to_string()),
+    }
+    Resume::LeftPaused { why: why.join("; ") }
 }
+
+struct LiveResume<'a> {
+    process: &'a dyn Process,
+    keys: &'a dyn GameInput,
+}
+
+impl ResumeIo for LiveResume<'_> {
+    fn clock(&mut self) -> Option<(bool, i32)> {
+        clock_now(self.process)
+    }
+    fn key(&mut self) -> Result<()> {
+        // a menu left open swallows the clock key and holds the pause
+        if ui::menu_shown(self.process) {
+            ui::close_menu(self.process, self.keys)?;
+        }
+        if clock_now(self.process).is_some_and(|(p, _)| !p) {
+            return Ok(());
+        }
+        self.keys.press_clock(Key::Pause)
+    }
+    fn module(&mut self) -> Option<Result<()>> {
+        let req = module_clock_post(&Action::SetPaused(false));
+        let mut ch = module_clock_channel(&[(String::new(), Action::SetPaused(false))])?;
+        Some(ch.post_raw(req).and_then(|r| {
+            if r["ok"].as_bool() == Some(true) {
+                Ok(())
+            } else {
+                Err(Error::new("clock_refused", r.to_string()))
+            }
+        }))
+    }
+    fn wait(&mut self, ms: u64) {
+        crate::phase::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+/// (pure) Why a call must still restore the clock: our own input paused a game found running and the pause key
+/// did not put it back. None: nothing of ours is left.
+fn pause_left_by_us(v: &crate::pause_guard::Verdict) -> Option<String> {
+    (v.ours && v.before == Some(false) && v.after == Some(true) && v.restored != Some(true))
+        .then(|| "our own input paused the running game and the pause key did not undo it".to_string())
+}
+
+/// (pure) The answer of a call that left a running game paused: the error left_paused, carrying what the call itself
+/// answered (its result stands; only the clock is wrong).
+fn left_paused_error(tool: &str, result: Result<Value>, why: &str) -> Error {
+    let (answer, error) = match &result {
+        Ok(v) => (v.clone(), Value::Null),
+        Err(e) => (Value::Null, json!({"code": e.code, "message": e.message})),
+    };
+    Error::new(
+        "left_paused",
+        format!("{tool} left the game paused, found running: {why}. Unpause it with hoi4_time before anything else"),
+    )
+    .with_data(json!({"left_paused": true, "tool": tool, "answer": answer, "error": error}))
+}
+
+/// The save's answer from how the game was left: a game found running and left paused is an error naming
+/// left_paused (the file was written), never a quiet success.
+fn save_answer(mut saved: Value, running_before: Option<bool>, resume: Option<Resume>) -> Result<Value> {
+    match (running_before, resume) {
+        (Some(true), Some(Resume::Running { route })) => {
+            saved["resumed"] = json!(true);
+            saved["resume_route"] = json!(route);
+            Ok(saved)
+        }
+        (Some(true), Some(Resume::LeftPaused { why })) => Err(Error::new(
+            "left_paused",
+            format!(
+                "the save was written ({}) but the game, found running, is left paused: {why}. Unpause it with hoi4_time before anything else",
+                saved["saved"].as_str().unwrap_or("?")
+            ),
+        )
+        .with_data(json!({"left_paused": true, "saved": saved["saved"], "directory": saved["directory"]}))),
+        (None, _) => {
+            // never read cleanly: say so (the caller's clock read decides)
+            saved["pause_before_unknown"] = json!(true);
+            Ok(saved)
+        }
+        _ => Ok(saved),
+    }
+}
+
 /// Army names are checked before anything is journaled: a typo used to become an uncertain
 /// dispatch that blocked every later action (seen live: "Army 1 1 ").
 /// Plan role names are resolved before this check; `roles` describes them for the refusal.
@@ -6765,16 +6924,19 @@ impl MacClock {
             let epoch = guard.observe(process)?.epoch;
             authority.authorize(token, &epoch)?;
             self.keys.preflight()?;
-            let running_before = crate::game::clock_context(process)
-                .map(|c| !c.paused)
-                .unwrap_or(false);
-            let mut saved = ui::save_game(process, &self.keys, &save_folder(&self.directory))?;
+            // a torn read is retried: one torn read used to count as "not running", and the save then left a
+            // running game paused (a ladder bed stood paused 50 minutes after a save that answered success)
+            let running_before = clock_now(process).map(|(paused, _)| !paused);
+            let saved = ui::save_game(process, &self.keys, &save_folder(&self.directory))?;
             // The game's menu pauses it and the save leaves it paused (live 23 Nov 2026, s1b: a
             // running game read paused after every save); a game that was running runs again.
-            if running_before {
-                saved["resumed"] = json!(resume_after_save(process, &self.keys));
-            }
-            return Ok(saved);
+            let resume = (running_before == Some(true)).then(|| {
+                restore_running(&mut LiveResume {
+                    process,
+                    keys: &self.keys,
+                })
+            });
+            return save_answer(saved, running_before, resume);
         }
         if name == "hoi4_trade" {
             allowed(args, &["resource", "limit", "lease_token"])?;
@@ -16182,5 +16344,100 @@ mod module_clock_write_tests {
         assert_eq!(preflights, 1, "the keys' preflight runs once the module fell back");
         assert!(keys >= 1);
         assert!(game.posts.lock().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod save_resume_tests {
+    use super::{restore_running, save_answer, Resume, ResumeIo};
+    use crate::error::{Error, Result};
+    use serde_json::json;
+
+    /// A game clock: paused flag and hour; the hour moves while unpaused. `key_works` / `module_works` say whether
+    /// each route unpauses.
+    struct Fake {
+        paused: bool,
+        hour: i32,
+        stalled: bool,
+        key_works: bool,
+        module: Option<bool>,
+        keys: u32,
+        modules: u32,
+    }
+    impl ResumeIo for Fake {
+        fn clock(&mut self) -> Option<(bool, i32)> {
+            Some((self.paused, self.hour))
+        }
+        fn key(&mut self) -> Result<()> {
+            self.keys += 1;
+            if self.key_works {
+                self.paused = false;
+            }
+            Ok(())
+        }
+        fn module(&mut self) -> Option<Result<()>> {
+            let works = self.module?;
+            self.modules += 1;
+            if works {
+                self.paused = false;
+                Some(Ok(()))
+            } else {
+                Some(Err(Error::new("clock_refused", "no")))
+            }
+        }
+        fn wait(&mut self, _ms: u64) {
+            if !self.paused && !self.stalled {
+                self.hour += 1;
+            }
+        }
+    }
+    fn fake(paused: bool, key_works: bool, module: Option<bool>) -> Fake {
+        Fake { paused, hour: 9000, stalled: false, key_works, module, keys: 0, modules: 0 }
+    }
+
+    /// The ladder bed's 1937.02.02 save: the reply carried no `resumed` (the game read "not running" on one torn
+    /// read) while the call's own guard read it running before and paused after; the game stood paused 50 minutes.
+    fn recorded_reply() -> serde_json::Value {
+        json!({"directory": "save games", "escapes": 0, "saved": "GER_1937_02_02_11.hoi4", "tries": 1})
+    }
+
+    #[test]
+    fn a_save_that_found_the_game_running_leaves_it_running_or_says_left_paused() {
+        // the key unpauses: running, proven by the hour moving
+        let mut f = fake(true, true, Some(true));
+        assert_eq!(restore_running(&mut f), Resume::Running { route: "key" });
+        let ok = save_answer(recorded_reply(), Some(true), Some(Resume::Running { route: "key" })).unwrap();
+        assert_eq!(ok["resumed"], json!(true));
+        // the key is swallowed: the module's clock write is the fallback
+        let mut f = fake(true, false, Some(true));
+        assert_eq!(restore_running(&mut f), Resume::Running { route: "module" });
+        assert_eq!((f.keys, f.modules), (1, 1));
+        // neither route: an error naming left_paused, never a quiet success
+        let mut f = fake(true, false, None);
+        let r = restore_running(&mut f);
+        assert!(matches!(r, Resume::LeftPaused { .. }));
+        let e = save_answer(recorded_reply(), Some(true), Some(r)).unwrap_err();
+        assert_eq!(e.code, "left_paused");
+        assert_eq!(e.data.as_ref().unwrap()["left_paused"], json!(true));
+        assert!(e.message.contains("GER_1937_02_02_11.hoi4"));
+        // the save never paused it: nothing pressed
+        let mut f = fake(false, true, Some(true));
+        assert_eq!(restore_running(&mut f), Resume::Running { route: "none" });
+        assert_eq!((f.keys, f.modules), (0, 0));
+        // unpaused but the clock does not move: not proven running
+        let mut f = fake(false, true, Some(true));
+        f.stalled = true;
+        assert!(matches!(restore_running(&mut f), Resume::LeftPaused { .. }));
+        // every tool: a pause of ours the key did not undo is named; a restored one or the player's is not
+        use crate::pause_guard::Verdict;
+        let left = Verdict { before: Some(false), after: Some(true), ours: true, restored: Some(false) };
+        assert!(super::pause_left_by_us(&left).is_some());
+        assert!(super::pause_left_by_us(&Verdict { restored: Some(true), ..left }).is_none());
+        assert!(super::pause_left_by_us(&Verdict { ours: false, restored: None, ..left }).is_none());
+        let e = super::left_paused_error("hoi4_research_start", Ok(json!({"started": "x"})), "w");
+        assert_eq!((e.code, e.data.as_ref().unwrap()["answer"]["started"].clone()), ("left_paused", json!("x")));
+        // a game found paused stays as it was; a clock never read cleanly is said, not guessed
+        assert!(save_answer(recorded_reply(), Some(false), None).unwrap().get("resumed").is_none());
+        assert_eq!(save_answer(recorded_reply(), None, None).unwrap()["pause_before_unknown"], json!(true));
     }
 }
