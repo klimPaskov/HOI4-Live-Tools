@@ -247,3 +247,24 @@ fn the_lane_orders_from_the_units_lanes_row_and_writes_the_war_hour_row() {
     assert!(d2.records.iter().any(|r| r["kind"] == "air_war_hour0"));
     assert!(!d2.orders.iter().any(|o| o.args == first.args), "the refused order went again unchanged");
 }
+
+/// A live 1939 war bed: KG 3 'Blitz' sent close support over state 87, verified, flying over region 38;
+/// the states read gave state 87 no region (the axis keyed it -87), so the wing was never seen as
+/// over the axis and was sent the same mission at six hours. Learned from the wing, state 87 lies
+/// in region 38 and the wing flying there is left alone; a read region is never replaced.
+#[test]
+fn the_region_of_a_state_is_learned_from_a_wing_flying_the_mission_sent_over_it() {
+    let mut geo = BTreeMap::from([(87, Geo { x: 1.0, z: 1.0, region: None, owner: "POL".into(), controller: "POL".into() }),
+        (98, Geo { x: 2.0, z: 2.0, region: Some(39), owner: "POL".into(), controller: "POL".into() })]);
+    let wing = |name: &str, region: Option<i64>| Wing { name: name.into(), role: Some("cas"), planes: 50, base_id: 1, base_state: 63,
+        range_km: 550.0, region, missions: vec!["cas".into()], standing_by: region.is_none(), attached: false, transferring: false };
+    let mut learned = BTreeMap::new();
+    let flown = BTreeMap::from([("KG 3 'Blitz'".to_string(), 87), ("KG 2".to_string(), 98)]);
+    learn_regions(&mut geo, &mut learned, &[wing("KG 3 'Blitz'", Some(38)), wing("KG 2", Some(40))], &flown);
+    assert_eq!(geo[&87].region, Some(38));
+    assert_eq!(geo[&98].region, Some(39), "a read region stands");
+    // the next day's states read has no region again: the learned one fills it
+    geo.insert(87, Geo { x: 1.0, z: 1.0, region: None, owner: "POL".into(), controller: "POL".into() });
+    learn_regions(&mut geo, &mut learned, &[], &BTreeMap::new());
+    assert_eq!(geo[&87].region, Some(38));
+}
