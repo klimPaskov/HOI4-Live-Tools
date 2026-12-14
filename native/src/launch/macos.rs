@@ -10264,6 +10264,21 @@ impl MacClock {
             let chosen = if through.is_none() && across.is_none() && target.is_none() {
                 let vps = mapdata::state_victory_points(&game_dir).ok();
                 let provs = mapdata::state_provinces(&game_dir, state).unwrap_or_default();
+                // the objective is a province still to take: the game's NewFront makes nothing toward a target its
+                // front already stands on (an ended offensive's objective re-sent: 24 posts, none made anything)
+                let held = held_by_player(process, &provs);
+                let (vps_free, provs) = objective_candidates(
+                    vps.as_ref().and_then(|v| v.get(&state)).map(Vec::as_slice),
+                    &provs,
+                    held.as_ref(),
+                );
+                if provs.is_empty() && held.as_ref().is_some_and(|h| !h.is_empty()) {
+                    return Err(Error::new(
+                        "objective_held",
+                        format!("every province of state {state} is already controlled by us: name a state still to take; nothing was sent"),
+                    )
+                    .with_data(json!({"state_id": state, "army": army})));
+                }
                 let pos = mapdata::positions(&game_dir).ok();
                 let front: Vec<(f64, f64)> = plan_line_ids(&plan_before)
                     .iter()
@@ -10271,7 +10286,7 @@ impl MacClock {
                     .collect();
                 default_objective(
                     line_route.is_none(),
-                    vps.as_ref().and_then(|v| v.get(&state)).map(Vec::as_slice),
+                    vps_free.as_deref(),
                     &provs,
                     &front,
                     |p| pos.as_ref().and_then(|m| m.get(&p).copied()),
@@ -10379,6 +10394,41 @@ impl MacClock {
                 }
                 None
             };
+            // what each root's front line touches, read before the post: a root the game makes nothing under is
+            // answered with it (contact), so its cause is read, not guessed
+            let root_contacts: BTreeMap<i64, Value> = match &group_roots {
+                Some((to_post, _)) if !to_post.is_empty() => {
+                    let nb = reach::neighbours(&game_dir).ok();
+                    let near = |p: i32| -> Vec<i32> {
+                        nb.as_ref().and_then(|g| g.get(&p).cloned()).unwrap_or_default()
+                    };
+                    let mut asked: Vec<i32> = to_post
+                        .iter()
+                        .flat_map(|r| armies::root_line(&plan_before, *r))
+                        .flat_map(&near)
+                        .collect();
+                    asked.sort_unstable();
+                    asked.dedup();
+                    let read = ui::read(process, |r, i| {
+                        let player = crate::game::context_from_reader(r, i)?.player;
+                        Ok((player, states::province_controllers(r, i, &asked)?))
+                    })
+                    .ok();
+                    match read {
+                        Some((player, ctl)) => {
+                            let ctl: BTreeMap<i32, String> = ctl.into_iter().collect();
+                            to_post
+                                .iter()
+                                .map(|r| {
+                                    (*r, armies::root_contact(&plan_before, *r, &near, &|p| ctl.get(&p).cloned(), &player))
+                                })
+                                .collect()
+                        }
+                        None => BTreeMap::new(),
+                    }
+                }
+                _ => BTreeMap::new(),
+            };
             if let Some((to_post, standing)) = &group_roots {
                 if to_post.is_empty() && !actions.receipt_exists(id) {
                     let roots = armies::root_verdicts(&plan_before, &plan_before, &[], standing);
@@ -10482,7 +10532,8 @@ impl MacClock {
                     });
                 }
                 if let Some((_, standing)) = &group_roots {
-                    let roots = armies::root_verdicts(&plan_before, &plan, &root_posts.borrow(), standing);
+                    let mut roots = armies::root_verdicts(&plan_before, &plan, &root_posts.borrow(), standing);
+                    armies::with_contact(&mut roots, &root_contacts);
                     let attached = roots.iter().filter(|r| r["verdict"] == json!("attached")).count();
                     detail["roots"] = json!(roots);
                     detail["roots_attached"] = json!(attached);
@@ -10526,6 +10577,15 @@ impl MacClock {
                     let mut replies = Vec::new();
                     let mut first_err = None;
                     for root in to_post {
+                        if let Some((code, reason)) = armies::root_objective_on_front(&plan_before, *root, line) {
+                            replies.push(json!({"root": root, "code": code, "reason": reason}));
+                            root_posts.borrow_mut().push((*root, Err((code.clone(), reason.clone()))));
+                            first_err.get_or_insert(Error::new(
+                                "objective_on_front",
+                                format!("root {root}: {reason}; nothing was sent"),
+                            ));
+                            continue;
+                        }
                         let r = offensive_in_process(process, ch, army, line, Some(*root as i32), None, spearhead);
                         match r {
                             Ok(v) => {
@@ -13420,6 +13480,33 @@ fn an_offensive_across_states_goes_by_command_when_orders_serves() {
     assert!(!across_by_command(false, false, true, true), "a new path keeps set_path");
 }
 
+/// The provinces of `provinces` our country controls now (None when the controllers or the player cannot be read).
+fn held_by_player(process: &dyn Process, provinces: &[i32]) -> Option<std::collections::BTreeSet<i32>> {
+    if provinces.is_empty() {
+        return Some(std::collections::BTreeSet::new());
+    }
+    ui::read(process, |r, i| {
+        let player = crate::game::context_from_reader(r, i)?.player;
+        let c = states::province_controllers(r, i, provinces)?;
+        Ok(c.into_iter().filter(|(_, t)| *t == player).map(|(p, _)| p).collect::<std::collections::BTreeSet<i32>>())
+    })
+    .ok()
+}
+
+/// (pure) the objective's candidates in a state: its victory points and provinces we do not control (all of them
+/// when the controllers are unread). The game's NewFront makes nothing toward a target already on its own front.
+fn objective_candidates(
+    vps: Option<&[(i32, f64)]>,
+    provinces: &[i32],
+    held: Option<&std::collections::BTreeSet<i32>>,
+) -> (Option<Vec<(i32, f64)>>, Vec<i32>) {
+    let free = |p: &i32| held.is_none_or(|h| !h.contains(p));
+    (
+        vps.map(|v| v.iter().copied().filter(|(p, _)| free(p)).collect()),
+        provinces.iter().copied().filter(free).collect(),
+    )
+}
+
 fn default_objective(
     stroke: bool,
     vps: Option<&[(i32, f64)]>,
@@ -15740,6 +15827,22 @@ mod bridge_slice3_tests {
         );
         let plan = json!([{"line":{"ids":[6402,11245]}}]);
         assert_eq!(plan_line_ids(&plan), vec![6402, 11245]);
+    }
+
+    #[test]
+    fn an_objective_we_already_control_is_never_chosen() {
+        // recorded: a capital's victory point reached by the group's offensive stood on two roots' own front lines,
+        // and the same objective re-sent made nothing every time
+        let vps = [(3544, 10.0), (100, 1.0)];
+        let provs = [3544, 100, 200];
+        let held: std::collections::BTreeSet<i32> = [3544].into_iter().collect();
+        let (v, p) = objective_candidates(Some(&vps), &provs, Some(&held));
+        assert_eq!(default_objective(false, v.as_deref(), &p, &[], |_| None), Some(100));
+        let all: std::collections::BTreeSet<i32> = provs.into_iter().collect();
+        let (v, p) = objective_candidates(Some(&vps), &provs, Some(&all));
+        assert!(p.is_empty() && v.unwrap().is_empty(), "a state fully held leaves nothing to aim at");
+        let (v, p) = objective_candidates(Some(&vps), &provs, None);
+        assert_eq!((v.unwrap().len(), p.len()), (2, 3), "unread controllers keep every candidate");
     }
 
     #[test]
