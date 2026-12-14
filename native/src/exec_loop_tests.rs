@@ -1040,3 +1040,30 @@ fn the_tick_s_waiting_work_steps_the_speed_down_one_a_day_over_recorded_cadence_
     p.tick_wait = Some("lanes".into());
     assert_eq!(p.want(end + 1, Some(4), true, None, false, t0), None);
 }
+
+/// THE SHARED INPUT TAKES UNIT ORDERS AND EVENT ANSWERS FIRST within an hour, the rest in the order
+/// queued; and a refusal that never reached the game is never held for its cause by the core's
+/// same-cause rule (the live bed's chain: an officer-corps order held the controller, both group
+/// fronts were refused input_busy, then held "for the same cause" four months).
+#[test]
+fn the_input_takes_unit_orders_first_and_a_busy_route_is_never_held_for_its_cause() {
+    let econ = Order::new("tick", "a", "hoi4_officer_corps_set", json!({}));
+    let front = Order::new("units", "b", "hoi4_army_front", json!({"army": "Army Group 1"}));
+    let event = Order::new("events", "c", "hoi4_event_choose", json!({}));
+    let mut q = [econ.clone(), front.clone(), event.clone()];
+    q.sort_by_key(input_rank);
+    assert_eq!(q.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
+    let mut ledger = crate::exec_rules::Ledger::default();
+    let mut f = front.clone();
+    f.cause = "op:group_front".into();
+    let pic = Picture { hour: 10, ..Default::default() };
+    let rules: Vec<Box<dyn Rule>> = vec![Box::new(crate::exec_rules::UnchangedCause)];
+    ledger.record(&f, &Outcome { id: "b".into(), lane: "units", tool: f.tool.clone(), hour: 10, result: Result_::Pending });
+    ledger.record(&f, &Outcome { id: "b".into(), lane: "units", tool: f.tool.clone(), hour: 10, result: Result_::Refused("input_busy".into()) });
+    let (ok, no) = check_all(vec![f.clone()], &pic, &ledger, &rules);
+    assert!(no.is_empty() && ok.len() == 1, "{no:?}");
+    // the game's own refusal still holds the cause
+    ledger.record(&f, &Outcome { id: "b".into(), lane: "units", tool: f.tool.clone(), hour: 11, result: Result_::Refused("action_not_applied".into()) });
+    let (_, no) = check_all(vec![f], &pic, &ledger, &rules);
+    assert!(no[0].1.starts_with("unchanged_cause"));
+}

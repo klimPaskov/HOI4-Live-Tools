@@ -623,6 +623,30 @@ pub fn write_clock(tools: &dyn Tools, args: &Value) -> Result<Value> {
     }
 }
 
+/// An order's call that waits for the shared input within its hour: while another input action
+/// holds the shared controller (`input_busy`: nothing was sent) it waits, up to two seconds, then
+/// answers as the tool did. (A live bed: the war's group front was refused input_busy in 6 ms
+/// while the old tick's air mission held the controller for 1.35 s scrolling the camera; no order
+/// waited, and the refusal was then held for its cause four months.)
+pub fn call_waiting_route(tools: &dyn Tools, tool: &str, args: &Value) -> Result<Value> {
+    let mut tries = 0;
+    loop {
+        match tools.call(tool, args) {
+            Err(e) if e.code == "input_busy" && tries < 8 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// The order of the shared input within an hour: 0 for unit orders (the units lane) and event
+/// answers, 1 for everything else.
+pub fn input_rank(o: &Order) -> u8 {
+    u8::from(!(o.lane == crate::exec_units::control::LANE || o.tool.contains("event")))
+}
+
 /// Whether the clock tool's answer reads the target back: its receipt (both receipts for a
 /// speed-and-pause write) Verified, or a plain read showing the target.
 pub fn clock_read_back(a: &Value, want: Option<u8>) -> bool {
@@ -957,7 +981,7 @@ fn input_loop(
                     let r = write_clock(tools, &json!({"speed": v, "lease_token": lease, "request_id": format!("input-speed:{h}:{}", o.id)}));
                     eprintln!("[core] {}", json!({"input_speed": v, "for": o.tool, "why": why, "ok": r.is_ok()}));
                 }
-                tools.call(&o.tool, &args)
+                call_waiting_route(tools, &o.tool, &args)
             });
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             eprintln!("[core] {}", json!({"input_order": o.tool, "ms": ms, "ok": out.is_ok()}));
@@ -1826,13 +1850,15 @@ impl Core {
             self.ui_queue.extend(alone.into_iter().map(|o| (o, hour)));
             return Ok(rep);
         }
+        let mut alone = alone;
+        alone.sort_by_key(input_rank);
         for o in alone {
             let mut args = o.args.clone();
             if let Some(m) = args.as_object_mut() {
                 m.insert("lease_token".into(), json!(lease));
                 m.insert("request_id".into(), json!(crate::exec_core::request_id(&format!("{rid}:{}", o.id))));
             }
-            let answer = tools.call(&o.tool, &args);
+            let answer = call_waiting_route(tools, &o.tool, &args);
             let r = self.receipt_of(&o, answer);
             rep.receipts += 1;
             rep.alone += 1;
@@ -1999,8 +2025,12 @@ impl Core {
     }
 
     /// The first queued input-route order, taken off the queue.
+    /// The next queued order for the shared input: unit orders and event answers first, then the
+    /// rest, each in the order queued (a live bed: an officer-corps order held the controller 7 s
+    /// and both group fronts queued behind it were refused input_busy).
     pub fn take_ui_first(&mut self) -> Option<(Order, GameHour)> {
-        (!self.ui_queue.is_empty()).then(|| self.ui_queue.remove(0))
+        let i = (0..self.ui_queue.len()).min_by_key(|i| (input_rank(&self.ui_queue[*i].0), *i))?;
+        Some(self.ui_queue.remove(i))
     }
 
     pub fn take_ui_queue(&mut self) -> Vec<(Order, GameHour)> {

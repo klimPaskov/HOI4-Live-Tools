@@ -34,6 +34,9 @@ pub const LANE: &str = "units";
 /// The ledger's mark of an order that never ran (its post did not reach the game, or no receipt).
 pub const NEVER_RAN: &str = "never_ran";
 
+/// The core's own rules (exec_rules): a refusal by one of them is the gate's, not the game's.
+pub const CORE_RULES: &[&str] = &["unchanged_cause", "stale_fact", "undo_pair", "batch_budget"];
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Intent {
     /// on its army's plan: nothing to send
@@ -232,10 +235,12 @@ impl Ledger {
                 // the order never ran (the post did not reach the game): no answer of the game,
                 // so it may go again after a game day
                 SentState::Refused(c) if c == NEVER_RAN => hour - s.hour >= 24,
-                // the shared input was busy: the order never reached the game, so it is no
-                // answer about it and goes again the next hour (a live bed: the war's group front
-                // refused input_busy once, never re-sent, and the group held no plan for 30 days)
-                SentState::Refused(c) if c == "input_busy" => hour > s.hour,
+                // the order never reached the game (the shared input or route was not free:
+                // exec_rules::never_reached_game, the one classification every layer uses), or
+                // the core's own gate held it (its rule, not the game's answer): no answer about
+                // it, it goes again the next hour (live beds: the war's group front refused
+                // input_busy once, never re-sent; then the core's same-cause rule held it four months)
+                SentState::Refused(c) if crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => hour > s.hour,
                 SentState::Refused(_) => s.cause != cause,
             },
         }
@@ -384,6 +389,8 @@ impl Ledger {
                     s.state = match &o.result {
                         OutcomeResult::Applied => SentState::Applied,
                         OutcomeResult::Pending => SentState::Pending,
+                        // the send may have started: pending, judged by a later read (never blind)
+                        OutcomeResult::Diverged(c) | OutcomeResult::Refused(c) if crate::exec_rules::unknown_if_reached(c) => SentState::Pending,
                         // the picture already shows it: as taken
                         OutcomeResult::Refused(c) if c == "already_so" => SentState::Applied,
                         // posted, its effect not seen within the module's wait (the bridge before
@@ -395,7 +402,7 @@ impl Ledger {
                         // the core saw no sign of it in two pictures: treated as taken; the settle
                         // time decides whether it may go again while the division still differs
                         OutcomeResult::Diverged(c) if c.starts_with("never_seen") => SentState::Applied,
-                        OutcomeResult::Diverged(c) if c.starts_with("never_ran") || c == "no_receipt" => SentState::Refused(NEVER_RAN.into()),
+                        OutcomeResult::Diverged(c) if c.starts_with("never_ran") => SentState::Refused(NEVER_RAN.into()),
                         OutcomeResult::Diverged(c) => SentState::Refused(format!("diverged:{c}")),
                         OutcomeResult::Deferred(_) => SentState::Pending,
                     };
