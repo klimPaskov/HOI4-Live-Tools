@@ -1067,7 +1067,7 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
             let (w, m) = front(&pic);
             let g = w.groups.iter().find(|g| g.name == "Army Group 1").expect("the probe's group");
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
-            let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: g.armies.iter().cloned().collect(),
+            let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: g.armies.iter().cloned().collect(),
                 border, objective: Some(10), deadline: Some(t0 + 35 * 24) };
             let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
             if k == "A" && n == 0 {
@@ -1403,7 +1403,7 @@ fn the_attack_read_counts_the_battles_the_probe_reads() {
         let pic = Picture::from_bodies(t0 + h, &[("clock", json!({"player": "GER"})), ("armies", f["armies"].clone()), ("wars", f["wars"].clone()), ("battles", f["battles"].clone())], &[]);
         let (w, _m) = front(&pic);
         let g = w.groups.first().expect("the probe's group");
-        let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: g.armies.iter().cloned().collect(),
+        let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: g.armies.iter().cloned().collect(),
             border: BTreeSet::new(), objective: Some(10), deadline: Some(t0 + 35 * 24) };
         let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
         attack_read(&p, &w, &mut ledger, t0 + h, &[], &armies, true, &mut rows);
@@ -1436,6 +1436,8 @@ struct GatedRun {
     records: Vec<Value>,
     /// refused by the core's gate: (hour, tool, the rule's why)
     gate: Vec<(i64, String, String)>,
+    /// the lane's coverage writes for the declaration rule (hour, key, value)
+    coverage: Vec<(i64, String, Value)>,
 }
 
 /// The lane's own extra reads of this hour answered from the bed, as the loop answers them live:
@@ -1472,7 +1474,7 @@ fn run_war_bed_gated(bed: &Value, answer: &mut dyn FnMut(i64, &super::core_draft
     let mut core = crate::exec_rules::Ledger::default();
     let rules: Vec<Box<dyn crate::exec_rules::Rule>> = vec![Box::new(crate::exec_rules::UnchangedCause), Box::new(crate::exec_rules::UndoPair)];
     let mut outcomes: Vec<Outcome> = Vec::new();
-    let mut run = GatedRun { blocked: Vec::new(), passed: Vec::new(), sent: Vec::new(), records: Vec::new(), gate: Vec::new() };
+    let mut run = GatedRun { blocked: Vec::new(), passed: Vec::new(), sent: Vec::new(), records: Vec::new(), gate: Vec::new(), coverage: Vec::new() };
     for (i, read) in reads.iter().enumerate() {
         let from = read["hour"].as_i64().unwrap();
         let to = reads.get(i + 1).and_then(|r| r["hour"].as_i64()).unwrap_or(from + 24).max(from + 1);
@@ -1497,6 +1499,7 @@ fn run_war_bed_gated(bed: &Value, answer: &mut dyn FnMut(i64, &super::core_draft
             }
             let r = lane.decide(&pic, plan, &outcomes);
             outcomes.clear();
+            run.coverage.extend(r.writes.iter().filter(|(k, _)| k.starts_with("units:coverage:")).map(|(k, v)| (hour, k.clone(), v.clone())));
             run.blocked.extend(r.records.iter().filter(|x| x["fault"] == "blocked_beside_group_plan").cloned());
             let facts = super::emit_guard::GroupFacts::of(&pic, &lane.mem.ledger);
             let cpic = crate::exec_core::Picture { hour, ..Default::default() };
@@ -1667,7 +1670,7 @@ fn an_ended_offensive_is_followed_by_one_group_offensive_at_the_next_objective()
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
             let obj = war_objective(&w, &m, &["POL".to_string()]);
             picked.get_or_insert(obj);
-            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: grp.armies.iter().cloned().collect(),
+            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: grp.armies.iter().cloned().collect(),
                 border, objective: obj, deadline: Some(t1 + 10 * 24) };
             let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour);
             faults_not_attached += recs.iter().filter(|r| r["fault"] == "group_offensive_not_attached").count();
@@ -1716,7 +1719,8 @@ fn an_ended_offensive_is_followed_by_one_group_offensive_at_the_next_objective()
 /// divisions marching from the west reached it). Here: the operation on the declared enemy
 /// starts in peace, its group forms in peace, and with the group in the read (the war's first
 /// armies read under the peace read of the wars) the group front at the enemy and the offensive
-/// go before the war and nothing executes; at war the group executes.
+/// go before the war, and the execute follows the offensive before the war (the plan's date is past:
+/// the declaration waits for it).
 #[test]
 fn the_declared_war_is_prepared_ahead_of_its_date_on_two_beds_of_reads() {
     let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
@@ -1771,8 +1775,14 @@ fn the_declared_war_is_prepared_ahead_of_its_date_on_two_beds_of_reads() {
         let ex = by("hoi4_army_plan", &|a| a["execute"] == json!(true)).or_else(|| held("hoi4_army_plan"));
         eprintln!("[ahead bed {n}] front {fr:?}; offensive {off:?}; execute {ex:?}");
         assert!(fr.is_some_and(|(h, _)| h < war_hour), "bed {n}: the group front before the war");
-        assert!(off.is_some_and(|(h, _)| h < war_hour), "bed {n}: the group offensive before the war");
-        assert!(ex.as_ref().is_some_and(|(h, _)| *h >= war_hour), "bed {n}: the execute only at war, and then: {ex:?}");
+        assert!(off.as_ref().is_some_and(|(h, _)| *h < war_hour), "bed {n}: the group offensive before the war");
+        // the plan's date is past at these hours: the prepared plan executes as soon as its
+        // offensive stands, before the war (the declaration waits for it), never before the date
+        // less an execute's read-back
+        let date = plan["diplomacy"].as_array().unwrap().iter().find(|r| r["action"] == "declare" && r["target"] == first.as_str())
+            .and_then(|r| crate::plan_predicate::date_hour(r["expect"].as_str()?)).unwrap();
+        assert!(ex.as_ref().is_some_and(|(h, _)| *h < war_hour && *h >= date - super::lines::EXECUTE_SETTLE && off.as_ref().is_some_and(|(o, _)| o <= h)),
+            "bed {n}: the execute before the war, from the date less its read-back, after the offensive: {ex:?}");
     }
 }
 
@@ -1861,7 +1871,7 @@ fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
             let (w, m) = front(&pic);
             let grp = w.groups.iter().find(|x| x.name == g).unwrap();
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
-            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: grp.armies.iter().cloned().collect(),
+            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: grp.armies.iter().cloned().collect(),
                 border, objective: war_objective(&w, &m, &["POL".to_string()]), deadline: Some(t0 + 10 * 24) };
             rows.extend(simple_war(std::slice::from_ref(&p), &w, &mut ledger, t0 + h).1);
         }
@@ -2553,3 +2563,38 @@ fn a_group_holding_another_border_s_cover_is_split_and_never_given_the_group_fro
         assert!(covers.is_empty(), "hour {h}: group front on {g} while {covers:?} cover another border");
     }
 }
+
+/// READY AT THE DECLARATION HOUR: the recorded war bed of a dated declaration (its war read first
+/// 5 days after the plan's date; the lane's first execute came half a day into the war, none of
+/// the group's divisions executing at the declaration): the operation prepared ahead executes
+/// before the war, on its date less the hours an execute takes to read back (or once the planning
+/// stands at its cap), and the declaration rule reads the target prepared only once that execute
+/// is applied, so the declaration follows the execute and the divisions move in its hour.
+#[test]
+fn the_prepared_operation_executes_before_the_declaration_and_the_declaration_waits_for_it() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_group_holding_another_border_s_cover.json")).unwrap();
+    let bed = &f["beds"][0];
+    let run = run_war_bed_gated(bed, &mut |_, _| None);
+    let reads = bed["reads"].as_array().unwrap();
+    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
+    let date = crate::plan_predicate::date_hour(bed["plan"]["diplomacy"][0]["expect"].as_str().unwrap()).unwrap();
+    let ex: Vec<(i64, &super::core_draft::Order)> = run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_plan" && o.args["execute"] == true).map(|(h, o)| (*h, o)).collect();
+    let first = ex.first().map(|(h, o)| (*h, o.args.clone(), o.cause.clone()));
+    let prepared = run.coverage.iter().find(|(_, k, v)| k == "units:coverage:POL" && v["prepared"] == true).map(|(h, _, v)| (*h, v.clone()));
+    let rows: Vec<&Value> = run.records.iter().filter(|r| r["kind"] == "execute_ahead").collect();
+    eprintln!("date {date} war read {war}; first execute {first:?}; prepared {:?}; execute_ahead rows {}", prepared.as_ref().map(|p| p.0), rows.len());
+    if let Some(r) = rows.first() {
+        eprintln!("row {r}");
+    }
+    let (h, _, cause) = first.expect("an execute is sent");
+    assert!(h < war, "the first execute at {h}, before the war read at {war}");
+    assert!(cause.contains("execute_ahead"), "{cause}");
+    assert!(h >= date - super::lines::EXECUTE_SETTLE, "not before the date less the settle: {h} vs {date}");
+    let (ph, _) = prepared.expect("the target reads prepared");
+    assert!(ph >= h, "prepared at {ph} only after the execute at {h}");
+    // before the execute, the operation's target is never reported held
+    let early: Vec<(i64, &Value)> = run.coverage.iter().filter(|(t, k, v)| *t < h && k == "units:coverage:POL" && v.get("groups").is_some()).map(|(t, _, v)| (*t, v)).collect();
+    assert!(!early.is_empty());
+    assert!(early.iter().all(|(_, v)| v["missing"].as_i64().unwrap_or(0) > 0), "{:?}", early.iter().find(|(_, v)| v["missing"] == 0));
+}
+

@@ -542,6 +542,32 @@ pub struct GroupPlan {
     /// the armies of the group that cover another border (their own divisions stand mostly
     /// on a screen): while any, no group order goes (a group front takes every army)
     pub covers: Vec<String>,
+    /// prepared ahead: when its execute goes (set by the lane from the plan's dated declaration)
+    pub execute_ahead: Option<ExecuteAhead>,
+}
+
+/// When a plan prepared ahead of a dated declaration executes: in time for the declaration, so
+/// that its divisions move in the declaring hour (the winning runs executed before the war; a
+/// live bed executed half a day into it with none of the group's divisions executing at the
+/// declaration). The declaration rule reads the target prepared only once this execute applies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExecuteAhead {
+    /// the plan's dated declaration on the operation's enemies (game hour), when one
+    pub declare_at: Option<GameHour>,
+    /// the planning cap in use and its gain a game day (the game's defines, or the plan's cap)
+    pub planning_cap: f64,
+    pub planning_gain: f64,
+}
+
+/// Whether a plan prepared ahead executes now, and why: from the dated declaration less the hours
+/// an execute takes to read back (the plan's chronology holds: never earlier, whatever the
+/// planning reads; the declaration rule waits for the execute).
+pub fn execute_ahead_due(p: &GroupPlan, hour: GameHour) -> Option<String> {
+    let e = p.execute_ahead.as_ref()?;
+    let at = e.declare_at?;
+    (hour >= at - EXECUTE_SETTLE).then(|| {
+        format!("the plan's declaration is dated hour {at}: the plan executes from {EXECUTE_SETTLE} hours before it (an execute's read-back), so its divisions move in the declaring hour")
+    })
 }
 
 /// The objective that ends the war: the target's state of most victory points it still controls
@@ -736,7 +762,7 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
             if armies.is_empty() {
                 continue;
             }
-            out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective, enemies: enemies.clone(), armies, border: own, deadline, ahead: op.ahead, covers: covers_of(g) });
+            out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective, enemies: enemies.clone(), armies, border: own, deadline, ahead: op.ahead, covers: covers_of(g), execute_ahead: None });
         }
     }
     out
@@ -835,6 +861,7 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             Some((Order { id, lane: LANE, tool: tool.into(), args, objects: vec![object], cause, value, expect: None, undoes: vec![] }, rec))
         };
         let against: Value = if p.enemies.len() == 1 { json!(p.enemies[0]) } else { json!(p.enemies) };
+        let ahead_due = if p.ahead { execute_ahead_due(p, hour) } else { None };
         // a group root front already standing in the read on a group with a cover (drawn before the
         // split, or by another hand) is never redrawn by us: the group plan goes on over it (its
         // armies are the guard's), one fault row a day names the covers it holds
@@ -899,10 +926,13 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                                 orders.push(o);
                                 records.push(r);
                             }
-                        } else if !a.executing && !p.ahead {
+                        } else if !a.executing && (!p.ahead || ahead_due.is_some()) {
+                            let (cause, why) = match &ahead_due {
+                                Some(why) => (format!("{}:held_group_execute_ahead", p.op), format!("{}: {g} holds the cover of another border: {} executes its own offensive ahead of the declaration: {why}", p.op, a.name)),
+                                None => (format!("{}:held_group_execute", p.op), format!("{}: {g} holds the cover of another border: {} executes its own offensive", p.op, a.name)),
+                            };
                             if let Some((o, r)) = push(ledger, &aobj, "execute", "hoi4_army_plan", json!({"army": a.name, "execute": true}),
-                                format!("{}:held_group_execute", p.op), 4.0, EXECUTE_SETTLE,
-                                format!("{}: {g} holds the cover of another border: {} executes its own offensive", p.op, a.name)) {
+                                cause, 4.0, EXECUTE_SETTLE, why) {
                                 orders.push(o);
                                 records.push(r);
                             }
@@ -1224,6 +1254,25 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // the plan executes when the war begins (one row a game day)
         if p.ahead {
             let day = hour.div_euclid(DAY);
+            // READY AT THE DECLARATION HOUR: from the plan's date less an execute's read-back, the
+            // standing front and offensive execute (the group's own execute; the declaration rule
+            // reads the target prepared once it applies)
+            let off_led = ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Applied);
+            if let Some(why) = &ahead_due {
+                if !executing && (off.is_some() || off_led) {
+                    let planning = planning_of(&armies);
+                    if let Some((o, r)) = push(ledger, &gobj, "execute", "hoi4_army_plan", json!({"army": g, "execute": true}),
+                        format!("{}:execute_ahead", p.op), 4.0, EXECUTE_SETTLE, format!("{}: {why}", p.op)) {
+                        let e = p.execute_ahead.as_ref();
+                        records.push(json!({"kind": "execute_ahead", "operation": p.op, "group": g, "hour": hour, "declare_at": e.and_then(|e| e.declare_at),
+                            "planning": planning, "planning_cap": e.map(|e| e.planning_cap),
+                            "planning_days_short": match (planning, e) { (Some(x), Some(e)) if e.planning_gain > 0.0 => json!(((e.planning_cap - x).max(0.0) / e.planning_gain * 10.0).round() / 10.0), _ => Value::Null },
+                            "reason": why}));
+                        orders.push(o);
+                        records.push(r);
+                    }
+                }
+            }
             if ledger.gate.get(&format!("ahead:{g}")).is_none_or(|d| d.0 != day) {
                 ledger.gate.insert(format!("ahead:{g}"), (day, 0, 0));
                 let planning = planning_of(&armies);

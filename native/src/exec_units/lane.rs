@@ -775,6 +775,22 @@ impl UnitsLane {
                 p.border.retain(|s| !states.contains(s));
             }
         }
+        // a plan prepared ahead executes in time for the plan's dated declaration on its enemies
+        // (the earliest dated row among them), with the planning figure in use for its row
+        {
+            let fig = self.mem.planning.clone().unwrap_or_default();
+            let cap = plan["units"]["planning_cap"].as_f64().filter(|c| *c > 0.0).unwrap_or(fig.max);
+            for p in gp.iter_mut().filter(|p| p.ahead) {
+                let declare_at = plan["diplomacy"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["action"].as_str() == Some("declare") && r["target"].as_str().is_some_and(|t| p.enemies.iter().any(|e| e == t)))
+                    .filter_map(|r| crate::plan_predicate::date_hour(r["expect"].as_str()?))
+                    .min();
+                p.execute_ahead = Some(super::lines::ExecuteAhead { declare_at, planning_cap: cap, planning_gain: fig.gain });
+            }
+        }
         // THE DECLARATION RULE'S INPUT: per neighbour, the divisions missing at its war need. The
         // operation's target is ready once every group of the prepared operation stands fronted
         // on its border with its offensive (missing 0, "prepared"); any other border counts the
@@ -793,14 +809,18 @@ impl UnitsLane {
         {
             let ready = |p: &super::lines::GroupPlan| -> bool {
                 let led = |k: &str| self.mem.ledger.sent.get(&format!("group:{}|{k}", p.group)).is_some_and(|x| x.state == control::SentState::Applied);
+                // a plan prepared ahead is ready only once it executes: the declaration follows its
+                // execute, so the divisions move in the declaring hour
                 if p.covers.is_empty() {
-                    return (super::lines::group_front(&w, p) || led("front")) && (super::lines::group_offensive(&w, p).is_some() || led("offensive"));
+                    return (super::lines::group_front(&w, p) || led("front")) && (super::lines::group_offensive(&w, p).is_some() || led("offensive"))
+                        && (!p.ahead || super::lines::group_executing(&w, p) || led("execute"));
                 }
                 // a group held for its cover: each attacking army fronted with an offensive of its own
                 p.armies.iter().filter(|a| !p.covers.contains(a)).filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.divs.is_empty()).all(|a| {
                     let led = |k: &str| self.mem.ledger.sent.get(&format!("army:{}|{k}", a.name)).is_some_and(|x| x.state == control::SentState::Applied);
                     (a.orders.iter().any(|o| o.kind == "front") || led("front"))
                         && (a.orders.iter().any(|o| o.kind == "front" && o.children.iter().any(|c| c.kind == "offensive")) || led("offensive"))
+                        && (!p.ahead || a.executing || led("execute"))
                 })
             };
             let mut tags: BTreeSet<&str> = BTreeSet::new();
@@ -814,7 +834,12 @@ impl UnitsLane {
                     let theirs: Vec<&super::lines::GroupPlan> = gp.iter().filter(|p| p.enemies.iter().any(|e| e == t)).collect();
                     let prepared = !theirs.is_empty() && theirs.iter().all(|p| ready(p));
                     let short: usize = rows.iter().map(|r| r.3.saturating_sub(r.2)).sum();
-                    let missing = if prepared { 0 } else { short };
+                    // a plan prepared ahead and not executing holds the declaration by its divisions
+                    // not yet executing (a border that holds its need is no reason to declare
+                    // before the attack moves)
+                    let waiting: usize = theirs.iter().filter(|p| p.ahead).flat_map(|p| p.armies.iter().filter(|a| !p.covers.contains(*a)))
+                        .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.executing).map(|a| a.divs.len()).sum();
+                    let missing = if prepared { 0 } else { short.max(waiting) };
                     rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing, "held": missing == 0,
                         "prepared": prepared, "groups": theirs.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), "segments": segments})));
                     continue;
@@ -841,7 +866,8 @@ impl UnitsLane {
             }
         }
         // the operations running, for the core's speed writer: a war speed is held while one runs
-        let ops_now: Vec<Value> = gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective})).collect();
+        let ops_now: Vec<Value> = gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective, "enemies": p.enemies, "border": p.border,
+            "ahead": p.ahead, "deadline": p.deadline, "armies": p.armies, "declare_at": p.execute_ahead.as_ref().and_then(|e| e.declare_at)})).collect();
         // an order pending past its settle is judged from the armies read, never left for ever
         rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
         let mut cp = ControlParams::from_plan(plan);
@@ -1196,6 +1222,7 @@ impl UnitsLane {
                     objective: None,
                     ahead: false,
                     covers: Vec::new(),
+                    execute_ahead: None,
                     deadline: Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY),
                 };
                 let armies: Vec<&super::world::Army> = names.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
