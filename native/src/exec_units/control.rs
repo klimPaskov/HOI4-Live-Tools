@@ -206,6 +206,10 @@ pub struct Ledger {
 pub struct AttackDay {
     pub start: GameHour,
     pub battles: BTreeSet<i64>,
+    /// every battle we attack in that day, by any army
+    pub all_attacking: BTreeSet<i64>,
+    /// battles we attack in whose engaged divisions no army of the read holds
+    pub unplaced: BTreeSet<i64>,
     pub executing_hours: u32,
     pub battle_hours: u32,
     pub read_hours: u32,
@@ -224,6 +228,10 @@ impl Ledger {
                 // the order never ran (the post did not reach the game): no answer of the game,
                 // so it may go again after a game day
                 SentState::Refused(c) if c == NEVER_RAN => hour - s.hour >= 24,
+                // the shared input was busy: the order never reached the game, so it is no
+                // answer about it and goes again the next hour (a live bed: the war's group front
+                // refused input_busy once, never re-sent, and the group held no plan for 30 days)
+                SentState::Refused(c) if c == "input_busy" => hour > s.hour,
                 SentState::Refused(_) => s.cause != cause,
             },
         }
@@ -681,10 +689,16 @@ pub fn control_with(
             // or inside it: the group front spreads its divisions itself (a live war bed: Army
             // 22 fell from 21 to 12 by border-share transfers to two armies of the same group,
             // each a reset of the divisions' orders mid-war for no change of the group's line)
+            // ... and no division of such an army is moved, re-assigned or re-ordered by a
+            // division intent, nor sent into one from outside: the group's own orders move them
+            // (a live bed: transfers, moves and re-assignments emptied the group's roots)
+            if p.never_stop.contains(army) {
+                out.held.push((id.clone(), format!("{army} is in a group whose plan stands: no {} of its divisions", it.name())));
+                continue;
+            }
             if let Intent::Transfer { into } = &it {
-                if p.never_stop.contains(army) {
-                    let where_ = if p.never_stop.contains(into) { "inside the group" } else { "outside it" };
-                    out.held.push((id.clone(), format!("{army} is in a running operation's group: no transfer to {into} ({where_})")));
+                if p.never_stop.contains(into) {
+                    out.held.push((id.clone(), format!("{into} is in a group whose plan stands: no transfer into it from {army}")));
                     continue;
                 }
             }
@@ -790,7 +804,7 @@ pub fn control_with(
         }
         // an army of a group with a front executes or stops by its group's plan, never by its own
         // order (a live bed stopped and executed group armies one by one beside the group plan)
-        if army.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))) {
+        if p.never_stop.contains(&army.name) || army.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))) {
             continue;
         }
         // once per plan: the key names the army's newest plan order (a new line is a new plan);

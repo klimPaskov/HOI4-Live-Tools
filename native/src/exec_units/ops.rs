@@ -686,6 +686,37 @@ fn axes_against(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>) 
 /// axis of it. A war that exists is fought from its first day: the prepare wait is one day (the
 /// lines are drawn and planning builds under them), not the planned operations' two weeks.
 pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -> Option<Operation> {
+    propose_for(w, m, known, hour, &[])
+}
+
+/// The enemies the plan declares war on, in the order of their dated rows (`diplomacy[]` rows
+/// with action `declare`, by `expect`): the plan's own wars.
+pub fn declared_enemies(plan: &Value) -> Vec<String> {
+    let mut rows: Vec<(&str, &str)> = plan["diplomacy"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["action"].as_str() == Some("declare"))
+        .filter_map(|r| Some((r["expect"].as_str().unwrap_or(""), r["target"].as_str()?)))
+        .collect();
+    rows.sort();
+    let mut out: Vec<String> = Vec::new();
+    for (_, t) in rows {
+        if !out.iter().any(|x| x == t) {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
+/// As [`propose`], with the plan's declared enemies first: THE WAR THE PLAN DECLARES IS THE
+/// OPERATION (two live beds: on the declaration the joiners became enemies and the computed
+/// choice by border gain took the western joiner first, 13.6 game days before the declared
+/// enemy; the declared enemy took our border states meanwhile). A declared enemy at war that no
+/// operation fights, with our divisions on its border, is the operation; every other enemy is
+/// held by the armies on its border. The plan is a prior: the row says when the choice departs
+/// from it and why (the declared enemy has no border we stand on).
+pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String]) -> Option<Operation> {
     // ONE OFFENSIVE WAR AT A TIME: while a land operation runs, every other war's border is held
     // (a front, no offensive) by the armies standing on it; the next war is proposed when no
     // land operation runs (live beds: a computed operation against France started one hour
@@ -698,7 +729,16 @@ pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -
     for s in m.segments.iter().filter(|s| s.relation == Relation::War && !covered.contains(s.tag.as_str()) && !s.own.is_empty()) {
         *gain.entry(s.tag.as_str()).or_default() += s.value * s.attack.p;
     }
-    let (tag, g) = gain.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let at_war_declared: Vec<&String> = declared.iter().filter(|t| m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *t) && !covered.contains(t.as_str())).collect();
+    let planned = at_war_declared.iter().find_map(|t| gain.get_key_value(t.as_str()).map(|(k, v)| (*k, *v)));
+    let departs: Option<String> = match (at_war_declared.first(), planned) {
+        (Some(t), None) => Some(format!("the plan declares war on {t}, but no division of ours stands on a border with it")),
+        _ => None,
+    };
+    let (tag, g) = match planned {
+        Some(x) => x,
+        None => gain.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?,
+    };
     let taken: BTreeSet<String> = known.iter().filter(|o| o.owns()).flat_map(|o| o.armies()).collect();
     let axes = axes_against(w, m, tag, &taken);
     if axes.is_empty() {
@@ -706,7 +746,11 @@ pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -
     }
     let mut op = Operation::new(&format!("computed:{tag}"), vec![tag.to_string()], axes, hour);
     op.params.prepare_max_days = 1;
-    op.source = format!("computed: the war with {tag} exists; border gain {g:.2}");
+    op.source = match (planned.is_some(), departs) {
+        (true, _) => format!("the plan's declared war on {tag}: border gain {g:.2}; every other enemy is held on its border"),
+        (false, Some(why)) => format!("computed: the war with {tag} exists; border gain {g:.2}; departs from the plan: {why}"),
+        (false, None) => format!("computed: the war with {tag} exists; border gain {g:.2}"),
+    };
     Some(op)
 }
 

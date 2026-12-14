@@ -398,10 +398,10 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
 /// empty) and Koenigsberg (763); Army 11 drew its offensive into our own state 5; Army 19 (19
 /// divisions) had no front; the border toward France had no army. From its last reads: every
 /// hostile border state (Poland's and France's) is in exactly one army's share (the draw asserts
-/// it) and none is uncovered; the occupied German states are retaken first; no offensive aims at a
-/// state we control; no structure order moves divisions off a border piece.
+/// it) and none is uncovered; no offensive aims at a state we control; once the group's front is
+/// sent no army of the group gets an order of its own (the occupied states are the group's).
 #[test]
-fn the_border_is_held_whole_and_lost_states_are_retaken_first() {
+fn the_border_is_held_whole_and_the_group_owns_its_armies() {
     let f: Value = serde_json::from_str(include_str!("fixtures/poland_backwards_1939.json")).unwrap();
     let pic = |hour: i64| {
         Picture::from_bodies(
@@ -438,12 +438,13 @@ fn the_border_is_held_whole_and_lost_states_are_retaken_first() {
     // or already standing (Army 11's live line into 5)
     let holder_live = f["armies"]["armies"].as_array().unwrap().iter().any(|a| a["army"] == "Army 11"
         && a["plan"].as_array().unwrap().iter().any(|p| p["offensives"].as_array().is_some_and(|o| o.iter().any(|c| c["target"]["states"] == json!([5])))));
-    assert!(offs.iter().any(|o| o["state_id"] == 763 || o["state_id"] == 5) || holder_live, "a retake first: {offs:?}");
-    assert!(!offs.iter().any(|o| o["army"] == "Army 11" && o["state_id"] != 763 && o["state_id"] != 5), "the retake is not replaced");
-    // France's border (42, 978) is held by a front
-    assert!(sent.iter().any(|s| s.0 == "hoi4_army_front" && s.1["own_states"].as_array().is_some_and(|a| a.contains(&json!(42)) || a.contains(&json!(978))))
-        || f["armies"]["armies"].as_array().unwrap().iter().any(|a| a["plan"].as_array().unwrap().iter().any(|p| p["line"]["states"].as_array().is_some_and(|s| s.contains(&json!(42))))),
-        "the French border gets a front: {sent:?}");
+    // every army of this read is in the one group, whose front the lane sends in the first hour:
+    // from then no army of it gets an order of its own (the retake and the French border are the
+    // group's to answer); nothing is refused at the emit, so no rule proposed one
+    let _ = holder_live;
+    let grouped: BTreeSet<&str> = f["armies"]["armies"].as_array().unwrap().iter().filter(|a| a["army_group"].is_string()).filter_map(|a| a["army"].as_str()).collect();
+    assert!(!sent.iter().any(|s| s.0.starts_with("hoi4_army_") && s.1["army"].as_str().is_some_and(|a| grouped.contains(a))), "{sent:?}");
+    assert!(!faults.iter().any(|x| x["fault"] == "blocked_beside_group_plan"), "{faults:?}");
     for s in sent.iter().filter(|s| s.0 == "hoi4_army_merge" || s.0 == "hoi4_army_detach") {
         eprintln!("[replay backwards] structure {} {}", s.0, s.1);
     }
@@ -826,18 +827,15 @@ fn an_attached_group_offensive_is_not_resent_and_the_group_executes_by_its_root_
     assert!(!recs.iter().any(|r| r["fault"] == "group_not_executing"), "no lapse");
 }
 
-/// ONE FORM PER ARMY: a group army on a per-army front of its own on the group's border while the
-/// group root exists (read back) has that front removed, once; it then fights by the group's.
+/// A GROUP ARMY ON ITS OWN FRONT GETS NO ORDER OF ITS OWN while the group's plan stands (a live
+/// bed: per-army orders beside the group emptied its roots): no delete, front, offensive or
+/// execute names it; the group's own orders carry the war.
 #[test]
-fn a_group_army_on_its_own_front_on_the_group_border_has_it_removed_once() {
-    let (sent, _, group, _, plans, _, root_exec) = run_group_answers(GroupAnswers::AttachedWithPerArmyFront, 48);
+fn a_group_army_on_its_own_front_gets_no_order_of_its_own() {
+    let (sent, _, group, _, _, _, root_exec) = run_group_answers(GroupAnswers::AttachedWithPerArmyFront, 48);
     assert_eq!(group.as_deref(), Some("Army Group 1"));
-    let dels: Vec<&(i64, String, Value)> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_plan" && a.get("delete_order").is_some()).collect();
-    assert_eq!(dels.len(), 1, "{dels:?}");
-    assert_eq!(dels[0].2, json!({"army": "Army 1", "delete_order": 7}));
-    let front_at = sent.iter().find(|(_, t, a)| t == "hoi4_army_front" && a["army"] == "Army Group 1").unwrap().0;
-    assert!(dels[0].0 > front_at, "removed only after the group root's read-back");
-    assert!(!plans.contains_key("Army 1"), "and not redrawn");
+    let own: Vec<&(i64, String, Value)> = sent.iter().filter(|(_, t, a)| t.starts_with("hoi4_army_") && a["army"] == "Army 1").collect();
+    assert!(own.is_empty(), "{own:?}");
     assert!(root_exec);
 }
 
@@ -1302,4 +1300,160 @@ fn the_attack_read_counts_the_battles_the_probe_reads() {
     let summary = f["battles"]["summary"]["attacking"].as_u64().unwrap();
     assert_eq!(read["battles_attacking"].as_u64(), Some(summary), "{read}");
     assert_eq!(read["hours_with_an_attack"].as_u64(), Some(25), "{read}");
+}
+
+/// One bed of `war_beds_1939.json` run hour by hour through the lane over every armies read in
+/// order (each read stands until the next one's hour), the lane's orders answered applied.
+/// Returns (orders refused at the emit, orders that passed naming an army of a group whose plan
+/// stood, every order with its hour, every record).
+fn run_war_bed(bed: &Value) -> (Vec<Value>, Vec<(i64, String, Value, String)>, Vec<(i64, super::core_draft::Order)>, Vec<Value>) {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    let reads = bed["reads"].as_array().unwrap();
+    let plan = &bed["plan"];
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let (mut blocked, mut passed, mut all, mut records) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (i, read) in reads.iter().enumerate() {
+        let from = read["hour"].as_i64().unwrap();
+        let to = reads.get(i + 1).and_then(|r| r["hour"].as_i64()).unwrap_or(from + 24).max(from + 1);
+        let wars = &bed["wars"][read["wars"].as_u64().unwrap() as usize];
+        for hour in from..to {
+            let pic = read_picture(hour, &read["armies"], wars, Some(&bed["states"]));
+            let r = lane.decide(&pic, plan, &outcomes);
+            outcomes.clear();
+            blocked.extend(r.records.iter().filter(|x| x["fault"] == "blocked_beside_group_plan").cloned());
+            let facts = super::emit_guard::GroupFacts::of(&pic, &lane.mem.ledger);
+            for o in &r.orders {
+                if let Some((army, _)) = super::emit_guard::blocked(&o.tool, &o.args, &facts) {
+                    passed.push((hour, o.tool.clone(), o.args.clone(), army));
+                }
+                all.push((hour, o.clone()));
+                outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+            }
+            records.extend(r.records);
+        }
+    }
+    (blocked, passed, all, records)
+}
+
+/// NO RULE OF THE LANE MOVES OR RE-PLANS AN ARMY OF A GROUP WHOSE PLAN STANDS, over two live
+/// beds' full sequence of armies reads (one build, 30 war days each: 0 provinces; after the
+/// group offensive attached, the first bed's lane sent 43 orders to armies of a group and 37
+/// merges and detaches, and the group's roots fell from 48 divisions to 0). The guard at the
+/// lane's one exit refuses any such order; here no rule proposes one (nothing refused) and none
+/// passes. (An earlier replay of the same rule passed on one armies read over three game days:
+/// the orders that undid the group came from rules that only fire as reads change, transfers
+/// and reshaping between armies of the group, and holds for armies the read showed in a group
+/// with no front yet.)
+#[test]
+fn no_order_moves_an_army_of_a_planned_group_over_two_beds_of_reads() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    for (n, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
+        let (blocked, passed, all, _) = run_war_bed(bed);
+        let mut by_rule: std::collections::BTreeMap<String, usize> = Default::default();
+        for b in &blocked {
+            let rule = b["rule"].as_str().unwrap_or("").chars().filter(|c| !c.is_ascii_digit()).take(60).collect::<String>();
+            *by_rule.entry(format!("{} {rule}", b["order"]["tool"].as_str().unwrap_or(""))).or_default() += 1;
+        }
+        eprintln!("[war bed {n}] {} orders; refused at the emit {} by rule {by_rule:?}; passed beside a group plan {}", all.len(), blocked.len(), passed.len());
+        assert!(passed.is_empty(), "bed {n}: {passed:?}");
+        assert!(blocked.is_empty(), "bed {n}: rules still propose orders the guard refuses: {by_rule:?}");
+    }
+}
+
+/// THE WAR THE PLAN DECLARES IS THE OPERATION, on the same two beds (both started with a
+/// computed operation against the western joiner, border gain 0.70, and the declared enemy's
+/// only 13.6 game days later, while it took our border states). From the first read at war with
+/// the declared enemy: the first operation started is against it, and within the first war day
+/// a group's front faces it and a group offensive aims into it; no group offensive aims at any
+/// other enemy while it runs.
+#[test]
+fn the_declared_enemy_is_the_first_operation_on_two_beds_of_reads() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    for (n, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
+        let declared = super::ops::declared_enemies(&bed["plan"]);
+        let first = declared.first().cloned().expect("the plan declares a war");
+        let at_war = bed["reads"].as_array().unwrap().iter()
+            .find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["enemies"].as_array().is_some_and(|e| e.iter().any(|x| x.as_str() == Some(first.as_str()) || x["tag"].as_str() == Some(first.as_str()))))
+            .and_then(|r| r["hour"].as_i64()).expect("the bed is at war with the declared enemy");
+        let (_, _, all, records) = run_war_bed(bed);
+        let started: Vec<&Value> = records.iter().filter(|r| r["kind"] == "operation" && r["chosen"] == "start").collect();
+        eprintln!("[decl bed {n}] declared {declared:?}, at war from hour {at_war}; operations started {:?}",
+            started.iter().map(|r| (r["hour"].as_i64(), r["operation"].as_str().map(str::to_string), r["reason"].as_str().map(|s| s.chars().take(90).collect::<String>()))).collect::<Vec<_>>());
+        assert!(started.first().is_some_and(|r| r["operation"].as_str().is_some_and(|o| o.ends_with(&first))), "bed {n}: the first operation is the declared war");
+        let groups: BTreeSet<String> = bed["reads"].as_array().unwrap().iter()
+            .flat_map(|r| r["armies"]["army_groups"].as_array().cloned().unwrap_or_default())
+            .filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
+        let group_order = |tool: &str| all.iter().find(|(_, o)| o.tool == tool && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && o.cause.contains(&first)).map(|(h, o)| (*h, o.args.clone()));
+        let front = group_order("hoi4_army_front");
+        let off = group_order("hoi4_army_offensive");
+        eprintln!("[decl bed {n}] group front {front:?}; group offensive {off:?}");
+        assert!(front.as_ref().is_some_and(|(h, a)| *h < at_war + 24 && a["against"].to_string().contains(&first)), "bed {n}: group front at {first} in the first war day");
+        assert!(off.as_ref().is_some_and(|(h, _)| *h < at_war + 24), "bed {n}: group offensive in the first war day");
+        let other: Vec<&(i64, super::core_draft::Order)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && !o.cause.contains(&first)).collect();
+        assert!(other.is_empty(), "bed {n}: a group offensive at another enemy: {:?}", other.iter().map(|(h, o)| (h, &o.cause)).collect::<Vec<_>>());
+    }
+}
+
+/// WHEN THE GROUP'S OFFENSIVES END AND THE WAR IS NOT WON, ONE WHOLE-GROUP OFFENSIVE GOES AT THE
+/// NEXT OBJECTIVE, on a live probe's reads (three plain orders, one group of 122 divisions: both
+/// offensives at the capital ended on day 34 with the war not won, the roots executing with
+/// none, and nothing replaced them for eleven days: 0 attacks, 46 of 151 provinces at day 45).
+/// The hour after the read shows no offensive: one group offensive (no root argument) at the
+/// enemy state with the most victory points still to take; not repeated within the settle.
+#[test]
+fn an_ended_offensive_is_followed_by_one_group_offensive_at_the_next_objective() {
+    use super::control::{AttackDay, Ledger, Sent, SentState};
+    use super::lines::{simple_war, war_objective, GroupPlan};
+    let f: Value = serde_json::from_str(include_str!("fixtures/offensive_ended_1939.json")).unwrap();
+    let before = &f["reads"][0];
+    let after = &f["reads"][1];
+    let t1 = after["hour"].as_i64().unwrap();
+    let g = after["armies"]["army_groups"][0]["army_group"].as_str().unwrap().to_string();
+    let mut ledger = Ledger::default();
+    // the group's front and offensive at the capital went weeks before; the attack ran since
+    for (k, cause) in [("front", "op_pol:group_front"), ("offensive", "op_pol:offensive:10")] {
+        ledger.sent.insert(format!("group:{g}|{k}"), Sent { hour: t1 - 34 * 24, cause: cause.into(), state: SentState::Applied, order_id: format!("x{k}") });
+    }
+    ledger.attack_day.insert(g.clone(), AttackDay { start: t1 - 12, ..Default::default() });
+    let mut sends: Vec<(i64, Value, String)> = Vec::new();
+    let mut picked = None;
+    let mut faults_not_attached = 0;
+    for (read, hours) in [(before, 1i64), (after, 30)] {
+        for h in 0..hours {
+            let hour = if std::ptr::eq(read, before) { t1 - 1 } else { t1 + h };
+            let pic = read_picture(hour, &read["armies"], &read["wars"], Some(&f["states"]));
+            let (w, m) = front(&pic);
+            let grp = w.groups.iter().find(|x| x.name == g).unwrap();
+            let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
+            let obj = war_objective(&w, &m, &["POL".to_string()]);
+            picked.get_or_insert(obj);
+            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], armies: grp.armies.iter().cloned().collect(),
+                border, objective: obj, deadline: Some(t1 + 10 * 24) };
+            let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour);
+            faults_not_attached += recs.iter().filter(|r| r["fault"] == "group_offensive_not_attached").count();
+            for o in orders.iter().filter(|o| o.tool == "hoi4_army_offensive") {
+                sends.push((hour - t1, o.args.clone(), o.cause.clone()));
+            }
+            for s in ledger.sent.values_mut() {
+                s.state = SentState::Applied;
+            }
+        }
+    }
+    // the states read's order of victory points still to take
+    let mut left: Vec<(f64, u64)> = f["states"]["states"].as_array().unwrap().iter()
+        .filter(|s| s["owner"] == "POL")
+        .map(|s| (s["victory_points"].as_array().into_iter().flatten().filter(|v| v["controller"] != "GER").filter_map(|v| v["victory_points"].as_f64()).sum::<f64>(), s["state_id"].as_u64().unwrap()))
+        .collect();
+    left.sort_by(|a, b| b.0.total_cmp(&a.0));
+    eprintln!("[ended] objective {picked:?}; by points still to take {:?}; offensives sent {sends:?}", &left[..3]);
+    assert!(sends.iter().all(|s| s.0 >= 0), "nothing while the offensive still stands");
+    // one call; the read here never changes, so after a game day the call goes again with a fault
+    // row (once a day at most)
+    assert_eq!(sends.iter().filter(|s| s.0 < 24).count(), 1, "one call: {sends:?}");
+    assert!(sends.len() <= 2, "{sends:?}");
+    assert!(faults_not_attached > 0, "a fault row when the read does not show it after a day");
+    assert!(sends[0].0 <= 1, "within the hour the read shows it ended");
+    assert!(sends[0].1.get("root").is_none() && sends[0].1["army"] == g.as_str(), "the whole group");
+    assert_eq!(sends[0].1["state_id"].as_u64(), Some(left[0].1), "at the state with the most points still to take");
 }

@@ -320,7 +320,17 @@ impl UnitsLane {
     }
 
     /// One game hour.
+    /// The lane's one exit: every order the hour's rules made passes the group-plan guard
+    /// ([`super::emit_guard`]) here and nowhere else.
     pub fn decide(&mut self, pic: &Picture, plan: &Value, outcomes: &[Outcome]) -> HourReport {
+        let mut rep = self.decide_rules(pic, plan, outcomes);
+        let facts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let orders = std::mem::take(&mut rep.orders);
+        rep.orders = super::emit_guard::guard(orders, &facts, &mut self.mem.ledger, pic.hour, &mut rep.records);
+        rep
+    }
+
+    fn decide_rules(&mut self, pic: &Picture, plan: &Value, outcomes: &[Outcome]) -> HourReport {
         let t0 = Instant::now();
         let mut rep = HourReport::default();
         let hour = pic.hour;
@@ -412,7 +422,7 @@ impl UnitsLane {
         // operations: plan rows, then a computed one for an uncovered war front
         ops::from_plan(plan, &mut self.mem.ops, hour);
         if plan["units"]["propose_operations"].as_bool() != Some(false) {
-            if let Some(mut op) = ops::propose(&w, &m, &self.mem.ops, hour) {
+            if let Some(mut op) = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan)) {
                 // the front plan's best route from each axis's front gives its objectives in order
                 if let Some(routes) = self.mem.front_plan.routes.get(&op.enemies[0]) {
                     for axis in op.axes.iter_mut() {
@@ -580,6 +590,13 @@ impl UnitsLane {
         let mut cp = ControlParams::from_plan(plan);
         let now_grouped: BTreeSet<String> = gp.iter().flat_map(|p| p.armies.iter().cloned()).collect();
         cp.never_stop = now_grouped.union(&self.mem.group_armies).cloned().collect();
+        // the armies of a group whose plan stands (its front read, or ours sent and not refused):
+        // no rule of this lane moves or re-plans them; the group's own orders do (the emit guard
+        // refuses whatever still names them)
+        let gfacts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let planned_armies: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
+        cp.never_stop.extend(planned_armies.iter().cloned());
+        rep.writes.push(("units:group_plans".to_string(), gfacts.json()));
         self.mem.group_armies = now_grouped;
         for p in &gp {
             for a in &p.armies {
@@ -648,6 +665,18 @@ impl UnitsLane {
             sp.orders.retain(|(o, why)| match o {
                 StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } if grouped.contains(from) && !grouped.contains(into) => {
                     self.mem.held_structure.push(format!("{from} -> {into} held: {from} is in a running operation's group: {why}"));
+                    false
+                }
+                // no reshaping touches an army of a group whose plan stands, inside the group or
+                // into it (a live bed: 37 merges and detaches after the group offensive emptied
+                // the group's root)
+                // (the operations' groups count from this hour: their front goes this hour)
+                StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } if grouped.contains(from) || grouped.contains(into) => {
+                    self.mem.held_structure.push(format!("{from} -> {into} held: a group whose plan stands owns its armies: {why}"));
+                    false
+                }
+                StructOrder::Group { armies } | StructOrder::Join { armies, .. } if armies.iter().any(|a| grouped.contains(a)) => {
+                    self.mem.held_structure.push(format!("{armies:?} held: an army of a group whose plan stands does not change group: {why}"));
                     false
                 }
                 _ => true,
@@ -811,7 +840,12 @@ impl UnitsLane {
         let gates = rep.records.iter().filter(|r| r["kind"] == "execute_gate").count();
         rep.writes.push(("units:operation".to_string(), json!({"hour": hour, "ops": ops_now,
             "open": faults + gates + lost, "faults": faults, "gates": gates, "own_states_lost": lost})));
-        let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &reshaped, &gp);
+        // (an army of a group whose plan stands draws no line of its own: skipped like one reshaped)
+        // (taken again after the group orders of this hour: a group front sent this hour stands)
+        let gfacts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let planned_now: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
+        let skip: BTreeSet<String> = reshaped.union(&planned_now).cloned().collect();
+        let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &skip, &gp);
         rep.orders.extend(lo);
         rep.records.extend(lr);
         // sea operations: draw in Prepare, launch at the attack, then build up
