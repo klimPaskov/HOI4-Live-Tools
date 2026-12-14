@@ -32497,7 +32497,8 @@ mod tests {
         // refused below its cost: it keeps its cost
         state.pol_pp_at_fail.insert(key, 100.0);
         let (reserve, _) = plan_manage::politics_reserve(&mut state, &read, &plan, START + DAY);
-        assert_eq!(reserve, 200.0);
+        // the reserve is the next pick in line alone (the plan's first: nothing valued), not the sum
+        assert_eq!(reserve, 150.0);
     }
 
     #[test]
@@ -32511,19 +32512,24 @@ mod tests {
             json!({"political_power": {"raw_signed": 100_000_000}}),
         )]);
         let mut state = State::default();
+        // the reserve is the next pick in line alone, never the sum
         let (reserve, _) = plan_manage::politics_reserve(&mut state, &read, &plan, START);
-        assert_eq!(reserve, 300.0);
-        // a week later the picks still hold (their lane's turn)
+        assert_eq!(reserve, 150.0);
+        // a week later the next pick still holds (its lane's turn)
         let (reserve, _) = plan_manage::politics_reserve(&mut state, &read, &plan, START + 7 * DAY);
-        assert_eq!(reserve, 300.0);
-        // past the grace they hold nothing and say why
+        assert_eq!(reserve, 150.0);
+        // past the grace it holds nothing and says why; the pick after it is next, with its own grace
         let (reserve, lines) =
             plan_manage::politics_reserve(&mut state, &read, &plan, START + 8 * DAY);
-        assert_eq!(reserve, 0.0, "{lines:?}");
+        assert_eq!(reserve, 150.0, "{lines:?}");
         assert!(
-            lines[0].contains("payable for 8 days and not bought"),
+            lines[0].contains("X_law not held (payable for 8 days and not bought)"),
             "{lines:?}"
         );
+        assert!(lines.iter().any(|l| l.starts_with("X_adv holds 150")), "{lines:?}");
+        let (reserve, lines) =
+            plan_manage::politics_reserve(&mut state, &read, &plan, START + 17 * DAY);
+        assert_eq!(reserve, 0.0, "{lines:?}");
         // power the picks cannot yet cover is saved for them: no grace runs
         let poor = fake(vec![(
             "hoi4_economy",
@@ -32533,7 +32539,7 @@ mod tests {
         plan_manage::politics_reserve(&mut state, &poor, &plan, START);
         let (reserve, _) =
             plan_manage::politics_reserve(&mut state, &poor, &plan, START + 30 * DAY);
-        assert_eq!(reserve, 300.0);
+        assert_eq!(reserve, 150.0);
     }
 
     #[test]

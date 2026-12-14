@@ -1236,7 +1236,7 @@ fn the_reserve_is_a_delay_weighed_by_value_and_a_declined_decision_is_no_fault()
     let (_, d) = run(json!({"pp": 550.0, "picks": ["law holds 550"], "value": 1.0}), vec![good.clone()]);
     let c = d.records.iter().find(|r| r["kind"] == "choose").unwrap_or_else(|| panic!("{:?}", d.records));
     let why = c["why"].as_str().unwrap();
-    assert!(why.contains("delays the plan's picks by 12 days at 2.00 a day, income measured between reads"), "{why}");
+    assert!(why.contains("delays the plan's next pick by 12 days at 2.00 a day, income measured between reads"), "{why}");
     // a decision the free power pays without touching the reserve is not affected by it
     let (_, d) = run(json!({"pp": 0.0, "picks": []}), vec![good.clone()]);
     assert!(d.orders.iter().any(|o| o.tool == "hoi4_decision_take"), "{:?}", d.records);
@@ -1328,4 +1328,33 @@ fn spirits_and_doctrines_share_one_value_per_experience_scale() {
     let w = d.writes.iter().find(|w| w.key == "xp:spirit_first").expect("spirit_first written");
     assert_eq!(w.value["army"]["cost"], json!(50.0));
     assert_eq!(w.value["army"]["against"]["doctrine"], json!("g_strong"));
+}
+
+/// A 1936 start's records: 9 decisions offered, 1 enabled, and a hold row whose reason was empty
+/// ("none enabled is affordable and unheld"): the one the game enabled (cost 0) is one the plan
+/// never takes, passed over without a word, and the game's rows mark a decision short only of
+/// power as not enabled, so the value never saw it. The row names the never-taken decision, and
+/// a decision held back only by the power is valued and listed as worth taking when it pays.
+#[test]
+fn a_never_taken_decision_is_named_and_one_short_of_power_is_valued() {
+    let plan = json!({"executor": {"core": true}, "decision_rules": [{"decision": "d_never", "never": true}]});
+    let econ = json!({"player": "ZZA", "political_power": {"raw_signed": 41.0 * 100_000.0}, "factory_trigger_count": {"civilian": 30, "military": 20}});
+    let never = json!({"decision": "d_never", "enabled": true, "blocked": null, "cost": 0.0, "active_timer": false,
+        "effects": {"once": {"building:arms_factory": 1.0}}});
+    let short = json!({"decision": "d_short", "enabled": false, "blocked": "political_power", "cost": 50.0, "active_timer": false,
+        "effects": {"once": {"building:arms_factory": 2.0}}});
+    let gated = json!({"decision": "d_gated", "enabled": false, "blocked": "trigger", "cost": 25.0, "active_timer": false,
+        "effects": {"once": {"building:arms_factory": 2.0}}});
+    let mut mem: std::collections::BTreeMap<String, Value> = Default::default();
+    mem.insert("politics:reserve".into(), json!({"pp": 100.0, "picks": ["adviser_k holds 100 (next in line by the plan's order)"], "value": null}));
+    let h0 = crate::plan_predicate::date_hour("1936.1.2").unwrap();
+    let read = json!({"political_power": 41.0, "player_only": true, "decisions": [never, short, gated]});
+    let mut lane = DecisionsLane::default();
+    let d = lane.decide(&pic_of(h0, &["decisions_available"], &[("hoi4_economy", econ), ("hoi4_decisions_state", read)]), &mem, &plan, &[], &[]);
+    assert!(d.orders.is_empty(), "{:?}", d.records);
+    let why = format!("{:?}", d.records);
+    assert!(why.contains("d_never: never taken (the plan's rule)"), "{why}");
+    assert!(why.contains("worth taking when the power pays: d_short (50 power, +"), "{why}");
+    assert!(!why.contains("d_gated"), "a decision the game's trigger holds is not weighed: {why}");
+    assert!(!why.contains("none enabled is affordable and unheld"), "{why}");
 }
