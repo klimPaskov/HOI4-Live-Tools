@@ -62,12 +62,22 @@ OK_CONFIDENCE = ('high', 'medium')
 OTHER = re.compile(r'LINUX|Linux|ELF|Elf|WINDOWS|Windows|WIN_|_WIN|PE_')
 
 
+_ITEMS = [None, None]   # [lines (a strong reference, so its id is never reused), names per line]
+
+
 def item_name(lines, i):
-    for j in range(i, max(-1, i - 400), -1):
-        m = ITEM.match(lines[j])
-        if m:
-            return m.group(4)
-    return ''
+    """The name of the nearest const/static item at or above line i, at most 399 lines up ('' if none).
+    One forward pass per file, kept for the file being scanned (the scan of a line used to walk back up to 400 lines,
+    about 230 million regex matches per run)."""
+    if _ITEMS[0] is not lines:
+        names, last, name = [], -1000, ''
+        for j, text in enumerate(lines):
+            m = ITEM.match(text)
+            if m:
+                last, name = j, m.group(4)
+            names.append(name if j - last < 400 else '')
+        _ITEMS[0], _ITEMS[1] = lines, names
+    return _ITEMS[1][i]
 
 
 def mac_block(lines, i):
