@@ -1392,6 +1392,9 @@ pub fn pending() -> &'static PendingTable {
 /// looked at once per newer image with its own tool and request id (a read; nothing is sent again);
 /// a look two game hours after the post is the last ("never_ran" when still unknown). Returns the
 /// verdicts settled now plus any not yet delivered, and how many still wait.
+/// A verdict slower than this is named in an `[orders_slow]` row.
+const SLOW_VERDICT_MS: f64 = 50.0;
+
 pub fn judge_pending(
     generation: u64,
     hour: i32,
@@ -1409,7 +1412,17 @@ pub fn judge_pending(
         };
         let t = Instant::now();
         let out = image::without_ui(|| image::with_verdict_mode(mode, || call(&p.tool, &p.args)));
-        let mut r = order_result(&p.id, &p.tool, out, ms(t));
+        let took = ms(t);
+        // the orders section's stalls (a picture's orders part up to seconds): each verdict is its tool's own settle
+        // look, run in the picture; a slow one is named with its tool and look
+        if took > SLOW_VERDICT_MS {
+            eprintln!(
+                "[orders_slow] {}",
+                json!({"hour": hour, "tool": p.tool, "mode": format!("{mode:?}"), "ms": took,
+                    "waiting": table.len()})
+            );
+        }
+        let mut r = order_result(&p.id, &p.tool, out, took);
         if r["result"] == "pending" && !last {
             let hour = p.hour.or(Some(hour)); // posted before any image: counted from its first look
             table.back(Pending {
