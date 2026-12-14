@@ -295,19 +295,22 @@ impl UnitsLane {
             if let Some(tag) = pic.body("clock").and_then(|c| c["player"].as_str().or(c["tag"].as_str())) {
                 out.push(("hoi4_states".into(), json!({"query": tag, "owned_only": true, "limit": 1000})));
             }
-            // each enemy at war: its states' victory points and controllers (the objectives' value)
+            // each enemy at war and each target of an owned operation (one prepared in peace
+            // included: its objective is chosen before the war): its states' victory points and
+            // controllers (the objectives' value)
+            let targets: BTreeSet<&String> = self.mem.ops.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter()).collect();
             let enemies: BTreeSet<String> = pic
                 .body("wars")
                 .and_then(|w| w["wars"]["enemies"].as_array().cloned())
                 .into_iter()
                 .flatten()
                 .filter_map(|e| e.as_str().map(str::to_string))
+                .chain(targets.iter().map(|t| t.to_string()))
                 .collect();
-            // the operations' enemies first (a live bed at war with 16 countries read the first 8
-            // alphabetically: Poland never, so Warsaw's victory points were unknown and the
-            // objective fell back to a border state)
+            // the operations' enemies first (a live bed at war with many countries read the first
+            // 8 alphabetically: the target never, so its capital's victory points were unknown
+            // and the objective fell back to a border state)
             let mut enemies: Vec<String> = enemies.into_iter().collect();
-            let targets: BTreeSet<&String> = self.mem.ops.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter()).collect();
             enemies.sort_by_key(|e| !targets.contains(e));
             for e in enemies.into_iter().take(8) {
                 out.push(("hoi4_states".into(), json!({"query": e, "limit": 300})));
