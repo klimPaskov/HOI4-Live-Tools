@@ -2585,6 +2585,40 @@ pub(super) fn edit_need(state: &State, now: GameHour) -> HashMap<String, f64> {
     out
 }
 
+/// The existing template nearest to a wanted layout, by the army experience the changes after
+/// it would cost (the tool's prices: 5 per battalion added or changed, 10 per support company
+/// added, 25 per column added): (name, cost). None without a readable template.
+pub(super) fn nearest_template(want: &Value, want_support: &[String], have: &[Value]) -> Option<(String, f64)> {
+    let cols = |v: &Value| -> Vec<Vec<String>> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| c.as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_string)).collect())
+            .collect()
+    };
+    let w = cols(want);
+    have.iter()
+        .filter_map(|t| {
+            let name = t["template"].as_str()?.to_string();
+            let h = cols(&t["columns"]);
+            if h.is_empty() {
+                return None;
+            }
+            let mut cost = 25.0 * w.len().saturating_sub(h.len()) as f64;
+            for (i, col) in w.iter().enumerate() {
+                for (j, b) in col.iter().enumerate() {
+                    if h.get(i).and_then(|c| c.get(j)) != Some(b) {
+                        cost += 5.0;
+                    }
+                }
+            }
+            let hs: Vec<&str> = t["support"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            cost += 10.0 * want_support.iter().filter(|s| !hs.contains(&s.as_str())).count() as f64;
+            Some((name, cost))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+}
+
 /// Army experience a create costs (the tool's costs: 5 per battalion, 10 per company, 25 per
 /// column after the first).
 fn create_cost(regiments: &Value, support: usize) -> f64 {
@@ -2665,6 +2699,7 @@ fn templates_step(
     let mut waits: Vec<String> = Vec::new();
     let mut refused = false;
     for entry in entries {
+        let mut extra: Vec<String> = Vec::new();
         let name = text(&entry["name"]).trim().to_string();
         if name.is_empty() {
             continue;
@@ -2696,13 +2731,43 @@ fn templates_step(
             .as_str()
             .map(str::trim)
             .filter(|b| !b.is_empty());
-        let edit =
-            base.filter(|b| existing.contains(*b) && (*b == name || !existing.contains(&name)));
+        let mut edit: Option<String> = base
+            .filter(|b| existing.contains(*b) && (*b == name || !existing.contains(&name)))
+            .map(str::to_string);
         if edit.is_none() && existing.contains(&name) {
             state.done.insert(key, now);
             continue;
         }
-        let mut extra: Vec<String> = Vec::new();
+        // never from scratch: a template the game lacks is made as a variant of the nearest
+        // existing one (the experience paid is the difference). One the plan uses itself, or
+        // one the game refuses to change because divisions or lines use it, needs a duplicate
+        // first, which no tool makes yet: the row waits and says so.
+        let mut variant_cost: Option<f64> = None;
+        if edit.is_none() {
+            if let Some(r) = columns(&entry["regiments"]) {
+                let want_support: Vec<String> = strings(entry, "support");
+                let read = tools.call("hoi4_template_get", &json!({})).ok();
+                match read.as_ref().and_then(|rd| nearest_template(&r, &want_support, list(rd, "templates"))) {
+                    Some((near, cost)) => {
+                        let used = templates_in_use(plan).contains(&near) || state.done.contains_key(&format!("tplbusy:{near}"));
+                        if used {
+                            waits.push(format!("{name}: a duplicate of the nearest template {near} is needed ({cost:.0} army experience of changes after it): hoi4_template_duplicate is not built"));
+                            state.skip(now, "tpl", &key, 30 * DAY);
+                            continue;
+                        }
+                        extra.push(format!("variant of the nearest template {near} ({cost:.0} army experience of changes)"));
+                        variant_cost = Some(cost);
+                        edit = Some(near);
+                    }
+                    None => {
+                        waits.push(format!("{name}: no template read to make it from (never from scratch)"));
+                        state.skip(now, "tpl", &key, DAY);
+                        continue;
+                    }
+                }
+            }
+        }
+        let edit = edit.as_deref();
         let mut regimental = strings(entry, "regimental_support");
         if regimental.is_empty() {
             regimental = strings(entry, "regimental");
@@ -2727,6 +2792,7 @@ fn templates_step(
         }
         let need = entry["xp"]
             .as_f64()
+            .or(variant_cost)
             .unwrap_or_else(|| match (&regiments, edit) {
                 (Some(r), None) => create_cost(r, support.len()),
                 _ => 0.0,
@@ -2837,6 +2903,12 @@ fn templates_step(
             // A slot the designer does not open (a fifth row before a doctrine milestone) or a
             // unit not yet researched does not change in a week: rest 90 days and say so (gr1-gr6:
             // Panzer-Division 36 refused slot_locked 9 times). Lint: templates.column_height.
+            // the variant's base turned out to be in use: it needs a duplicate first
+            if variant_cost.is_some() && super::plan_military::code(&why) == "template_in_use" {
+                if let Some(near) = edit {
+                    state.done.insert(format!("tplbusy:{near}"), now);
+                }
+            }
             let days = match super::plan_military::code(&why) {
                 // short of army experience: the designer is not opened again for 30 game days
                 // (live 6 Dec 2026: t_fj at 67 of 120 opened it every round)
@@ -16530,12 +16602,20 @@ mod tests {
         );
     }
 
+    /// Never from scratch: the plan's template is made as a variant of the nearest existing one
+    /// (the experience is the changes' price), once, with the experience guard, and the memory
+    /// survives a restart.
     #[test]
     fn templates_are_created_once_with_the_xp_guard_and_persist() {
         let tools = fake(vec![
             (
                 "hoi4_division_templates",
                 templates_read(&[("Infantry Division", 0)]),
+            ),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Infantry Division", "support": [],
+                    "columns": [["infantry", "infantry", "infantry"], ["infantry", "infantry", "infantry"]]}]}),
             ),
             (
                 "hoi4_doctrines",
@@ -16547,10 +16627,11 @@ mod tests {
                 "mountaineers", "mountaineers", "mountaineers", "artillery_brigade"],
                 "support": ["engineer"], "priority": "elite", "regimental_support": ["x"]}]});
         let mut state = State::default();
-        // 7 battalions * 5 + 1 company * 10 + 2 extra columns * 25 = 95 > 30: waits
+        // after Infantry Division: 7 battalions changed or added * 5 + 1 column * 25 + 1 company
+        // * 10 = 70 > 30: waits (from scratch it would be 95)
         assert_eq!(step(&mut state, &tools, &plan, "l", START).unwrap(), None);
         assert!(actions(&tools).is_empty());
-        assert!(state.manage.notes["templates"].contains("army XP 30 < 95"));
+        assert!(state.manage.notes["templates"].contains("army XP 30 < 70"), "{}", state.manage.notes["templates"]);
         tools.replies.borrow_mut().insert(
             "hoi4_doctrines".into(),
             json!({"experience": {"army": {"value": 120.0}}}),
@@ -16558,10 +16639,12 @@ mod tests {
         let out = step(&mut state, &tools, &plan, "l", START + DAY).unwrap();
         assert_eq!(
             out.as_deref(),
-            Some("template create Alpini: true Verified")
+            Some("template edit Alpini: true Verified")
         );
         let sent = actions(&tools);
-        assert_eq!(sent[0].0, "hoi4_template_create");
+        assert_eq!(sent[0].0, "hoi4_template_edit");
+        assert_eq!(sent[0].1["template"], "Infantry Division");
+        assert_eq!(sent[0].1["new_name"], "Alpini");
         assert_eq!(
             sent[0].1["regiments"],
             json!([
@@ -16612,6 +16695,11 @@ mod tests {
                 "hoi4_doctrines",
                 json!({"experience": {"army": {"value": 67.0}}}),
             ),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Infantry Division", "support": [],
+                    "columns": [["infantry", "infantry"]]}]}),
+            ),
         ]);
         let mut state = State::default();
         for d in 0..5 {
@@ -16629,16 +16717,47 @@ mod tests {
                 templates_read(&[("Infantry Division", 0)]),
             ),
             ("hoi4_doctrines", json!({})),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Infantry Division", "support": [],
+                    "columns": [["infantry", "infantry"]]}]}),
+            ),
         ]);
+        // (made as a variant of Infantry Division: the edit is what the game refuses)
         tools
             .refuse
             .borrow_mut()
-            .insert("hoi4_template_create".into(), "insufficient_experience");
+            .insert("hoi4_template_edit".into(), "insufficient_experience");
         let mut state = State::default();
         for d in 0..29 {
             let _ = step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap();
         }
         assert_eq!(actions(&tools).len(), 1, "{:?}", actions(&tools));
+    }
+
+    /// The nearest template is the one whose changes cost least; one the plan uses itself (or
+    /// one the game refuses as in use) needs a duplicate first, which no tool makes yet: the row
+    /// waits and names the missing tool instead of building from scratch.
+    #[test]
+    fn a_template_is_a_variant_of_the_nearest_and_a_used_nearest_waits_for_a_duplicate() {
+        let have = json!([
+            {"template": "Kav", "support": [], "columns": [["cavalry", "cavalry"]]},
+            {"template": "Inf", "support": ["engineer"], "columns": [["infantry", "infantry", "infantry"], ["infantry", "infantry"]]}]);
+        let want = json!([["infantry", "infantry", "infantry"], ["infantry", "infantry", "artillery_brigade"]]);
+        let near = nearest_template(&want, &["engineer".to_string()], have.as_array().unwrap());
+        assert_eq!(near, Some(("Inf".to_string(), 5.0)));
+        let tools = fake(vec![
+            ("hoi4_division_templates", templates_read(&[("Inf", 0), ("Kav", 0)])),
+            ("hoi4_template_get", json!({"templates": have})),
+            ("hoi4_doctrines", json!({"experience": {"army": {"value": 100.0}}})),
+        ]);
+        // the plan trains Inf itself: it is not changed into the new template
+        let plan = json!({"training": {"template": "Inf"},
+            "templates": [{"id": "t_art", "name": "Inf-Art", "regiments": want, "support": ["engineer"]}]});
+        let mut state = State::default();
+        assert_eq!(step(&mut state, &tools, &plan, "l", START).unwrap(), None);
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        assert!(state.manage.notes["templates"].contains("a duplicate of the nearest template Inf is needed"), "{}", state.manage.notes["templates"]);
     }
 
     #[test]
