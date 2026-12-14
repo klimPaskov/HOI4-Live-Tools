@@ -1088,32 +1088,28 @@ fn idle_dockyards_go_to_the_programme_then_convoys_and_none_stays_free() {
     assert!(d.records.iter().any(|r| r["kind"] == "hold"), "{:?}", d.records);
 }
 
-/// Live: the state read's cost field read 0.0 for a decision that charged 20 political power
-/// (76.69 -> 56.69). A cost read 0 is unknown, never free: no take by value on it; an applied
-/// take's cost is learned from the power the next read shows spent, and priced from then on.
+/// Live: 20 political power left in a batch with a take whose script costs 0 (cause unfound).
+/// The read cost is the price; the power before and after each applied take is recorded, and a
+/// spend beyond the read cost is a fault row.
 #[test]
-fn a_cost_read_zero_is_unknown_and_a_take_teaches_the_real_cost() {
+fn the_power_across_a_take_is_recorded_and_a_spend_beyond_its_cost_is_a_fault() {
     let plan = json!({"executor": {"core": true}});
     let econ = json!({"player": "ZZA", "political_power": {"raw_signed": 76.69 * 100_000.0}, "factory_trigger_count": {"civilian": 30, "military": 20}});
-    let row = |cost: f64| json!({"decision": "d_mill", "enabled": true, "blocked": null, "cost": cost, "active_timer": false,
+    let row = json!({"decision": "d_mill", "enabled": true, "blocked": null, "cost": 0.0, "active_timer": false,
         "effects": {"once": {"building:arms_factory": 2.0}}});
     let mem: std::collections::BTreeMap<String, Value> = Default::default();
     let a = ["decisions_available"];
     let h0 = crate::plan_predicate::date_hour("1937.3.1").unwrap();
+    let read = |pp: f64| json!({"political_power": pp, "player_only": true, "decisions": [row.clone()]});
     let mut lane = DecisionsLane::default();
     let _ = lane.decide(&pic_of(h0, &a, &[("hoi4_economy", econ.clone())]), &mem, &plan, &[], &[]);
-    let read = |pp: f64, cost: f64| json!({"political_power": pp, "player_only": true, "decisions": [row(cost)]});
-    let d = lane.decide(&pic_of(h0 + 1, &a, &[("hoi4_economy", econ.clone()), ("hoi4_decisions_state", read(76.69, 0.0))]), &mem, &plan, &[], &[]);
-    assert!(d.orders.iter().all(|o| o.tool != "hoi4_decision_take"), "{:?}", d.orders);
-    let text = d.records.iter().map(|r| r["why"].to_string()).collect::<Vec<_>>().join(" | ");
-    assert!(text.contains("unknown, not free"), "{text}");
-    // a take the game applied (sent at 76.69), then a read showing 56.69: its cost is 20
-    lane.sent.insert("take:d_mill".into(), ("d_mill".into(), None));
-    lane.sent_pp.insert("take:d_mill".into(), 76.69);
-    let applied = Outcome { id: "take:d_mill".into(), lane: "decisions", tool: "hoi4_decision_take".into(), hour: h0 + 2, result: Result_::Applied };
+    // a cost of 0 is the script's: taken by value
+    let d = lane.decide(&pic_of(h0 + 1, &a, &[("hoi4_economy", econ.clone()), ("hoi4_decisions_state", read(76.69))]), &mem, &plan, &[], &[]);
+    let o = d.orders.iter().find(|o| o.tool == "hoi4_decision_take").unwrap_or_else(|| panic!("{:?}", d.records));
+    assert_eq!(lane.sent_pp.get(&o.id), Some(&(76.69, 0.0)));
+    let applied = Outcome { id: o.id.clone(), lane: "decisions", tool: "hoi4_decision_take".into(), hour: h0 + 2, result: Result_::Applied };
     let _ = lane.decide(&pic_of(h0 + 2, &a, &[("hoi4_economy", econ.clone())]), &mem, &plan, &[applied], &[]);
-    let d = lane.decide(&pic_of(h0 + 3, &a, &[("hoi4_economy", econ.clone()), ("hoi4_decisions_state", read(56.69, 0.0))]), &mem, &plan, &[], &[]);
-    let learn = d.records.iter().find(|r| r["kind"] == "learn").unwrap_or_else(|| panic!("{:?}", d.records));
-    assert!(learn["why"].as_str().unwrap().contains("its cost is 20"), "{learn}");
-    assert_eq!(lane.learned_cost.get("d_mill"), Some(&20.0));
+    let d = lane.decide(&pic_of(h0 + 3, &a, &[("hoi4_economy", econ.clone()), ("hoi4_decisions_state", read(56.69))]), &mem, &plan, &[], &[]);
+    let f = d.records.iter().find(|r| r["kind"] == "fault" && r["by"] == "pool:decisions").unwrap_or_else(|| panic!("{:?}", d.records));
+    assert!(f["why"].as_str().unwrap().contains("76.69 -> 56.69"), "{f}");
 }

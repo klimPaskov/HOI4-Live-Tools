@@ -2157,13 +2157,11 @@ pub struct DecisionsLane {
     state_failed: Option<GameHour>,
     /// the hour the pure state read was last asked
     state_asked: Option<GameHour>,
-    /// decision -> the power a take of it was seen to spend (the read's cost field reads 0 for
-    /// decisions that charge: live, 76.69 -> 56.69 for a cost read 0.0)
-    learned_cost: HashMap<String, f64>,
-    /// order id -> the power held when the take went out
-    sent_pp: HashMap<String, f64>,
-    /// a take the game applied whose cost is learned from the next read of the power
-    learning: Option<(String, f64)>,
+    /// order id -> (the power held when the take went out, the cost the read gave)
+    sent_pp: HashMap<String, (f64, f64)>,
+    /// a take the game applied: the next read of the power is checked against its read cost
+    /// (live: 20 power left in a batch with a take whose script costs 0; the cause is unfound)
+    learning: Option<(String, f64, f64)>,
     /// the own states (hour, rows): what a state-scoped effect is worth
     own_states: Option<(GameHour, Vec<Value>)>,
     gate: Gate,
@@ -2382,16 +2380,17 @@ impl Lane for DecisionsLane {
             }
         }
         let pp_now = self.pp();
-        // a fresh read after an applied take: the power it spent is its cost
-        if let (Some((key, before)), Some((at, _)), Some(now)) = (self.learning.clone(), self.listing.as_ref(), pp_now) {
+        // a fresh read after an applied take: the power before and after against the read cost;
+        // a difference beyond the day's gain is a fault row (its cause is not the take's cost)
+        if let (Some((key, before, cost)), Some((at, _)), Some(now)) = (self.learning.clone(), self.listing.as_ref(), pp_now) {
             if *at > self.changed.unwrap_or(0) {
                 self.learning = None;
                 let spent = before - now;
-                if spent > 0.5 {
-                    self.learned_cost.insert(key.clone(), spent.round());
-                }
-                d.records.push(json!({"kind": "learn", "by": "pool:decisions", "chose": {"id": key},
-                    "why": format!("the take spent {spent:.1} political power ({before:.1} -> {now:.1}): its cost is {}", if spent > 0.5 { format!("{:.0}", spent.round()) } else { "not seen (power gained in between)".into() })}));
+                let kind = if (spent - cost).abs() > 1.0 + 0.1 * cost.abs() && spent > cost { "fault" } else { "spent" };
+                d.records.push(json!({"kind": kind, "by": "pool:decisions", "chose": {"id": key},
+                    "pp": {"before": before, "after": now, "read_cost": cost},
+                    "why": format!("political power {before:.2} -> {now:.2} across the take ({spent:+.2} spent) against a read cost of {cost:.0}{}",
+                        if kind == "fault" { ": the power that left is not the decision's cost" } else { "" })}));
             }
         }
         for o in outcomes {
@@ -2399,8 +2398,8 @@ impl Lane for DecisionsLane {
                 match &o.result {
                     Result_::Pending => continue,
                     Result_::Applied => {
-                        if let Some(before) = self.sent_pp.remove(&o.id) {
-                            self.learning = Some((key.clone(), before));
+                        if let Some((before, cost)) = self.sent_pp.remove(&o.id) {
+                            self.learning = Some((key.clone(), before, cost));
                         }
                         self.held.insert(key.clone(), DecisionHold::Taken(h));
                         if let Some(r) = rule {
@@ -2607,15 +2606,7 @@ impl Lane for DecisionsLane {
                     }
                     continue;
                 }
-                // a cost read 0 is unknown, never free: the power a take was seen to spend, else
-                // no take by value
-                let cost = match r["cost"].as_f64().filter(|c| *c > 0.0).or_else(|| self.learned_cost.get(key).copied()) {
-                    Some(c) => c,
-                    None => {
-                        why_not.push(format!("{key}: worth {value:+.1} factory-years, but its cost reads {} and no take has shown it yet: unknown, not free", r["cost"]));
-                        continue;
-                    }
-                };
+                let cost = r["cost"].as_f64().unwrap_or(0.0);
                 if cost > budget + 1e-6 {
                     short.push(format!("{key} ({cost:.0} power, {value:+.1})"));
                     continue;
@@ -2664,7 +2655,8 @@ impl Lane for DecisionsLane {
         o.objects = vec![format!("decision:{key}")];
         o.cause = format!("{h}:{key}");
         o.max_age = DAY;
-        self.sent_pp.insert(id.clone(), pp);
+        let read_cost = rows.iter().find(|r| r["decision"] == json!(key)).and_then(|r| r["cost"].as_f64()).unwrap_or(0.0);
+        self.sent_pp.insert(id.clone(), (pp, read_cost));
         self.sent.insert(id, (key.clone(), rule));
         // no second take of it until the outcome
         self.pending.insert(key.clone(), h);
