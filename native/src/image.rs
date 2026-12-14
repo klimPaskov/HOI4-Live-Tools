@@ -518,8 +518,15 @@ pub fn set_picture_hook(f: PictureHook) {
 /// The start of a picture: the platform's hook, if any (it never fails the picture).
 pub fn picture_started(hour: Option<i32>) {
     if let Some(f) = PICTURE_HOOK.get() {
-        f(hour);
+        run_picture_hook(*f, hour);
     }
+}
+
+/// The hook runs as a read of the picture: its module request takes a one-off connection at once, never the queue
+/// behind a tool call holding the session lease (a live war bed: the bundle waited 0.96 and 1.25 s there while its
+/// module job took 10 to 20 ms).
+fn run_picture_hook(f: PictureHook, hour: Option<i32>) {
+    with_image_mark(|| f(hour));
 }
 
 /// Install the platform's capturer once (the first call wins).
@@ -1053,5 +1060,21 @@ mod tests {
             "snapshot of a large state took {:.1} ms (bound {bound} ms)",
             capture_ms + walk_ms
         );
+    }
+}
+
+#[cfg(test)]
+mod picture_hook_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SEEN_ON_IMAGE: AtomicBool = AtomicBool::new(false);
+    fn hook(_: Option<i32>) {
+        SEEN_ON_IMAGE.store(super::on_image(), Ordering::SeqCst);
+    }
+    #[test]
+    fn the_picture_hook_runs_as_a_read_of_the_picture_and_never_queues_for_the_lease() {
+        assert!(!super::on_image());
+        super::run_picture_hook(hook, Some(1));
+        assert!(SEEN_ON_IMAGE.load(Ordering::SeqCst), "the bundle request must take the one-off connection");
+        assert!(!super::on_image(), "the mark ends with the hook");
     }
 }
