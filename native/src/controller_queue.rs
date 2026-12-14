@@ -187,6 +187,11 @@ impl Gate {
         g.get_or_insert_with(State::default);
         g
     }
+    /// How many orders wait in the queue now (a test's barrier: an order has arrived once it is counted).
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.lock().as_ref().map_or(0, |s| s.waiting.len())
+    }
     /// Wait for this order's turn: no holder and no waiting order before it. Past the deadline: input_busy naming
     /// the holder.
     pub(crate) fn turn(&self, tool: &str, priority: Priority, deadline: Instant) -> Result<Turn<'_>> {

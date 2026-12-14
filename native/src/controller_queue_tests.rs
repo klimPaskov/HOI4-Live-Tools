@@ -55,18 +55,48 @@ fn waiting_orders_are_served_by_priority_then_arrival() {
         ("event", Priority::Urgent),
     ] {
         let (g, s) = (gate.clone(), state.clone());
+        let queued = gate.waiting();
         joins.push(std::thread::spawn(move || {
             let mut c = g.hold(&s, tool, p, far()).unwrap();
             c.push(tool);
         }));
-        // arrival order is the order of this list
-        std::thread::sleep(Duration::from_millis(15));
+        // arrival order is the order of this list: each order is in the queue before the next is sent
+        while gate.waiting() == queued {
+            std::thread::yield_now();
+        }
     }
     drop(held);
     for j in joins {
         j.join().unwrap();
     }
     assert_eq!(*state.lock().unwrap(), vec!["front", "event", "production", "camera"]);
+}
+
+/// Under load (many waiters of one priority, the holder letting go while they wake), the queue serves them in
+/// the order they entered it: the arrival is stamped under the queue's lock when an order enters, so only the
+/// order of entering decides, never which waiter's thread wakes first.
+#[test]
+fn waiters_of_one_priority_are_served_in_arrival_order_under_load() {
+    let gate = Arc::new(Gate::new());
+    let state = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let held = gate.hold(&state, "holder", Priority::Economy, far()).unwrap();
+    let mut joins = Vec::new();
+    for n in 0..32 {
+        let (g, s) = (gate.clone(), state.clone());
+        let queued = gate.waiting();
+        joins.push(std::thread::spawn(move || {
+            let mut c = g.hold(&s, "army_front", Priority::Urgent, far()).unwrap();
+            c.push(n);
+        }));
+        while gate.waiting() == queued {
+            std::thread::yield_now();
+        }
+    }
+    drop(held);
+    for j in joins {
+        j.join().unwrap();
+    }
+    assert_eq!(*state.lock().unwrap(), (0..32).collect::<Vec<_>>());
 }
 
 #[test]
