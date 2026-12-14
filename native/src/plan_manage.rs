@@ -314,6 +314,9 @@ pub(super) struct Memory {
     /// Per category, the seats the last read of any of its seats listed: (slot, holder, "" for
     /// vacant). A seat whose holder here differs from its memo's is read again.
     pp_listed: HashMap<String, Vec<(i64, String)>>,
+    /// What each idea a politics read listed does (its `effects`), for the value of the plan's
+    /// picks the reserve holds power for.
+    pp_effects: HashMap<String, Value>,
     /// Categories whose seat list is to be read once: the game's own politics alert lit (a seat
     /// may have been vacated by a script), see [`politics_listing`].
     pp_list_due: BTreeSet<String>,
@@ -8900,6 +8903,11 @@ fn memo_of(
 /// Keep what a read of one seat says about every seat of its category (`slots`: holders and
 /// vacancies): the listing [`seat_due`] compares holders with, and the vacant seats.
 fn politics_listed(state: &mut State, category: &str, read: &Value, now: GameHour) {
+    for o in list(read, "options") {
+        if !o["effects"].is_null() {
+            state.manage.pp_effects.insert(text(&o["idea"]).to_string(), o["effects"].clone());
+        }
+    }
     let Some(seats) = read["slots"].as_array() else {
         return;
     };
@@ -9636,8 +9644,42 @@ pub(super) fn politics_reserve(
     plan: &Value,
     now: GameHour,
 ) -> (f64, Vec<String>) {
+    let r = politics_reserve_valued(state, tools, plan, now, None);
+    (r.pp, r.lines)
+}
+
+/// The power the plan's pending picks hold, with what they are worth.
+pub(super) struct Reserve {
+    pub(super) pp: f64,
+    pub(super) lines: Vec<String>,
+    /// the held picks' value in factory-years; None while one is unread or unpriced
+    pub(super) value: Option<f64>,
+    /// held picks whose effects were read and price nothing (the plan is the prior for them)
+    pub(super) unpriced: Vec<String>,
+    /// the read of a held pick's effects that did not answer, with its error
+    pub(super) read_failed: Option<String>,
+}
+
+/// [`politics_reserve`] with the held picks' value in factory-years (with a `lease`): what a take
+/// of other power delays, weighed by the decisions lane against its own value. A held pick whose
+/// idea no politics read has listed yet is read in this hour, without a window
+/// (hoi4_politics_options slots_only with the idea: its effects from the game's scripts).
+pub(super) fn politics_reserve_valued(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+    lease: Option<&str>,
+) -> Reserve {
+    let valued = lease.is_some();
+    let mut unpriced = Vec::new();
+    let mut read_failed = None;
     let mut reserve = 0.0;
     let mut lines = Vec::new();
+    // the held picks' value in factory-years, from their ideas' effects a politics read listed;
+    // None while one of them is unread or unvalued
+    let mut value = Some(0.0);
+    let mut ctx: Option<crate::pick_value::Ctx> = None;
     for (index, pick) in list(plan, "politics").iter().enumerate() {
         let key = super::politics_key(index, pick);
         if state.done.contains_key(&key) {
@@ -9703,12 +9745,42 @@ pub(super) fn politics_reserve(
                 }
                 reserve += cost;
                 lines.push(format!("{idea} holds {cost}"));
+                if let Some(lease) = lease.filter(|_| !state.manage.pp_effects.contains_key(&idea)) {
+                    let category = text(&pick["category"]).to_string();
+                    let args = json!({"category": category, "slot": pick["slot"].as_u64().unwrap_or(0),
+                        "slots_only": true, "ideas": [idea], "lease_token": lease});
+                    match tools.call("hoi4_politics_options", &args) {
+                        Ok(read) if list(&read, "options").iter().any(|o| text(&o["idea"]) == idea && !o["effects"].is_null()) => {
+                            politics_listed(state, &category, &read, now);
+                        }
+                        Ok(_) => read_failed = Some(format!("hoi4_politics_options {category} listed no effects for {idea}")),
+                        Err(e) => read_failed = Some(format!("hoi4_politics_options {category} for {idea}: {e}")),
+                    }
+                }
+                let effects = state.manage.pp_effects.get(&idea).cloned().filter(|_| valued);
+                let v = effects.as_ref().and_then(|e| {
+                    let ctx = ctx.get_or_insert_with(|| {
+                        let economy = tools.call("hoi4_economy", &json!({})).unwrap_or_default();
+                        crate::pick_value::Ctx::from_reads(&economy, None, plan)
+                    });
+                    crate::pick_value::value(e, ctx, plan).map(|(v, _, _)| v)
+                });
+                if effects.is_some() && v.is_none() {
+                    unpriced.push(idea.clone());
+                }
+                value = value.zip(v).map(|(a, b)| a + b);
             }
             Truth::False => lines.push(format!("{idea} not held (its when does not hold)")),
             Truth::Unknown => lines.push(format!("{idea} not held (its when cannot be read)")),
         }
     }
-    (reserve, lines)
+    Reserve {
+        pp: reserve,
+        lines,
+        value: if valued { value } else { None },
+        unpriced,
+        read_failed,
+    }
 }
 
 /// `politics_auto` (default on): political power at or above `threshold` (0; a plan's own number
@@ -14972,6 +15044,39 @@ fn air_plan_batch(
 mod tests {
     use super::super::{date_hour, extras_step, tick};
     use super::*;
+
+    /// The reserve's row carries what its picks are worth (from the effects a politics read
+    /// listed for their ideas), so a decision that delays them is weighed against that value;
+    /// one pick unread leaves the value unread.
+    #[test]
+    fn the_reserve_carries_its_picks_value_from_their_ideas_effects() {
+        let plan = json!({"politics": [
+            {"id": "a", "category": "government", "slot": 5, "idea": "law_a", "cost": 150},
+            {"id": "b", "category": "government", "slot": 6, "idea": "law_b", "cost": 100}]});
+        let tools = fake(vec![
+            ("hoi4_economy", json!({"political_power": {"raw_signed": 10.0 * 100_000.0},
+                "factory_trigger_count": {"civilian": 30, "military": 20}})),
+        ]);
+        let mut state = State::default();
+        let effects = json!({"parts": [{"modifiers": {"production_speed_buildings_factor": 0.1}, "days": null}], "once": {}, "unread": []});
+        politics_listed(&mut state, "government", &json!({"options": [{"idea": "law_a", "effects": effects}]}), START);
+        // law_b unread: read in this hour without a window; the read does not answer here
+        let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
+        assert_eq!(r.pp, 250.0);
+        assert_eq!(r.value, None, "law_b unread");
+        assert!(r.read_failed.as_deref().is_some_and(|f| f.contains("law_b")), "{:?}", r.read_failed);
+        let asked = tools.calls.borrow().iter().filter(|(n, a)| n == "hoi4_politics_options" && a["ideas"] == json!(["law_b"]) && a["slots_only"] == json!(true)).count();
+        assert_eq!(asked, 1, "law_a was listed, only law_b is read");
+        // the read answers: both priced
+        let tools = fake(vec![
+            ("hoi4_economy", json!({"political_power": {"raw_signed": 10.0 * 100_000.0},
+                "factory_trigger_count": {"civilian": 30, "military": 20}})),
+            ("hoi4_politics_options", json!({"slots_only": true, "slots": [], "options": [{"idea": "law_b", "effects": effects}]})),
+        ]);
+        let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
+        assert!(r.value.is_some_and(|v| v > 0.0) && r.read_failed.is_none(), "{:?} {:?}", r.value, r.read_failed);
+        assert_eq!(politics_reserve_valued(&mut state, &tools, &plan, START, None).value, None);
+    }
 
     #[test]
     fn the_offer_windows_maximum_is_read_from_its_refusal() {

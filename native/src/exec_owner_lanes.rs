@@ -439,10 +439,27 @@ impl Lane for ResearchLane {
             if let Some(slot) = slot {
                 self.waiting.remove(&slot);
             }
-            if let (Some(why), Some(tech)) = (not_taken, self.sent.get(&o.id)) {
+            if let (Some(why), Some(tech)) = (not_taken, self.sent.get(&o.id).cloned()) {
                 self.held.insert(tech.clone(), sig);
                 d.records.push(json!({"kind": "hold", "by": "pool:research",
                     "chose": {"id": tech}, "why": format!("the game did not take it ({why}): held until the researched set changes")}));
+                // a sub-technology the game refused: its siblings under the same parent wait too
+                // (the tree's structure, the read's sub_of), until the researched set changes
+                if let Some((_, _, offer)) = &self.offer {
+                    if let Some(parent) = offer["sub_of"][&tech].as_str() {
+                        let siblings: Vec<String> = offer["sub_of"].as_object().into_iter().flatten()
+                            .filter(|(k, p)| p.as_str() == Some(parent) && **k != tech)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        for s in &siblings {
+                            self.held.insert(s.clone(), sig);
+                        }
+                        if !siblings.is_empty() {
+                            d.records.push(json!({"kind": "hold", "by": "pool:research", "chose": {"id": parent},
+                                "why": format!("the game refused {tech}, a sub-technology of {parent}: its siblings {} wait until the researched set changes", siblings.join(", "))}));
+                        }
+                    }
+                }
             }
         }
         // an order unjudged for a day no longer reserves its slot
@@ -2204,6 +2221,18 @@ pub struct DecisionsLane {
     state_asked: Option<GameHour>,
     /// order id -> (the power held when the take went out, the cost the read gave)
     sent_pp: HashMap<String, (f64, f64)>,
+    /// the power last read (hour, amount) and the income measured between reads with no take
+    pp_seen: Option<(GameHour, f64)>,
+    income: Option<f64>,
+    /// a decision of positive value the power pays sat untaken at the last decision (the only
+    /// case a standing alert is a fault)
+    worth_untaken: Option<bool>,
+    /// the signature of the rows a decline was last said for
+    declined_sig: Option<u64>,
+    /// since when the read of the plan's picks' value has not answered, and when its fault was
+    /// last written
+    value_unread_since: Option<GameHour>,
+    value_fault_told: Option<GameHour>,
     /// a take the game applied: the next read of the power is checked against its read cost
     /// (live: 20 power left in a batch with a take whose script costs 0; the cause is unfound)
     learning: Option<(String, f64, f64)>,
@@ -2332,6 +2361,13 @@ impl DecisionsLane {
     }
 }
 
+/// The daily political power gain a read carries (`political_power_daily_gain`, a number or
+/// `{value}`); None while no read carries it.
+fn econ_gain(economy: Option<&Value>) -> Option<f64> {
+    let g = &economy?["political_power_daily_gain"];
+    g.as_f64().or(g["value"].as_f64()).filter(|v| *v > 0.0)
+}
+
 impl Lane for DecisionsLane {
     fn name(&self) -> &'static str {
         "decisions"
@@ -2389,7 +2425,9 @@ impl Lane for DecisionsLane {
         } else {
             self.alert_since = None;
         }
-        d.records.extend(self.watch.see(pic, DECISION_ALERT, "decisions", true, None));
+        // the alert is a fault only while a decision worth taking and paid for sits untaken; a
+        // declined decision is a decision made
+        d.records.extend(self.watch.see(pic, DECISION_ALERT, "decisions", true, self.worth_untaken));
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((h, e.clone()));
         }
@@ -2603,6 +2641,51 @@ impl Lane for DecisionsLane {
             )
             .with_states(self.own_states.as_ref().map_or(&[][..], |(_, r)| r.as_slice()));
             let budget = pp - reserve;
+            // the income measured between reads with no take in between
+            if let Some((at, before)) = self.pp_seen {
+                let days = (h - at) as f64 / DAY as f64;
+                if days >= 1.0 && self.changed.is_none_or(|c| c <= at) {
+                    let x = (pp - before) / days;
+                    self.income = Some(self.income.map_or(x, |i| 0.5 * i + 0.5 * x));
+                }
+            }
+            if self.pp_seen.is_none_or(|(at, _)| h - at >= DAY) {
+                self.pp_seen = Some((h, pp));
+            }
+            // the plan's picks' value (factory-years) where the tick's row carries it; unknown is
+            // not zero: unread, a take that eats into the reserve waits for the read
+            let row = mem.get("politics:reserve").cloned().unwrap_or(Value::Null);
+            let picks_value = row["value"].as_f64();
+            let value_unknown: Option<String> = if picks_value.is_some() || reserve <= 0.0 {
+                self.value_unread_since = None;
+                None
+            } else if let Some(failed) = row["value_read_failed"].as_str() {
+                let since = *self.value_unread_since.get_or_insert(h);
+                if h - since >= DAY && self.value_fault_told.is_none_or(|t| h - t >= DAY) {
+                    self.value_fault_told = Some(h);
+                    d.records.push(json!({"kind": "fault", "by": "pool:decisions", "chose": {"id": "politics:reserve"},
+                        "fault": "picks_value_read_unanswered", "code": "read_unanswered",
+                        "reason": format!("the read of the plan's picks' value has not answered for {} game hours ({failed}); the plan stands as the prior and decisions that would eat into its reserve wait", h - since),
+                        "why": format!("the read of the plan's picks' value has not answered for {} game hours: {failed}", h - since)}));
+                }
+                Some(format!("the picks' value is unread ({failed}){}", if h - since >= DAY { "; the plan stands as the prior" } else { "; read again next hour" }))
+            } else {
+                self.value_unread_since = None;
+                let unpriced: Vec<String> = row["unpriced"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_string)).collect();
+                Some(if unpriced.is_empty() {
+                    "the picks' value is being read".to_string()
+                } else {
+                    format!("the picks' value is not priced ({} price nothing the model reads); the plan stands as the prior", unpriced.join(", "))
+                })
+            };
+            // the income: measured between reads, else a daily gain a read carries
+            let (income, income_from) = match self.income.filter(|i| *i > 0.0) {
+                Some(i) => (Some(i), "measured between reads"),
+                None => match econ_gain(self.economy.as_ref().map(|(_, e)| e)) {
+                    Some(i) => (Some(i), "the economy read's daily gain"),
+                    None => (None, "unmeasured: no read carries the daily gain and no two reads a day apart without a take yet"),
+                },
+            };
             // a decision the plan's rules time is left to them while every rule of it is known
             // not to hold now (its date, its condition) or used up; a rule nobody can read is a
             // prior, and its decision is judged by value
@@ -2620,6 +2703,7 @@ impl Lane for DecisionsLane {
             };
             let mut best: Option<(f64, String, String, f64, f64)> = None;
             let mut short: Vec<String> = Vec::new();
+            let mut worth_left = false;
             for r in &rows {
                 let key = r["decision"].as_str().unwrap_or("");
                 if !key.is_empty() && left_to_rules(key) && r["enabled"] == json!(true) {
@@ -2649,20 +2733,47 @@ impl Lane for DecisionsLane {
                     // a priced cost against an unpriced gain (a decision that occupies factories
                     // for slots or a state's construction speed) is not a verdict
                     if unvalued.is_empty() {
-                        why_not.push(format!("{key}: worth {value:+.1} factory-years ({})", terms.join(", ")));
+                        why_not.push(format!("{key}: worth {value:+.1} factory-years against its cost of {:.0} political power ({})", r["cost"].as_f64().unwrap_or(0.0), terms.join(", ")));
                     } else {
                         why_not.push(unpriced(&format!(": its priced part {value:+.1} factory-years ({}) against {}", terms.join(", "), unvalued.join(", "))));
                     }
                     continue;
                 }
                 let cost = r["cost"].as_f64().unwrap_or(0.0);
-                if cost > budget + 1e-6 {
+                if cost > pp + 1e-6 {
                     short.push(format!("{key} ({cost:.0} power, {value:+.1})"));
                     continue;
                 }
+                // power the plan's picks are saving for: the take delays them by what it spends
+                // below the reserve over the income; it is taken when its value beats what the
+                // delay costs the picks (their value for the days lost), said in the row
+                let into = (cost - budget.max(0.0)).max(0.0);
+                let delay = if into <= 0.0 {
+                    String::new()
+                } else if let Some(why) = &value_unknown {
+                    why_not.push(format!("{key}: worth {value:+.1} factory-years, held: it would spend {into:.0} of the {reserve:.0} the plan's picks save for and {why}"));
+                    continue;
+                } else if income.is_none() {
+                    why_not.push(format!("{key}: worth {value:+.1} factory-years, held: it would spend {into:.0} of the {reserve:.0} the plan's picks save for and the power income is {income_from}"));
+                    continue;
+                } else {
+                    let days = income.map(|i| into / i);
+                    let lost = match (days, picks_value) {
+                        (Some(dd), Some(pv)) => Some(pv * dd / 365.0),
+                        _ => None,
+                    };
+                    if let Some(lost) = lost.filter(|l| *l >= value) {
+                        worth_left = true;
+                        why_not.push(format!("{key}: worth {value:+.1} factory-years, but it delays the plan's picks {:.0} days, worth {lost:.1}", days.unwrap_or(0.0)));
+                        continue;
+                    }
+                    format!("; it delays the plan's picks by {} ({into:.0} of the {reserve:.0} they save for{})",
+                        days.map_or(String::new(), |dd| format!("{dd:.0} days at {:.2} a day, income {income_from}", income.unwrap_or(0.0))),
+                        lost.map_or(String::new(), |l| format!(", the delay worth {l:.1} factory-years")))
+                };
                 let per = value / cost.max(1.0);
                 if best.as_ref().is_none_or(|b| per > b.0) {
-                    best = Some((per, key.to_string(), terms.join(", "), value, cost));
+                    best = Some((per, key.to_string(), format!("{}{delay}", terms.join(", ")), value, cost));
                 }
             }
             if !short.is_empty() {
@@ -2671,6 +2782,7 @@ impl Lane for DecisionsLane {
                     short.join(", ")
                 ));
             }
+            self.worth_untaken = Some(worth_left && best.is_none());
             if let Some((_, key, terms, value, cost)) = best {
                 pick = Some((key, None, None, format!(
                     "by value: {value:+.1} factory-years for {cost:.0} political power ({terms}); {:.0} free above the plan's picks' {reserve:.0}",
@@ -2679,6 +2791,20 @@ impl Lane for DecisionsLane {
             }
         }
         let Some((key, target, rule, why)) = pick else {
+            // the decisions judged not worth taking are a decision made: said once per change
+            // of the rows
+            let declined: Vec<&String> = why_not.iter().filter(|w| w.contains(": worth ") && !w.contains("delays")).collect();
+            let sig = owners::signature(&rows.iter().map(|r| format!("{}|{}|{}", r["decision"], r["enabled"], r["blocked"])).collect::<Vec<_>>());
+            if !declined.is_empty() && self.declined_sig != Some(sig) {
+                self.declined_sig = Some(sig);
+                for w in &declined {
+                    d.records.push(json!({"kind": "decline", "by": "pool:decisions", "chose": {"id": w.split(':').next().unwrap_or("")},
+                        "why": format!("declined: {w}")}));
+                }
+            }
+            if self.worth_untaken.is_none() {
+                self.worth_untaken = Some(false);
+            }
             // what the value judged first (each with its numbers), then the rules
             let shown: Vec<String> = why_not.iter().take(8).cloned().collect();
             let offered = rows.iter().filter(|r| r["enabled"] == json!(true)).count();

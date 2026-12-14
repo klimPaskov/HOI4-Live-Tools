@@ -17757,7 +17757,8 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
     // the political power the plan's own picks hold (the politics lane's reserve): the core's
     // decisions lane spends only what is above it (read before the core's lock is taken)
     let now = state.clock;
-    let (reserve, reserve_picks) = plan_manage::politics_reserve(state, tools, plan, now);
+    let held = plan_manage::politics_reserve_valued(state, tools, plan, now, Some(lease));
+    let (reserve, reserve_picks) = (held.pp, held.lines.clone());
     // the experience the tick's own spends hold back (templates, designs, its own rows): the
     // core's experience lane spends only what is above it
     let xp_reserve = if crate::exec_owner_lanes::owned_by_core(plan, "officer_corps") {
@@ -17796,7 +17797,7 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
             .or_insert_with(|| new_core(plan_path));
         c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
         // the picks the tick's politics lane holds the power for, named in the decisions' rows
-        c.mem.insert("politics:reserve".into(), json!({"pp": reserve, "picks": reserve_picks, "writer": "tick:politics"}));
+        c.mem.insert("politics:reserve".into(), json!({"pp": reserve, "picks": reserve_picks, "value": held.value, "unpriced": held.unpriced, "value_read_failed": held.read_failed, "writer": "tick:politics"}));
         if let Some(w) = &whens {
             c.mem.insert(crate::exec_owner_lanes::WHEN_ROW.into(), w.clone());
         }
@@ -22962,6 +22963,39 @@ mod tests {
         assert!(!state.done.contains_key("airfar:JG 136"));
     }
 
+    /// A plan that names no air at all, at war with an own battle fought: the wings fly their
+    /// war missions, the fighters' superiority first (a live 1939 start kept every wing on peace
+    /// training through the war: the default missions were off without the plan's key).
+    #[test]
+    fn without_an_air_key_the_wings_fly_at_war_while_fighting_and_superiority_goes_first() {
+        struct Front(std::cell::RefCell<Vec<(String, Value)>>);
+        impl Tools for Front {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                self.0.borrow_mut().push((name.to_string(), args.clone()));
+                match name {
+                    "hoi4_wars" => Ok(json!({"borders": [{"neighbour_tag": "ZZB", "hostile": true,
+                        "own_border_states": [56], "neighbour_states": [35]}]})),
+                    "hoi4_armies" => Ok(json!({"armies": []})),
+                    "hoi4_battles" => Ok(json!({"battles": 2})),
+                    "hoi4_air" => Ok(json!({"air_bases": [{"state_id": 56, "free": 400}],
+                        "wings": [
+                        {"wing": "B1", "aircraft_type": "medium_plane_airframe_0", "aircraft": 80,
+                         "standing_by": true, "missions": ["training"], "air_base": {"state_id": 56}},
+                        {"wing": "F1", "aircraft_type": "fighter_equipment_1", "aircraft": 100,
+                         "standing_by": true, "missions": ["training"], "air_base": {"state_id": 56}}]})),
+                    _ => Ok(json!({"receipt": {"status": "Verified"}})),
+                }
+            }
+        }
+        let tools = Front(Default::default());
+        let mut state = State { war_active: true, ..State::default() };
+        air_war_missions(&mut state, &tools, &json!({}), "l", START).unwrap().unwrap();
+        let sent: Vec<Value> = tools.0.borrow().iter().filter(|(n, _)| n == "hoi4_air_mission").map(|(_, a)| a.clone()).collect();
+        assert_eq!(sent.first().map(|a| a["mission"].clone()), Some(json!("air_superiority")), "{sent:?}");
+        assert_eq!(sent[0]["wing"], json!("F1"));
+        assert_eq!(sent[0]["state_id"], json!(35));
+    }
+
     /// builder 234, from w189a and w215a (1940.05.11-06.14): the plan set `air.war_missions`
     /// false (w155a's quiet-winter fuel burn) and its `air_plan` named only fighters and close
     /// air support, so the 7 medium-bomber wings (Kampfgeschwader 152-155, 253, KG 1, KG 2) had
@@ -22978,6 +23012,8 @@ mod tests {
                         "own_border_states": [56, 42], "neighbour_states": [35]}]})),
                     "hoi4_armies" => Ok(json!({"armies": [{"plan": [{"offensives": [
                         {"executing": true, "target": {"states": [35]}}]}]}]})),
+                    // a quiet front: no own land battle
+                    "hoi4_battles" => Ok(json!({"battles": 0})),
                     "hoi4_air" => Ok(json!({"air_bases": [{"state_id": 56, "free": 400}],
                         "wings": [
                         {"wing": "Kampfgeschwader 154", "aircraft_type": "medium_plane_airframe_0",
@@ -23025,17 +23061,27 @@ mod tests {
         assert_eq!(sent[0]["wings"].as_array().map(Vec::len), Some(2), "{out}");
         // the operation ends: the mode is off again; `false` never flies, `true` always does
         state.done.insert("op:op_lowlands:end".into(), START + DAY);
-        assert!(!default_war_missions_on(&state, &plan, START + DAY));
+        let quiet = fake(vec![("hoi4_battles", json!({"battles": 0}))]);
+        let fought = fake(vec![("hoi4_battles", json!({"battles": 3}))]);
+        assert!(!default_war_missions_on(&state, &plan, START + DAY, &quiet));
         assert!(!default_war_missions_on(
             &state,
             &json!({"air": {"war_missions": false}}),
-            START
+            START,
+            &fought
         ));
         assert!(default_war_missions_on(
             &state,
             &json!({"air": {"war_missions": true}}),
-            START + DAY
+            START + DAY,
+            &quiet
         ));
+        // at war an own battle flies the wings, under "operations" and under a plan that names no
+        // air at all; a quiet front does not; an unreadable battle read at war is not quiet
+        assert!(default_war_missions_on(&state, &plan, START + DAY, &fought));
+        assert!(default_war_missions_on(&state, &json!({}), START + DAY, &fought));
+        assert!(!default_war_missions_on(&state, &json!({}), START + DAY, &quiet));
+        assert!(default_war_missions_on(&state, &json!({}), START + DAY, &fake(vec![])));
     }
 
     #[test]

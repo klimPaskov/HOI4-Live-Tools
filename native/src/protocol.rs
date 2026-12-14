@@ -1781,8 +1781,15 @@ impl Server {
                             (x.to_string(), json!(crate::tech_tree::toward(&prereqs, &metas, &done, x)))
                         })
                         .collect();
+                    // the parent a sub-technology hangs under: a refusal of one holds its
+                    // siblings (the game refused sub-technologies offered as open, live 1936)
+                    let parents = crate::tech_tree::sub_parents(&metas);
+                    let sub_of: serde_json::Map<String, Value> = open
+                        .iter()
+                        .filter_map(|t| parents.get(t).map(|p| (t.clone(), json!(p))))
+                        .collect();
                     return Ok(json!({"technologies": open, "available_only": true,
-                        "start_years": start_years, "details": details, "toward": toward,
+                        "start_years": start_years, "details": details, "toward": toward, "sub_of": sub_of,
                         "note": "not researched, every path parent and dependency researched, no exclusive partner researched, no scripted allow gate (game files); a DLC-dependent folder may still be inactive"}));
                 }
                 let filter = object
