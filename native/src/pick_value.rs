@@ -439,7 +439,6 @@ fn effects_at(block: &[Entry], lk: &Lookup, item: &mut Item, depth: usize) {
                 let id = match v {
                     Val::Scalar(s) => Some(s.trim().to_string()),
                     Val::Block(b) => b.text("id").map(str::to_string),
-                    _ => None,
                 };
                 match id.as_ref().and_then(|i| lk.events.get(i)) {
                     Some(options) if !options.is_empty() => {
