@@ -647,10 +647,22 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
     let mut taken: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
     for (_, op, enemies, border) in cand {
+        // a group most of whose border divisions cover another neighbour with divisions across
+        // is that border's screen, never the operation's group
+        let sides = super::alloc::state_sides(m, &enemies.iter().cloned().collect());
+        let screen = |g: &super::world::Group| {
+            let (mut at, mut sc) = (0usize, 0usize);
+            for a in g.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])) {
+                let by = super::alloc::army_side_divs(w, a, &sides);
+                at += by.get(&super::alloc::Side::Attack).map_or(0, Vec::len);
+                sc += by.get(&super::alloc::Side::Screen).map_or(0, Vec::len);
+            }
+            sc > at
+        };
         let best = w
             .groups
             .iter()
-            .filter(|g| !taken.contains(&g.name) && home.get(&g.name) == Some(&op.id))
+            .filter(|g| !taken.contains(&g.name) && home.get(&g.name) == Some(&op.id) && !screen(g))
             .map(|g| (on(g, &border), g))
             .filter(|(n, _)| *n > 0)
             .max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name)));

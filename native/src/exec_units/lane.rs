@@ -917,7 +917,11 @@ impl UnitsLane {
         {
             self.mem.structure_day = Some(hour);
             self.mem.structure_armies = army_set;
-            let mut sp = alloc::structure_with(&w, &out.task_armies, &out.busy, &alloc::hold_needs(&w, &m));
+            // by border and role: the land operations' targets are attacked, every other
+            // neighbour with divisions across keeps its cover
+            let targets: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == ops::Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
+            let sides = alloc::state_sides(&m, &targets);
+            let mut sp = alloc::structure_sided(&w, &out.task_armies, &out.busy, &alloc::hold_needs(&w, &m), &sides);
             // at war the structure never strips a border: a merge or transfer out of an army on a
             // hostile border state goes only to an army on the same piece (a shared state);
             // armies behind the line move freely (a live 1939 war bed: East Prussia uncovered while armies
@@ -952,7 +956,8 @@ impl UnitsLane {
                         _ => return true,
                     };
                     let f = stands(from);
-                    let keep = f.is_disjoint(&border) || !f.is_disjoint(&stands(into));
+                    // (a new army of the divisions where they stand strips nothing)
+                    let keep = into.is_empty() || f.is_disjoint(&border) || !f.is_disjoint(&stands(into));
                     if !keep {
                         self.mem.held_structure.push(format!("{from} -> {into} held at war (it would strip the border): {why}"));
                     }
@@ -995,7 +1000,7 @@ impl UnitsLane {
             let mut held_now: Vec<String> = Vec::new();
             sp.orders.retain(|(o, why)| {
                 let armies: Vec<String> = match o {
-                    StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } => vec![from.clone(), into.clone()],
+                    StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } => [from, into].into_iter().filter(|a| !a.is_empty()).cloned().collect(),
                     StructOrder::Group { armies } => armies.clone(),
                     StructOrder::Join { armies, group } => armies.iter().cloned().chain(std::iter::once(group.clone())).collect(),
                 };
@@ -1015,6 +1020,12 @@ impl UnitsLane {
                         "hoi4_army_merge",
                         json!({"source": from, "target": into}),
                         format!("army:{from}|merge|{into}"),
+                    ),
+                    // (no `into`: a new army of the divisions, outside any group)
+                    StructOrder::Detach { from, into, divisions } if into.is_empty() => (
+                        "hoi4_army_detach",
+                        json!({"army": from, "divisions": divisions}),
+                        format!("army:{from}|cover|{}", divisions.first().map_or("", String::as_str)),
                     ),
                     StructOrder::Detach { from, into, divisions } => (
                         "hoi4_army_detach",

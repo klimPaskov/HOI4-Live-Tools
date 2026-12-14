@@ -656,12 +656,17 @@ fn axes_against(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>) 
 }
 
 /// As `axes_against`; `ahead`: the border with `tag` at any relation (no war yet).
+/// AN OPERATION NEVER UNCOVERS ANOTHER BORDER: an army most of whose border divisions are the
+/// cover of another neighbour with divisions across (a live bed: 23 of 24 on the western border,
+/// one on the target's) is no axis; the structure detaches its one into an army of the attack.
 fn axes_facing(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>, ahead: bool) -> Vec<Axis> {
+    let sides = super::alloc::state_sides(m, &BTreeSet::from([tag.to_string()]));
+    let cover = |a: &str| w.army_index.get(a).is_some_and(|i| super::alloc::army_side(w, &w.armies[*i], &sides) == super::alloc::Side::Screen);
     let mut per_army: BTreeMap<String, (BTreeSet<StateId>, Vec<StateId>)> = BTreeMap::new();
     for s in m.segments.iter().filter(|s| (ahead || s.relation == Relation::War) && s.tag == tag) {
         for i in &s.own {
             let Some(a) = w.divs[*i].army.as_deref() else { continue };
-            if taken.contains(a) {
+            if taken.contains(a) || cover(a) {
                 continue;
             }
             let e = per_army.entry(a.to_string()).or_default();
