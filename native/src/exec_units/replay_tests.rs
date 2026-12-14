@@ -1948,3 +1948,33 @@ fn every_rule_acting_at_war_is_counted_and_the_diagnostic_sends_only_the_group_p
         eprintln!("[plain bed {i}] silenced rules (orders each wanted): {silenced:?}");
     }
 }
+
+/// ONE STRUCTURE ORDER SET A PASS AND DAILY STOP ROWS, on both recorded war beds' full read
+/// sequences through the core's gate: no two structure orders of one hour name the same army
+/// (a live bed created two groups from overlapping armies in one hour), and an operation's stop of
+/// an army is one row a game day per cause (a live bed wrote 7,020, one every picture).
+#[test]
+fn one_structure_set_an_hour_and_one_stop_row_a_day_on_two_beds() {
+    use std::collections::BTreeMap;
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    for bed in f["beds"].as_array().unwrap() {
+        let run = run_war_bed_gated(bed, &mut |_, _| None);
+        let mut by_hour: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+        for (h, o) in &run.sent {
+            let armies: Vec<String> = match o.tool.as_str() {
+                "hoi4_army_merge" => vec![o.args["source"].as_str().unwrap().into(), o.args["target"].as_str().unwrap().into()],
+                "hoi4_army_group_create" => o.args["armies"].as_array().unwrap().iter().filter_map(|a| a.as_str().map(String::from)).chain(o.args["group"].as_str().map(String::from)).collect(),
+                "hoi4_army_detach" if o.cause.contains("stretch") || !o.args["into"].is_null() && o.objects.is_empty() => vec![o.args["army"].as_str().unwrap().into(), o.args["into"].as_str().unwrap().into()],
+                _ => continue,
+            };
+            let seen = by_hour.entry(*h).or_default();
+            assert!(armies.iter().all(|a| !seen.contains(a)), "hour {h}: {armies:?} after {seen:?}");
+            seen.extend(armies);
+        }
+        let mut stops: BTreeMap<(String, String, i64), u32> = BTreeMap::new();
+        for r in run.records.iter().filter(|r| r["kind"] == "operation_stop") {
+            *stops.entry((r["army"].to_string(), r["reason"].to_string(), r["hour"].as_i64().unwrap().div_euclid(24))).or_default() += 1;
+        }
+        assert!(stops.values().all(|n| *n == 1), "{stops:?}");
+    }
+}

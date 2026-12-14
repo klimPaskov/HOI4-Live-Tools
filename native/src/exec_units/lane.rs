@@ -804,6 +804,17 @@ impl UnitsLane {
             let may_give = |a: &super::world::Army| {
                 !cp.never_stop.contains(&a.name) && !out.task_armies.contains(&a.name) && !holders.contains(&a.name) && a.states.keys().all(|s| !hostile.contains(s))
             };
+            // no division moves on a need computed from an incomplete read: the states read (each
+            // enemy state's divisions and controllers) must have answered (a live bed: the first
+            // pictures counted the whole enemy army against the stretch, need 98, and 13 divisions
+            // were moved in before the read corrected it to 2)
+            if self.mem.states_day.is_none() {
+                if self.mem.stretch_rows.insert(format!("{}|size_waits|{}", st.op, hour.div_euclid(DAY))) {
+                    rep.records.push(json!({"kind": "stretch_size_waits", "operation": st.op, "hour": hour, "states": st.states,
+                        "reason": "no states read has answered yet: the enemy next to the stretch is not read state by state, so its need is not sized"}));
+                }
+                continue;
+            }
             let Some(sz) = super::stretch::size(&w, st, &self.mem.ports, may_give) else { continue };
             let key = format!("{}|sized|{:?}|{}|{}|{:?}", st.op, st.states, sz.taken, sz.short, sz.front_states);
             if self.mem.stretch_rows.insert(key) {
@@ -840,7 +851,10 @@ impl UnitsLane {
         for p in &gp {
             for a in &p.armies {
                 if let Some((false, why)) = out.armies_want.get(a) {
-                    rep.records.push(json!({"kind": "operation_stop", "operation": p.op, "army": a, "hour": hour, "reason": why}));
+                    // once a game day per army and cause (a live bed: 7,020 rows, one every picture)
+                    if self.mem.stretch_rows.insert(format!("stop|{}|{a}|{why}|{}", p.op, hour.div_euclid(DAY))) {
+                        rep.records.push(json!({"kind": "operation_stop", "operation": p.op, "army": a, "hour": hour, "reason": why}));
+                    }
                 }
             }
         }
@@ -968,6 +982,28 @@ impl UnitsLane {
                 }
             }
             for h in std::mem::take(&mut self.mem.held_structure) {
+                rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": "hold", "reason": h}));
+            }
+            // ONE STRUCTURE ORDER SET A PASS, NO TWO ON THE SAME ARMIES (a live bed: two groups
+            // created in one hour from overlapping armies, one left nearly empty; merges then
+            // refused army_unknown on armies an earlier order had changed): an order naming an
+            // army an earlier order of this pass names waits for the next pass's read
+            let mut named: BTreeSet<String> = BTreeSet::new();
+            let mut held_now: Vec<String> = Vec::new();
+            sp.orders.retain(|(o, why)| {
+                let armies: Vec<String> = match o {
+                    StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } => vec![from.clone(), into.clone()],
+                    StructOrder::Group { armies } => armies.clone(),
+                    StructOrder::Join { armies, group } => armies.iter().cloned().chain(std::iter::once(group.clone())).collect(),
+                };
+                if armies.iter().any(|a| named.contains(a)) {
+                    held_now.push(format!("{armies:?} held to the next pass: an earlier order of this pass names one of them ({why})"));
+                    return false;
+                }
+                named.extend(armies);
+                true
+            });
+            for h in held_now {
                 rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": "hold", "reason": h}));
             }
             for (o, why) in sp.orders {
