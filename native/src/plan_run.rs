@@ -3626,7 +3626,20 @@ impl State {
             return None;
         }
         let lane = if self.sched.cur_lane.is_empty() { "war" } else { self.sched.cur_lane };
-        let mut row = crate::ownership::check(&format!("tick:{lane}"), name, facts).err()?;
+        let checked = crate::ownership::check(&format!("tick:{lane}"), name, facts);
+        // a delegate's order goes out under its owner's name: one row a game day per lane and tool
+        if let Some(d) = crate::ownership::delegate_of(lane, facts).filter(|d| checked.is_ok() && d.sends.contains(&name)) {
+            let told = format!("owndel:{lane}:{name}");
+            if self.done.get(&told).is_none_or(|t| self.clock.saturating_sub(*t) >= DAY) {
+                self.done.insert(told, self.clock);
+                let row = json!({"kind": "ownership_delegate", "owner": d.owner, "executed_by": format!("tick:{lane}"),
+                    "tool": name, "step": tag, "hour": self.clock});
+                eprintln!("[ownership_delegate] {row}");
+                crate::watch::feed().note("ownership_delegate", false, row);
+            }
+            return None;
+        }
+        let mut row = checked.err()?;
         let why = format!("ownership_violation: {}", row["why"].as_str().unwrap_or(""));
         let told = format!("ownblk:{lane}:{name}");
         if self.done.get(&told).is_none_or(|t| self.clock.saturating_sub(*t) >= DAY) {

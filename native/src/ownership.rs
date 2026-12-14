@@ -92,11 +92,13 @@ pub const FAMILIES: &[Family] = &[
     Family { name: "events", tools: &["hoi4_event_choose"], core_lane: "", when: CoreWhen::Never, tick_lane: "events" },
     Family { name: "templates", tools: &["hoi4_template_edit", "hoi4_template_create", "hoi4_template_delete", "hoi4_template_rename"], core_lane: "", when: CoreWhen::Never, tick_lane: "templates" },
     Family { name: "commanders", tools: &["hoi4_army_commander", "hoi4_general_trait"], core_lane: "", when: CoreWhen::Never, tick_lane: "command" },
-    Family { name: "air", tools: &["hoi4_air_mission", "hoi4_air_rebase", "hoi4_air_assign", "hoi4_air_hold", "hoi4_air_wing_create"], core_lane: "", when: CoreWhen::Never, tick_lane: "air_plan" },
+    Family { name: "air", tools: &["hoi4_air_mission", "hoi4_air_rebase", "hoi4_air_assign", "hoi4_air_hold", "hoi4_air_wing_create", "hoi4_air_attach"], core_lane: "", when: CoreWhen::Never, tick_lane: "air_plan" },
     Family { name: "doctrines", tools: &["hoi4_doctrine_adopt"], core_lane: "", when: CoreWhen::Never, tick_lane: "doctrines" },
     Family { name: "mio", tools: &["hoi4_mio_line", "hoi4_mio_trait", "hoi4_mio_policy"], core_lane: "", when: CoreWhen::Never, tick_lane: "mio" },
     Family { name: "intelligence", tools: &["hoi4_operative_recruit", "hoi4_operative_mission"], core_lane: "", when: CoreWhen::Never, tick_lane: "intelligence" },
     Family { name: "trade", tools: &["hoi4_trade", "hoi4_auto_import"], core_lane: "", when: CoreWhen::Never, tick_lane: "trade" },
+    // the fleets: the tick's navy step is their one owner (no core lane of them yet)
+    Family { name: "fleets", tools: &["hoi4_fleet_mission", "hoi4_fleet_region", "hoi4_fleet_create", "hoi4_fleet_admiral", "hoi4_fleet_assign", "hoi4_fleet_merge", "hoi4_fleet_split", "hoi4_fleet_reserve"], core_lane: "", when: CoreWhen::Never, tick_lane: "navy" },
 ];
 
 /// A resource the orders spend and the families that spend it.
@@ -123,49 +125,125 @@ pub const RESOURCES: &[Resource] = &[
     Resource { name: "input_route", spent_by: &["army", "diplomacy", "politics", "commanders", "air", "officer_corps", "mio", "intelligence", "templates", "doctrines", "events", "focus"] },
 ];
 
+/// How a tick lane stands to the owner of its domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ruling {
+    /// the owner decides the same thing: the lane is switched off (kept, not deleted) and an
+    /// order from it is refused at the exit
+    Competing,
+    /// the lane does something its owner does not do yet: it runs as the owner's delegate, and
+    /// its orders of the tools it sends (`sends`) pass the exit under the owner's name
+    Delegate,
+}
+
 /// One decision domain of the tick: the lane, the owner of its domain (`core:<lane>` or
-/// `tick:<lane>`), when that owner holds it, and what the lane did that its owner does not do
-/// yet (said in the switched-off row; empty: nothing known).
+/// `tick:<lane>`), when that owner holds it, the ruling, the order tools the lane sends, why it
+/// is ruled so and what it does that its owner does not (a delegate's work; for a competing lane,
+/// what is left for its owner to take over: said in the day row; empty: nothing known).
 pub struct Domain {
     pub lane: &'static str,
     pub owner: &'static str,
     when: CoreWhen,
+    pub ruling: Ruling,
+    pub sends: &'static [&'static str],
+    pub reason: &'static str,
     pub gap: &'static str,
 }
 
-/// THE TICK'S DOMAINS THAT HAVE ANOTHER OWNER (the consolidation groups, owner on the left).
-/// A lane here is switched off while its owner holds the domain; a tick lane not here owns its
-/// own domain. Lanes that also send a family only they own (the war lane's declarations, the
-/// command lane's generals, the structure's field marshals, the armies' commanders) are not
-/// here: they keep running and their orders of a family another owner holds are refused at the
-/// tick's exit (`check`).
+use Ruling::{Competing, Delegate};
+
+/// THE TICK'S DOMAINS THAT HAVE ANOTHER OWNER (the consolidation groups, owner on the left),
+/// each ruled from what the lane's code sends and decides. A competing lane is switched off while
+/// its owner holds the domain; a delegate runs and its orders pass under its owner's name; a tick
+/// lane not here owns its own domain. Lanes that also send a family only they own (the war lane's
+/// declarations, the command lane's generals, the structure's field marshals, the armies'
+/// commanders) are not here: they keep running and their orders of a family another owner holds
+/// are refused at the tick's exit (`check`).
 pub const DOMAINS: &[Domain] = &[
-    // the core's units lane: the armies' fronts, plans, moves, groups, rests
-    Domain { lane: "idle_armies", owner: "core:units", when: CoreWhen::UnitsHosted, gap: "" },
-    Domain { lane: "rests", owner: "core:units", when: CoreWhen::UnitsHosted, gap: "a division resting by the plan's rest rows is sent back when its rest is over: the units lane rotates by its own strength reads, not the plan's rows" },
-    Domain { lane: "army_groups", owner: "core:units", when: CoreWhen::UnitsHosted, gap: "the plan's army-group rows (named groups of named armies): the units lane groups by its own structure" },
-    Domain { lane: "hold", owner: "core:units", when: CoreWhen::UnitsHosted, gap: "" },
-    Domain { lane: "overdrawn", owner: "core:units", when: CoreWhen::UnitsHosted, gap: "armies pulled off a supply-overdrawn area (hoi4_army_move): the units lane's supply reads must pull them" },
-    // the core's factories pool: one production owner
-    Domain { lane: "factories", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, gap: "" },
-    Domain { lane: "production", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, gap: "" },
-    Domain { lane: "balance", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, gap: "the line balance between kinds by the stock's days of cover" },
-    Domain { lane: "stockpile", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, gap: "a shortage the front feels or a cover target moves factories to that equipment first" },
-    // the core's dockyards pool
-    Domain { lane: "dockyards", owner: "core:dockyards", when: CoreWhen::CoreNoProductionRows, gap: "" },
-    Domain { lane: "naval_queue", owner: "core:dockyards", when: CoreWhen::CoreNoProductionRows, gap: "" },
-    Domain { lane: "convoys", owner: "core:dockyards", when: CoreWhen::CoreNoProductionRows, gap: "convoys built on military factories when no dockyard is free" },
-    // trade
-    Domain { lane: "import_budget", owner: "tick:trade", when: CoreWhen::Core, gap: "the game's automatic import budget (hoi4_auto_import)" },
-    Domain { lane: "resources", owner: "tick:trade", when: CoreWhen::Core, gap: "" },
-    // one air owner
-    Domain { lane: "air_idle", owner: "tick:air_plan", when: CoreWhen::Core, gap: "a wing without a mission at peace is held on the ground (hoi4_air_hold); at war air_plan's war missions fly it" },
-    Domain { lane: "air_reserve", owner: "tick:air_plan", when: CoreWhen::Core, gap: "wings made from planes in the reserve beyond the plan's rows" },
-    Domain { lane: "air_superiority", owner: "tick:air_plan", when: CoreWhen::Core, gap: "fighters moved to the zone where the enemy's air superiority is highest" },
-    Domain { lane: "air_attach", owner: "tick:air_plan", when: CoreWhen::Core, gap: "wings attached to the armies they support" },
-    // one template owner
-    Domain { lane: "formations", owner: "tick:templates", when: CoreWhen::Core, gap: "a weak template fielded is disbanded or retrained by the plan's disband list" },
-    Domain { lane: "template_cleanup", owner: "tick:templates", when: CoreWhen::Core, gap: "unused templates deleted or renamed" },
+    // the core's units lane: the armies' fronts, plans, moves, groups, rests. Every order these
+    // lanes send is of the army family the units lane plans: two deciders of one army.
+    Domain { lane: "idle_armies", owner: "core:units", when: CoreWhen::UnitsHosted, ruling: Competing,
+        sends: &["hoi4_army_front", "hoi4_army_plan", "hoi4_army_offensive", "hoi4_army_move"],
+        reason: "gives an army without an order its standing land orders: the units lane orders every army it plans",
+        gap: "" },
+    Domain { lane: "rests", owner: "core:units", when: CoreWhen::UnitsHosted, ruling: Competing, sends: &[],
+        reason: "ends the rests the tick's casualty and air rules started and frees the army for the tick's war step, which does not drive armies the units lane plans",
+        gap: "an army resting after heavy casualties or under enemy air superiority until its rest is over: the units lane's rotation must rest it" },
+    Domain { lane: "army_groups", owner: "core:units", when: CoreWhen::UnitsHosted, ruling: Competing,
+        sends: &["hoi4_army_group_create"],
+        reason: "creates army groups of the plan's armies: the units lane groups the armies it plans (the command step keeps assigning their field marshals)",
+        gap: "the plan's army-group rows (named groups of named armies) as a prior of the units lane's grouping" },
+    Domain { lane: "hold", owner: "core:units", when: CoreWhen::UnitsHosted, ruling: Competing,
+        sends: &["hoi4_army_front", "hoi4_army_plan", "hoi4_army_move"],
+        reason: "the war block's holds as land orders: the units lane holds its own fronts",
+        gap: "" },
+    Domain { lane: "overdrawn", owner: "core:units", when: CoreWhen::UnitsHosted, ruling: Competing,
+        sends: &["hoi4_army_move"],
+        reason: "moves divisions of an army: the units lane moves the armies it plans",
+        gap: "divisions pulled off a supply-overdrawn area to provinces with supply room (hoi4_army_move with divisions): the units lane's supply reads must pull them" },
+    // the core's factories pool: one decider of the military factories
+    Domain { lane: "factories", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+        sends: &["hoi4_production_add", "hoi4_production_set"],
+        reason: "gives free military factories to lines: the factories pool allocates them", gap: "" },
+    Domain { lane: "production", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+        sends: &["hoi4_production_add", "hoi4_production_set", "hoi4_production_remove"],
+        reason: "the plan's production lines: the factories pool allocates the lines", gap: "" },
+    Domain { lane: "balance", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+        sends: &["hoi4_production_add", "hoi4_production_set"],
+        reason: "feeds free military factories by need: the factories pool ranks the same needs (what nothing makes, the fielded divisions' shortfall, the drained stocks' days of cover)",
+        gap: "" },
+    Domain { lane: "stockpile", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+        sends: &["hoi4_production_add", "hoi4_production_set"],
+        reason: "gives idle military factories to the equipment lowest below its cover: the factories pool ranks the same covers",
+        gap: "waking the player when a cover is critical and no factory is idle" },
+    // the core's dockyards pool: one decider of the dockyards
+    Domain { lane: "dockyards", owner: "core:dockyards", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+        sends: &["hoi4_production_add", "hoi4_production_set"],
+        reason: "gives idle dockyards to the plan's naval wants: the dockyards pool allocates them", gap: "" },
+    Domain { lane: "naval_queue", owner: "core:dockyards", when: CoreWhen::CoreNoProductionRows, ruling: Delegate,
+        sends: &["hoi4_production_set"],
+        reason: "removes hulls the plan does not name once under half built: the dockyards pool only adds and fills lines",
+        gap: "the start naval queue cut to the plan's hulls" },
+    Domain { lane: "convoys", owner: "core:dockyards", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+        sends: &["hoi4_production_add", "hoi4_production_set"],
+        reason: "puts idle dockyards on convoys when the free convoys are short: the dockyards pool wants convoys first when they are short",
+        gap: "a convoy line closed once the free convoys cover the need again" },
+    // trade: both rules stand aside themselves while the trade judgement runs
+    Domain { lane: "import_budget", owner: "tick:trade", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_auto_import"],
+        reason: "raises the automatic import budget again after the civilian factories moved; it stands aside while the trade judgement runs",
+        gap: "the game's automatic import budget kept at the plan's after bombing or a lost state" },
+    Domain { lane: "resources", owner: "tick:trade", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_auto_import"],
+        reason: "covers resource deficits by the automatic import; it stands aside while the trade judgement runs",
+        gap: "resource deficits covered by the automatic import without the trade judgement" },
+    // one air owner: air_plan flies the plan's entries and the war missions; these leave its wings
+    // alone (claimed, attached) and do what it does not
+    Domain { lane: "air_idle", owner: "tick:air_plan", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_air_hold", "hoi4_air_mission"],
+        reason: "trains or holds a wing with no mission at peace: air_plan gives no peace missions",
+        gap: "idle wings trained to the game's training maximum, then held" },
+    Domain { lane: "air_reserve", owner: "tick:air_plan", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_air_wing_create"],
+        reason: "makes wings from planes in the reserve beyond the plan's deploy rows: air_plan deploys only its rows",
+        gap: "wings made from planes that stand in the reserve" },
+    Domain { lane: "air_superiority", owner: "tick:air_plan", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_air_mission"],
+        reason: "sends fighters air_plan does not claim to the front region where the enemy's air superiority is highest",
+        gap: "fighters moved to the worst front region" },
+    Domain { lane: "air_attach", owner: "tick:air_plan", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_air_attach"],
+        reason: "attaches close support and cover wings to the attacking armies: air_plan leaves attached wings alone",
+        gap: "wings attached to the armies they support" },
+    // one template owner: the templates lane edits the plan's templates; these field and clean
+    Domain { lane: "formations", owner: "tick:templates", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_template_edit", "hoi4_division_disband"],
+        reason: "disbands or retrains a weak template fielded, by the plan's disband list: the templates lane only edits templates",
+        gap: "weak formations disbanded or retrained" },
+    Domain { lane: "template_cleanup", owner: "tick:templates", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_template_delete", "hoi4_template_rename"],
+        reason: "deletes or renames unused templates by the plan's cleanup rows: the templates lane does not",
+        gap: "unused templates deleted or renamed" },
 ];
 
 /// The engine that owns a family under `facts`.
@@ -192,6 +270,18 @@ pub fn owner_of(tool: &str, facts: Facts) -> Option<String> {
 /// the engine that owns the tool's family (or the tool has none), else the refusal's row:
 /// `ownership_violation` with the family, the owner and the producer.
 pub fn check(producer: &str, tool: &str, facts: Facts) -> Result<(), Value> {
+    if let Some(lane) = producer.strip_prefix("tick:") {
+        // a competing lane decides nothing its owner decides: none of its orders goes out
+        if let Some(d) = switched_off(lane, facts) {
+            return Err(json!({"fault": "ownership_violation", "family": family_of(tool).map(|f| f.name),
+                "tool": tool, "owner": d.owner, "producer": producer,
+                "why": format!("{producer} is switched off: {} owns its domain ({})", d.owner, d.reason)}));
+        }
+        // a delegate's own orders go out under its owner's name
+        if delegate_of(lane, facts).is_some_and(|d| d.sends.contains(&tool)) {
+            return Ok(());
+        }
+    }
     let Some(f) = family_of(tool) else {
         return Ok(());
     };
@@ -207,19 +297,29 @@ pub fn check(producer: &str, tool: &str, facts: Facts) -> Result<(), Value> {
 
 /// The domain row of a tick lane switched off under `facts` (None: the lane runs).
 pub fn switched_off(lane: &str, facts: Facts) -> Option<&'static Domain> {
-    DOMAINS.iter().find(|d| d.lane == lane && d.when.holds(facts))
+    DOMAINS.iter().find(|d| d.lane == lane && d.ruling == Competing && d.when.holds(facts))
+}
+
+/// The domain row of a tick lane that runs as its owner's delegate under `facts` (None: the lane
+/// owns its own domain, or is switched off).
+pub fn delegate_of(lane: &str, facts: Facts) -> Option<&'static Domain> {
+    DOMAINS.iter().find(|d| d.lane == lane && d.ruling == Delegate && d.when.holds(facts))
 }
 
 /// The day row of the switched-off lanes among `lanes` (the tick's names): each with its owner
 /// and its gap. None when nothing is switched off.
 pub fn switched_off_row(lanes: &[&str], facts: Facts) -> Option<Value> {
-    let off: Vec<Value> = DOMAINS
-        .iter()
-        .filter(|d| d.when.holds(facts) && lanes.contains(&d.lane))
-        .map(|d| json!({"lane": d.lane, "owner": d.owner, "gap": d.gap}))
-        .collect();
-    (!off.is_empty()).then(|| json!({"kind": "ownership_switched_off", "lanes": off,
-        "why": "tick lanes whose domain another owner holds do not decide it (kept, not deleted, until the owner is validated live)"}))
+    let row = |ruling: Ruling| -> Vec<Value> {
+        DOMAINS
+            .iter()
+            .filter(|d| d.ruling == ruling && d.when.holds(facts) && lanes.contains(&d.lane))
+            .map(|d| json!({"lane": d.lane, "owner": d.owner, "reason": d.reason, "gap": d.gap}))
+            .collect()
+    };
+    let (off, delegates) = (row(Competing), row(Delegate));
+    (!off.is_empty() || !delegates.is_empty()).then(|| json!({"kind": "ownership_switched_off",
+        "lanes": off, "delegates": delegates,
+        "why": "tick lanes whose owner decides the same thing are switched off (kept, not deleted, until the owner is validated live); a lane that does what its owner does not yet runs as the owner's delegate"}))
 }
 
 /// The table as one row (the run's start): every family's owner, every resource's spenders by
@@ -239,9 +339,15 @@ pub fn table(facts: Facts) -> Value {
             (r.name.to_string(), json!(owners))
         })
         .collect();
-    let off: Vec<&str> = DOMAINS.iter().filter(|d| d.when.holds(facts)).map(|d| d.lane).collect();
-    json!({"kind": "ownership", "families": families, "resources": resources, "switched_off": off,
-        "conflicts": conflicts(facts)})
+    let lanes = |ruling: Ruling| -> Vec<Value> {
+        DOMAINS
+            .iter()
+            .filter(|d| d.ruling == ruling && d.when.holds(facts))
+            .map(|d| json!({"lane": d.lane, "owner": d.owner}))
+            .collect()
+    };
+    json!({"kind": "ownership", "families": families, "resources": resources,
+        "switched_off": lanes(Competing), "delegates": lanes(Delegate), "conflicts": conflicts(facts)})
 }
 
 /// What the table shows under `facts`: a resource spent by families of both engines (two
@@ -319,27 +425,77 @@ mod tests {
         assert_eq!(lanes.len(), n, "a tick lane with two owners");
     }
 
-    /// The consolidation groups: under the hosted core a tick lane whose domain another owner
-    /// holds is switched off with a row naming its owner; without the core nothing is.
+    /// The consolidation groups: under the hosted core a tick lane whose owner decides the same
+    /// thing is switched off with a row naming its owner; a lane that does what its owner does
+    /// not yet runs as its delegate; without the core nothing is either.
     #[test]
     fn competing_tick_lanes_are_switched_off_under_the_hosted_core() {
         assert_eq!(switched_off("idle_armies", HOSTED).map(|d| d.owner), Some("core:units"));
         assert_eq!(switched_off("stockpile", HOSTED).map(|d| d.owner), Some("core:factories"));
         assert_eq!(switched_off("convoys", HOSTED).map(|d| d.owner), Some("core:dockyards"));
-        assert_eq!(switched_off("import_budget", HOSTED).map(|d| d.owner), Some("tick:trade"));
-        assert_eq!(switched_off("air_idle", HOSTED).map(|d| d.owner), Some("tick:air_plan"));
-        assert_eq!(switched_off("template_cleanup", HOSTED).map(|d| d.owner), Some("tick:templates"));
+        assert!(switched_off("import_budget", HOSTED).is_none(), "a delegate runs");
+        assert_eq!(delegate_of("import_budget", HOSTED).map(|d| d.owner), Some("tick:trade"));
+        assert_eq!(delegate_of("air_idle", HOSTED).map(|d| d.owner), Some("tick:air_plan"));
+        assert_eq!(delegate_of("naval_queue", HOSTED).map(|d| d.owner), Some("core:dockyards"));
+        assert_eq!(delegate_of("template_cleanup", HOSTED).map(|d| d.owner), Some("tick:templates"));
         assert!(switched_off("air_plan", HOSTED).is_none(), "the owner runs");
         assert!(switched_off("war", HOSTED).is_none(), "a lane with its own family runs");
         let rows = Facts { production_rows: true, ..HOSTED };
         assert!(switched_off("stockpile", rows).is_none(), "the plan's rows keep production with the tick");
+        assert!(delegate_of("naval_queue", rows).is_none());
         let no_units = Facts { units_hosted: false, ..HOSTED };
         assert!(switched_off("idle_armies", no_units).is_none());
         for d in DOMAINS {
             assert!(switched_off(d.lane, Facts::default()).is_none(), "{}", d.lane);
+            assert!(delegate_of(d.lane, Facts::default()).is_none(), "{}", d.lane);
+            assert!(!d.reason.is_empty(), "{}: every ruling says why", d.lane);
+            assert!(d.ruling == Competing || !d.gap.is_empty(), "{}: a delegate says what it does for its owner", d.lane);
         }
-        let row = switched_off_row(&["air_idle", "trade"], HOSTED).unwrap();
+        let row = switched_off_row(&["air_idle", "stockpile", "trade"], HOSTED).unwrap();
         assert_eq!(row["lanes"].as_array().unwrap().len(), 1, "{row}");
+        assert_eq!(row["delegates"].as_array().unwrap().len(), 1, "{row}");
+        assert_eq!(row["delegates"][0]["owner"], json!("tick:air_plan"), "{row}");
         assert!(switched_off_row(&["trade"], HOSTED).is_none());
+        let t = table(HOSTED);
+        assert_eq!(t["switched_off"].as_array().unwrap().len() + t["delegates"].as_array().unwrap().len(), DOMAINS.len());
+    }
+
+    /// At the tick's exit a delegate's orders pass under its owner's name (also an order of a
+    /// family the core owns, as the naval queue's line change); every order of a competing lane
+    /// is refused, naming its owner.
+    #[test]
+    fn delegates_pass_the_exit_and_competing_lanes_are_refused() {
+        for d in DOMAINS {
+            let producer = format!("tick:{}", d.lane);
+            match d.ruling {
+                Delegate => {
+                    for t in d.sends {
+                        assert!(check(&producer, t, HOSTED).is_ok(), "{} {t}", d.lane);
+                    }
+                }
+                Competing => {
+                    for t in d.sends.iter().chain(["hoi4_production_add", "hoi4_air_mission"].iter()) {
+                        let e = check(&producer, t, HOSTED).unwrap_err();
+                        assert_eq!(e["owner"], json!(d.owner), "{} {t}", d.lane);
+                        assert_eq!(e["fault"], json!("ownership_violation"));
+                    }
+                }
+            }
+        }
+        // the same naval line change from a lane that is no delegate is the factories pool's
+        assert!(check("tick:extras", "hoi4_production_set", HOSTED).is_err());
+        // a delegate's order of another owner's family is still refused
+        assert!(check("tick:naval_queue", "hoi4_research_start", HOSTED).is_err());
+        // without the core the tick owns what it runs
+        assert!(check("tick:stockpile", "hoi4_production_add", Facts::default()).is_ok());
+    }
+
+    /// The fleets have one owner: the tick's navy step.
+    #[test]
+    fn the_fleet_orders_are_the_navy_steps() {
+        for t in ["hoi4_fleet_mission", "hoi4_fleet_region", "hoi4_fleet_create", "hoi4_fleet_admiral"] {
+            assert_eq!(owner_of(t, HOSTED).as_deref(), Some("tick:navy"), "{t}");
+            assert!(check("tick:navy", t, HOSTED).is_ok());
+        }
     }
 }
