@@ -60,7 +60,11 @@ The run is live: Italy on 1936.01.01.12, the plan's executor is on, the supervis
 
 Give that last line to your coding client. The agent reads its brief, does the opening while the game is paused,
 then unpauses at speed 3 and plays: speed 3 while it builds in peace, speed 2 while it manages a war (it sets this
-when a war begins and ends; a speed you choose yourself is kept). The game keeps running from then on: the agent
+when a war begins and ends; a speed you choose yourself is kept). With the executor core on (`executor.core` in
+the plan) the core sets the speed instead: the top speed whenever nothing waits, and under load the fastest speed
+at which it still sees every game hour that has work (its measured cycle against the measured game hour), each
+change read back and recorded with both figures. The plan's `speed.max` (1 to 5, default 5) is a ceiling it never
+exceeds, for a test bed or a host who wants the game slower. The game keeps running from then on: the agent
 never pauses it to think. You
 can watch, or leave the computer alone. Do not click inside the game while the agent plays; it moves the mouse.
 

@@ -201,7 +201,8 @@ fn every_axis_gets_its_own_objective_and_the_remnant_gets_weight() {
         .filter(|s| s.0 == "hoi4_army_detach" && s.1["into"] == "Army 20")
         .map(|s| s.1["divisions"].as_array().map_or(0, Vec::len))
         .sum();
-    assert!(filled >= 15, "the remnant gets weight: {filled}");
+    // at war only from an army on the same piece (no border is stripped to fill it)
+    assert!(filled >= 1, "the remnant gets weight: {filled}");
 }
 
 /// A war on a fake that hands over states when the odds say so, from the Poland war bed's last
@@ -363,4 +364,59 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
     assert!(idle_after_fall.is_empty(), "the next objective in the hour the last fell: {idle_after_fall:?}");
     let distinct: BTreeSet<u32> = objectives.iter().map(|o| o.1).collect();
     assert!(distinct.len() >= 5, "a sequence of objectives: {objectives:?}");
+}
+
+/// The live q52 war bed went backwards: Poland ended holding Ermland-Masuren (5, walked into
+/// empty) and Koenigsberg (763); Army 11 drew its offensive into our own state 5; Army 19 (19
+/// divisions) had no front; the border toward France had no army. From its last reads: every
+/// hostile border state (Poland's and France's) is in exactly one army's share (the draw asserts
+/// it) and none is uncovered; the occupied German states are retaken first; no offensive aims at a
+/// state we control; no structure order moves divisions off a border piece.
+#[test]
+fn the_border_is_held_whole_and_lost_states_are_retaken_first() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/poland_backwards_1939.json")).unwrap();
+    let pic = |hour: i64| {
+        Picture::from_bodies(
+            hour,
+            &[
+                ("clock", json!({"player": f["player"]})),
+                ("armies", f["armies"].clone()),
+                ("wars", f["wars"].clone()),
+                ("divisions", f["divisions"].clone()),
+            ],
+            &[],
+        )
+    };
+    let mut lane = UnitsLane::default();
+    let mut sent: Vec<(String, Value)> = Vec::new();
+    let mut faults: Vec<Value> = Vec::new();
+    for h in 0..6 {
+        let r = lane.decide(&pic(60_791_300 + h), &json!({}), &[]);
+        for x in r.records.iter().filter(|x| x["kind"] == "fault" || x["kind"] == "battle_line" || x["kind"] == "command_structure" || x["kind"] == "shares") {
+            eprintln!("[replay backwards] {x}");
+            if x["kind"] == "fault" {
+                faults.push(x.clone());
+            }
+        }
+        sent.extend(r.orders.iter().map(|o| (o.tool.clone(), o.args.clone())));
+    }
+    assert!(!faults.iter().any(|x| x["fault"] == "hostile_border_uncovered"), "{faults:?}");
+    let offs: Vec<&Value> = sent.iter().filter(|s| s.0 == "hoi4_army_offensive").map(|s| &s.1).collect();
+    let own_controlled = [63u64, 66, 67, 68, 74, 188, 42, 978];
+    for o in &offs {
+        assert!(!own_controlled.contains(&o["state_id"].as_u64().unwrap()), "never into a state we control: {o}");
+    }
+    // the army holding the piece next to the occupied states (188) attacks a retake: drawn now,
+    // or already standing (Army 11's live line into 5)
+    let holder_live = f["armies"]["armies"].as_array().unwrap().iter().any(|a| a["army"] == "Army 11"
+        && a["plan"].as_array().unwrap().iter().any(|p| p["offensives"].as_array().is_some_and(|o| o.iter().any(|c| c["target"]["states"] == json!([5])))));
+    assert!(offs.iter().any(|o| o["state_id"] == 763 || o["state_id"] == 5) || holder_live, "a retake first: {offs:?}");
+    assert!(!offs.iter().any(|o| o["army"] == "Army 11" && o["state_id"] != 763 && o["state_id"] != 5), "the retake is not replaced");
+    // France's border (42, 978) is held by a front
+    assert!(sent.iter().any(|s| s.0 == "hoi4_army_front" && s.1["own_states"].as_array().is_some_and(|a| a.contains(&json!(42)) || a.contains(&json!(978))))
+        || f["armies"]["armies"].as_array().unwrap().iter().any(|a| a["plan"].as_array().unwrap().iter().any(|p| p["line"]["states"].as_array().is_some_and(|s| s.contains(&json!(42))))),
+        "the French border gets a front: {sent:?}");
+    for s in sent.iter().filter(|s| s.0 == "hoi4_army_merge" || s.0 == "hoi4_army_detach") {
+        eprintln!("[replay backwards] structure {} {}", s.0, s.1);
+    }
 }

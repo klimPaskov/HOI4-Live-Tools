@@ -116,20 +116,39 @@ impl Gate {
 #[derive(Default)]
 struct IdleWatch {
     since: Option<GameHour>,
+    /// the last hour the lane saw the alert up on a fresh read
+    last: Option<GameHour>,
     told: Option<GameHour>,
 }
 
+/// The longest gap between two sightings of a standing alert that still counts as one stand: a
+/// lane is decided only while it is due, so an alert that fell and rose again between its hours
+/// is never seen down (live 1939: a fault row every game day for pools idle 0.3-2.4 of 33 days).
+const ALERT_GAP: GameHour = 6;
+
 impl IdleWatch {
-    fn see(&mut self, pic: &Picture, alert: &str, pool: &str, owns: bool) -> Option<Value> {
-        if !owns || !alert_up(pic, alert) {
+    /// `own`: the pool's own read where the lane has one (free slots, idle factories, queued
+    /// lines): it overrules the alert. Live, the picture's alerts section was read once and
+    /// "kept" on 1543 of 1545 pictures (its input fingerprint does not move when the alerts do),
+    /// so an alert alone is no proof that it still stands.
+    fn see(&mut self, pic: &Picture, alert: &str, pool: &str, owns: bool, own: Option<bool>) -> Option<Value> {
+        // the alerts read must be of this hour's picture: a stale section says nothing now
+        let fresh = pic.sections.get("alerts").is_some_and(|s| s.error.is_none() && pic.hour - s.hour <= 1);
+        if !owns || !fresh || !alert_up(pic, alert) || own == Some(false) {
             self.since = None;
+            self.last = None;
             return None;
         }
+        if self.last.is_some_and(|l| pic.hour - l > ALERT_GAP) {
+            self.since = None;
+        }
+        self.last = Some(pic.hour);
         let since = *self.since.get_or_insert(pic.hour);
         if pic.hour - since >= DAY && self.told.is_none_or(|t| pic.hour - t >= DAY) {
             self.told = Some(pic.hour);
             return Some(json!({"kind": "fault", "by": format!("pool:{pool}"), "chose": {"id": alert},
-                "why": format!("the game's {alert} alert has stood {} game hours while the core lane writes the pool", pic.hour - since)}));
+                "why": format!("the game's {alert} alert has stood {} game hours while the core lane writes the pool (seen up on every read{})", pic.hour - since,
+                    if own.is_some() { ", and the pool's own read agrees" } else { "; the alert is the only read of this pool" })}));
         }
         None
     }
@@ -362,7 +381,8 @@ impl Lane for ResearchLane {
         } else {
             self.alert_since = None;
         }
-        d.records.extend(self.watch.see(pic, SLOT_ALERT, "research", true));
+        let own = self.slots_now(pic).map(|b| !Self::empty_slots(&b).is_empty());
+        d.records.extend(self.watch.see(pic, SLOT_ALERT, "research", true, own));
         let Some(body) = self.slots_now(pic) else {
             return d;
         };
@@ -668,7 +688,8 @@ impl Lane for ConstructionLane {
         if !self.gate.set(plan, "construction", pic.hour) {
             return d;
         }
-        d.records.extend(self.watch.see(pic, CIV_ALERT, "construction", true));
+        let own = self.economy.as_ref().map(|_| self.idle() > 0);
+        d.records.extend(self.watch.see(pic, CIV_ALERT, "construction", true, own));
         let sig = Self::queue_sig(pic);
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((pic.hour, e.clone()));
@@ -883,7 +904,8 @@ impl Lane for FactoriesLane {
         if !self.gate.set(plan, "factories", pic.hour) {
             return d;
         }
-        d.records.extend(self.watch.see(pic, MIL_ALERT, "factories", true));
+        let own = self.economy.as_ref().map(|_| self.idle(pic) > 0);
+        d.records.extend(self.watch.see(pic, MIL_ALERT, "factories", true, own));
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((pic.hour, e.clone()));
         }
@@ -1612,7 +1634,8 @@ impl Lane for TrainingLane {
         if !self.gate.set(plan, "training", pic.hour) {
             return d;
         }
-        d.records.extend(self.watch.see(pic, TRAIN_ALERT, "training", true));
+        let own = self.templates.as_ref().map(|_| self.queued_all() == 0);
+        d.records.extend(self.watch.see(pic, TRAIN_ALERT, "training", true, own));
         let h = pic.hour;
         if let Some(b) = pic.extra(TEMPLATES_READ, &json!({})) {
             self.templates = Some((h, b.clone()));
@@ -1635,7 +1658,7 @@ impl Lane for TrainingLane {
         };
         for o in outcomes {
             if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) = (&o.result, self.sent.get(&o.id).cloned()) {
-                if why == "ui_route_only" {
+                if why == "ui_route_only" || why.contains("inproc_route_unavailable") {
                     // the in-process route is switched off (not live-passed): no input fallback;
                     // asked again in a game day
                     self.route_block = Some(h);
@@ -2057,7 +2080,7 @@ impl Lane for DecisionsLane {
         } else {
             self.alert_since = None;
         }
-        d.records.extend(self.watch.see(pic, DECISION_ALERT, "decisions", true));
+        d.records.extend(self.watch.see(pic, DECISION_ALERT, "decisions", true, None));
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((h, e.clone()));
         }
@@ -2485,7 +2508,7 @@ impl Lane for OfficerCorpsLane {
         } else {
             self.alert_since = None;
         }
-        d.records.extend(self.watch.see(pic, OFFICER_ALERT, "officer_corps", true));
+        d.records.extend(self.watch.see(pic, OFFICER_ALERT, "officer_corps", true, None));
         if let Some(b) = pic.extra(OFFICER_READ, &json!({})) {
             self.read = Some((h, b.clone()));
             self.stale = false;

@@ -115,7 +115,7 @@ impl Tools for Game {
         match name {
             "hoi4_snapshot" => {
                 let mut sections = json!({"clock": {"counter": h, "changed": true,
-                    "body": {"speed": 5, "paused": false}}});
+                    "body": {"speed": 4, "paused": false}}});
                 for want in args["sections"].as_array().into_iter().flatten() {
                     let body = match want.as_str().unwrap_or("") {
                         "research" if self.image_slots => self.research(),
@@ -1019,4 +1019,32 @@ fn owner_orders_never_fall_back_to_input_and_input_picks_go_one_at_a_time() {
     assert!(d.orders.is_empty());
     assert!(d.records.iter().any(|r| r["why"].as_str().is_some_and(|w| w.contains("no input fallback"))), "{:?}", d.records);
     assert_eq!(lane.route_block, Some(10));
+}
+
+/// Live 1939 (33 days): a standing-alert fault row every game day for pools the battery measured
+/// idle 0.3-2.4 days: the alerts section was kept from one read on almost every picture, and a
+/// lane decided only while due never saw the alert fall. A fault row now means the alert was
+/// seen up on reads no more than a few hours apart and the pool's own read agrees.
+#[test]
+fn a_standing_alert_fault_needs_the_pools_own_read_and_unbroken_sightings() {
+    let mut w = IdleWatch::default();
+    let up = |h| pic_of(h, &["free_military_factories"], &[]);
+    // the alert stands a day but the pool's own read says nothing is free: no fault
+    for h in 0..30 {
+        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(false)).is_none());
+    }
+    // sightings a day apart (the lane not due between them) are not one stand
+    let mut w = IdleWatch::default();
+    for h in [0, 24, 48, 72] {
+        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(true)).is_none(), "{h}");
+    }
+    // seen every hour for a day with the own read agreeing: the fault, naming both
+    let mut w = IdleWatch::default();
+    let rows: Vec<Value> = (0..=24).filter_map(|h| w.see(&up(h), "free_military_factories", "factories", true, Some(true))).collect();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0]["why"].as_str().unwrap().contains("own read agrees"), "{}", rows[0]);
+    // no own read (decisions, officer corps): the alert alone, said so
+    let mut w = IdleWatch::default();
+    let rows: Vec<Value> = (0..=24).filter_map(|h| w.see(&up(h), "free_military_factories", "decisions", true, None)).collect();
+    assert!(rows[0]["why"].as_str().unwrap().contains("only read"), "{}", rows[0]);
 }

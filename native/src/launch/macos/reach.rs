@@ -380,8 +380,70 @@ pub(super) fn shape_sample() -> Value {
     answer(vec![row], "GER", &passage, 10, 3.0)
 }
 
+/// A connected target line through `stops` in their order (pure): each leg is the shortest land path between two
+/// consecutive stops over the provinces of `inside` (the line's states), else over any land, joined without repeating
+/// the joint. None when a leg has no path. This is the province line an offensive across states side by side gets in
+/// process (COrderNewFrontCommand takes the target line in drawing order, as the X stroke's line).
+pub(super) fn line_through(stops: &[i32], inside: &BTreeSet<i32>, nb: &HashMap<i32, Vec<i32>>) -> Option<Vec<i32>> {
+    let leg = |a: i32, b: i32, keep: &dyn Fn(i32) -> bool| -> Option<Vec<i32>> {
+        let mut from: HashMap<i32, i32> = HashMap::from([(a, a)]);
+        let mut q = VecDeque::from([a]);
+        while let Some(p) = q.pop_front() {
+            if p == b {
+                let mut path = vec![b];
+                let mut c = b;
+                while c != a {
+                    c = from[&c];
+                    path.push(c);
+                }
+                path.reverse();
+                return Some(path);
+            }
+            for &n in nb.get(&p).map(Vec::as_slice).unwrap_or(&[]) {
+                if !from.contains_key(&n) && (n == b || keep(n)) {
+                    from.insert(n, p);
+                    q.push_back(n);
+                }
+            }
+        }
+        None
+    };
+    let (first, rest) = stops.split_first()?;
+    let mut line = vec![*first];
+    let mut at = *first;
+    for &next in rest {
+        if next == at {
+            continue;
+        }
+        let path = leg(at, next, &|p| inside.contains(&p)).or_else(|| leg(at, next, &|_| true))?;
+        line.extend(path.into_iter().skip(1));
+        at = next;
+    }
+    Some(line)
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    #[test]
+    fn a_line_through_states_keeps_their_order_and_their_ground() {
+        // a ladder: 1-2-3 is the line's ground, 1-9-3 a shorter way outside it
+        let nb: HashMap<i32, Vec<i32>> =
+            HashMap::from([(1, vec![2, 9]), (2, vec![1, 3]), (3, vec![2, 9, 4]), (9, vec![1, 3]), (4, vec![3])]);
+        let inside: BTreeSet<i32> = [1, 2, 3, 4].into();
+        assert_eq!(line_through(&[1, 3, 4], &inside, &nb), Some(vec![1, 2, 3, 4]));
+        // no path inside: over any land
+        let inside: BTreeSet<i32> = [1, 3].into();
+        assert_eq!(line_through(&[1, 3], &inside, &nb).map(|l| l.len()), Some(3));
+        // no path at all
+        assert_eq!(line_through(&[1, 7], &inside, &nb), None);
+        assert_eq!(line_through(&[], &inside, &nb), None);
+        assert_eq!(line_through(&[4], &inside, &nb), Some(vec![4]));
+    }
+}
+
 /// live F36: the land adjacency the search uses (contact plus straits, minus impassable pairs).
-type Graph = std::sync::Arc<HashMap<i32, Vec<i32>>>;
+type Graph =std::sync::Arc<HashMap<i32, Vec<i32>>>;
 pub(super) fn neighbours(dir: &std::path::Path) -> crate::error::Result<Graph> {
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<std::path::PathBuf, Graph>>> = OnceLock::new();
