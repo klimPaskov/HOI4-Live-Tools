@@ -696,6 +696,9 @@ pub const BATCH_ORDERS: &[&str] = &[
     "hoi4_fleet_region",
     "hoi4_mio_trait",
     "hoi4_special_project_assign",
+    // the clock by the module's set_game_speed (no key, no window); without the module it is refused
+    // ui_route_only like every input path in a batch
+    "hoi4_time",
 ];
 
 /// `hoi4_orders` (contract section 2). `call` runs one order tool through the server (guards included);
