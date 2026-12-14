@@ -9391,9 +9391,8 @@ impl MacClock {
                     "Every army named already shows the exercise state asked for; nothing was posted",
                 ));
             }
-            if !retry {
-                self.keys.preflight()?;
-            }
+            // the input preflight (notices, windows) runs only when an army goes to the mouse: an order the module
+            // posts for every army needs no input at all (it held the input controller for a second before)
             let action =
                 json!({"kind":"army_exercise","armies":names,"on":on,"stop_at_max":at_max});
             let refused: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
@@ -9455,6 +9454,9 @@ impl MacClock {
                             last = Some(e);
                         }
                     }
+                }
+                if !by_mouse.is_empty() && !retry {
+                    keys.preflight()?;
                 }
                 for army in &by_mouse {
                     match armies::exercise::set(process, keys, army, on, at_max) {
