@@ -684,6 +684,24 @@ mod tests {
         }
     }
 
+    /// Whether two guards may both observe and write the epoch file (the question a second controller raises):
+    /// no. The file's store holds an exclusive lock for as long as its guard lives, so a second guard on the same
+    /// file cannot even bind (plan_busy) while the first stands; it binds once the first is gone. A second
+    /// controller therefore never opens this file: it checks the first guard's published copy (clock_lane.rs).
+    #[test]
+    fn two_writers_of_the_epoch_file_quarantine_each_other() {
+        let t = Temp::new();
+        let mut first = t.open();
+        let second = ControllerEpoch::open(&t.path(), epoch('a'), &context(), false);
+        assert_eq!(error(second).code, "plan_busy", "a second guard cannot bind while the first stands");
+        let mut later = context();
+        later.date_raw = DATE + 1;
+        first.observe(&epoch('a'), &later).unwrap();
+        drop(first);
+        let mut again = ControllerEpoch::open(&t.path(), epoch('a'), &later, false).unwrap();
+        again.observe(&epoch('a'), &later).unwrap();
+    }
+
     #[test]
     fn a_save_loaded_into_the_same_game_sets_the_old_controller_aside_and_a_fresh_one_binds() {
         let t = Temp::new();

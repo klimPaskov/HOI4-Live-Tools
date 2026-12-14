@@ -71,6 +71,7 @@ mod abilities;
 mod camera;
 mod construction_place;
 mod construction_select;
+mod clock_lane;
 mod controller_epoch;
 mod country_status;
 mod daily;
@@ -358,8 +359,35 @@ impl Guard {
 struct Control {
     guard: Guard,
     authority: InputAuthority,
-    journal: Journal,
+    /// the clock journal, shared with the module's clock lane (clock_lane.rs), which never takes `Control`;
+    /// locked after `Control` here, alone there
+    journal: Arc<Mutex<Journal>>,
     actions: journal::GameJournal,
+}
+
+/// `Control` held by a call; when it is let go, the lease and the campaign identity are copied for the clock lane.
+struct Held<'a> {
+    control: std::sync::MutexGuard<'a, Control>,
+    mirror: &'a Mutex<Option<clock_lane::Mirror>>,
+}
+impl std::ops::Deref for Held<'_> {
+    type Target = Control;
+    fn deref(&self) -> &Control {
+        &self.control
+    }
+}
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Control {
+        &mut self.control
+    }
+}
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let copy = clock_lane::Mirror::of(&self.control.guard, self.control.authority.view());
+        if let Ok(mut m) = self.mirror.lock() {
+            *m = Some(copy);
+        }
+    }
 }
 
 pub struct MacClock {
@@ -378,6 +406,8 @@ pub struct MacClock {
     /// The pause watch on `keys`; every input lane brackets its actions with it.
     pause: Arc<crate::pause_guard::Watch>,
     state: Arc<Mutex<Control>>,
+    /// the second Control: a clock write the module serves runs beside `state`, never behind it (clock_lane.rs)
+    lane: clock_lane::Lane,
     /// The game journal's receipts outside `state` (a handle on the same journal with its own short lock): verdict
     /// looks and request-id checks never wait on an input tool's UI run, which holds `state` for its whole run.
     receipts: journal::GameJournal,
@@ -550,10 +580,9 @@ impl MacClock {
         let log_mark = crate::test_tools::mark_name(name);
         crate::game_logs::mark(&self.directory, &logs, log_mark)?;
         let typed = {
-            let mut state =
-                crate::daily_worker::input_state(&self.state, || self.daily.input_check())?;
+            let mut state = self.hold()?;
             input_gate::check_in(
-                &state.journal,
+                &*lock_journal(&state.journal)?,
                 &state.actions,
                 &state.guard.epoch.game,
                 false,
@@ -812,7 +841,7 @@ impl MacClock {
             true,
         )?;
         let epoch = persisted.epoch()?;
-        let journal = Journal::open(&directory.join("clock-actions.jsonl"))?;
+        let journal = Arc::new(Mutex::new(Journal::open(&directory.join("clock-actions.jsonl"))?));
         let actions = journal::GameJournal::open(&directory.join("game-actions.jsonl"))?;
         let (_, own) = crate::research::owned_snapshot(process.as_ref())?;
         persisted.observe(&epoch, &own.campaign)?;
@@ -846,6 +875,10 @@ impl MacClock {
             pause,
             process,
             receipts,
+            lane: clock_lane::Lane {
+                mirror: Arc::new(Mutex::new(None)),
+                journal: journal.clone(),
+            },
             state: Arc::new(Mutex::new(Control {
                 authority: InputAuthority::new(config.controller, epoch.clone())?,
                 journal,
@@ -1907,7 +1940,7 @@ impl Commands for MacClock {
         ))
     }
     fn capabilities(&self) -> Value {
-        json!({"transport":"ordinary macOS CGEvent keys to the front-most owned window","actions":["set_paused","set_speed","research_start","focus_start","production_add","production_set","construction_add","politics_options","politics_choose","decisions_list","decision_take","train","deploy_locations","army_create","army_assign","army_front","army_plan","army_offensive","event_choose","diplomacy","diplomacy_act","army_commander","army_group_create","army_split","template_create","template_edit","template_rename","template_delete","template_options","design_options","design_create","design_obsolete","design_set_production","state_slots","air_wings","air_mission","plan_run"],"lease":"exclusive configured controller","input_profile":{"name":"macos_cocoa_absolute_1920x1080_v1","checked_at_bind":true,"rechecked_before_each_input":true,"diagnostic_alone_authorizes_input":false},"construction_panel":{"enabled":self.construction_panel,"qualification_only":true,"ordinary_key":"t","live_delivery_verified":false,"input_retry":false},"construction_selection":{"enabled":self.construction_selection,"qualification_only":true,"ordinary_clicks_max":1,"input_retry":false,"placement":false},"construction_placement":{"enabled":self.construction_placement,"qualification_only":true,"ordinary_clicks_max":1,"full_picker_verified":false,"atomic_event_verified":false},"construction_cancellation":{"enabled":self.construction_cancellation,"qualification_only":true,"ordinary_key":"escape","ordinary_key_presses_max":1,"input_retry":false,"worker":false},"construction_find_open":{"enabled":self.construction_find_open,"qualification_only":true,"transport":"ordinary_left_click","ordinary_clicks_max":1,"cursor_moves_max":1,"ordinary_key_presses":0,"input_retry":false,"worker":false},"construction_navigation":{"enabled":self.construction_navigation,"qualification_only":true,"already_open_only":true,"input_retry":false,"placement":false},"daily_governor":self.daily.capabilities(),"native_posting":false,"full_campaign_acceptance":false,"inproc_session":inproc_session::stats()})
+        json!({"transport":"ordinary macOS CGEvent keys to the front-most owned window","actions":["set_paused","set_speed","research_start","focus_start","production_add","production_set","construction_add","politics_options","politics_choose","decisions_list","decision_take","train","deploy_locations","army_create","army_assign","army_front","army_plan","army_offensive","event_choose","diplomacy","diplomacy_act","army_commander","army_group_create","army_split","template_create","template_edit","template_rename","template_delete","template_options","design_options","design_create","design_obsolete","design_set_production","state_slots","air_wings","air_mission","plan_run"],"lease":"exclusive configured controller","input_profile":{"name":"macos_cocoa_absolute_1920x1080_v1","checked_at_bind":true,"rechecked_before_each_input":true,"diagnostic_alone_authorizes_input":false},"construction_panel":{"enabled":self.construction_panel,"qualification_only":true,"ordinary_key":"t","live_delivery_verified":false,"input_retry":false},"construction_selection":{"enabled":self.construction_selection,"qualification_only":true,"ordinary_clicks_max":1,"input_retry":false,"placement":false},"construction_placement":{"enabled":self.construction_placement,"qualification_only":true,"ordinary_clicks_max":1,"full_picker_verified":false,"atomic_event_verified":false},"construction_cancellation":{"enabled":self.construction_cancellation,"qualification_only":true,"ordinary_key":"escape","ordinary_key_presses_max":1,"input_retry":false,"worker":false},"construction_find_open":{"enabled":self.construction_find_open,"qualification_only":true,"transport":"ordinary_left_click","ordinary_clicks_max":1,"cursor_moves_max":1,"ordinary_key_presses":0,"input_retry":false,"worker":false},"construction_navigation":{"enabled":self.construction_navigation,"qualification_only":true,"already_open_only":true,"input_retry":false,"placement":false},"daily_governor":self.daily.capabilities(),"native_posting":false,"full_campaign_acceptance":false,"inproc_session":inproc_session::stats(),"clock_lane":clock_lane::stats()})
     }
     fn call(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
         // A learned skill runs through the server (Commands::skill_run, review 1210 finding 6): its steps pass
@@ -1918,6 +1951,14 @@ impl Commands for MacClock {
                 "hoi4_skill_run runs through the server's entry (its steps are guarded there)",
             ));
         }
+        // A look at an earlier order (its request id already in the journal) while an input tool holds `Control`:
+        // one [look] row with its ms when it ends, so the journal lock's effect on looks is measured
+        let _look = arguments
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|id| self.receipts.receipt_exists(id))
+            .filter(|_| matches!(self.state.try_lock(), Err(std::sync::TryLockError::WouldBlock)))
+            .map(|id| LookRow { tool: name.to_string(), id: id.to_string(), start: Instant::now() });
         // Plan role names (army_layout name_hint) stand for the army bound to the role; a
         // settlement of an earlier dispatch resolves the same way, so its action still matches.
         let (resolved_arguments, resolved) = crate::call_ms::part("roles", || {
@@ -2022,7 +2063,33 @@ impl Commands for MacClock {
 pub fn adopt_run_channel(directory: &std::path::Path) {
     inproc::adopt_run_channel(directory)
 }
+/// One look answered while `Control` was held (see `MacClock::call`): written when the look ends.
+struct LookRow {
+    tool: String,
+    id: String,
+    start: Instant,
+}
+impl Drop for LookRow {
+    fn drop(&mut self) {
+        eprintln!(
+            "[look] {}",
+            json!({"unix_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+                   "tool": self.tool, "request_id": self.id, "control_held": true,
+                   "ms": (self.start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0})
+        );
+    }
+}
+/// The clock journal's lock (see `Control::journal`).
+fn lock_journal(j: &Mutex<Journal>) -> Result<std::sync::MutexGuard<'_, Journal>> {
+    j.lock().map_err(|_| Error::new("action_uncertain", "Clock journal lock is poisoned"))
+}
 impl MacClock {
+    /// `Control` for one call (input_busy while another call holds it); its lease and identity are copied for the
+    /// clock lane when it is let go.
+    fn hold(&self) -> Result<Held<'_>> {
+        let control = crate::daily_worker::input_state(&self.state, || self.daily.input_check())?;
+        Ok(Held { control, mirror: &self.lane.mirror })
+    }
     fn call_resolved(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
         // D12: the argument rules the replay gate applies offline (crate::arg_check), applied here first, so the
         // server's answer and the gate's are the same
@@ -2181,7 +2248,13 @@ impl MacClock {
             camera::note_action(process, name, arguments);
             // the cursor leaves the map at once: a cursor left where the order clicked raised
             // province, fleet and naval tooltips in 3 of 12 c287a war samples
-            if camera_on && process.identity() == self.process.identity() {
+            // only after a call that moved the cursor or pressed a key itself: a call by command (a module clock
+            // write) or one refused input_busy has none, and a park then is a cursor move during another tool's UI
+            // run that also cost each clock write 120 ms (q58: every try 125 ms, 9 refused tries 3.17 s)
+            if camera_on
+                && crate::pause_guard::sent_on_this_thread() != sent_before
+                && process.identity() == self.process.identity()
+            {
                 let _ = camera::park(&*self.keys);
             }
         }
@@ -3365,17 +3438,25 @@ impl MacClock {
         if crate::test_tools::handles(name) {
             return self.test_tool(process, name, args);
         }
-        let mut state = crate::daily_worker::input_state(&self.state, || self.daily.input_check())?;
+        // the second Control: a clock write the module serves never waits on, and is never refused because of,
+        // an input tool holding `state` (q58: 4 speed writes refused input_busy after 3.2 s, the rest 0.5-1.8 s late)
+        if name == "hoi4_time" && input_gate::applies(name, args) && !self.receipts.blocked() {
+            self.daily.input_check()?;
+            if let Some(answer) = self.lane.write(process, args) {
+                return answer;
+            }
+        }
+        let mut state = self.hold()?;
         if input_gate::applies(name, args) {
-            if state.journal.blocks_game(&state.guard.epoch.game) {
+            if lock_journal(&state.journal)?.blocks_game(&state.guard.epoch.game) {
                 // A clock request left open (the game was unreadable when it ran, or a server
                 // stopped mid-key) settles from one fresh read before it can block anything.
                 let Control { guard, journal, .. } = &mut *state;
                 let epoch = guard.epoch.clone();
-                let _ = journal.settle_open(&epoch, &mut || guard.observe(process));
+                let _ = lock_journal(journal)?.settle_open(&epoch, &mut || guard.observe(process));
             }
             input_gate::check_in(
-                &state.journal,
+                &*lock_journal(&state.journal)?,
                 &state.actions,
                 &state.guard.epoch.game,
                 name == "hoi4_time",
@@ -12586,7 +12667,7 @@ impl MacClock {
         let mut receipts = Vec::new();
         let mut route = "none";
         for (step_id, action) in steps {
-            let r = journal.execute(&step_id, &epoch, action, &mut backend, Duration::from_secs(10))?;
+            let r = lock_journal(journal)?.execute(&step_id, &epoch, action, &mut backend, Duration::from_secs(10))?;
             receipts.push(serde_json::to_value(r).map_err(|e| Error::new("journal_failed", e.to_string()))?);
             if backend.route != "none" {
                 route = backend.route;
