@@ -1600,10 +1600,10 @@ fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
 fn the_planning_lead_is_read_from_the_defines_and_adds_the_march() {
     use super::ops::{planning_figure, planning_lead};
     let plan = json!({});
-    let read = planning_figure(Some(&json!({"PLANNING_MAX": 0.5, "PLANNING_GAIN": null, "source": "common/defines/00_defines.lua"})));
+    let read = planning_figure(Some(&json!({"values": {"PLANNING_MAX": 0.5, "PLANNING_GAIN": null}, "file": {"PLANNING_MAX": "zz_mod.lua", "PLANNING_GAIN": null}, "content": "/game"})));
     assert_eq!((read.max, read.gain, read.read), (0.5, 0.02, true));
     assert_eq!(read.used["PLANNING_MAX"]["used"], "read");
-    assert_eq!(read.used["PLANNING_MAX"]["source"], "common/defines/00_defines.lua");
+    assert_eq!(read.used["PLANNING_MAX"]["source"], json!({"file": "zz_mod.lua", "folder": "/game"}));
     assert_eq!(read.used["PLANNING_GAIN"]["used"], "vanilla");
     let nested = planning_figure(Some(&json!({"PLANNING_MAX": {"value": 0.3, "source": "a.lua"}, "PLANNING_GAIN": {"value": 0.05, "source": "b.lua"}})));
     assert_eq!((nested.max, nested.gain), (0.3, 0.05));
@@ -1633,7 +1633,7 @@ fn the_planning_lead_is_read_from_the_defines_and_adds_the_march() {
         // the read answers in the next hour: a row, and never asked again
         let mut pic2 = read_picture(h0 + 24, &r0["armies"], wars, Some(&bed["states"]));
         assert_eq!(asks(&lane, &pic2), 1);
-        pic2.extra.insert(super::core_draft::extra_key("hoi4_defines", &json!({"names": super::ops::PLANNING_DEFINES})), std::sync::Arc::new(json!({"PLANNING_MAX": 0.3, "PLANNING_GAIN": 0.02, "source": "common/defines/00_defines.lua"})));
+        pic2.extra.insert(super::core_draft::extra_key("hoi4_defines", &json!({"names": super::ops::PLANNING_DEFINES})), std::sync::Arc::new(json!({"values": {"PLANNING_MAX": 0.3, "PLANNING_GAIN": 0.02}, "file": {"PLANNING_MAX": "00_defines.lua", "PLANNING_GAIN": "00_defines.lua"}, "content": "/game"})));
         let r = lane.decide(&pic2, &bed["plan"], &[]);
         let row = r.records.iter().find(|x| x["kind"] == "planning_figure").expect("a row for the read");
         assert_eq!(row["defines"]["PLANNING_GAIN"]["used"], "read", "{row}");
