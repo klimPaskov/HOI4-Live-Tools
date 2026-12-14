@@ -1260,11 +1260,37 @@ pub struct FactoriesLane {
     /// order id -> archetype of a new line
     added: HashMap<String, String>,
     waiting: Option<(GameHour, u64)>,
+    /// the own designs read (hoi4_designs) and its hour: a new line names its design
+    designs: Option<(GameHour, Value)>,
     gate: Gate,
     watch: IdleWatch,
 }
 
+/// The own designs read a new production line names its design from.
+const DESIGNS: &str = "hoi4_designs";
+
 impl FactoriesLane {
+    /// The nearest existing own design of an equipment kind (its chassis or base type): one
+    /// already on a line first, then the newest; never an obsolete one. A line added with it goes
+    /// by the module's command (a kind with several designs and none named has no route there).
+    fn design_for(designs: &Value, archetype: &str) -> Option<i64> {
+        let base = archetype.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
+        designs["designs"]
+            .as_array()?
+            .iter()
+            .filter(|d| d["obsolete"] != json!(true))
+            .filter(|d| {
+                let t = d["hull_or_chassis"].as_str().unwrap_or("");
+                let tb = t.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
+                !t.is_empty() && (t == archetype || tb == base)
+            })
+            .max_by_key(|d| {
+                let used = d["production_lines"].as_array().is_some_and(|l| !l.is_empty());
+                (used, d["design_id"].as_i64().unwrap_or(0))
+            })
+            .and_then(|d| d["design_id"].as_i64())
+    }
+
     fn lines(pic: &Picture) -> Vec<(i64, String, i64, f64)> {
         pic.get("production")
             .and_then(|p| p["lines"].as_array().cloned())
@@ -1311,7 +1337,11 @@ impl Lane for FactoriesLane {
                 .as_ref()
                 .is_none_or(|(at, _)| pic.hour - *at >= DAY || pic.changed.contains("production"))
         {
-            vec![(ECONOMY.to_string(), json!({}))]
+            let mut v = vec![(ECONOMY.to_string(), json!({}))];
+            if self.designs.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY) {
+                v.push((DESIGNS.to_string(), json!({})));
+            }
+            v
         } else {
             Vec::new()
         }
@@ -1334,7 +1364,21 @@ impl Lane for FactoriesLane {
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((pic.hour, e.clone()));
         }
+        if let Some(r) = pic.extra(DESIGNS, &json!({})) {
+            self.designs = Some((pic.hour, r.clone()));
+        }
         let sig = pic.sections.get("production").map_or(0, |s| s.counter);
+        // a new line its route refused (no in-process route for it) waits for the lines to
+        // change, like the game's refusal: never re-sent hourly
+        for o in outcomes {
+            if let (Some(why), Some(a)) = (due_again(&o.result), self.added.get(&o.id)) {
+                if ROUTE_REFUSALS.iter().any(|c| why.contains(c)) {
+                    self.held_new.insert(a.clone(), sig);
+                    d.records.push(json!({"kind": "hold", "by": "pool:factories", "chose": {"id": a},
+                        "why": format!("its route refused the new line ({why}): held until the lines change")}));
+                }
+            }
+        }
         for o in outcomes {
             if let (Some(why), Some(line)) = (games_refusal(&o.result), self.sent.get(&o.id)) {
                 self.held.insert(*line, sig);
@@ -1416,8 +1460,11 @@ impl Lane for FactoriesLane {
                 }
                 None if !self.held_new.contains_key(&n.archetype) => {
                     let id = format!("factories:add:{}:{share}", n.archetype);
-                    let mut o = Order::new("factories", id.clone(), "hoi4_production_add",
-                        json!({"equipment": n.archetype, "factories": share}));
+                    let mut args = json!({"equipment": n.archetype, "factories": share});
+                    if let Some(id) = self.designs.as_ref().and_then(|(_, r)| Self::design_for(r, &n.archetype)) {
+                        args["design"] = json!(id);
+                    }
+                    let mut o = Order::new("factories", id.clone(), "hoi4_production_add", args);
                     o.objects = vec![format!("equipment:{}", n.archetype)];
                     o.cause = format!("{sig}:add:{}", n.archetype);
                     self.added.insert(id, n.archetype.clone());
@@ -2296,7 +2343,9 @@ impl Lane for TrainingLane {
             return d;
         };
         let args = json!({"template": template, "count": count, "deploy_state_id": deploy});
-        let id = format!("train:{template}");
+        // the request id takes ASCII letters, digits and -_.: only: a template's shown name
+        // ("Chuton-chi Shidan") is made safe, hashed when changed
+        let id = crate::exec_core::request_id(&format!("train:{template}"));
         let mut o = Order::new("training", id.clone(), "hoi4_train", args);
         o.objects = vec![format!("training:{template}")];
         o.cause = format!("{h}:{template}:{count}");
