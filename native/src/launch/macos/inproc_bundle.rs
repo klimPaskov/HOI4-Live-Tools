@@ -44,8 +44,17 @@ pub(super) struct Kept {
     pub surrender: HashMap<i64, Value>,
 }
 
+/// When a kept decisions answer still holds (pure data): the game day, the module writes made by this process, and
+/// the counter of the picture's alerts section. The game re-judges decisions on its daily tick (cost, political power,
+/// dates, focus completions); a decision of ours is a write; an event or a war that makes one available or takes one
+/// away raises or clears a top-bar alert (the decisions alert among them), which moves the alerts counter.
+pub(super) type DecisionsKey = (i32, u64, u64);
+
 struct State {
     kept: Option<(Instant, Kept)>,
+    /// The last decisions answer and the key it holds for (judging every decision's triggers costs the game's main
+    /// thread 4 to 22 ms a read).
+    decisions: Option<(DecisionsKey, Value)>,
     now: Asked,
     past: VecDeque<Asked>,
     served: u32,
@@ -54,6 +63,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     kept: None,
+    decisions: None,
     now: Asked { armies: false, decisions: false, targets: BTreeSet::new(), tags: BTreeSet::new() },
     past: VecDeque::new(),
     served: 0,
@@ -217,16 +227,50 @@ pub(super) fn answer_from(k: &Kept, req: &Value) -> Option<Value> {
 /// noted for the next picture's bundle and goes to the module).
 pub(super) fn serve(req: &Value) -> Option<Value> {
     kind(req)?;
-    serve_in(&mut state(), req, inproc::writes())
+    let writes = inproc::writes();
+    let key = decisions_key(None, writes);
+    serve_in(&mut state(), req, writes, key)
 }
 
-fn serve_in(st: &mut State, req: &Value, writes: u64) -> Option<Value> {
+/// The decisions key of now (`hour`: the picture's hour, else the newest image's); None before the first image.
+fn decisions_key(hour: Option<i32>, writes: u64) -> Option<DecisionsKey> {
+    let store = crate::image::store();
+    let hour = hour.or_else(|| store.hour())?;
+    let alerts = store.section("alerts").map_or(0, |s| s.counter);
+    Some((hour.div_euclid(24), writes, alerts))
+}
+
+/// Channel::call, after a read the module answered alone: a decisions answer is kept for its key.
+pub(super) fn answered(req: &Value, reply: &Value) {
+    if matches!(kind(req), Some(("decisions", _))) && reply["ok"] == json!(true) {
+        let writes = inproc::writes();
+        if let Some(key) = decisions_key(None, writes) {
+            state().decisions = Some((key, reply.clone()));
+        }
+    }
+}
+
+fn serve_in(st: &mut State, req: &Value, writes: u64, key: Option<DecisionsKey>) -> Option<Value> {
     note(&mut st.now, req);
+    let decisions = matches!(kind(req), Some(("decisions", _)));
+    if decisions {
+        if let (Some(key), Some((k, v))) = (key, st.decisions.as_ref()) {
+            if *k == key {
+                st.served += 1;
+                let mut v = v.clone();
+                v["bundled"] = json!(true);
+                return Some(v);
+            }
+        }
+    }
     let got = st
         .kept
         .as_ref()
         .filter(|(at, k)| at.elapsed() <= KEEP_WALL && k.writes == writes)
         .and_then(|(_, k)| answer_from(k, req));
+    if let (true, Some(v), Some(key)) = (decisions, got.as_ref(), key) {
+        st.decisions = Some((key, v.clone()));
+    }
     if got.is_some() {
         st.served += 1;
     } else {
@@ -239,9 +283,13 @@ fn serve_in(st: &mut State, req: &Value, writes: u64) -> Option<Value> {
 /// one module request. Never fails the picture: without a module, a bundle op or two parts, the reads go alone.
 pub(super) fn prefetch(hour: Option<i32>) {
     let began = Instant::now();
-    let (last, past, served, alone) = {
+    // decisions still held by their key are not judged again in the main thread (key read before the state lock)
+    let key = decisions_key(hour, inproc::writes());
+    let (last, past, served, alone, held) = {
         let mut st = state();
-        let last = std::mem::take(&mut st.now);
+        let mut last = std::mem::take(&mut st.now);
+        let held = key.is_some() && st.decisions.as_ref().map(|d| d.0) == key;
+        last.decisions = last.decisions && !held;
         let past: Vec<Asked> = st.past.iter().cloned().collect();
         st.past.push_front(last.clone());
         st.past.truncate(ID_WINDOWS);
@@ -249,7 +297,7 @@ pub(super) fn prefetch(hour: Option<i32>) {
         let counts = (st.served, st.alone);
         st.served = 0;
         st.alone = 0;
-        (last, past, counts.0, counts.1)
+        (last, past, counts.0, counts.1, held)
     };
     if inproc::os_unavailable().is_some() {
         return;
@@ -283,7 +331,7 @@ pub(super) fn prefetch(hour: Option<i32>) {
         "[bundle] {}",
         json!({"hour": hour, "ms": (began.elapsed().as_secs_f64() * 10000.0).round() / 10.0,
             "parts": parts, "jobs": reply["jobs"], "main_ms": reply["main_ms"], "gather_ms": reply["gather_ms"],
-            "last_picture": {"served": served, "alone": alone}, "ok": reply["ok"], "reason": reply["error"]})
+            "last_picture": {"served": served, "alone": alone}, "decisions_held": held, "ok": reply["ok"], "reason": reply["error"]})
     );
     state().kept = Some((Instant::now(), kept));
 }
@@ -363,14 +411,32 @@ mod tests {
     #[test]
     fn a_write_or_age_ends_what_the_kept_answers_may_answer() {
         let a = json!({"op":"armies","epoch":"5f2a","since":2});
-        let mut st = State { kept: None, now: Asked::default(), past: VecDeque::new(), served: 0, alone: 0 };
+        let mut st = State { kept: None, decisions: None, now: Asked::default(), past: VecDeque::new(), served: 0, alone: 0 };
         st.kept = Some((Instant::now(), keep(&reply(), Some(&a), 4)));
-        assert!(serve_in(&mut st, &json!({"op":"decisions"}), 4).is_some());
-        assert!(serve_in(&mut st, &json!({"op":"decisions"}), 5).is_none(), "a module write since the bundle: asked again");
+        assert!(serve_in(&mut st, &json!({"op":"decisions"}), 4, None).is_some());
+        assert!(serve_in(&mut st, &json!({"op":"decisions"}), 5, None).is_none(), "a module write since the bundle: asked again");
         st.kept.as_mut().unwrap().0 = Instant::now() - KEEP_WALL - Duration::from_millis(1);
-        assert!(serve_in(&mut st, &json!({"op":"decisions"}), 4).is_none(), "older than the keep bound: asked again");
+        assert!(serve_in(&mut st, &json!({"op":"decisions"}), 4, None).is_none(), "older than the keep bound: asked again");
         // every bundle-able read is noted for the next picture's bundle, and counted
         assert!(st.now.decisions);
         assert_eq!((st.served, st.alone), (1, 2));
+    }
+
+    #[test]
+    fn decisions_are_held_for_their_day_writes_and_alerts() {
+        let a = json!({"op":"armies","epoch":"5f2a","since":2});
+        let mut st = State { kept: None, decisions: None, now: Asked::default(), past: VecDeque::new(), served: 0, alone: 0 };
+        st.kept = Some((Instant::now(), keep(&reply(), Some(&a), 4)));
+        let d = json!({"op":"decisions"});
+        // the bundle's answer is taken and held for the key it was served under
+        assert!(serve_in(&mut st, &d, 4, Some((10, 4, 7))).is_some());
+        st.kept = None;
+        let held = serve_in(&mut st, &d, 4, Some((10, 4, 7))).expect("held past the bundle's wall bound");
+        assert_eq!(held["decisions"][0]["key"], json!("k"));
+        assert_eq!(held["bundled"], json!(true));
+        assert!(serve_in(&mut st, &d, 4, Some((11, 4, 7))).is_none(), "a new game day: judged again");
+        assert!(serve_in(&mut st, &d, 5, Some((10, 5, 7))).is_none(), "a write of ours: judged again");
+        assert!(serve_in(&mut st, &d, 4, Some((10, 4, 8))).is_none(), "an alert rose or cleared: judged again");
+        assert!(serve_in(&mut st, &d, 4, None).is_none(), "no image yet: never held");
     }
 }
