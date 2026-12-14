@@ -1171,17 +1171,20 @@ mod tests {
         let i = s.current(&g, MAX_AGE, &stamp).unwrap();
         walk(&ImageProcess::new(&i, &g), 0x10100, n).unwrap();
         s.invalidate();
-        let t = Instant::now();
+        // thread CPU time: the capture's and walk's own cost (both run on this thread), not the wait for a
+        // core in a full parallel test run beside a game
+        let cpu_ms = |since: u64| crate::phase::thread_cpu_us().saturating_sub(since) as f64 / 1000.0;
+        let t = crate::phase::thread_cpu_us();
         let i = s.current(&g, MAX_AGE, &stamp).unwrap();
-        let capture_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let t = Instant::now();
+        let capture_ms = cpu_ms(t);
+        let t = crate::phase::thread_cpu_us();
         let p = ImageProcess::new(&i, &g).traced();
         walk(&p, 0x10100, n).unwrap();
-        let walk_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let walk_ms = cpu_ms(t);
         let reads = p.take_trace().unwrap().into_reads().unwrap();
-        let t = Instant::now();
+        let t = crate::phase::thread_cpu_us();
         fingerprint(&i, &reads).unwrap();
-        let fp_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let fp_ms = cpu_ms(t);
         assert_eq!(i.misses(), 0);
         let bound = if cfg!(debug_assertions) { 400.0 } else { 20.0 };
         eprintln!(

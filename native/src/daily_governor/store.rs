@@ -191,10 +191,10 @@ impl Store {
             let result = (|| -> Result<()> {
                 private(&file.metadata()?, false)?;
                 file.write_all(bytes)?;
-                file.sync_all()?;
+                durable(&file)?;
                 self.check()?;
                 std::fs::rename(&temp, &self.path)?;
-                File::open(p)?.sync_all()?;
+                durable(&File::open(p)?)?;
                 Ok(())
             })();
             if result.is_err() {
@@ -211,5 +211,20 @@ impl Store {
                 "Unverified plan storage",
             ))
         }
+    }
+}
+
+/// Flush a written file (or a directory after a rename) to stable storage. The product asks for the
+/// device's own flush (`sync_all`, a full flush on macOS). Unit tests check what is written, renamed and
+/// re-read and in which order, never the disk: they skip the flush, which a test machine whose I/O is
+/// throttled (a background compile beside a test game) answers in tens of milliseconds to seconds; a test of
+/// 256 completions made about 1,500 of them.
+#[cfg(unix)]
+fn durable(file: &File) -> std::io::Result<()> {
+    if cfg!(test) {
+        let _ = file;
+        Ok(())
+    } else {
+        file.sync_all()
     }
 }

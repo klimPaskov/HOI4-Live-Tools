@@ -686,9 +686,9 @@ fn bench(divs: usize) -> (u64, u64) {
     let mut daily = Vec::new();
     for h in 0..72u64 {
         let pic = synthetic(divs, h);
-        let t = std::time::Instant::now();
+        let t = crate::phase::thread_cpu_us();
         let est = r.hour(&pic);
-        let us = t.elapsed().as_micros() as u64;
+        let us = crate::phase::thread_cpu_us().saturating_sub(t);
         if h % 24 == 0 {
             daily.push(us);
         } else {
