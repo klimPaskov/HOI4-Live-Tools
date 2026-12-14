@@ -378,6 +378,9 @@ pub struct MacClock {
     /// The pause watch on `keys`; every input lane brackets its actions with it.
     pause: Arc<crate::pause_guard::Watch>,
     state: Arc<Mutex<Control>>,
+    /// The game journal's receipts outside `state` (a handle on the same journal with its own short lock): verdict
+    /// looks and request-id checks never wait on an input tool's UI run, which holds `state` for its whole run.
+    receipts: journal::GameJournal,
     process: Arc<dyn Process + Send + Sync>,
 }
 /// Where the game writes its saves: the run's own user folder for a game this runtime launched
@@ -820,6 +823,7 @@ impl MacClock {
             own_status: own.own[1],
         };
         let daily = daily::Controller::bind(directory, &config, scope, own.campaign.date_raw)?;
+        let receipts = actions.share();
         // hoi4_logs' default mark: the logs as they stood when this server bound the game
         let _ = crate::game_logs::mark(
             directory,
@@ -841,6 +845,7 @@ impl MacClock {
             keys,
             pause,
             process,
+            receipts,
             state: Arc::new(Mutex::new(Control {
                 authority: InputAuthority::new(config.controller, epoch.clone())?,
                 journal,
@@ -1659,10 +1664,7 @@ impl MacClock {
             return None;
         }
         let id = arguments.get("request_id").and_then(Value::as_str)?;
-        let expect = {
-            let state = self.state.lock().ok()?;
-            state.actions.posted(id)?.detail.get("expect").cloned()?
-        };
+        let expect = self.receipts.posted(id)?.detail.get("expect").cloned()?;
         if expect["kind"] != inproc_moves::EXPECT_KIND {
             return None;
         }
@@ -1672,13 +1674,8 @@ impl MacClock {
             (Ok(h), Ok(a)) => inproc_moves::judge(&expect, &h, &a, mode != VerdictMode::Early),
             _ => journal::Outcome::Unknown,
         };
-        let mut state = match self.state.lock() {
-            Ok(s) => s,
-            Err(_) => return Some(Err(Error::new("action_uncertain", "state lock poisoned"))),
-        };
         Some(
-            state
-                .actions
+            self.receipts
                 .judge_posted(id, outcome, mode == VerdictMode::Final)
                 .map(|r| json!({"receipt": r})),
         )
@@ -1942,7 +1939,7 @@ impl Commands for MacClock {
         let replay = arguments
             .get("request_id")
             .and_then(Value::as_str)
-            .and_then(|id| self.state.lock().ok()?.actions.settled_status(id));
+            .and_then(|id| self.receipts.settled_status(id));
         let build = crate::builds::READER_BUILD;
         let (((mut result, unverified), failed), posts) = inproc_session::with_request_posts(
             arguments.get("request_id").and_then(Value::as_str),
@@ -2043,12 +2040,7 @@ impl MacClock {
         let journaled = arguments
             .get("request_id")
             .and_then(Value::as_str)
-            .is_some_and(|id| {
-                self.state
-                    .lock()
-                    .map(|c| c.actions.receipt_exists(id))
-                    .unwrap_or(false)
-            });
+            .is_some_and(|id| self.receipts.receipt_exists(id));
         // Real campaigns never pause: an action (not the clock tool, not the peace screens) that
         // changes the pause state through its own input gets the starting state put back (see
         // pause_guard; Ethiopia run 11: the game stood paused for 100 s after a plan-runner

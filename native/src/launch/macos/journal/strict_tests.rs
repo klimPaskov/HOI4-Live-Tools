@@ -55,7 +55,7 @@ fn strict_uncertainty_is_closed_at_once_and_never_settled_or_replayed() {
         .unwrap_err();
     assert_eq!(error.code, "action_unconfirmed");
     assert!(error.message.contains("cause=readback_failed"));
-    assert_eq!(j.receipts["lost"].status, Status::Unconfirmed);
+    assert_eq!(j.core().receipts["lost"].status, Status::Unconfirmed);
     assert!(!j.blocked());
     drop(j);
     let mut j = journal(&d);
@@ -173,14 +173,14 @@ fn strict_binding_conflicts_and_legacy_uncertainty_never_call_adapter() {
         .code,
         "action_uncertain"
     );
-    j.receipts.get_mut("legacy").unwrap().unix_ms -= ORPHAN_MS;
+    j.core().receipts.get_mut("legacy").unwrap().unix_ms -= ORPHAN_MS;
     let ran = j
         .execute_strict("new", &epoch(), action(), Value::Null, &mut || {
             StrictOutcome::Verified(Value::Null)
         })
         .unwrap();
     assert_eq!(ran.status, Status::Verified);
-    assert_eq!(j.receipts["legacy"].status, Status::Unconfirmed);
+    assert_eq!(j.core().receipts["legacy"].status, Status::Unconfirmed);
     drop(j);
     std::fs::remove_dir_all(d).unwrap();
 }
@@ -195,7 +195,7 @@ fn strict_intent_and_result_persistence_failures_keep_quarantine() {
         });
         let mut j = journal(&d);
         if fail_intent {
-            j.file = File::open(d.join("game-actions.jsonl")).unwrap();
+            j.core().file = File::open(d.join("game-actions.jsonl")).unwrap();
         }
         let result = j.execute_strict("lost", &epoch(), action(), Value::Null, &mut || {
             assert!(!fail_intent, "Failed intent cannot dispatch");
@@ -372,7 +372,7 @@ mod retry_settle_tests {
             )
             .unwrap_err();
         assert_eq!(error.code, "action_unconfirmed");
-        assert_eq!(j.receipts["a1"].status, Status::Unconfirmed);
+        assert_eq!(j.core().receipts["a1"].status, Status::Unconfirmed);
         assert!(j.unresolved().is_none());
     }
     #[test]

@@ -127,7 +127,9 @@ pub(super) enum StrictOutcome {
     Uncertain(Error),
 }
 
-pub struct GameJournal {
+/// The journal's durable state, behind its own short lock: held only around a lookup or an append, never across a
+/// dispatch or a settle, so a verdict look or a request-id check never waits on an input tool's UI run.
+struct Core {
     file: File,
     /// Windows: the exclusive lock is held on `<journal>.lock`, because a Windows byte-range
     /// lock on the journal itself would stop every other reader (diagnostics, the player's
@@ -136,6 +138,24 @@ pub struct GameJournal {
     _lock: File,
     receipts: BTreeMap<String, Receipt>,
     poisoned: bool,
+    /// request ids executing now (any handle): a second execute of one answers action_uncertain
+    running: std::collections::BTreeSet<String>,
+}
+
+/// An id executing: released when the execute returns.
+struct Running {
+    core: std::sync::Arc<std::sync::Mutex<Core>>,
+    id: String,
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.core.lock().unwrap_or_else(|p| p.into_inner()).running.remove(&self.id);
+    }
+}
+
+/// A handle on the game journal. Handles made by `share` see and write the same receipts.
+pub struct GameJournal {
+    core: std::sync::Arc<std::sync::Mutex<Core>>,
     /// Detail of the next intent record (set only inside `execute_baselined`).
     baseline: Option<Value>,
     /// Settlement window and poll interval (shortened only by tests).
@@ -265,11 +285,14 @@ impl GameJournal {
             receipts.insert(record.id.clone(), record);
         }
         Ok(Self {
-            file,
-            #[cfg(windows)]
-            _lock: lock,
-            receipts,
-            poisoned: false,
+            core: std::sync::Arc::new(std::sync::Mutex::new(Core {
+                file,
+                #[cfg(windows)]
+                _lock: lock,
+                receipts,
+                poisoned: false,
+                running: Default::default(),
+            })),
             baseline: None,
             // Unit tests of every adapter run through this journal: keep their unknown
             // outcomes fast.
@@ -285,7 +308,34 @@ impl GameJournal {
             },
         })
     }
-    fn append(&mut self, mut record: Receipt) -> Result<Receipt> {
+    fn core(&self) -> std::sync::MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    /// Another handle on the same receipts (the server keeps one outside its input lock for verdict looks and
+    /// request-id checks).
+    pub fn share(&self) -> GameJournal {
+        GameJournal {
+            core: self.core.clone(),
+            baseline: None,
+            window: self.window,
+            poll: self.poll,
+        }
+    }
+    /// Mark `id` executing; an id already executing on any handle answers action_uncertain (an order never
+    /// executes twice for one request id).
+    fn claim(&self, id: &str) -> Result<Running> {
+        if !self.core().running.insert(id.to_string()) {
+            return Err(Error::new(
+                "action_uncertain",
+                format!("request {id} is executing now; its answer comes from that call"),
+            ));
+        }
+        Ok(Running {
+            core: self.core.clone(),
+            id: id.to_string(),
+        })
+    }
+    fn append(&self, mut record: Receipt) -> Result<Receipt> {
         let mut line = serde_json::to_vec(&record)
             .map_err(|e| Error::new("invalid_journal", e.to_string()))?;
         line.push(b'\n');
@@ -301,8 +351,9 @@ impl GameJournal {
                 .map_err(|e| Error::new("invalid_journal", e.to_string()))?;
             line.push(b'\n');
         }
+        let mut c = self.core();
         if line.len() > LINE_LIMIT
-            || self
+            || c
                 .file
                 .metadata()?
                 .len()
@@ -311,38 +362,40 @@ impl GameJournal {
         {
             return Err(Error::new("journal_full", "No durable receipt capacity"));
         }
-        self.poisoned = true;
-        self.file.write_all(&line)?;
-        self.file.sync_all()?;
-        self.receipts.insert(record.id.clone(), record.clone());
-        self.poisoned = false;
+        c.poisoned = true;
+        c.file.write_all(&line)?;
+        c.file.sync_all()?;
+        c.receipts.insert(record.id.clone(), record.clone());
+        c.poisoned = false;
         Ok(record)
     }
     pub fn receipt_exists(&self, id: &str) -> bool {
-        self.receipts.contains_key(id)
+        self.core().receipts.contains_key(id)
     }
     /// bridge c9 (live F4): the status of a settled receipt of this id (not Dispatching): a call with this id again
     /// is a replay that dispatches nothing.
     pub fn settled_status(&self, id: &str) -> Option<Status> {
-        self.receipts
+        self.core()
+            .receipts
             .get(id)
             .map(|r| r.status)
             .filter(|s| !matches!(s, Status::Dispatching | Status::Posted))
     }
     /// A `Posted` receipt of this id (c10: a deferred verdict waiting for a newer image).
-    pub(super) fn posted(&self, id: &str) -> Option<&Receipt> {
-        self.receipts.get(id).filter(|r| r.status == Status::Posted)
+    pub(super) fn posted(&self, id: &str) -> Option<Receipt> {
+        self.core().receipts.get(id).filter(|r| r.status == Status::Posted).cloned()
     }
     /// Settle a `Posted` receipt from an outcome judged outside the tool (its noted expectation
     /// read on a newer image). An unknown outcome keeps it Posted, unless `last`: then it closes as
     /// Unconfirmed ("never ran").
     pub(super) fn judge_posted(
-        &mut self,
+        &self,
         id: &str,
         outcome: Outcome,
         last: bool,
     ) -> Result<Receipt> {
-        let previous = self.posted(id).cloned().ok_or_else(|| {
+        let _running = self.claim(id)?;
+        let previous = self.posted(id).ok_or_else(|| {
             Error::new("invalid_arguments", "no posted order with this request id")
         })?;
         let (status, detail) = match outcome {
@@ -375,7 +428,7 @@ impl GameJournal {
         field: &str,
         value: &str,
     ) -> bool {
-        self.receipts.values().any(|r| {
+        self.core().receipts.values().any(|r| {
             r.status == Status::Verified
                 && same_campaign(&r.epoch, epoch)
                 && r.action["kind"] == kind
@@ -385,10 +438,12 @@ impl GameJournal {
         })
     }
     #[cfg(test)]
-    pub(super) fn unresolved(&self) -> Option<&Receipt> {
-        self.receipts
+    pub(super) fn unresolved(&self) -> Option<Receipt> {
+        self.core()
+            .receipts
             .values()
             .find(|r| r.status == Status::Dispatching)
+            .cloned()
     }
     /// An open intent that blocks new input in `domain`: one in the same domain, or any one
     /// whose domain is global (`*`), or any one at all when `domain` is global.
@@ -398,16 +453,20 @@ impl GameJournal {
     /// for `ORPHAN_MS`; after that it blocks nothing and the next action closes it as
     /// `Unconfirmed` (`close_orphans`). One uncertain click can never freeze a live game (w25:
     /// one focus click blocked every event for months).
-    pub(super) fn unresolved_in(&self, domain: &str) -> Option<&Receipt> {
+    pub(super) fn unresolved_in(&self, domain: &str) -> Option<Receipt> {
         self.unresolved_at(domain, now())
     }
-    fn unresolved_at(&self, domain: &str, now_ms: u64) -> Option<&Receipt> {
-        self.receipts.values().find(|r| {
-            r.status == Status::Dispatching && now_ms.saturating_sub(r.unix_ms) < ORPHAN_MS && {
-                let theirs = domain_of(r.action["kind"].as_str().unwrap_or(""));
-                theirs == domain || domain == "*" || theirs == "*"
-            }
-        })
+    fn unresolved_at(&self, domain: &str, now_ms: u64) -> Option<Receipt> {
+        self.core()
+            .receipts
+            .values()
+            .find(|r| {
+                r.status == Status::Dispatching && now_ms.saturating_sub(r.unix_ms) < ORPHAN_MS && {
+                    let theirs = domain_of(r.action["kind"].as_str().unwrap_or(""));
+                    theirs == domain || domain == "*" || theirs == "*"
+                }
+            })
+            .cloned()
     }
     /// Close every open intent older than `ORPHAN_MS`, except `keep` (the request being retried,
     /// which settles itself). Nothing is read and nothing is sent: the record only says that
@@ -415,6 +474,7 @@ impl GameJournal {
     fn close_orphans(&mut self, keep: &str) -> Result<()> {
         let now_ms = now();
         let old: Vec<Receipt> = self
+            .core()
             .receipts
             .values()
             .filter(|r| {
@@ -436,16 +496,19 @@ impl GameJournal {
         Ok(())
     }
     pub(super) fn blocked(&self) -> bool {
-        self.poisoned || self.unresolved_in("*").is_some()
+        let poisoned = self.core().poisoned;
+        poisoned || self.unresolved_in("*").is_some()
     }
     /// Blocked for new input in `domain` (a persistence failure blocks everything).
     pub(super) fn blocked_for(&self, domain: &str) -> bool {
-        self.poisoned || self.unresolved_in(domain).is_some()
+        let poisoned = self.core().poisoned;
+        poisoned || self.unresolved_in(domain).is_some()
     }
     /// Only an existing request may take the read-only replay/settlement path.
     /// Persistence failure cannot be cleared by a new lease or request ID.
     pub(super) fn permits_recovery(&self, id: Option<&str>) -> bool {
-        !self.poisoned && id.is_some_and(|id| self.receipt_exists(id))
+        let poisoned = self.core().poisoned;
+        !poisoned && id.is_some_and(|id| self.receipt_exists(id))
     }
     /// Replay only a verified historical receipt. This path never observes the
     /// current UI to settle an old intent, and never dispatches a second time.
@@ -455,14 +518,15 @@ impl GameJournal {
         epoch: &Epoch,
         action: &Value,
     ) -> Result<Option<Receipt>> {
-        if self.poisoned {
+        if self.core().poisoned {
             return Err(Error::new(
                 "action_uncertain",
                 "Game journal persistence is uncertain",
             ));
         }
         valid_id(id)?;
-        if let Some(previous) = self.receipts.get(id) {
+        let previous = self.core().receipts.get(id).cloned();
+        if let Some(previous) = previous {
             if previous.version != 2
                 || !same_campaign(&previous.epoch, epoch)
                 || &previous.action != action
@@ -473,9 +537,9 @@ impl GameJournal {
                 ));
             }
             return match previous.status {
-                Status::Verified => Ok(Some(previous.clone())),
+                Status::Verified => Ok(Some(previous)),
                 Status::NotApplied => Err(Error::new("input_not_queued", "Historical positive refusal; use a fresh request after repairing its cause")),
-                Status::Unconfirmed => Err(unconfirmed(previous, None)),
+                Status::Unconfirmed => Err(unconfirmed(&previous, None)),
                 Status::Dispatching | Status::Diverged | Status::Posted => Err(Error::new("action_uncertain", "Historical strict action remains unresolved; current UI cannot settle or replay it")),
             };
         }
@@ -499,7 +563,8 @@ impl GameJournal {
         before: Value,
         dispatch: &mut dyn FnMut() -> StrictOutcome,
     ) -> Result<Receipt> {
-        if !self.poisoned {
+        let _running = self.claim(id)?;
+        if !self.core().poisoned {
             self.close_orphans(id)?;
         }
         if let Some(receipt) = self.strict_receipt(id, epoch, &action)? {
@@ -567,12 +632,14 @@ impl GameJournal {
         settle: &mut dyn FnMut(&Value) -> Result<Outcome>,
         dispatch: &mut dyn FnMut() -> Result<()>,
     ) -> Result<Receipt> {
-        if let Some(previous) = self.receipts.get(id).cloned() {
+        let _running = self.claim(id)?;
+        let previous = self.core().receipts.get(id).cloned();
+        if let Some(previous) = previous {
             if previous.version == 1
                 && matches!(previous.status, Status::Dispatching | Status::Posted)
                 && same_campaign(&previous.epoch, epoch)
                 && previous.action == action
-                && !self.poisoned
+                && !self.core().poisoned
             {
                 if let Some(original) = previous.detail.get("baseline").cloned() {
                     let mut stored = || settle(&original);
@@ -580,11 +647,11 @@ impl GameJournal {
                 }
             }
             let mut legacy = || settle(&baseline);
-            return self.execute_with(id, epoch, action, &mut legacy, dispatch, false);
+            return self.execute_with_inner(id, epoch, action, &mut legacy, dispatch, false);
         }
         self.baseline = Some(serde_json::json!({ "baseline": baseline.clone() }));
         let mut fresh = || settle(&baseline);
-        let result = self.execute_with(id, epoch, action, &mut fresh, dispatch, false);
+        let result = self.execute_with_inner(id, epoch, action, &mut fresh, dispatch, false);
         self.baseline = None;
         result
     }
@@ -613,14 +680,27 @@ impl GameJournal {
         dispatch: &mut dyn FnMut() -> Result<()>,
         retry_unchanged: bool,
     ) -> Result<Receipt> {
-        if self.poisoned {
+        let _running = self.claim(id)?;
+        self.execute_with_inner(id, epoch, action, settle, dispatch, retry_unchanged)
+    }
+    fn execute_with_inner(
+        &mut self,
+        id: &str,
+        epoch: &Epoch,
+        action: Value,
+        settle: &mut dyn FnMut() -> Result<Outcome>,
+        dispatch: &mut dyn FnMut() -> Result<()>,
+        retry_unchanged: bool,
+    ) -> Result<Receipt> {
+        if self.core().poisoned {
             return Err(Error::new(
                 "action_uncertain",
                 "Game journal persistence is uncertain",
             ));
         }
         valid_id(id)?;
-        if let Some(previous) = self.receipts.get(id).cloned() {
+        let previous = self.core().receipts.get(id).cloned();
+        if let Some(previous) = previous {
             if previous.version == 2 {
                 return Err(Error::new(
                     "action_uncertain",
@@ -918,6 +998,60 @@ mod tests {
         GameJournal::open(&dir.join("game-actions.jsonl")).unwrap()
     }
 
+    /// An input tool holds the server's input lock (here a mutex around its journal handle, as `Control`) for a
+    /// 10 s UI run; a verdict look, a request-id check and a receipt lookup through a shared handle answer in
+    /// milliseconds, and the executing id cannot execute twice.
+    #[test]
+    fn looks_and_request_id_checks_never_wait_on_an_input_tools_ui_run() {
+        use crate::image::{with_verdict_mode, VerdictMode};
+        use std::sync::{mpsc, Arc, Mutex};
+        let dir = dir("shared");
+        let mut j = journal(&dir);
+        let e = epoch();
+        j.execute("done1", &e, json!({"kind":"research","slot":0}), &mut || Ok(Outcome::Reached(json!(1))), &mut || Ok(()))
+            .unwrap();
+        let posted = with_verdict_mode(VerdictMode::Defer, || {
+            j.execute("p1", &e, json!({"kind":"army_move","army":"A","province":7}),
+                &mut || Ok(Outcome::Unchanged(json!(0))), &mut || Ok(()))
+        })
+        .unwrap();
+        assert_eq!(posted.status, Status::Posted);
+        let outside = j.share();
+        let control = Arc::new(Mutex::new(j));
+        let (started, wait) = mpsc::channel();
+        let held = control.clone();
+        let ui = std::thread::spawn(move || {
+            let mut c = held.lock().unwrap();
+            let e = epoch();
+            c.execute("ui1", &e, json!({"kind":"politics","slot":1}), &mut || Ok(Outcome::Reached(json!(1))), &mut || {
+                started.send(()).unwrap();
+                std::thread::sleep(Duration::from_secs(10));
+                Ok(())
+            })
+        });
+        wait.recv().unwrap();
+        assert!(control.try_lock().is_err(), "the input lock is held for the UI run");
+        let t = Instant::now();
+        assert_eq!(outside.settled_status("done1"), Some(Status::Verified));
+        assert!(outside.receipt_exists("ui1") && outside.receipt_exists("p1"));
+        let judged = outside.judge_posted("p1", Outcome::Reached(json!(7)), false).unwrap();
+        assert_eq!(judged.status, Status::Verified);
+        let mut again = outside.share();
+        let twice = again.execute("ui1", &e, json!({"kind":"politics","slot":1}), &mut || Ok(Outcome::Reached(json!(1))), &mut || {
+            panic!("an executing request id must never dispatch twice")
+        });
+        assert_eq!(twice.unwrap_err().code, "action_uncertain");
+        let took = t.elapsed();
+        eprintln!("look + request-id checks + judge during a 10 s UI run: {} ms", took.as_millis());
+        assert!(took < Duration::from_millis(200), "{took:?}");
+        assert_eq!(ui.join().unwrap().unwrap().status, Status::Verified);
+        // once the run ended, the id replays its receipt and dispatches nothing
+        let replay = again.execute("ui1", &e, json!({"kind":"politics","slot":1}), &mut || Ok(Outcome::Reached(json!(1))), &mut || {
+            panic!("replay")
+        });
+        assert_eq!(replay.unwrap().status, Status::Verified);
+    }
+
     #[test]
     fn a_deferred_order_is_posted_once_then_judged_by_later_looks_and_blocks_nothing() {
         use crate::image::{with_verdict_mode, VerdictMode};
@@ -970,7 +1104,7 @@ mod tests {
         // the file reloads (Dispatching -> Posted -> Verified is a valid transition)
         drop(j);
         let j = journal(&dir);
-        assert_eq!(j.receipts["d1"].status, Status::Verified);
+        assert_eq!(j.core().receipts["d1"].status, Status::Verified);
         // the last look closes an unknown one as never ran
         let mut j = j;
         with_verdict_mode(VerdictMode::Defer, || {
@@ -1023,7 +1157,7 @@ mod tests {
         let dir = dir("sticky-write-failure");
         let mut j = journal(&dir);
         let good = std::mem::replace(
-            &mut j.file,
+            &mut j.core().file,
             File::open(dir.join("game-actions.jsonl")).unwrap(),
         );
         let result = j.execute(
@@ -1036,7 +1170,7 @@ mod tests {
         assert!(result.is_err());
         assert!(j.blocked());
         assert!(!j.permits_recovery(Some("failed")));
-        j.file = good;
+        j.core().file = good;
         for id in ["failed", "new"] {
             assert_eq!(
                 j.execute(
@@ -1082,7 +1216,7 @@ mod tests {
         }
         // the journal reopens with the record durable
         let j = journal(&dir);
-        assert_eq!(j.receipts["big"].status, Status::Verified);
+        assert_eq!(j.core().receipts["big"].status, Status::Verified);
         // an intent itself is never cut: too large, it is refused before any input
         drop(j);
         let mut j = journal(&dir);
@@ -1217,7 +1351,7 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.code, "action_unconfirmed");
-        assert_eq!(j.receipts["c3"].status, Status::Unconfirmed);
+        assert_eq!(j.core().receipts["c3"].status, Status::Unconfirmed);
     }
     #[test]
     fn a_baselined_dispatch_that_cannot_be_read_back_is_closed_with_its_cause() {
@@ -1236,9 +1370,9 @@ mod tests {
         assert_eq!(err.code, "action_unconfirmed");
         assert!(err.message.contains("cause=input_readback_failed"));
         assert!(err.message.contains("readback=read_failed"));
-        assert_eq!(j.receipts["c4"].status, Status::Unconfirmed);
+        assert_eq!(j.core().receipts["c4"].status, Status::Unconfirmed);
         assert_eq!(
-            j.receipts["c4"].detail["cause_code"],
+            j.core().receipts["c4"].detail["cause_code"],
             "input_readback_failed"
         );
     }
@@ -1323,8 +1457,8 @@ mod tests {
         assert!(err.message.contains("cause=input_readback_failed"));
         // Re-observed more than once inside the window before giving up.
         assert!(polls > 1, "polls={polls}");
-        assert_eq!(j.receipts["a2"].status, Status::Unconfirmed);
-        assert_eq!(j.receipts["a2"].detail["closed"], "settlement_window");
+        assert_eq!(j.core().receipts["a2"].status, Status::Unconfirmed);
+        assert_eq!(j.core().receipts["a2"].detail["closed"], "settlement_window");
         assert!(!j.blocked() && !j.blocked_for("research") && j.unresolved().is_none());
         // The same domain takes new input at once.
         let next = j
@@ -1396,7 +1530,7 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(e.code, "action_deadline");
-        assert_eq!(j.receipts["absent"].status, Status::NotApplied);
+        assert_eq!(j.core().receipts["absent"].status, Status::NotApplied);
         assert!(j.unresolved().is_none());
     }
     #[test]
@@ -1421,7 +1555,7 @@ mod tests {
         assert_eq!(err.code, "action_unconfirmed");
         assert_eq!(polls, 1);
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert_eq!(j.receipts["u1"].status, Status::Unconfirmed);
+        assert_eq!(j.core().receipts["u1"].status, Status::Unconfirmed);
         assert!(!j.blocked());
     }
     #[test]
@@ -1536,8 +1670,8 @@ mod tests {
             assert_eq!(sent, 1);
             assert_eq!(error.code, "action_unconfirmed");
             assert!(error.message.contains(code));
-            assert_eq!(j.receipts["partial"].status, Status::Unconfirmed);
-            assert!(j.receipts["partial"].detail["readback"]
+            assert_eq!(j.core().receipts["partial"].status, Status::Unconfirmed);
+            assert!(j.core().receipts["partial"].detail["readback"]
                 .as_str()
                 .unwrap()
                 .contains(code));
@@ -1586,7 +1720,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "action_unconfirmed");
         assert!(error.message.contains("invalid_target"));
-        assert_eq!(j.receipts["sent"].status, Status::Unconfirmed);
+        assert_eq!(j.core().receipts["sent"].status, Status::Unconfirmed);
         assert!(!j.blocked());
     }
 
@@ -1633,7 +1767,7 @@ mod tests {
                 .unwrap_err();
             // Not provable either way: closed, never recorded as NotApplied or Diverged.
             assert_eq!(error.code, "action_unconfirmed");
-            assert_eq!(j.receipts["lost"].status, Status::Unconfirmed);
+            assert_eq!(j.core().receipts["lost"].status, Status::Unconfirmed);
         }
     }
     #[test]
@@ -1717,7 +1851,7 @@ mod domain_tests {
         assert_eq!(early.code, "action_uncertain");
         assert!(early.message.contains("at most 10 s"));
         // Old enough: the next action of any domain closes it and runs.
-        j.receipts.get_mut("f1").unwrap().unix_ms = t0 - ORPHAN_MS;
+        j.core().receipts.get_mut("f1").unwrap().unix_ms = t0 - ORPHAN_MS;
         let next = j
             .execute(
                 "f3",
@@ -1728,8 +1862,8 @@ mod domain_tests {
             )
             .unwrap();
         assert_eq!(next.status, Status::Verified);
-        assert_eq!(j.receipts["f1"].status, Status::Unconfirmed);
-        assert_eq!(j.receipts["f1"].detail["closed"], "orphaned");
+        assert_eq!(j.core().receipts["f1"].status, Status::Unconfirmed);
+        assert_eq!(j.core().receipts["f1"].detail["closed"], "orphaned");
         assert!(j.unresolved().is_none());
         // Its own request id now answers with the closed receipt's typed error, without reads.
         let closed = j
@@ -1745,7 +1879,7 @@ mod domain_tests {
         // The closed record survives a restart as a valid transition.
         drop(j);
         let j = journal(&d);
-        assert_eq!(j.receipts["f1"].status, Status::Unconfirmed);
+        assert_eq!(j.core().receipts["f1"].status, Status::Unconfirmed);
     }
     #[test]
     fn kinds_and_tools_map_to_the_same_domains() {
