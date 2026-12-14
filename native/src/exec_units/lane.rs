@@ -528,6 +528,9 @@ impl UnitsLane {
         // the active operations' group plans (one group front, one group offensive, executed);
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
         let gp = super::lines::group_plans(&self.mem.ops, &w, &m);
+        // the operations running, for the core's speed writer: a war speed is held while one runs
+        rep.writes.push(("units:operation".to_string(), json!({"hour": hour,
+            "ops": gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective})).collect::<Vec<_>>()})));
         // an order pending past its settle is judged from the armies read, never left for ever
         rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
         let mut cp = ControlParams::from_plan(plan);
@@ -561,7 +564,7 @@ impl UnitsLane {
             let mut sp = alloc::structure_with(&w, &out.task_armies, &out.busy, &alloc::hold_needs(&w, &m));
             // at war the structure never strips a border: a merge or transfer out of an army on a
             // hostile border state goes only to an army on the same piece (a shared state);
-            // armies behind the line move freely (live q52: East Prussia uncovered while armies
+            // armies behind the line move freely (a live 1939 war bed: East Prussia uncovered while armies
             // re-formed, Poland walked into an empty German state)
             let border = super::lines::hostile_border(&m);
             // no division leaves an operation's group for an army outside it while it runs

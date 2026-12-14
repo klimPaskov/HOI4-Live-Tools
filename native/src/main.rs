@@ -227,11 +227,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let (server, stop) = (&server, &stop);
                     scope.spawn(move || watch_loop(server, commands, stop));
                 }
+                // the executor core, hosted for the whole run (a plan-run call attaches to it);
+                // HOI4_CORE_HOST=0 keeps the core inside plan-run calls
+                if std::env::var("HOI4_CORE_HOST").map_or(true, |v| v != "0") {
+                    let (server, stop) = (&server, &stop);
+                    scope.spawn(move || hoi4_live_native::protocol::core_host(server, commands, stop));
+                }
                 let served = hoi4_live_native::framing::serve_lanes_idle(
                     stdin.lock(),
                     io::stdout(),
                     |m| hoi4_live_native::framing::is_read_call(m, &reads),
-                    |message| server.handle_with_commands(message, Some(commands)),
+                    |message| {
+                        // the player's input-route calls take the process's one input lane
+                        let p = &message["params"];
+                        let input = message["method"] == "tools/call"
+                            && p["name"].as_str().is_some_and(|n| hoi4_live_native::exec_loop::is_input_call(n, &p["arguments"]));
+                        if input {
+                            hoi4_live_native::exec_loop::with_input(|| server.handle_with_commands(message, Some(commands)))
+                        } else {
+                            server.handle_with_commands(message, Some(commands))
+                        }
+                    },
                     4,
                     || autopilot_step(&server, commands),
                 );
