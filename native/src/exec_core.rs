@@ -38,6 +38,9 @@ pub struct Picture {
     pub changed: BTreeSet<String>,
     /// extra reads the lanes declared ("tool args" -> body), made once this hour
     pub extra: BTreeMap<String, Arc<Value>>,
+    /// the game hour each extra read is of: the hour its body states, else the game's hour right
+    /// after the extra reads (they are made after the sections, so may be of a later hour)
+    pub extra_hour: BTreeMap<String, GameHour>,
     /// wall milliseconds the picture took to build
     pub build_ms: f64,
     /// the snapshot's own timing (its `ms`: total, capture and per section), for the hour row
@@ -57,6 +60,33 @@ impl Picture {
         self.sections
             .get(section)
             .map(|s| self.hour.saturating_sub(s.hour))
+    }
+    /// Per fact (a section or an extra read's key) its age in game hours against the picture's
+    /// hour (negative: read after the image), for the decision record; absent facts are left out.
+    pub fn fact_ages<'a>(&self, facts: impl IntoIterator<Item = &'a String>) -> Value {
+        let ages: serde_json::Map<String, Value> = facts
+            .into_iter()
+            .filter_map(|f| {
+                let h = self
+                    .sections
+                    .get(f)
+                    .map(|s| s.hour)
+                    .or_else(|| self.extra_hour.get(f).copied())?;
+                Some((f.clone(), json!(self.hour - h)))
+            })
+            .collect();
+        Value::Object(ages)
+    }
+    /// How many game hours apart the facts of this picture are (sections and extra reads).
+    pub fn spread_hours(&self) -> GameHour {
+        let hours = || {
+            self.sections
+                .values()
+                .map(|s| s.hour)
+                .chain(self.extra_hour.values().copied())
+                .chain(std::iter::once(self.hour))
+        };
+        hours().max().unwrap_or(self.hour) - hours().min().unwrap_or(self.hour)
     }
     /// An extra read's body.
     pub fn extra(&self, tool: &str, args: &Value) -> Option<&Value> {
@@ -100,7 +130,7 @@ pub fn publish(run: &str, pic: &Picture) {
     let mut reads = BTreeMap::new();
     for (name, s) in &pic.sections {
         let Some((tool, args)) = section_tool(name) else { continue };
-        if s.error.is_none() && s.hour == pic.hour && PICTURE_SERVED.contains(&tool) {
+        if s.error.is_none() && s.hour >= pic.hour && PICTURE_SERVED.contains(&tool) {
             reads.insert(extra_key(tool, &args), s.body.clone());
         }
     }
@@ -192,6 +222,34 @@ pub struct PictureBuilder {
     snapshot: Option<bool>,
 }
 
+/// The hour a body states it is of (`date_raw`, `date.raw`), if it states one.
+fn stated_hour(body: &Value) -> Option<GameHour> {
+    body["date_raw"].as_i64().or_else(|| body["date"]["raw"].as_i64())
+}
+
+/// Dates the picture's extra reads: by the hour a body states, else by the game's clock read once
+/// after them (the picture's hour when the clock cannot be read).
+fn date_extra(tools: &dyn Tools, pic: &mut Picture) {
+    if pic.extra.is_empty() {
+        return;
+    }
+    let mut after = None;
+    let keys: Vec<String> = pic.extra.keys().cloned().collect();
+    for key in keys {
+        let hour = match stated_hour(&pic.extra[&key]) {
+            Some(h) => h,
+            None => *after.get_or_insert_with(|| {
+                tools
+                    .call("hoi4_overview", &json!({}))
+                    .ok()
+                    .and_then(|c| stated_hour(&c))
+                    .unwrap_or(pic.hour)
+            }),
+        };
+        pic.extra_hour.insert(key, hour);
+    }
+}
+
 fn hash_of(v: &Value) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -246,6 +304,7 @@ impl PictureBuilder {
                 pic.extra.insert(key, Arc::new(body));
             }
         }
+        date_extra(tools, &mut pic);
         pic.build_ms = began.elapsed().as_secs_f64() * 1000.0;
         Ok(pic)
     }
@@ -258,28 +317,28 @@ impl PictureBuilder {
             let row = &ans["sections"][name];
             let counter = row["counter"].as_u64().unwrap_or(0);
             let held = self.held.get(name);
+            // the hour the server dates this section's body by (a body kept on its cadence: when it was
+            // read; a section read live after the image: that later hour); the picture's when absent
+            let hour = row["hour"].as_i64().unwrap_or(pic.hour);
             let section = if let Some(err) = row["error"]["code"].as_str() {
                 Section {
                     counter: held.map_or(0, |h| h.counter),
                     body: Arc::new(Value::Null),
-                    hour: pic.hour,
+                    hour,
                     error: Some(err.to_string()),
                 }
             } else if row["changed"] == json!(false) && row["body"].is_null() {
-                // unchanged in this image: the held body is confirmed as of this hour (its age is
-                // the image's, not the hour it last changed; otherwise a quiet section looks stale)
+                // unchanged since our copy: the held body, dated as the server dates it now (a quiet
+                // section confirmed by this image is of its hour, not of the hour it last changed)
                 match held {
-                    Some(h) => Section {
-                        hour: pic.hour,
-                        ..h.clone()
-                    },
+                    Some(h) => Section { hour, ..h.clone() },
                     None => continue,
                 }
             } else {
                 Section {
                     counter,
                     body: Arc::new(row["body"].clone()),
-                    hour: pic.hour,
+                    hour,
                     error: None,
                 }
             };
@@ -646,6 +705,40 @@ mod tests {
         );
         let sent = &tools2.calls.borrow()[0].1;
         assert_eq!(sent["since"]["armies"], 41);
+    }
+
+    #[test]
+    fn each_section_carries_the_hour_the_server_dates_it_by_not_the_pictures() {
+        let mut b = PictureBuilder::default();
+        let first = fake(vec![(
+            "hoi4_snapshot",
+            json!({"date_raw": 300, "image": {"generation": 1}, "sections": {
+                "clock": {"counter": 1, "changed": true, "body": {}, "hour": 300},
+                "supply": {"counter": 4, "changed": true, "body": {"s": 1}, "hour": 300}}}),
+        )]);
+        b.build(&first, &set(&["supply"]), &[]).unwrap();
+        // two hours on: supply kept on its cadence (dated 300), armies read live an hour after the image
+        let tools = fake(vec![
+            (
+                "hoi4_snapshot",
+                json!({"date_raw": 302, "image": {"generation": 3}, "sections": {
+                    "clock": {"counter": 2, "changed": true, "body": {}, "hour": 302},
+                    "supply": {"counter": 4, "changed": false, "body": null, "hour": 300},
+                    "armies": {"counter": 9, "changed": true, "body": {"armies": []}, "hour": 303}}}),
+            ),
+            ("hoi4_overview", json!({"date": {"raw": 304}})),
+            ("hoi4_coasts", json!({"coasts": []})),
+        ]);
+        let p = b
+            .build(&tools, &set(&["supply", "armies"]), &[("hoi4_coasts".into(), json!({}))])
+            .unwrap();
+        assert_eq!(p.sections["supply"].hour, 300, "a kept body keeps its own hour");
+        assert_eq!(p.age_hours("supply"), Some(2));
+        assert_eq!(p.sections["armies"].hour, 303);
+        assert_eq!(p.extra_hour[&extra_key("hoi4_coasts", &json!({}))], 304);
+        assert_eq!(p.spread_hours(), 4);
+        let ages = p.fact_ages(&["supply".to_string(), "armies".to_string(), "none".to_string()]);
+        assert_eq!(ages, json!({"supply": 2, "armies": -1}));
     }
 
     #[test]

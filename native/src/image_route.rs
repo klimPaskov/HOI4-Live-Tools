@@ -266,10 +266,18 @@ fn day_turned(hour: i32) -> bool {
     LAST_DAY.swap(day, std::sync::atomic::Ordering::Relaxed) != day
 }
 
-/// The daily `[sections]` row (pure): per section how this picture answered it (ran, kept, shared, error) and its
+/// The daily `[sections]` row (pure): per section how this picture answered it (ran, kept, shared, error), its
 /// age in game hours since its reader last ran (`ran_at`: the hour of the image the reader last ran on; a section
-/// re-read now is 0). `held` lists the sections answered from a kept body.
-fn section_ages(hour: i32, how: &Map<String, Value>, ran_at: &BTreeMap<String, i32>) -> Value {
+/// re-read now is 0) and the age of its facts as the answer dates them (`fact_age_hours`, from `fact`: the hour
+/// its body is of; a body confirmed unchanged by its input bytes is 0, a channel section read after the image
+/// is negative). `held` lists the sections answered from a kept body; `spread_hours` how far apart the sections'
+/// hours are.
+fn section_ages(
+    hour: i32,
+    how: &Map<String, Value>,
+    ran_at: &BTreeMap<String, i32>,
+    fact: &BTreeMap<String, i32>,
+) -> Value {
     let mut out = Map::new();
     let mut held = Vec::new();
     for (k, h) in how {
@@ -278,9 +286,30 @@ fn section_ages(hour: i32, how: &Map<String, Value>, ran_at: &BTreeMap<String, i
             held.push(k.clone());
         }
         let age = if kept { ran_at.get(k).map(|r| hour - r) } else { Some(0) };
-        out.insert(k.clone(), json!({"how": h, "age_hours": age}));
+        let fact_age = hour - fact.get(k).copied().unwrap_or(hour);
+        out.insert(
+            k.clone(),
+            json!({"how": h, "age_hours": age, "fact_age_hours": fact_age}),
+        );
     }
-    json!({"hour": hour, "day": hour.div_euclid(24), "sections": out, "held": held})
+    json!({"hour": hour, "day": hour.div_euclid(24), "sections": out, "held": held,
+        "spread_hours": fact_spread(hour, fact)})
+}
+
+/// The game hour a kept body is of (pure): a body kept on its cadence is of the hour its reader last ran
+/// (`ran`); one confirmed by unchanged input bytes is of this image's hour.
+fn kept_fact_hour(cadenced: bool, ran: i32, image_hour: i32) -> i32 {
+    if cadenced {
+        ran
+    } else {
+        image_hour
+    }
+}
+
+/// How many game hours apart the sections of one picture are (pure): the image's hour and every section's own.
+fn fact_spread(image_hour: i32, fact: &BTreeMap<String, i32>) -> i32 {
+    let hours = || fact.values().copied().chain(std::iter::once(image_hour));
+    hours().max().unwrap_or(image_hour) - hours().min().unwrap_or(image_hour)
 }
 
 fn is_structural(e: &Error) -> bool {
@@ -461,6 +490,9 @@ pub fn snapshot(
     let mut sections = Map::new();
     let mut sec_ms = Map::new();
     let mut how = Map::new();
+    // per section the game hour its body is of (a cadence-kept body: when its reader last ran; a channel
+    // section: the live hour after its read)
+    let mut fact_hour: BTreeMap<String, i32> = BTreeMap::new();
     sec_ms.insert("bundle".into(), json!(bundle_ms));
     for &name in &wanted {
         if name == "orders" || name == "signals" {
@@ -546,20 +578,29 @@ pub fn snapshot(
         }
         let st = Instant::now();
         let kept = image::store().section(name).filter(|k| k.body_hash != 0);
-        // unchanged input bytes (same arguments): the reader is not run at all
-        let skip = kept.as_ref().is_some_and(|k| {
-            (cadence_keeps(name, k.hour, img.date_raw)
-                || keep_allowed(name, k.hour, img.date_raw)
+        let own_args = args.get("args").and_then(|x| x.get(name)).is_some();
+        // kept on its cadence: the body is of the hour its reader last ran
+        let cadenced = !own_args
+            && kept
+                .as_ref()
+                .is_some_and(|k| cadence_keeps(name, k.hour, img.date_raw));
+        // unchanged input bytes (same arguments): the reader is not run at all, and the body is confirmed as of
+        // this image
+        let confirmed = !own_args
+            && !cadenced
+            && kept.as_ref().is_some_and(|k| {
+                keep_allowed(name, k.hour, img.date_raw)
                     && k.input
                         .as_ref()
-                        .is_some_and(|(reads, fp)| image::fingerprint(&img, reads) == Some(*fp)))
-                && args.get("args").and_then(|x| x.get(name)).is_none()
-        });
-        if skip {
+                        .is_some_and(|(reads, fp)| image::fingerprint(&img, reads) == Some(*fp))
+            });
+        if cadenced || confirmed {
             let k = kept.unwrap();
+            let hour = kept_fact_hour(cadenced, k.hour, img.date_raw);
+            fact_hour.insert(name.into(), hour);
             sections.insert(
                 name.into(),
-                section_value(k.counter, since, name, &k.body, img.date_raw),
+                section_value(k.counter, since, name, &k.body, hour),
             );
             sec_ms.insert(name.into(), json!(ms(st)));
             how.insert(name.into(), json!("kept"));
@@ -581,6 +622,7 @@ pub fn snapshot(
         } else {
             img.date_raw
         };
+        fact_hour.insert(name.into(), hour);
         sec_ms.insert(name.into(), json!(ms(st)));
         match got {
             Ok(body) => {
@@ -651,10 +693,10 @@ pub fn snapshot(
         );
     }
     let total_ms = ms(began);
-    eprintln!(
-        "[snapshot] {}",
-        timing_row(img.date_raw, total_ms, capture_ms, &sec_ms, &how, take_between())
-    );
+    let mut row = timing_row(img.date_raw, total_ms, capture_ms, &sec_ms, &how, take_between());
+    // how many game hours apart the sections of this picture are (0: all of the image's hour)
+    row["spread_hours"] = json!(fact_spread(img.date_raw, &fact_hour));
+    eprintln!("[snapshot] {row}");
     // once per game day: every section's age (game hours since its reader last ran) and whether it was re-read or
     // held, so a section held stale is read in the log, never guessed
     if day_turned(img.date_raw) {
@@ -667,7 +709,10 @@ pub fn snapshot(
             .keys()
             .filter_map(|k| image::store().section(k).map(|s| (k.clone(), s.hour)))
             .collect();
-        eprintln!("[sections] {}", section_ages(img.date_raw, &answered, &ran_at));
+        eprintln!(
+            "[sections] {}",
+            section_ages(img.date_raw, &answered, &ran_at, &fact_hour)
+        );
     }
     let clock_fields = &clock_body;
     Ok(json!({
@@ -1526,13 +1571,27 @@ mod tests {
         how.insert("battles".into(), json!("kept"));
         how.insert("armies".into(), json!("ran"));
         let ran_at: BTreeMap<String, i32> = [("battles".to_string(), 100), ("armies".to_string(), 172)].into_iter().collect();
-        let row = section_ages(172, &how, &ran_at);
-        assert_eq!(row["sections"]["battles"], json!({"how": "kept", "age_hours": 72}));
-        assert_eq!(row["sections"]["armies"], json!({"how": "ran", "age_hours": 0}));
+        // battles confirmed by its input bytes (of this image), armies read live an hour after the image
+        let fact: BTreeMap<String, i32> = [("battles".to_string(), 172), ("armies".to_string(), 173)].into_iter().collect();
+        let row = section_ages(172, &how, &ran_at, &fact);
+        assert_eq!(row["sections"]["battles"], json!({"how": "kept", "age_hours": 72, "fact_age_hours": 0}));
+        assert_eq!(row["sections"]["armies"], json!({"how": "ran", "age_hours": 0, "fact_age_hours": -1}));
         assert_eq!(row["held"], json!(["battles"]));
+        assert_eq!(row["spread_hours"], json!(1));
         assert_eq!(row["day"], json!(7));
         assert!(day_turned(24 * 9_000));
         assert!(!day_turned(24 * 9_000 + 5), "one row a game day");
         assert!(day_turned(24 * 9_001));
+    }
+
+    #[test]
+    fn a_body_kept_on_its_cadence_is_dated_when_its_reader_ran_and_a_confirmed_one_by_the_image() {
+        assert_eq!(kept_fact_hour(true, 100, 102), 100);
+        assert_eq!(kept_fact_hour(false, 100, 102), 102);
+        let fact: BTreeMap<String, i32> = [("supply".to_string(), 100)].into_iter().collect();
+        let v = section_value(5, None, "supply", &json!({"x": 1}), kept_fact_hour(true, 100, 102));
+        assert_eq!(v["hour"], json!(100));
+        assert_eq!(fact_spread(102, &fact), 2);
+        assert_eq!(fact_spread(102, &BTreeMap::new()), 0);
     }
 }
