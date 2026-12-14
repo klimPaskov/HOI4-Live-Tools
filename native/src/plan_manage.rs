@@ -5400,7 +5400,8 @@ fn resources_step(
         );
         return Ok(None);
     }
-    if (plan["auto_import"].is_null() && !plan["manage"].is_object())
+    // on unless the plan says false (a silent plan never switches the domain off)
+    if (plan["auto_import"] == json!(false) || plan["manage"] == json!(false))
         || off(plan, "resources")
         || state.skipped(now, "mres", "x")
     {
@@ -5845,7 +5846,7 @@ fn fuel_rule(
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
     // the trade judgement buys oil for a low fuel ratio itself
-    if !m.is_object() || off(plan, "fuel") || trade_judged(plan) || state.skipped(now, "mfuel", "x")
+    if *m == json!(false) || off(plan, "fuel") || trade_judged(plan) || state.skipped(now, "mfuel", "x")
     {
         return Ok(None);
     }
@@ -8453,7 +8454,7 @@ fn country_rules(
     now: GameHour,
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
-    if !m.is_object()
+    if *m == json!(false)
         || (off(plan, "manpower") && off(plan, "stability"))
         || state.skipped(now, "mcountry", "x")
     {
@@ -10495,7 +10496,7 @@ fn overdrawn_rule(
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
     // An army on an objective strike is one order: taking divisions out of it undoes the strike.
-    if !m.is_object() || off(plan, "overdrawn") || super::plan_strike::owns_armies(state, plan) {
+    if *m == json!(false) || off(plan, "overdrawn") || super::plan_strike::owns_armies(state, plan) {
         return Ok(None);
     }
     // A defender in its hold stands and entrenches: splitting stacks into new armies sent to
@@ -10697,7 +10698,7 @@ fn overdrawn_rule(
 // Rule 10: front equipment fill (hoi4_supply), every 3 game days.
 
 fn equipment_rule(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
-    if !plan["manage"].is_object()
+    if plan["manage"] == json!(false)
         || off(plan, "equipment_fill")
         || state.skipped(now, "mfill", "x")
     {
@@ -15044,6 +15045,35 @@ fn air_plan_batch(
 mod tests {
     use super::super::{date_hour, extras_step, tick};
     use super::*;
+
+    /// A plan that says nothing never switches a domain off: the resources, fuel, country
+    /// (manpower, stability), overdrawn and equipment-fill rules read the game under a silent
+    /// plan and stand aside only when the plan sets them false.
+    #[test]
+    fn a_silent_plan_keeps_every_management_rule_on_and_only_false_turns_one_off() {
+        type Rule = fn(&mut State, &dyn Tools, &Value, &str, GameHour) -> Result<Option<String>>;
+        let equipment: Rule = |s, t, p, _l, n| {
+            equipment_rule(s, t, p, n);
+            Ok(None)
+        };
+        let rules: [(&str, Rule); 5] = [
+            ("resources", resources_step),
+            ("fuel", fuel_rule),
+            ("country", country_rules),
+            ("overdrawn", overdrawn_rule),
+            ("equipment_fill", equipment),
+        ];
+        for (name, rule) in rules {
+            let tools = fake(vec![]);
+            let mut state = State::default();
+            let _ = rule(&mut state, &tools, &json!({}), "l", START);
+            assert!(!tools.calls.borrow().is_empty(), "{name}: a silent plan reads the game");
+            let tools = fake(vec![]);
+            let mut state = State::default();
+            let _ = rule(&mut state, &tools, &json!({"manage": false, "auto_import": false}), "l", START);
+            assert!(tools.calls.borrow().is_empty(), "{name}: false turns it off: {:?}", tools.calls.borrow());
+        }
+    }
 
     /// The reserve's row carries what its picks are worth (from the effects a politics read
     /// listed for their ideas), so a decision that delays them is weighed against that value;
