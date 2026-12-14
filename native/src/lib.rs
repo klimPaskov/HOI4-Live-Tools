@@ -128,6 +128,7 @@ pub mod daily_governor;
 #[doc(hidden)]
 pub mod daily_observation;
 
+mod controller_queue;
 mod daily_worker;
 
 #[cfg(any(target_os = "linux", all(test, unix)))]

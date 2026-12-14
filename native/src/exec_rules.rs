@@ -15,14 +15,12 @@ use crate::exec_core::{Order, Outcome, Picture, Result_};
 use crate::plan_run::GameHour;
 use std::collections::BTreeMap;
 
-/// THE REFUSALS THAT MEAN THE ORDER NEVER REACHED THE GAME: the shared input or the route was not
-/// free (a lock, a lease, an open event or window, a timeout of the call, no receipt), or the
-/// input's own read-back could not confirm it went. Such a refusal is no answer about the order:
-/// no layer remembers it for its cause (the core's same-cause rule, a lane's ledger); the order
-/// stays wanted and goes again as soon as the route is free. (A live bed: the war's group front
-/// refused input_busy once; the lane re-sent it the next hour, the core's same-cause rule refused
-/// it "refused input_busy ... for the same cause" for four months, no front was ever drawn, and
-/// the declaration waited for its border fronts past its window.)
+/// THE REFUSALS THAT MEAN THE ORDER NEVER REACHED THE GAME: the route refused before anything was
+/// sent (the shared input or its lease busy, an open event or window, the target not in front,
+/// the geometry unproven, a journal or plan lock). Such a refusal is no answer about the order:
+/// no layer remembers it for its cause; the order goes again as soon as the route is free. (A live
+/// bed: the war's group front refused input_busy once; the core's same-cause rule then held it
+/// four months, no front was drawn, the declaration waited past its window.)
 pub const NEVER_REACHED_GAME: &[&str] = &[
     "input_busy",
     "input_unavailable",
@@ -33,7 +31,6 @@ pub const NEVER_REACHED_GAME: &[&str] = &[
     "input_geometry_unverified",
     "input_geometry_changed",
     "input_source_changed",
-    "input_readback_failed",
     "events_open",
     "event_open",
     "ui_blocked",
@@ -41,18 +38,32 @@ pub const NEVER_REACHED_GAME: &[&str] = &[
     "journal_busy",
     "plan_busy",
     "operative_busy",
-    "timeout",
-    "transport_timeout",
-    "wall_timeout",
-    "no_receipt",
-    "never_ran",
 ];
 
-/// Whether a refusal code means the order never reached the game ([`NEVER_REACHED_GAME`]; a code
-/// may carry a detail after a colon).
+/// THE ANSWERS THAT LEAVE IT UNKNOWN whether the order reached the game: the send may have started
+/// (a call's timeout, no receipt, a read-back that failed after the input went, a run call that
+/// ended with it in flight). Re-sent blind they make duplicates: the order counts as pending, and
+/// goes again only when a read taken after the answer shows its effect absent (the lane's ledger:
+/// `may_send_judged_by_world` / `judge_stale`); the core does not hold it for its cause either.
+pub const UNKNOWN_IF_REACHED: &[&str] = &["input_readback_failed", "timeout", "transport_timeout", "wall_timeout", "no_receipt", "no_result", "never_ran"];
+
+/// Detail after the code that proves the send never started (a `never_ran:` whose route was not up).
+const NEVER_STARTED: &[&str] = &["inproc_route_unavailable"];
+
+fn code_head(code: &str) -> (&str, &str) {
+    let mut it = code.splitn(2, [':', ' ']);
+    (it.next().unwrap_or(code), it.next().unwrap_or(""))
+}
+
+/// Whether a refusal code means the order never reached the game ([`NEVER_REACHED_GAME`]).
 pub fn never_reached_game(code: &str) -> bool {
-    let head = code.split([':', ' ']).next().unwrap_or(code);
-    NEVER_REACHED_GAME.contains(&head)
+    let (head, detail) = code_head(code);
+    NEVER_REACHED_GAME.contains(&head) || (head == "never_ran" && NEVER_STARTED.contains(&detail))
+}
+
+/// Whether an answer leaves it unknown that the order reached the game ([`UNKNOWN_IF_REACHED`]).
+pub fn unknown_if_reached(code: &str) -> bool {
+    !never_reached_game(code) && UNKNOWN_IF_REACHED.contains(&code_head(code).0)
 }
 
 /// How long an applied order stands before an order that undoes it may go (a game week).
@@ -77,7 +88,7 @@ impl Ledger {
         // a refusal from before the game (the route was not free) is no answer: nothing is
         // remembered for the cause, and an earlier answer of the game stands as it was
         if let Result_::Refused(code) | Result_::Diverged(code) = &out.result {
-            if never_reached_game(code) {
+            if never_reached_game(code) || unknown_if_reached(code) {
                 let k = kind_key(&order.tool, &order.objects);
                 if self.last.get(&k).is_some_and(|(c, _, r)| *c == order.cause && *r == Result_::Pending) {
                     self.last.remove(&k);

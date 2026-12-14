@@ -441,7 +441,7 @@ impl Env for Live {
             return Pause::Retry("no lease".into());
         };
         let mut control: MutexGuard<'_, Control> =
-            match daily_worker::input_state(&self.control, || {
+            match daily_worker::input_state_now(&self.control, || {
                 retained_input_check(&self.directory, &self.blocked, &self.retained)
             }) {
                 Ok(guard) => guard,

@@ -1395,11 +1395,11 @@ fn run_war_bed_gated(bed: &Value, answer: &mut dyn FnMut(i64, &super::core_draft
 /// answered input_busy (a live bed: the core's same-cause rule then held it for four months and
 /// the war was never declared): the same front passes the gate and is sent again within the next
 /// game hours; the gate never refuses an order for a cause whose only answer was a busy route;
-/// and every other refusal of this kind (the route's, an open event's, a timeout's) is the same.
+/// and every refusal from before the send (the route's, an open event's) is the same.
 #[test]
 fn a_front_refused_by_a_busy_route_goes_again_through_the_core_s_gate() {
     let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
-    for code in ["input_busy", "events_open", "input_readback_failed", "transport_timeout"] {
+    for code in ["input_busy", "events_open", "ui_blocked", "journal_busy"] {
         assert!(crate::exec_rules::never_reached_game(code), "{code}");
     }
     assert!(!crate::exec_rules::never_reached_game("action_not_applied"));
@@ -1946,5 +1946,80 @@ fn every_rule_acting_at_war_is_counted_and_the_diagnostic_sends_only_the_group_p
             *e = (*e).max(r["wanted"].as_u64().unwrap());
         }
         eprintln!("[plain bed {i}] silenced rules (orders each wanted): {silenced:?}");
+    }
+}
+
+/// ONE STRUCTURE ORDER SET A PASS AND DAILY STOP ROWS, on both recorded war beds' full read
+/// sequences through the core's gate: no two structure orders of one hour name the same army
+/// (a live bed created two groups from overlapping armies in one hour), and an operation's stop of
+/// an army is one row a game day per cause (a live bed wrote 7,020, one every picture).
+#[test]
+fn one_structure_set_an_hour_and_one_stop_row_a_day_on_two_beds() {
+    use std::collections::BTreeMap;
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    for bed in f["beds"].as_array().unwrap() {
+        let run = run_war_bed_gated(bed, &mut |_, _| None);
+        let mut by_hour: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+        for (h, o) in &run.sent {
+            let armies: Vec<String> = match o.tool.as_str() {
+                "hoi4_army_merge" => vec![o.args["source"].as_str().unwrap().into(), o.args["target"].as_str().unwrap().into()],
+                "hoi4_army_group_create" => o.args["armies"].as_array().unwrap().iter().filter_map(|a| a.as_str().map(String::from)).chain(o.args["group"].as_str().map(String::from)).collect(),
+                "hoi4_army_detach" if o.cause.contains("stretch") || !o.args["into"].is_null() && o.objects.is_empty() => vec![o.args["army"].as_str().unwrap().into(), o.args["into"].as_str().unwrap().into()],
+                _ => continue,
+            };
+            let seen = by_hour.entry(*h).or_default();
+            assert!(armies.iter().all(|a| !seen.contains(a)), "hour {h}: {armies:?} after {seen:?}");
+            seen.extend(armies);
+        }
+        let mut stops: BTreeMap<(String, String, i64), u32> = BTreeMap::new();
+        for r in run.records.iter().filter(|r| r["kind"] == "operation_stop") {
+            *stops.entry((r["army"].to_string(), r["reason"].to_string(), r["hour"].as_i64().unwrap().div_euclid(24))).or_default() += 1;
+        }
+        assert!(stops.values().all(|n| *n == 1), "{stops:?}");
+    }
+}
+
+/// AN ORDER WHOSE ANSWER WAS LOST IS NEVER RE-SENT BLIND: the classification splits a refusal from
+/// before the send (never reached: re-sent the next hour) from an answer that leaves it unknown
+/// whether the order went (a timeout, no receipt: the order may stand in the game). On both
+/// recorded war beds, each group's first front answered no_receipt (applied in the game, its
+/// receipt lost) is not sent again within a game day; it goes again only when a read after that
+/// day lacks the front, never while the read shows it.
+#[test]
+fn a_front_whose_receipt_was_lost_is_judged_by_the_read_not_re_sent_blind() {
+    use crate::exec_rules::{never_reached_game, unknown_if_reached};
+    for c in ["input_busy", "events_open", "ui_blocked", "journal_busy", "never_ran:inproc_route_unavailable"] {
+        assert!(never_reached_game(c) && !unknown_if_reached(c), "{c}");
+    }
+    for c in ["timeout", "transport_timeout", "wall_timeout", "no_receipt", "input_readback_failed", "never_ran", "never_ran:run_call_ended"] {
+        assert!(unknown_if_reached(c) && !never_reached_game(c), "{c}");
+    }
+    assert!(!never_reached_game("action_not_applied") && !unknown_if_reached("action_not_applied"));
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    for (i, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
+        let mut lost: Vec<(i64, String)> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let run = run_war_bed_gated(bed, &mut |h, o| {
+            if o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group")) && seen.insert(o.args["army"].as_str().unwrap().to_string()) {
+                lost.push((h, o.args["army"].as_str().unwrap().to_string()));
+                return Some("no_receipt".into());
+            }
+            None
+        });
+        assert!(!lost.is_empty());
+        let reads = bed["reads"].as_array().unwrap();
+        for (h, g) in &lost {
+            let again = run.sent.iter().find(|(t, o)| t > h && o.tool == "hoi4_army_front" && o.args["army"] == g.as_str()).map(|(t, _)| *t);
+            eprintln!("[lost bed {i}] {g} receipt lost at {h}, sent again at {again:?}");
+            if let Some(t) = again {
+                assert!(t - h >= 24, "bed {i}: re-sent blind after {} h", t - h);
+                // the read at that hour lacks the group's front
+                let read = reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= t).unwrap();
+                let shows = read["armies"]["army_groups"].as_array().into_iter().flatten()
+                    .any(|x| x["army_group"] == g.as_str() && x["plan"].as_array().is_some_and(|p| p.iter().any(|o| o["kind"] == "front" || o["type"] == "front")));
+                assert!(!shows, "bed {i}: re-sent while the read shows the front");
+            }
+        }
+        assert!(run.gate.iter().all(|(_, _, why)| !why.contains("no_receipt")), "{:?}", run.gate);
     }
 }

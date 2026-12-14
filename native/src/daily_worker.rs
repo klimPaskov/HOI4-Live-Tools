@@ -15,8 +15,22 @@ use std::{
     thread::{self, JoinHandle},
 };
 /// Recheck uncertainty after controller acquisition. A publication between the
-/// optimistic check and try_lock must not authorize a manual input operation.
+/// optimistic check and the acquisition must not authorize a manual input operation.
+/// The order waits in `gate`'s queue (crate::controller_queue) by its priority until its deadline;
+/// input_busy only then, naming the holder.
 pub(crate) fn input_state<'a, T>(
+    gate: &'a crate::controller_queue::Gate,
+    state: &'a std::sync::Mutex<T>,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<crate::controller_queue::Controlled<'a, T>> {
+    check()?;
+    let guard = crate::controller_queue::hold_current(gate, state)?;
+    check()?;
+    Ok(guard)
+}
+/// The controller now or never (input_busy at once): for a worker's own step that retries later by itself
+/// (the daily stop's pause) and never waits in the order queue.
+pub(crate) fn input_state_now<'a, T>(
     state: &'a std::sync::Mutex<T>,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<std::sync::MutexGuard<'a, T>> {
@@ -89,7 +103,8 @@ mod tests {
             released.send(()).unwrap();
         });
         let mut first = true;
-        let result = input_state(&state, || {
+        let gate = crate::controller_queue::Gate::new();
+        let result = input_state(&gate, &state, || {
             if blocked.load(Ordering::Acquire) {
                 return Err(Error::new("action_uncertain", "Generated quarantine"));
             }
@@ -109,7 +124,7 @@ mod tests {
         let state = std::sync::Mutex::new(0);
         let guard = state.lock().unwrap();
         assert_eq!(
-            input_state(&state, || Ok(())).unwrap_err().code,
+            input_state_now(&state, || Ok(())).unwrap_err().code,
             "input_busy"
         );
         drop(guard);
@@ -118,7 +133,7 @@ mod tests {
             panic!("Generated controller panic");
         });
         assert_eq!(
-            input_state(&state, || Ok(())).unwrap_err().code,
+            input_state_now(&state, || Ok(())).unwrap_err().code,
             "action_uncertain"
         );
     }
