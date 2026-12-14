@@ -2796,6 +2796,11 @@ impl MacClock {
                 "Mac controller reader changed",
             ));
         }
+        // the tools read the owned live process: a read handed an image says it went around it, so the picture
+        // never keeps a section on a fingerprint of reads that were not its input
+        if process.is_image() {
+            crate::image::note_bypass();
+        }
         let process = self.process.as_ref();
         let args = arguments
             .as_object()

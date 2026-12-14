@@ -165,8 +165,11 @@ pub struct Trace {
 }
 impl Trace {
     /// The reads in a stable order (sorted), the fingerprint's input list.
+    /// A trace with no read proves nothing: the reader took its input elsewhere (the macOS adapter reads the live
+    /// process, not the image it is handed), so an unchanged fingerprint of nothing would keep its body for ever
+    /// (a war bed: the battles section read once before the war and kept on 785 pictures).
     pub fn into_reads(self) -> Option<Vec<(u64, u32)>> {
-        if self.incomplete {
+        if self.incomplete || self.reads.is_empty() {
             return None;
         }
         let mut v: Vec<_> = self.reads.into_iter().collect();
@@ -191,6 +194,19 @@ thread_local! {
 /// bytes would fail the same way).
 pub fn on_image() -> bool {
     ON_IMAGE.with(|c| c.get())
+}
+thread_local! {
+    /// A reader handed an image read the live process instead (see [`note_bypass`]).
+    static BYPASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// An adapter that was handed an image but reads the live process says so: the image's trace of that read is then
+/// no proof of its input (a section is run again on the next picture, never kept on a fingerprint).
+pub fn note_bypass() {
+    BYPASS.with(|c| c.set(true));
+}
+/// Whether a read since the last call bypassed the image (and clear the mark).
+pub fn take_bypass() -> bool {
+    BYPASS.with(|c| c.replace(false))
 }
 thread_local! {
     static NO_UI: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -964,6 +980,21 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(e.code, "torn_read");
+    }
+
+    #[test]
+    fn a_reader_that_read_nothing_through_the_image_proves_nothing() {
+        // recorded war bed: the battles section's reader read the live process; its trace held no read, the
+        // fingerprint of nothing never changed, and the section was kept on 785 of 786 pictures
+        let g = Game::new(1 << 20);
+        let s = Store::new();
+        let i = s.current(&g, MAX_AGE, &stamp).unwrap();
+        let p = ImageProcess::new(&i, &g).traced();
+        assert_eq!(p.take_trace().unwrap().into_reads(), None);
+        let _ = take_bypass();
+        note_bypass();
+        assert!(take_bypass());
+        assert!(!take_bypass(), "the mark is taken once");
     }
 
     #[test]
