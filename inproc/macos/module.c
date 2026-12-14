@@ -4710,6 +4710,8 @@ static void *worker(void *arg) {
     /* bridge c9: the build gate, the opt-in and the stage-1 capabilities decide posting, in that order (core/policy.c) */
     policy_init(&g_policy, t, g_im.uuid, optin);
     { const char *fast = getenv("HOI4_INPROC_FAST"); if (fast && !strcmp(fast, "1")) policy_fast(&g_policy); }
+    { const char *rb = getenv("HOI4_INPROC_READS_BESIDE_POSTS"); g_policy.reads_beside_posts = !(rb && !strcmp(rb, "0"));
+      logj("\"event\":\"locks\",\"reads_beside_posts\":%s", g_policy.reads_beside_posts ? "true" : "false"); }
     logj("\"event\":\"post_policy\",\"build_verified\":%s,\"build\":\"%s\",\"enabled\":%s,\"reason\":\"%s\",\"speed\":%s,\"production\":\"%s\",\"air\":\"%s\",\"min_interval_ms\":%ld,\"max_per_minute\":%d",
          g_policy.build_verified ? "true" : "false", g_policy.build, g_policy.post_enabled ? "true" : "false", g_policy.post_off_reason, g_policy.fam_on[0] ? "true" : "false",
          g_policy.fam_reason[1], g_policy.fam_reason[2], g_policy.min_interval_ms, g_policy.max_per_minute);

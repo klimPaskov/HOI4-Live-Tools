@@ -215,6 +215,23 @@ check('session: pure reads are served while a slow post runs (%.0f and %.0f ms; 
       r.get('ok') and r2.get('ok') and read_ms < 300 and read2_ms < 300 and slow.get('ms', 0) >= 700 and slow['r'].get('ok'))
 t0 = time.time(); r = second.call('post', cmd='production.add_factories', objs='0x1', vals='1')
 check('session: posts still queue one at a time (served after the slow one)', r.get('ok') or 'rate' in r.get('error', ''))
+check('session: the hello says reads run beside posts (the default)', first.hello['post'].get('reads_beside_posts') is True)
+first.s.close(); second.s.close(); third.s.close()
+open(sock + '.off', 'w').close(); p.wait(timeout=5)
+# the switch, without a rebuild: the single request lock serves a read only after the slow post
+if os.path.exists(sock + '.off'): os.unlink(sock + '.off')
+p = subprocess.Popen([os.path.join(build, 'ipc_selftest'), sock], stdout=subprocess.DEVNULL, stderr=open(os.path.join(d, 'log5'), 'w'),
+                     env=dict(os.environ, IPC_SELFTEST_SINGLE_LOCK='1'))
+for _ in range(50):
+    if os.path.exists(sock) and os.path.exists(sock + '.token'): break
+    time.sleep(0.05)
+time.sleep(0.1)
+first = Channel(sock); second = Channel(sock, timeout=3.0); third = Channel(sock, timeout=3.0)
+check('session: switched off, the hello says single lock', first.hello['post'].get('reads_beside_posts') is False)
+th = threading.Thread(target=_slow_post); th.start(); time.sleep(0.15)
+t0 = time.time(); r = second.call('mios'); read_ms = (time.time() - t0) * 1000
+th.join()
+check('session: switched off, a read waits for the slow post (%.0f ms)' % read_ms, r.get('ok') and read_ms > 400)
 first.s.close(); second.s.close(); third.s.close()
 open(sock + '.off', 'w').close(); p.wait(timeout=5)
 # bridge c9: the module's own build gate: a build without verified bindings refuses every post, whatever the opt-in

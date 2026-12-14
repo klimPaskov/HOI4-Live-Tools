@@ -612,7 +612,7 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
             *nl = 0;
             int nm = ipc_parse(line, m, 12);
             const ipc_member *op0 = nm > 0 ? get(m, nm, "op") : NULL;
-            pthread_mutex_t *mu = op0 && !op0->is_num && authed == 1 && ipc_pure_read_op(op0->str) ? &g_read_mu : &g_req_mu;
+            pthread_mutex_t *mu = op0 && !op0->is_num && authed == 1 && p->reads_beside_posts && ipc_pure_read_op(op0->str) ? &g_read_mu : &g_req_mu;
             pthread_mutex_lock(mu);
             const ipc_member *v = nm > 0 ? get(m, nm, "v") : NULL, *op = nm > 0 ? get(m, nm, "op") : NULL;
             const ipc_member *idm = nm > 0 ? get(m, nm, "id") : NULL;
@@ -645,10 +645,10 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                     }
                     snprintf(frag, (size_t)IPC_FRAG_MAX,
                              "\"protocol\":%d,%s,\"build\":{\"verified\":%s,\"version\":\"%s\"},\"post\":{\"enabled\":%s,\"reason\":\"%s\",\"allow\":[%s],"
-                             "\"min_interval_ms\":%ld,\"max_per_minute\":%d},\"families\":{%s},"
+                             "\"min_interval_ms\":%ld,\"max_per_minute\":%d,\"reads_beside_posts\":%s},\"families\":{%s},"
                              "\"stage2_limits\":{\"max_objects\":32,\"requests_per_minute\":%d,\"commands_per_minute\":%d,\"min_gap_ms\":%d}",
                              IPC_PROTOCOL, h, p->build_verified ? "true" : "false", p->build, p->post_enabled ? "true" : "false", p->post_off_reason, allow,
-                             p->min_interval_ms, p->max_per_minute, fams, p->stage2_jobs_per_minute, p->stage2_cmds_per_minute, p->stage2_min_gap_ms);
+                             p->min_interval_ms, p->max_per_minute, p->reads_beside_posts ? "true" : "false", fams, p->stage2_jobs_per_minute, p->stage2_cmds_per_minute, p->stage2_min_gap_ms);
                     ok = 1;
                 }
             } else if (authed != 1) err = "hello first";
