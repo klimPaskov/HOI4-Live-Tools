@@ -578,6 +578,19 @@ int ipc_rb_once = 0;
  * request when clients alternated quickly, and its call failed (live: a storm of supersedes in the same millisecond,
  * the order answered inproc_channel). Now no client is ever dropped for another. */
 static pthread_mutex_t g_req_mu = PTHREAD_MUTEX_INITIALIZER;
+/* The pure reads take their own lock: they are served one at a time among themselves (the bundle already runs their
+ * parts side by side, so they share nothing with each other but the reader's own tracker) and never wait behind a post
+ * and its read-back. A war bed: the picture's armies read took 200 to 270 ms while its module read took 30 to 75 ms,
+ * queued behind the hour's bundle and an army order's post; a read and a post now queue their main-thread jobs side by
+ * side and may share a frame. Posts, hello and every other op keep g_req_mu (policy, rate limiter, request ids). */
+static pthread_mutex_t g_read_mu = PTHREAD_MUTEX_INITIALIZER;
+int ipc_pure_read_op(const char *op) {
+    static const char *const reads[] = {"read", "armies", "intel", "surrender", "decisions", "bundle", "mios", "raids",
+                                        "dominance", "capture", "diplomacy_actions", NULL};
+    for (int i = 0; op && reads[i]; i++)
+        if (!strcmp(op, reads[i])) return 1;
+    return 0;
+}
 typedef struct { char line[20000]; char frag[IPC_FRAG_MAX], out[IPC_FRAG_MAX + 1024]; ipc_member m[12]; } conn_bufs;
 static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
     conn_bufs *cb = (conn_bufs *)malloc(sizeof *cb);
@@ -597,8 +610,10 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
         char *nl;
         while ((nl = strchr(line, '\n'))) {
             *nl = 0;
-            pthread_mutex_lock(&g_req_mu);
             int nm = ipc_parse(line, m, 12);
+            const ipc_member *op0 = nm > 0 ? get(m, nm, "op") : NULL;
+            pthread_mutex_t *mu = op0 && !op0->is_num && authed == 1 && p->reads_beside_posts && ipc_pure_read_op(op0->str) ? &g_read_mu : &g_req_mu;
+            pthread_mutex_lock(mu);
             const ipc_member *v = nm > 0 ? get(m, nm, "v") : NULL, *op = nm > 0 ? get(m, nm, "op") : NULL;
             const ipc_member *idm = nm > 0 ? get(m, nm, "id") : NULL;
             long id = idm && idm->is_num ? (long)idm->num : 0;
@@ -630,10 +645,10 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                     }
                     snprintf(frag, (size_t)IPC_FRAG_MAX,
                              "\"protocol\":%d,%s,\"build\":{\"verified\":%s,\"version\":\"%s\"},\"post\":{\"enabled\":%s,\"reason\":\"%s\",\"allow\":[%s],"
-                             "\"min_interval_ms\":%ld,\"max_per_minute\":%d},\"families\":{%s},"
+                             "\"min_interval_ms\":%ld,\"max_per_minute\":%d,\"reads_beside_posts\":%s},\"families\":{%s},"
                              "\"stage2_limits\":{\"max_objects\":32,\"requests_per_minute\":%d,\"commands_per_minute\":%d,\"min_gap_ms\":%d}",
                              IPC_PROTOCOL, h, p->build_verified ? "true" : "false", p->build, p->post_enabled ? "true" : "false", p->post_off_reason, allow,
-                             p->min_interval_ms, p->max_per_minute, fams, p->stage2_jobs_per_minute, p->stage2_cmds_per_minute, p->stage2_min_gap_ms);
+                             p->min_interval_ms, p->max_per_minute, p->reads_beside_posts ? "true" : "false", fams, p->stage2_jobs_per_minute, p->stage2_cmds_per_minute, p->stage2_min_gap_ms);
                     ok = 1;
                 }
             } else if (authed != 1) err = "hello first";
@@ -844,7 +859,7 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
             int w = snprintf(out, (size_t)(IPC_FRAG_MAX + 1024), "{\"v\":%d,\"id\":%ld,\"op\":\"%s\",\"ok\":%s%s%s%s%s%s}\n", IPC_PROTOCOL, id,
                              op && !op->is_num ? op->str : "", ok && !err ? "true" : "false", frag[0] ? "," : "", frag,
                              err ? ",\"error\":\"" : "", err ? err : "", err ? "\"" : "");
-            pthread_mutex_unlock(&g_req_mu);
+            pthread_mutex_unlock(mu);
             if (w <= 0 || w >= (int)sizeof cb->out || !send_all(fd, out, (size_t)w)) { free(cb); return; }
             if (authed == -1) { free(cb); return; } /* a wrong token ends the connection */
             size_t rest = at - (size_t)(nl + 1 - line);

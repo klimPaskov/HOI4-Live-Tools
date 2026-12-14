@@ -141,6 +141,9 @@ typedef struct {
     int64_t speed_max;          /* exclusive upper bound from the scan (5) */
     long min_interval_ms;       /* between two posts */
     int max_per_minute;
+    /* pure reads under their own lock, beside posts (1, the default) or every request under the one request lock (0):
+     * set at start from HOI4_INPROC_READS_BESIDE_POSTS ("0" switches it off, without a rebuild); the hello says which */
+    int reads_beside_posts;
 } ipc_policy;
 
 /* The compiled-in allow-list: stage 1's one command, then the stage-2 FAMILIES. An entry posts only when the
@@ -151,6 +154,8 @@ extern const int IPC_ALLOWED_COUNT;
 extern const int IPC_LIVE_PASSED[];
 /* the family of a stage-2 op ("air.transfer" -> index of "air"), or -1 */
 int ipc_family_of(const char *op);
+/* Whether an op is a pure read served under the read lock (never queued behind a post). */
+int ipc_pure_read_op(const char *op);
 /* 1 if every name in the comma-separated opt-in list is on the allow-list (and the list is not empty). */
 int ipc_optin_valid(const char *list, char *why, size_t n);
 int ipc_optin_has(const char *list, const char *name);

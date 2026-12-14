@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static const char *g_sock;
 static int g_speed = 0, g_posts2 = 0;
@@ -41,6 +42,7 @@ static int post2(const char *op, const char *objs, const char *vals, const char 
     (void)vals; (void)obj2; (void)flag; (void)provs; (void)divs;
     if (strstr(objs, "0x666")) { *unexplained = 1; snprintf(o, n, "\"op\":\"%s\",\"result\":\"dropped_by_post\",\"stage\":\"accepted\",\"id\":%ld", op, id); return 0; }
     if (strstr(objs, "0x777")) { snprintf(o, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\"", op); return 0; } /* bridge c9 */
+    if (strstr(objs, "0x5ee")) usleep(800000); /* a slow post (its read-back waiting on the game): reads must not queue behind it */
     int posted = 0, refused = 0;
     char b[700]; snprintf(b, sizeof b, "%s", objs);
     for (char *s = NULL, *t = strtok_r(b, ",", &s); t; t = strtok_r(NULL, ",", &s)) {
@@ -93,6 +95,7 @@ int main(int argc, char **argv) {
     p.post_enabled = 1; snprintf(p.post_off_reason, sizeof p.post_off_reason, "on: selftest");
     p.build_verified = !getenv("IPC_SELFTEST_UNVERIFIED_BUILD"); /* bridge c9: the module's own build gate */
     snprintf(p.build, sizeof p.build, "%s", p.build_verified ? "selftest build" : "unverified");
+    p.reads_beside_posts = !(getenv("IPC_SELFTEST_SINGLE_LOCK"));
     p.speed_max = 5; p.min_interval_ms = 200; p.max_per_minute = 60;
     p.fam_on[0] = 1; p.fam_on[1] = !getenv("IPC_SELFTEST_SPEED_ONLY"); p.fam_on[2] = 0; /* production on, air off (not resolved in the mock) */
     snprintf(p.fam_reason[1], sizeof p.fam_reason[1], "on"); snprintf(p.fam_reason[2], sizeof p.fam_reason[2], "not opted in"); snprintf(p.fam_reason[3], sizeof p.fam_reason[3], "not opted in"); snprintf(p.fam_reason[4], sizeof p.fam_reason[4], "not opted in"); snprintf(p.fam_reason[5], sizeof p.fam_reason[5], "not opted in");
