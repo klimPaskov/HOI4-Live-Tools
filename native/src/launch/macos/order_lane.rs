@@ -11,7 +11,8 @@
 //! sent. An order that needs input before its intent is written (no module route, the module refusing to build the
 //! post) stands aside and goes through `Control` as before. One whose module answered "the mouse" after its intent was
 //! written (nothing posted) answers `module_declined` and the family stands aside for a while, so the next one goes
-//! through `Control`. A retry of a known request id always goes through `Control` (it settles there).
+//! through `Control`. A retry of a known request id goes through `Control` (it settles there), except a picture's
+//! look at a `Posted` order: that only reads and settles, so it runs here, beside an input order's UI run.
 use super::clock_lane::Mirror;
 use super::{Guard, MacClock};
 use crate::{
@@ -146,11 +147,21 @@ pub(super) fn eligible(clock: &MacClock, name: &str, args: &Map<String, Value>) 
     let Some(family) = family(name, args) else {
         return false;
     };
-    let known = args
-        .get("request_id")
-        .and_then(Value::as_str)
-        .is_some_and(|id| clock.receipts.receipt_exists(id));
-    !known && !declined(family) && !clock.receipts.blocked() && mirror_for(&clock.lane, args).is_some()
+    let id = args.get("request_id").and_then(Value::as_str);
+    let known = id.is_some_and(|id| clock.receipts.receipt_exists(id));
+    // a later look at a posted order reads and settles, never sends: it goes beside an input order too
+    if known {
+        return look(clock, id) && !clock.receipts.blocked() && mirror_for(&clock.lane, args).is_some();
+    }
+    !declined(family) && !clock.receipts.blocked() && mirror_for(&clock.lane, args).is_some()
+}
+
+/// Whether this call is a picture's look at a `Posted` order (crate::image::VerdictMode Early, Judge or Final): the
+/// journal settles such a receipt by one read and never dispatches it again.
+fn look(clock: &MacClock, id: Option<&str>) -> bool {
+    use crate::image::VerdictMode as M;
+    matches!(crate::image::verdict_mode(), M::Early | M::Judge | M::Final)
+        && id.is_some_and(|id| clock.receipts.posted(id).is_some())
 }
 
 /// The order through the lane: None = go through `Control` (nothing was sent and nothing journaled).
@@ -174,6 +185,7 @@ pub(super) fn run(
         return aside();
     };
     let id = args.get("request_id").and_then(Value::as_str)?;
+    let looking = look(clock, Some(id));
     let authority = InputAuthority::from_view(&mirror.lease);
     let mut guard = LaneGuard(mirror);
     let mut actions = clock.receipts.share();
@@ -185,7 +197,7 @@ pub(super) fn run(
         Ctl { guard: &mut guard, authority: &authority, actions: &mut actions, lane: true },
     );
     match answer {
-        Err(e) if e.code == NEEDS_INPUT && !clock.receipts.receipt_exists(id) => aside(),
+        Err(e) if e.code == NEEDS_INPUT && (looking || !clock.receipts.receipt_exists(id)) => aside(),
         Err(e) if e.code == NEEDS_INPUT => {
             // the module answered "the mouse" after the intent was written: nothing was posted (Routed::Gui is
             // answered only then), the receipt closed by its read-back; the family goes through `Control` a while

@@ -1095,6 +1095,38 @@ fn counter_select_with(
 pub(super) fn army_name(r: &Reader<'_>, group: u64) -> Result<String> {
     r.string_bounded(group + ui(r)?.group_name, 128)
 }
+/// Each own division's army name (None: in no army) and each army's division count: the module's membership answer
+/// when given (`pre`), else the memory walk; one name read per army. What a units order's later look needs
+/// (membership_judge.rs), without the armies body.
+pub(super) type MembershipNames = (BTreeMap<String, Option<String>>, BTreeMap<String, u64>);
+pub(super) fn membership_names(
+    r: &Reader<'_>,
+    image: u64,
+    pre: Option<&super::inproc_armies::Snapshot>,
+) -> Result<MembershipNames> {
+    let members = match pre {
+        Some(p) => p.membership(),
+        None => membership(r, image)?,
+    };
+    let mut names: BTreeMap<u64, String> = BTreeMap::new();
+    let mut now = BTreeMap::new();
+    let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
+    for (id, group) in members {
+        let name = if group == 0 {
+            None
+        } else {
+            if let std::collections::btree_map::Entry::Vacant(e) = names.entry(group) {
+                e.insert(army_name(r, group)?);
+            }
+            names.get(&group).cloned()
+        };
+        if let Some(n) = &name {
+            *sizes.entry(n.clone()).or_insert(0) += 1;
+        }
+        now.insert(id, name);
+    }
+    Ok((now, sizes))
+}
 /// Own armies with their division ids, plus unassigned division ids.
 pub(super) fn armies(process: &dyn Process) -> Result<Value> {
     armies_with(process, None)
