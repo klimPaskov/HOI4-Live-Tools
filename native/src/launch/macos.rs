@@ -6467,7 +6467,14 @@ impl MacClock {
                 Ok(())
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(json!({"receipt":receipt}));
+            // an action the module sent says so at the top, as every module route's reply does: the
+            // executor's meter counted these as mouse orders (they hold no input) and ended its rounds
+            let body = dialog.borrow().clone();
+            let mut out = json!({"receipt":receipt});
+            if body["backend"] == json!("inprocess") {
+                out["in_process"] = body;
+            }
+            return Ok(out);
         }
         if name == "hoi4_construction_order" {
             allowed(args, &["line", "action", "request_id", "lease_token"])?;
