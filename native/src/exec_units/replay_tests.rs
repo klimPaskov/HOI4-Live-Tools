@@ -1274,3 +1274,32 @@ fn no_army_of_a_standing_group_gets_its_own_front_on_the_bed_read() {
     eprintln!("[groups stand] {} group armies; orders of their own: {bad:?}", grouped.len());
     assert!(bad.is_empty(), "{bad:?}");
 }
+
+/// The attack read counts the battles the group attacks in as the probes read them (hoi4_battles
+/// `summary.attacking`): the engaged divisions' ids in the battles read are the armies read's
+/// own (a live bed's rows showed 0 battles attacked in every row; that bed's group armies were
+/// pulled off their roots, which is what the count said). On a probe's day mid-attack (7 battles
+/// attacked by the summary) the daily row counts the same battles.
+#[test]
+fn the_attack_read_counts_the_battles_the_probe_reads() {
+    use super::control::Ledger;
+    use super::lines::{attack_read, GroupPlan};
+    let f: Value = serde_json::from_str(include_str!("fixtures/probe5_battles_1939.json")).unwrap();
+    let t0 = 60_791_400i64;
+    let mut ledger = Ledger::default();
+    let mut rows = Vec::new();
+    for h in 0..25 {
+        let pic = Picture::from_bodies(t0 + h, &[("clock", json!({"player": "GER"})), ("armies", f["armies"].clone()), ("wars", f["wars"].clone()), ("battles", f["battles"].clone())], &[]);
+        let (w, _m) = front(&pic);
+        let g = w.groups.first().expect("the probe's group");
+        let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], armies: g.armies.iter().cloned().collect(),
+            border: BTreeSet::new(), objective: Some(10), deadline: Some(t0 + 35 * 24) };
+        let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
+        attack_read(&p, &w, &mut ledger, t0 + h, &[], &armies, true, &mut rows);
+    }
+    let read = rows.iter().find(|r| r["kind"] == "attack_read").expect("a daily row");
+    eprintln!("[attack read] {read}");
+    let summary = f["battles"]["summary"]["attacking"].as_u64().unwrap();
+    assert_eq!(read["battles_attacking"].as_u64(), Some(summary), "{read}");
+    assert_eq!(read["hours_with_an_attack"].as_u64(), Some(25), "{read}");
+}
