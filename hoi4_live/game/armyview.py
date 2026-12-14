@@ -158,7 +158,6 @@ def card_row(session, img=None):
     others = [boxes[0], boxes[-1]]
     armies = []
     from ..perception import glyphs
-    fnt = glyphs.font(session.cfg.game_dir, "hoi_18mbs")      # the count box's font (leadergroups.gui)
     for cx in boxes[1:-1]:
         got = None
         for scale in (3.0, 4.0):
@@ -170,6 +169,7 @@ def card_row(session, img=None):
                     break
             if got:
                 break
+        fnt = glyphs.font(session.cfg.game_dir, "hoi_18mbs") if not got else None   # the count box's font (leadergroups.gui)
         if not got and fnt is not None:
             # an army without a general shows a lone number ("2"), which OCR misses: the game's own font
             g = glyphs.read(img[h - 30:h - 6, cx - 34:cx + 34], fnt, charset="0123456789")

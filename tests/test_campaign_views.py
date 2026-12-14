@@ -167,6 +167,8 @@ class OcrViewTests(unittest.TestCase):
 
     def test_production_factory_counts_with_game_fonts(self):
         gd = config.get().game_dir
+        if glyphs.bitmap_fonts_absent(gd):
+            self.skipTest("this game build ships no bitmap fonts (TrueType text)")
         if any(glyphs.font(gd, name) is None for name in ("hoi_18b", "hoi_16mbs")):
             self.skipTest("factory-count glyph matching requires installed game fonts")
         s = FakeSession(canvas(("production_lines_mex_0_362.png", 0, 362)), self.ocr)
