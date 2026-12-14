@@ -6169,6 +6169,7 @@ fn lanes_tick_inner(
     state.sched.war_ran = war_first;
     let lanes = lanes(plan, war_first);
     state.sched.pass_names = lanes.iter().map(|(n, _)| *n).collect();
+    plan_affairs::note_overdue_rows(state, plan, now);
     state.sched.fence = war_first
         .then(|| plan_affairs::next_dated_day(state, plan, now))
         .flatten();

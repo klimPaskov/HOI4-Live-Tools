@@ -2318,6 +2318,13 @@ fn declare_wait_window(
             by = format!("checkpoint {} wants the war by its date", text(&c["id"]));
         }
     }
+    // the row's own latest date bounds the wait
+    if let Some(latest) = latest_day(item) {
+        if latest < end {
+            end = latest.max(start);
+            by = format!("the row's latest date {}", text(&item["latest"]));
+        }
+    }
     // THE GOAL'S LIFE BOUNDS THE WAIT (the owner, S1936 11 Dec 2026: "war with poland should
     // start asap once the battleplans are properly drawn, because the war goal will expire"): the
     // declaration waits for nothing past two days before the war goal it needs lapses
@@ -2531,7 +2538,47 @@ fn planned_day(item: &Value) -> Option<GameHour> {
             _ => None,
         }
     }
-    find(&item["when"])
+    // else the row's expected date (the route's `expect`): a row dated only by it was never
+    // dated, so its declaration waited for its operation and went out when the diplomacy lane
+    // happened to get a turn (three beds of one save: 08.27, 09.28, 11.02 against expect 08.14,
+    // latest 10.13)
+    find(&item["when"]).or_else(|| item["expect"].as_str().and_then(super::date_hour))
+}
+
+/// A row's latest date (`latest`), None when it has none.
+fn latest_day(item: &Value) -> Option<GameHour> {
+    item["latest"].as_str().and_then(super::date_hour)
+}
+
+/// Dated declaration rows past their latest date and not sent: one fault row a game day each
+/// (`plan_row_overdue`), with its dates and the game days past, in the feed and the digest.
+pub fn note_overdue_rows(state: &mut State, plan: &Value, now: GameHour) {
+    for item in list(plan, "diplomacy") {
+        let target = dip_target(item);
+        if dip_action(text(&item["action"])).as_deref() != Some("declare_war") {
+            continue;
+        }
+        let key = dip_key(item, "declare_war", &target);
+        let Some(latest) = latest_day(item) else {
+            continue;
+        };
+        if state.done.contains_key(&key) || now <= latest {
+            continue;
+        }
+        let told = format!("overdue:{key}");
+        if state.done.get(&told).is_some_and(|t| now.saturating_sub(*t) < DAY) {
+            continue;
+        }
+        state.done.insert(told, now);
+        let tries = state.failures.get(&key).map_or(0, Vec::len);
+        let row = json!({"fault": "plan_row_overdue", "row": item_id(item), "action": "declare_war", "target": target,
+            "expect": item["expect"], "latest": item["latest"], "days_past_latest": (now - latest) / DAY,
+            "failed_tries": tries,
+            "why": format!("declare war on {target} is {} game days past its latest date {} and not sent ({tries} failed tries on its key)",
+                (now - latest) / DAY, text(&item["latest"]))});
+        crate::watch::feed().note("plan_row_overdue", true, row.clone());
+        super::plan_manage::note(state, "plan_row_overdue", row["why"].as_str().unwrap_or("").to_string());
+    }
 }
 
 /// `when` without its focus atoms (a `focus_completed:` atom holds).
@@ -9681,4 +9728,36 @@ mod tests {
             Value::Null
         );
     }
+    /// A route's declaration row dated only by `expect` and `latest` (the bed's row: declare on
+    /// the target, when a war goal is held and not at war, expect 1939.08.14, latest 1939.10.13):
+    /// it is dated by its expected date (the declaration block opens on it), its bounded wait
+    /// ends at its latest date at the latest, and past that date unsent it is a fault row once a
+    /// game day.
+    #[test]
+    fn a_row_dated_by_expect_opens_on_its_day_waits_no_later_than_its_latest_and_is_a_fault_past_it() {
+        let item = json!({"id": "dip_declare_x", "action": "declare", "target": "ZZB",
+            "when": {"all": ["wargoal_against:ZZB", {"not": "at_war_with:ZZB"}]},
+            "expect": "1939.08.14", "latest": "1939.10.13"});
+        let plan = json!({"diplomacy": [item.clone()], "operations": [{"id": "op", "enemies": ["ZZB"], "max_wait_days": 365}]});
+        let expect = date_hour("1939.8.14").unwrap();
+        let latest = date_hour("1939.10.13").unwrap();
+        assert_eq!(planned_day(&item), Some(expect));
+        let mut state = State::default();
+        assert!(!dated_due(&state, &plan, expect - 1));
+        assert!(dated_due(&state, &plan, expect));
+        let (_, end, by) = declare_wait_window(&state, &plan, &item, "ZZB", expect);
+        assert_eq!(end, latest, "{by}");
+        assert!(by.contains("latest date"), "{by}");
+        note_overdue_rows(&mut state, &plan, latest);
+        assert!(!super::super::plan_manage::notes(&state).contains_key("plan_row_overdue"), "not past it on the day");
+        note_overdue_rows(&mut state, &plan, latest + 20 * DAY);
+        let line = super::super::plan_manage::notes(&state)["plan_row_overdue"].clone();
+        assert!(line.contains("20 game days past its latest date 1939.10.13"), "{line}");
+        // sent: no fault
+        let mut sent = State::default();
+        sent.done.insert(dip_key(&item, "declare_war", "ZZB"), expect);
+        note_overdue_rows(&mut sent, &plan, latest + 20 * DAY);
+        assert!(!super::super::plan_manage::notes(&sent).contains_key("plan_row_overdue"));
+    }
+
 }
