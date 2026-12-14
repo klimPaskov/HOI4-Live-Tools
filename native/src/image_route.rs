@@ -554,6 +554,14 @@ fn consistency_row(name: &str, hour: i32, kept: &SectionKept, fresh: &Value) -> 
         "paths": paths})
 }
 
+/// Leaf differences between two bodies (pure): their count and the first eight JSON pointers (a reader's kept body
+/// against a new read of the same input, for `[consistency]` rows).
+pub fn json_differences(a: &Value, b: &Value) -> (usize, Vec<String>) {
+    let mut paths = Vec::new();
+    let n = differences(a, b, "", &mut paths);
+    (n, paths)
+}
+
 /// Leaf differences between two bodies (pure): their count, and the first eight JSON pointers in `paths`.
 fn differences(a: &Value, b: &Value, at: &str, paths: &mut Vec<String>) -> usize {
     let one = |paths: &mut Vec<String>, p: String| {
