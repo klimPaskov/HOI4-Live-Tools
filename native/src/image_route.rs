@@ -349,6 +349,18 @@ const CHANNEL_SECTIONS: &[&str] = &["wars", "fleets", "mios", "armies"];
 /// read is one short walk (about 2 ms).
 const HOURLY_SECTIONS: &[&str] = &["alerts"];
 
+/// Sections re-read on a cadence of game hours, whatever their fingerprint says: (section, hours). Supply moves as the
+/// line advances but not within hours, and its full read (every division, province and node) costs ~6 ms at the
+/// median and up to ~240 ms on a busy war hour (a 30-day war bed's reads between pictures): read every 3 game hours.
+const CADENCED_SECTIONS: &[(&str, i32)] = &[("supply", 3)];
+
+/// Whether a kept body of a cadenced section is still young enough for game hour `hour` (pure).
+fn cadence_keeps(name: &str, kept_hour: i32, hour: i32) -> bool {
+    CADENCED_SECTIONS
+        .iter()
+        .any(|(n, every)| *n == name && (0..*every).contains(&(hour - kept_hour)))
+}
+
 /// Whether a kept section may be reused for an image of game hour `hour` on its fingerprint.
 fn keep_allowed(name: &str, kept_hour: i32, hour: i32) -> bool {
     !CHANNEL_SECTIONS.contains(&name) && (!HOURLY_SECTIONS.contains(&name) || kept_hour == hour)
@@ -536,10 +548,11 @@ pub fn snapshot(
         let kept = image::store().section(name).filter(|k| k.body_hash != 0);
         // unchanged input bytes (same arguments): the reader is not run at all
         let skip = kept.as_ref().is_some_and(|k| {
-            keep_allowed(name, k.hour, img.date_raw)
-                && k.input
-                    .as_ref()
-                    .is_some_and(|(reads, fp)| image::fingerprint(&img, reads) == Some(*fp))
+            (cadence_keeps(name, k.hour, img.date_raw)
+                || keep_allowed(name, k.hour, img.date_raw)
+                    && k.input
+                        .as_ref()
+                        .is_some_and(|(reads, fp)| image::fingerprint(&img, reads) == Some(*fp)))
                 && args.get("args").and_then(|x| x.get(name)).is_none()
         });
         if skip {
@@ -1496,6 +1509,15 @@ mod tests {
         assert!(around.is_ok());
         assert!(TRACE.with(|c| c.borrow_mut().take()).is_none(), "a read around the image proves nothing");
         SNAP.with(|s| *s.borrow_mut() = None);
+    }
+
+    #[test]
+    fn the_supply_section_is_read_every_three_game_hours() {
+        assert!(cadence_keeps("supply", 100, 100));
+        assert!(cadence_keeps("supply", 100, 102));
+        assert!(!cadence_keeps("supply", 100, 103), "three hours old: read again");
+        assert!(!cadence_keeps("supply", 100, 99), "a kept body from a later hour (a load) is read again");
+        assert!(!cadence_keeps("battles", 100, 100), "only cadenced sections");
     }
 
     #[test]

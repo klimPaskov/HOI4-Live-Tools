@@ -483,7 +483,13 @@ pub(super) fn assemble(f: &Facts<'_>) -> Value {
                 .iter()
                 .filter_map(|r| Some((r["supply_need"].as_f64()?, r["supply_ratio"].as_f64()?)))
                 .collect();
+            let pct: Vec<f64> = rs.iter().filter_map(|r| r["supply_percent"].as_f64()).collect();
+            let need: Vec<f64> = rs.iter().filter_map(|r| r["supply_need"].as_f64()).collect();
             json!({"army":name,"divisions":rs.len(),
+                "below_50":pct.iter().filter(|p| **p < 50.0).count(),
+                "below_70":pct.iter().filter(|p| **p < 70.0).count(),
+                "supply_need_total":(!need.is_empty()).then(|| round(need.iter().sum::<f64>(), 3)),
+                "supply_need_per_division":(!need.is_empty()).then(|| round(need.iter().sum::<f64>() / need.len() as f64, 3)),
                 "hp_percent_mean":mean(rs,"hp_percent"),
                 "organisation_mean":mean(rs,"organisation"),
                 "equipment_fill_min":lowest(rs.iter().filter_map(|r| r["equipment_fill_min"].as_f64())),
@@ -645,6 +651,18 @@ mod tests {
     fn map(v: &[(&str, f64)]) -> BTreeMap<String, f64> {
         v.iter().map(|(k, a)| (k.to_string(), *a)).collect()
     }
+    #[test]
+    fn each_army_counts_its_divisions_under_half_and_under_seventy_percent_supply_and_their_need() {
+        let v = shape_sample(true);
+        let a = &v["armies"][0];
+        let pct: Vec<f64> = v["divisions"].as_array().unwrap().iter().filter_map(|d| d["supply_percent"].as_f64()).collect();
+        assert_eq!(a["below_50"], json!(pct.iter().filter(|p| **p < 50.0).count()));
+        assert_eq!(a["below_70"], json!(pct.iter().filter(|p| **p < 70.0).count()));
+        assert!(a["supply_need_per_division"].as_f64().is_some_and(|n| n > 0.0), "{a}");
+        assert!(a["supply_need_total"].as_f64() >= a["supply_need_per_division"].as_f64());
+        assert!(a.get("supply_percent_mean").is_some() && a.get("supply_percent_lowest").is_some());
+    }
+
     #[test]
     fn full_equipment_has_no_shortage() {
         let need = map(&[("infantry_equipment", 910.0), ("support_equipment", 30.0)]);
