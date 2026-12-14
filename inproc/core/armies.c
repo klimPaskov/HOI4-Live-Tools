@@ -50,6 +50,9 @@ int scan_army_facts(const scan_image *im, const orders_facts *of, const fronts_f
     if (ff && ff->ok && ff->vt_group) f->vt_group = ff->vt_group;
     else if (scan_class_vtable(im, "12COrdersGroup", &c) && c.value) f->vt_group = c.value;
     if (!f->vt_group) { snprintf(f->evidence, sizeof f->evidence, "COrdersGroup vtable not found"); return 0; }
+    /* an army group is a class of its own: an army's parent at grp_parent_off is one (the group's tag and name at the
+     * army's offsets); without it every army's parent was dropped and no army group was listed */
+    if (scan_class_vtable(im, "10CArmyGroup", &c) && c.value && c.value != f->vt_group) f->vt_army_group = c.value;
     /* the getter triples: current (a field of the division), a tail-call to that slot, max (a field of the stats
      * object, at least 100) */
     int ntri = 0; uint32_t tri_off[2] = {0}, tri_stats[2] = {0}, tri_max[2] = {0}, tri_slot[2] = {0};
@@ -97,11 +100,11 @@ int scan_army_facts(const scan_image *im, const orders_facts *of, const fronts_f
 
 const char *army_facts_json(const army_facts *f, char *buf, size_t n) {
     snprintf(buf, n,
-             "{\"ok\":%s,\"scan\":{\"vt_army\":\"0x%llx\",\"vt_group\":\"0x%llx\",\"strength\":\"+0x%x (slot 0x%x)\",\"organisation\":\"+0x%x (slot 0x%x)\","
+             "{\"ok\":%s,\"scan\":{\"vt_army\":\"0x%llx\",\"vt_group\":\"0x%llx\",\"vt_army_group\":\"0x%llx\",\"strength\":\"+0x%x (slot 0x%x)\",\"organisation\":\"+0x%x (slot 0x%x)\","
              "\"stats\":\"+0x%x\",\"strength_max\":\"stats+0x%x\",\"organisation_max\":\"stats+0x%x\",\"army\":\"+0x%x\",\"province_id\":\"+0x%x\",\"group_tag\":\"+0x%x\"},"
              "\"layout\":{\"build\":\"%s\",\"country_divisions\":\"+0x%x\",\"handle\":\"+0x%x\",\"tag\":\"+0x%x\",\"province\":\"+0x%x\",\"template\":\"+0x%x\","
              "\"template_name\":\"+0x%x\",\"group_handle\":\"+0x%x\",\"group_name\":\"+0x%x\",\"commander\":\"+0x%x\",\"army_group\":\"+0x%x\",\"commander_name\":\"+0x%x\"}}",
-             f->ok ? "true" : "false", (unsigned long long)f->vt_army, (unsigned long long)f->vt_group, f->str_off, f->str_slot, f->org_off,
+             f->ok ? "true" : "false", (unsigned long long)f->vt_army, (unsigned long long)f->vt_group, (unsigned long long)f->vt_army_group, f->str_off, f->str_slot, f->org_off,
              f->org_slot, f->stats_off, f->str_max_off, f->org_max_off, f->group_off, f->prov_id_off, f->group_tag_off, f->layout_build,
              f->country_divs_off, f->div_handle_off, f->div_tag_off, f->div_loc_off, f->div_tmpl_off, f->tmpl_name_off, f->grp_handle_off,
              f->grp_name_off, f->grp_leader_off, f->grp_parent_off, f->leader_name_off);
@@ -154,7 +157,7 @@ static int add_group(const army_facts *f, orders_rd rd, army_vts vt, int32_t tag
     int i = find_group(o, g);
     if (i >= 0) return i;
     uint64_t v = 0; int32_t gt = 0;
-    if (!plaus(g) || !rd(g, &v, 8) || v != vt.group) { o->skipped_type++; return -1; }
+    if (!plaus(g) || !rd(g, &v, 8) || (v != vt.group && !(vt.army_group && v == vt.army_group))) { o->skipped_type++; return -1; }
     if (!rd(g + f->group_tag_off, &gt, 4) || gt != tag) { o->skipped_foreign++; return -1; }
     if (o->ng >= ARMIES_MAX_GROUPS) { o->truncated = 1; return -1; }
     army_group *x = &o->g[o->ng];

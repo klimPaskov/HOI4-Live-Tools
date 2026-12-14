@@ -29,6 +29,7 @@ typedef struct {
     int ok;
     /* scan */
     uint64_t vt_army, vt_group;               /* unslid */
+    uint64_t vt_army_group;                   /* unslid; 0 when not found: army groups are their own class (10CArmyGroup) */
     uint32_t str_off, org_off, stats_off, str_max_off, org_max_off, str_slot, org_slot;
     uint32_t group_off, prov_id_off, group_tag_off;
     /* layout (per build) */
@@ -67,7 +68,7 @@ typedef struct {
 } army_read;
 
 /* The slid vtables of one process (or of a synthetic image in the test). */
-typedef struct { uint64_t army, group, order; } army_vts;
+typedef struct { uint64_t army, group, order, army_group; } army_vts; /* army_group 0: army groups are not read */
 
 /* Read the player's own armies from `country` (the player's CCountry). Returns the number of divisions, -1 when the
  * division list itself is unreadable. Pure: only the read callback. */

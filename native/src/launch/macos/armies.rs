@@ -3491,6 +3491,106 @@ pub(super) fn group_offensive_standing(plan: &Value, want: &[i32]) -> Option<Val
     })
 }
 
+/// (pure) the root fronts of a group's plan that hold divisions, in plan order: (order id, divisions). A group front
+/// drawn along a border the game splits into several roots; each needs its own offensive (one offensive under one
+/// root left the other roots executing a bare front that never attacks).
+pub(super) fn group_roots(plan: &Value) -> Vec<(i64, i64)> {
+    plan.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"].as_str() == Some("front"))
+        .filter_map(|r| Some((r["id"].as_i64()?, r["divisions"].as_i64().unwrap_or(0))))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+/// One root's post of a group offensive: the root's order id and the module's reply, or the refusal (code, reason).
+pub(super) type RootPost = (i64, std::result::Result<Value, (String, String)>);
+/// The roots a group offensive posts under, and those already standing with their offensive.
+pub(super) type GroupRoots = (Vec<i64>, Vec<(i64, Value)>);
+
+/// (pure) the offensive under root `root` that already reaches one of `want` and holds divisions.
+pub(super) fn root_standing(plan: &Value, root: i64, want: &[i32]) -> Option<Value> {
+    let row = plan.as_array()?.iter().find(|r| r["id"].as_i64() == Some(root))?;
+    group_offensive_standing(&json!([row]), want)
+}
+
+/// (pure) what became of each root of a group offensive, read back from the plan before and after: `posts` per root
+/// the module's reply (line_source) or the refusal (code, reason); `standing` the roots answered already_attached.
+/// Every root is named with a verdict: attached (a new offensive under it holding divisions), no_divisions (a new
+/// offensive without divisions), no_order (the game made nothing under it), refused, already_attached.
+pub(super) fn root_verdicts(
+    before: &Value,
+    after: &Value,
+    posts: &[RootPost],
+    standing: &[(i64, Value)],
+) -> Vec<Value> {
+    let ids = |plan: &Value| -> BTreeSet<i64> {
+        plan.as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|r| r["offensives"].as_array().into_iter().flatten())
+            .filter_map(|o| o["id"].as_i64())
+            .collect()
+    };
+    let old = ids(before);
+    let row_of = |root: i64| after.as_array().and_then(|a| a.iter().find(|r| r["id"].as_i64() == Some(root)));
+    let mut out = Vec::new();
+    for (root, s) in standing {
+        let mut v = s.clone();
+        v["front"] = json!(root);
+        v["verdict"] = json!("already_attached");
+        out.push(v);
+    }
+    for (root, post) in posts {
+        let divisions_on_root = row_of(*root).and_then(|r| r["divisions"].as_i64());
+        match post {
+            Err((code, reason)) => out.push(json!({"front": root, "verdict": "refused", "code": code,
+                "reason": reason, "divisions_on_root": divisions_on_root})),
+            Ok(reply) => {
+                let new: Vec<&Value> = row_of(*root)
+                    .and_then(|r| r["offensives"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter(|o| o["id"].as_i64().is_some_and(|i| !old.contains(&i)))
+                    .collect();
+                let held = new.iter().find(|o| o["divisions"].as_i64().unwrap_or(0) > 0);
+                let mut v = match (held, new.first()) {
+                    (Some(o), _) => json!({"front": root, "offensive": o["id"], "divisions": o["divisions"],
+                        "target_states": o["target"]["states"], "verdict": "attached"}),
+                    (None, Some(o)) => json!({"front": root, "offensive": o["id"], "divisions": 0,
+                        "target_states": o["target"]["states"], "verdict": "no_divisions",
+                        "reason": "the game made the offensive but handed it no divisions"}),
+                    (None, None) => json!({"front": root, "verdict": "no_order",
+                        "reason": "the post was taken but the game made no offensive under this root"}),
+                };
+                v["line_source"] = reply.get("line_source").cloned().unwrap_or(Value::Null);
+                v["divisions_on_root"] = json!(divisions_on_root);
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
+/// (pure) per root front of a plan: whether it and each of its offensives execute, with their divisions.
+pub(super) fn roots_executing(plan: &Value) -> Vec<Value> {
+    plan.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"].as_str() == Some("front"))
+        .map(|r| {
+            let offs: Vec<Value> = r["offensives"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|o| json!({"offensive": o["id"], "executing": o["executing"], "divisions": o["divisions"]}))
+                .collect();
+            json!({"front": r["id"], "executing": r["executing"], "divisions": r["divisions"], "offensives": offs})
+        })
+        .collect()
+}
+
 /// round 24 (pure): the offensive a group post made, read back: a new offensive under one of the group's fronts that
 /// carries divisions, as {offensive, front, divisions}; None while there is none.
 pub(super) fn group_attached(before: &Value, after: &Value) -> Option<Value> {
@@ -6924,6 +7024,56 @@ pub(super) fn railgun_armies(r: &Reader<'_>, image: u64) -> Result<BTreeMap<u64,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_group_offensive_reaches_every_root_front_and_names_each_one() {
+        // the shape of a live group front on a border: four roots holding 3, 30, 13 and 2 divisions, the one
+        // offensive standing under the 13-division root
+        let before = json!([
+            {"id": 1, "kind": "front", "divisions": 3, "executing": false, "offensives": null},
+            {"id": 2, "kind": "front", "divisions": 30, "executing": false, "offensives": null},
+            {"id": 3, "kind": "front", "divisions": 13, "executing": true, "offensives": [
+                {"id": 7, "divisions": 13, "executing": true, "target": {"states": [10]}}]},
+            {"id": 4, "kind": "front", "divisions": 2, "executing": false, "offensives": null},
+            {"id": 9, "kind": "area_defense", "divisions": 5, "offensives": null}]);
+        assert_eq!(group_roots(&before), vec![(1, 3), (2, 30), (3, 13), (4, 2)]);
+        let empty_root = json!([{"id": 5, "kind": "front", "divisions": 0, "offensives": null}]);
+        assert!(group_roots(&empty_root).is_empty(), "a root without divisions draws nothing");
+        assert_eq!(root_standing(&before, 3, &[10]).unwrap()["offensive"], 7);
+        assert_eq!(root_standing(&before, 2, &[10]), None);
+        assert_eq!(root_standing(&before, 3, &[11]), None, "another objective is no standing offensive");
+        let after = json!([
+            {"id": 1, "kind": "front", "divisions": 3, "offensives": [
+                {"id": 8, "divisions": 3, "target": {"states": [10]}}]},
+            {"id": 2, "kind": "front", "divisions": 30, "offensives": [
+                {"id": 10, "divisions": 0, "target": {"states": [10]}}]},
+            {"id": 3, "kind": "front", "divisions": 13, "offensives": [
+                {"id": 7, "divisions": 13, "target": {"states": [10]}}]},
+            {"id": 4, "kind": "front", "divisions": 2, "offensives": null}]);
+        let ls = json!({"from_parts": false, "parts": 0});
+        let posts = vec![
+            (1, Ok(json!({"line_source": ls}))),
+            (2, Ok(json!({"line_source": ls}))),
+            (4, Ok(json!({"line_source": ls}))),
+            (5, Err(("group_front_divided".to_string(), "draw the group's own undivided front first".to_string()))),
+        ];
+        let standing = vec![(3, root_standing(&before, 3, &[10]).unwrap())];
+        let v = root_verdicts(&before, &after, &posts, &standing);
+        let by: BTreeMap<i64, &Value> = v.iter().map(|r| (r["front"].as_i64().unwrap(), r)).collect();
+        assert_eq!(v.len(), 5, "every root is named, none skipped");
+        assert_eq!(by[&3]["verdict"], "already_attached");
+        assert_eq!((by[&1]["verdict"].clone(), by[&1]["offensive"].clone(), by[&1]["divisions"].clone()), (json!("attached"), json!(8), json!(3)));
+        assert_eq!(by[&1]["target_states"], json!([10]));
+        assert_eq!(by[&1]["line_source"], ls);
+        assert_eq!(by[&2]["verdict"], "no_divisions");
+        assert_eq!(by[&4]["verdict"], "no_order");
+        assert_eq!((by[&5]["verdict"].clone(), by[&5]["code"].clone()), (json!("refused"), json!("group_front_divided")));
+        // execute per root
+        let ex = roots_executing(&before);
+        assert_eq!(ex.len(), 4, "area defence is no root front");
+        assert_eq!((ex[2]["front"].clone(), ex[2]["executing"].clone(), ex[2]["offensives"][0]["executing"].clone()), (json!(3), json!(true), json!(true)));
+        assert_eq!(ex[0]["executing"], json!(false));
+    }
+
     #[test]
     fn a_split_root_states_its_split_and_missing_army_fronts() {
         let mut plan = serde_json::json!([{"id": 68, "kind": "front"}, {"id": 69, "kind": "front", "sub_fronts": [{"id": 72}]}, {"id": 70, "kind": "front"}]);

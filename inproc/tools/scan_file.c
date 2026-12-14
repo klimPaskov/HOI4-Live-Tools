@@ -309,6 +309,7 @@ int main(int argc, char **argv) {
             got = ((uint64_t)t.st2.army.str_off << 48) | ((uint64_t)t.st2.army.org_off << 32) | ((uint64_t)t.st2.army.stats_off << 16) | t.st2.army.group_off;
         else if (!strcmp(argv[a], "army_max")) got = ((uint64_t)t.st2.army.str_max_off << 16) | t.st2.army.org_max_off;
         else if (!strcmp(argv[a], "army_vt")) got = t.st2.army.vt_army;
+        else if (!strcmp(argv[a], "army_group_vt")) got = t.st2.army.vt_army_group; /* the army-group class (10CArmyGroup) */
         else if (!strcmp(argv[a], "focus_ok")) { got = (uint64_t)t.st2.focus.ok; fprintf(stderr, "focus: %s\n", t.st2.focus.evidence); }
         else if (!strcmp(argv[a], "focus_can_start")) got = t.st2.focus.can_start;
         else if (!strcmp(argv[a], "focus_offs")) got = ((uint64_t)t.st2.focus.tree_off << 48) | ((uint64_t)t.st2.focus.country_tree_off << 32) |

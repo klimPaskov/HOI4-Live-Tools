@@ -3942,7 +3942,8 @@ static void run_joba(void *ctx) {
     else if (!g_t.st2.diplo.country_of || !code_ptr(cf)) snprintf(j->reason, sizeof j->reason, "the country lookup is unresolved");
     else {
         void *pcn = ((country_of_fn)(uintptr_t)cf)(&j->tag);
-        army_vts vt = {af->vt_army + (uint64_t)g_slide, af->vt_group + (uint64_t)g_slide, g_t.st2.orders.vt_order + (uint64_t)g_slide};
+        army_vts vt = {af->vt_army + (uint64_t)g_slide, af->vt_group + (uint64_t)g_slide, g_t.st2.orders.vt_order + (uint64_t)g_slide,
+                       af->vt_army_group ? af->vt_army_group + (uint64_t)g_slide : 0};
         j->n = pcn ? armies_read(af, &g_t.st2.orders, sread, vt, (uint64_t)(uintptr_t)pcn, j->tag, j->r) : -1;
         j->ok = j->n >= 0;
         if (!j->ok) snprintf(j->reason, sizeof j->reason, "the player's division list is unreadable");
