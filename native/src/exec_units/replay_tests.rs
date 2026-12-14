@@ -2000,7 +2000,7 @@ fn every_rule_acting_at_war_is_counted_and_the_diagnostic_sends_only_the_group_p
             }
         }
         let at_war: usize = all.iter().filter(|(h, _)| *h >= war_hour).count();
-        assert_eq!(by.values().map(|v| v.0).sum::<u64>() as usize, at_war - all.iter().filter(|(h, _)| *h >= war_hour && rows.last().is_some_and(|r| *h >= r["hour"].as_i64().unwrap())).count(), "the rows count every order at war");
+        assert_eq!(by.values().map(|v| v.0).sum::<u64>() as usize, at_war - all.iter().filter(|(h, _)| *h >= war_hour && rows.last().is_some_and(|r| *h > r["hour"].as_i64().unwrap())).count(), "the rows count every order at war (a row counts its own hour's orders)");
         eprintln!("[attribution bed {i}] full lane, orders at war by rule (all, war path): {by:?}");
         // the diagnostic
         let mut plain = bed.clone();
@@ -2321,5 +2321,45 @@ fn every_group_on_the_enemy_s_border_executes_its_offensive() {
         for (h2, g2, s2) in &fronts[i + 1..] {
             assert!(g == g2 || h != h2 || s.is_disjoint(s2), "{g} and {g2} at hour {h} draw fronts over the same own states: {s:?} / {s2:?}");
         }
+    }
+}
+
+/// A STALLED ATTACK IS RE-PLANNED: a war's first 60 game days (the group's one offensive aimed
+/// at a far state of the target; its front line hardly moved and three of five roots held no
+/// offensive): a stalled day (executing, the pace short of the deadline, the line unmoved) is
+/// answered within a game day by a new group offensive, first the broad line across the facing
+/// states, and the stalled offensive is removed only after the new one is applied; the next
+/// re-plan is judged on a day after the last one was complete.
+#[test]
+fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_stalled_far_objective.json")).unwrap();
+    let bed = &f["beds"][0];
+    let run = run_war_bed_gated(bed, &mut |_, _| None);
+    let stalls: Vec<(i64, String)> = run.records.iter().filter(|r| r["fault"] == "attack_stalled")
+        .map(|r| (r["hour"].as_i64().unwrap(), r["group"].as_str().unwrap_or("").to_string())).collect();
+    let offs: Vec<(i64, Value)> = run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive").map(|(h, o)| (*h, o.args.clone())).collect();
+    let dels: Vec<(i64, Value)> = run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_plan" && o.args.get("delete_order").is_some()).map(|(h, o)| (*h, o.args.clone())).collect();
+    let done: Vec<i64> = run.records.iter().filter(|r| r["kind"] == "replan_done").filter_map(|r| r["hour"].as_i64()).collect();
+    eprintln!("stalls {stalls:?}");
+    eprintln!("offensives {:?}", offs.iter().map(|(h, a)| format!("{h} {a}")).collect::<Vec<_>>());
+    eprintln!("removals {dels:?}; re-plans complete {done:?}");
+    assert!(!stalls.is_empty(), "the bed's attack stalls");
+    let (h0, g) = &stalls[0];
+    let first = offs.iter().find(|(h, a)| h >= h0 && a["army"] == g.as_str()).expect("a re-planned offensive");
+    assert!(first.0 - h0 < 24, "the re-plan goes within a game day: stall {h0}, offensive {}", first.0);
+    assert!(first.1["states"].as_array().is_some_and(|s| s.len() >= 2), "the first re-plan is the broad line: {}", first.1);
+    let del = dels.iter().find(|(h, _)| h >= h0).expect("the stalled offensive is removed");
+    assert!(del.0 > first.0, "removed after the new one: {} vs {}", del.0, first.0);
+    // a stall after a complete re-plan is judged on a later day, never in the same one
+    for (h, _) in stalls.iter().skip(1) {
+        let last = done.iter().filter(|d| **d < *h).max().copied();
+        assert!(last.is_some_and(|d| h - d >= 24), "stall at {h} judged a game day after the last re-plan ({last:?})");
+    }
+    // a second stall, if the bed shows one, goes to the next objective (a state, not the stalled one)
+    if stalls.len() >= 2 {
+        let h1 = stalls[1].0;
+        let second = offs.iter().find(|(h, a)| *h >= h1 && a["army"] == g.as_str()).expect("the second re-plan");
+        let stalled_obj = offs.first().and_then(|(_, a)| a["state_id"].as_u64());
+        assert_ne!(second.1["state_id"].as_u64(), stalled_obj, "the next objective: {}", second.1);
     }
 }
