@@ -986,6 +986,28 @@ pub fn cut_stale(b: &mut PostBatch, now: GameHour) -> (Vec<StaleOrder>, Vec<(&'s
     (stale, lags)
 }
 
+/// THE OWNERSHIP GATE of the core's orders (crate::ownership): an order of a family another
+/// engine or lane owns under `facts` is refused with its `ownership_violation` row (tool, owner,
+/// producer `core:<lane>`); an order a delegate lane sends under its owner's name passes; a tool
+/// of no family passes. Pure.
+pub fn ownership_gate(orders: Vec<Order>, facts: crate::ownership::Facts) -> (Vec<Order>, Vec<(Order, Value)>) {
+    let (mut pass, mut refused) = (Vec::new(), Vec::new());
+    for o in orders {
+        let producer = format!("core:{}", o.lane);
+        match crate::ownership::owner_of(&o.tool, facts) {
+            Some(own) if own != producer
+                && !crate::ownership::delegate_of(o.lane, facts).is_some_and(|d| d.owner == own && d.sends.contains(&o.tool.as_str())) =>
+            {
+                let row = json!({"fault": "ownership_violation", "tool": o.tool, "owner": own, "producer": producer,
+                    "family": crate::ownership::family_of(&o.tool).map(|f| f.name)});
+                refused.push((o, row));
+            }
+            _ => pass.push(o),
+        }
+    }
+    (pass, refused)
+}
+
 /// One batch for the poster thread (the core hour posts it and moves on).
 pub struct PostBatch {
     pub args: Value,
@@ -1115,6 +1137,9 @@ pub struct Core {
     lane_due: BTreeMap<&'static str, (GameHour, GameHour)>,
     /// the game hour each order waiting in the input queue was decided on (its post's staleness)
     decided: BTreeMap<String, GameHour>,
+    /// the units-hosted fact of the ownership gate; None: this core runs its units lane, or the server says so (the core hosted,
+    /// or a plan-run call beside it)
+    pub units_hosted: Option<bool>,
     /// picture-to-post lag in game hours by kind since the last row (lag -> orders)
     post_lag: BTreeMap<&'static str, BTreeMap<GameHour, u32>>,
     /// the game's refusals at the post (tool, code, hour)
@@ -1166,6 +1191,7 @@ impl Core {
             shed_hours: BTreeMap::new(),
             lane_due: BTreeMap::new(),
             decided: BTreeMap::new(),
+            units_hosted: None,
             post_lag: BTreeMap::new(),
             refusals: Vec::new(),
             judge_records: Vec::new(),
@@ -1446,9 +1472,24 @@ impl Core {
         }
         rep.decide_ms = t.elapsed().as_secs_f64() * 1000.0;
 
+        // the ownership gate first: an order whose family another owns never takes an object
+        // (the units are hosted when this core runs its units lane, or the server says so: the
+        // core hosted, or a plan-run call beside it)
+        let units_hosted = self.units_hosted.unwrap_or_else(|| self.has_lane(crate::exec_units::control::LANE)
+            || CORE_HOSTED.load(std::sync::atomic::Ordering::Relaxed) || crate::plan_run::run_in_flight());
+        let (orders, violations) = ownership_gate(orders, crate::ownership::Facts::of(plan, units_hosted));
         // one order per object, every invariant
         let (orders, deferred) = resolve_objects(orders);
         let (orders, mut refused) = check_all(orders, &pic, &self.ledger, &self.rules);
+        for (o, row) in violations {
+            let mut r = record(&pic, &format!("lane:{}", o.lane), "ownership_violation", Some(&o),
+                &format!("{} is owned by {}; {} may not send it", o.tool, row["owner"].as_str().unwrap_or(""), row["producer"].as_str().unwrap_or("")), None);
+            if let (Some(m), Some(extra)) = (r.as_object_mut(), row.as_object()) {
+                m.extend(extra.clone());
+            }
+            records.push(r);
+            refused.push((o, format!("ownership_violation: owned by {}", row["owner"].as_str().unwrap_or(""))));
+        }
         // the running budget of the batch: the game checks every order against the pools as
         // they stood before the batch, so the core keeps the sum
         let (orders, over) = crate::exec_rules::fit_batch(orders, &pic);
@@ -1768,7 +1809,8 @@ impl Core {
                     if self.mem.contains_key(&format!("intent:army:{army}")) {
                         continue;
                     }
-                    let mut o = Order::new("core", format!("guard:{tag}:{army}"), "hoi4_army_front", c["args"].clone());
+                    // (the stop-gap stands in for the units lane: its orders are that lane's family)
+                    let mut o = Order::new(crate::exec_units::control::LANE, format!("guard:{tag}:{army}"), "hoi4_army_front", c["args"].clone());
                     o.objects = vec![format!("army:{army}")];
                     o.cause = format!("guard:{tag}:{}:{missing}", f["front"].as_str().unwrap_or(""));
                     o.facts = vec!["armies".into()];

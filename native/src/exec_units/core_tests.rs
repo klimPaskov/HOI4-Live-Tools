@@ -526,7 +526,7 @@ fn an_order_without_a_receipt_or_a_verdict_raises_a_fault() {
     struct One;
     impl crate::exec_core::Lane for One {
         fn name(&self) -> &'static str {
-            "one"
+            "units"
         }
         fn sections(&self) -> &[&'static str] {
             &["clock"]
@@ -536,7 +536,7 @@ fn an_order_without_a_receipt_or_a_verdict_raises_a_fault() {
         }
         fn decide(&mut self, p: &crate::exec_core::Picture, _: &dyn crate::exec_core::Memory, _: &Value,
             _: &[crate::exec_core::Outcome], _: &[crate::exec_core::Assumption]) -> crate::exec_core::Decision {
-            let mut o = crate::exec_core::Order::new("one", format!("o{}", p.hour), "hoi4_army_move", json!({"army": "A"}));
+            let mut o = crate::exec_core::Order::new("units", format!("o{}", p.hour), "hoi4_army_move", json!({"army": "A"}));
             o.objects = vec![format!("x:{}", p.hour)];
             crate::exec_core::Decision { orders: if p.hour == 1 { vec![o] } else { vec![] }, ..Default::default() }
         }
