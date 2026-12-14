@@ -457,14 +457,18 @@ impl GameJournal {
         self.unresolved_at(domain, now())
     }
     fn unresolved_at(&self, domain: &str, now_ms: u64) -> Option<Receipt> {
-        self.core()
-            .receipts
+        let core = self.core();
+        core.receipts
             .values()
             .find(|r| {
-                r.status == Status::Dispatching && now_ms.saturating_sub(r.unix_ms) < ORPHAN_MS && {
-                    let theirs = domain_of(r.action["kind"].as_str().unwrap_or(""));
-                    theirs == domain || domain == "*" || theirs == "*"
-                }
+                // an intent another call is running now (the module lane beside the controller) is not interrupted
+                r.status == Status::Dispatching
+                    && !core.running.contains(&r.id)
+                    && now_ms.saturating_sub(r.unix_ms) < ORPHAN_MS
+                    && {
+                        let theirs = domain_of(r.action["kind"].as_str().unwrap_or(""));
+                        theirs == domain || domain == "*" || theirs == "*"
+                    }
             })
             .cloned()
     }
@@ -1817,6 +1821,29 @@ mod domain_tests {
     use super::domain_of;
     use super::tests::{dir, epoch, journal};
     use super::*;
+    #[test]
+    fn an_intent_another_call_is_running_does_not_block_its_domain() {
+        // the module lane runs an order beside the controller: its open intent is not an interrupted one
+        let d = dir("running_beside");
+        let j = journal(&d);
+        let t0 = now();
+        j.append(Receipt {
+            version: 1,
+            id: "lane1".into(),
+            epoch: epoch(),
+            action: serde_json::json!({"kind": "production_set", "line": 0}),
+            status: Status::Dispatching,
+            detail: Value::Null,
+            unix_ms: t0,
+        })
+        .unwrap();
+        let other = j.share();
+        let running = j.claim("lane1").unwrap();
+        assert!(other.unresolved_at("production", t0 + 1_000).is_none());
+        drop(running);
+        // the call gone (a stopped server), the same intent blocks its domain as before
+        assert!(other.unresolved_at("production", t0 + 1_000).is_some());
+    }
     #[test]
     fn an_orphaned_intent_blocks_briefly_and_the_next_action_closes_it() {
         let d = dir("orphan");

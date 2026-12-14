@@ -151,6 +151,16 @@ impl InputAuthority {
             lease: self.lease.as_ref().map(|l| (l.token.clone(), l.expires)),
         }
     }
+    /// A read-only copy of the lease as a view shows it, for a call outside the controller (the module lane): it
+    /// authorizes the same token until the same expiry and issues nothing.
+    pub fn from_view(view: &LeaseView) -> Self {
+        Self {
+            holder: "module-lane".into(),
+            epoch: view.epoch.clone(),
+            lease: view.lease.clone().map(|(token, expires)| Lease { token, expires }),
+            issued: BTreeSet::new(),
+        }
+    }
     pub fn authorize(&self, token: &str, epoch: &Epoch) -> Result<Instant> {
         self.authorize_at(token, epoch, Instant::now())
     }
