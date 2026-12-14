@@ -81,8 +81,12 @@ fn single_window(r: &Reader<'_>, base: u64) -> Result<()> {
             ));
         }
     }
-    let window = source_pointer(r.u64(video + 0x2c8)?)?;
-    if r.u64(window)? != video + 0x2d8 || r.u64(window + 0xe8)? != 0 {
+    let window = source_pointer(
+        r.u64(video + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_VIDEO, 0x2c8)?)?,
+    )?;
+    if r.u64(window)? != video + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_VIDEO, 0x2d8)?
+        || r.u64(window + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_WINDOW, 0xe8)?)? != 0
+    {
         return Err(changed(
             "Only one exact owned SDL window is supported; no next-window payload followed",
         ));
@@ -105,10 +109,22 @@ fn geometry_edges(r: &Reader<'_>, base: u64, g: &macos::Geometry) -> Result<Vec<
         (i + fld(abi, &IDLER, 0x4c0)?, gui),
         (gui + fld(abi, &GAME_GUI, 0x98)?, gfx),
         (base + 0x384b480, video),
-        (video + 0x5a8, backend),
-        (video + 0x2c8, window),
-        (window + 0xe8, 0),
-        (window + 0xd8, data),
+        (
+            video + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_VIDEO, 0x5a8)?,
+            backend,
+        ),
+        (
+            video + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_VIDEO, 0x2c8)?,
+            window,
+        ),
+        (
+            window + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_WINDOW, 0xe8)?,
+            0,
+        ),
+        (
+            window + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_WINDOW, 0xd8)?,
+            data,
+        ),
         (data, window),
         (data + 8, nswindow),
         (data + 0x10, view),

@@ -615,7 +615,22 @@ pub(crate) const MAC_IDLER: Class = Class::new("CInGameIdler", 0x35089d8);
 /// Offset of CInGameIdler field `mac` (a key-build offset) on the running macOS build, through its table: every
 /// read off the idler goes through here or `fld`, never a raw literal (the idler moved by 24 bytes in 1.20.3.0).
 pub(crate) fn mac_idler(mac: u64) -> Result<u64> {
-    macos_field(crate::builds::READER_BUILD, &MAC_IDLER, mac)
+    mac_field(&MAC_IDLER, mac)
+}
+
+/// The game's GUI object on macOS (the idler's GUI pointer).
+pub(crate) const MAC_GUI: Class = Class::new("idler.gui", 0);
+/// The game's graphics object on macOS (the GUI's +0x98): canvas, scale, input
+/// routing. It grew by 8 bytes after +0x78 and by 8 more after +0x17c in 1.20.3.0.
+pub(crate) const MAC_GRAPHICS: Class = Class::new("gui.gfx", 0);
+/// SDL's video device, an SDL window and its Cocoa window data (the game's statically linked SDL on macOS).
+pub(crate) const MAC_SDL_VIDEO: Class = Class::new("sdl.video", 0);
+pub(crate) const MAC_SDL_WINDOW: Class = Class::new("sdl.window", 0);
+pub(crate) const MAC_SDL_COCOA: Class = Class::new("sdl.cocoa_window", 0);
+/// Offset of `class`+`mac` (a key-build offset) on the running macOS build, through its table: the form for a
+/// macOS-only object read by its own offsets (scripts/macos_build_variant.py refuses a raw offset it does not list).
+pub(crate) fn mac_field(class: &Class, mac: u64) -> Result<u64> {
+    macos_field(crate::builds::READER_BUILD, class, mac)
 }
 
 /// Field offset of `class`+`mac` (a key-build offset) on macOS build `build`.

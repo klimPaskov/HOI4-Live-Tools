@@ -19,6 +19,10 @@ use crate::{
     error::{Error, Result},
     memory::{Reader, StringAbi},
     platform::Process,
+    xlayout::{
+        mac_field, MAC_GRAPHICS as GRAPHICS, MAC_GUI as GUI, MAC_SDL_COCOA as COCOA,
+        MAC_SDL_VIDEO as VIDEO, MAC_SDL_WINDOW as WINDOW,
+    },
 };
 use serde_json::{json, Value};
 
@@ -150,12 +154,13 @@ pub(crate) fn canvas_from_reader(r: &Reader<'_>, base: u64, gui: u64) -> Result<
         "Exact Mac game GUI required",
     )?;
     // CGui ctor 0x27c4739 stores its graphics argument here.
-    let graphics = pointer(r.u64(gui + 0x98)?)?;
+    let graphics = pointer(r.u64(gui + mac_field(&GUI, 0x98)?)?)?;
     require(
         r.u64(graphics)? == base + 0x35e5b58,
         "Exact Mac game graphics required",
     )?;
-    let dimensions = r.read(graphics + 0x170, 16)?;
+    // Physical then logical size, four i32 (+0x178 on 1.20.3.0).
+    let dimensions = r.read(graphics + mac_field(&GRAPHICS, 0x170)?, 16)?;
     let dims: Vec<i32> = dimensions
         .chunks_exact(4)
         .map(|v| i32::from_le_bytes(v.try_into().unwrap()))
@@ -165,7 +170,11 @@ pub(crate) fn canvas_from_reader(r: &Reader<'_>, base: u64, gui: u64) -> Result<
         "Bounded graphics dimensions required",
     )?;
     // Constructor 0x293db21, consumed by the scale transform at 0x293dbe3.
-    let scale = f32::from_le_bytes(r.read(graphics + 0x2c5b0, 4)?.try_into().unwrap());
+    let scale = f32::from_le_bytes(
+        r.read(graphics + mac_field(&GRAPHICS, 0x2c5b0)?, 4)?
+            .try_into()
+            .unwrap(),
+    );
     require(
         scale.is_finite() && (0.25..=8.0).contains(&scale),
         "Bounded finite GUI scale required",
@@ -195,12 +204,13 @@ pub(crate) fn from_reader(r: &Reader<'_>, base: u64) -> Result<Geometry> {
     // Cocoa_CreateDevice constructor callback stores, not borrowed Linux offsets.
     for (offset, function) in [(0x8, 0x27b8910), (0x48, 0x27bc4c0), (0x128, 0x27bcdc0)] {
         require(
-            r.u64(video + offset)? == base + function,
+            r.u64(video + mac_field(&VIDEO, offset)?)? == base + function,
             "Reviewed Cocoa video backend required",
         )?;
     }
-    let backend = pointer(r.u64(video + 0x5a8)?)?;
-    let mut window = r.u64(video + 0x2c8)?;
+    let backend = pointer(r.u64(video + mac_field(&VIDEO, 0x5a8)?)?)?;
+    let mut window = r.u64(video + mac_field(&VIDEO, 0x2c8)?)?;
+    let magic = video + mac_field(&VIDEO, 0x2d8)?;
     let mut seen = Vec::new();
     let mut selected = None;
     while window != 0 {
@@ -211,10 +221,10 @@ pub(crate) fn from_reader(r: &Reader<'_>, base: u64) -> Result<Geometry> {
         )?;
         seen.push(window);
         require(
-            r.u64(window)? == video + 0x2d8,
+            r.u64(window)? == magic,
             "SDL window belongs to another device",
         )?;
-        let bytes = r.read(window + 0x20, 16)?;
+        let bytes = r.read(window + mac_field(&WINDOW, 0x20)?, 16)?;
         let rect: Vec<i32> = bytes
             .chunks_exact(4)
             .map(|v| i32::from_le_bytes(v.try_into().unwrap()))
@@ -225,12 +235,12 @@ pub(crate) fn from_reader(r: &Reader<'_>, base: u64) -> Result<Geometry> {
                 rect[..2].iter().all(|v| v.unsigned_abs() <= 1_000_000),
                 "Bounded native content origin required",
             )?;
-            let data = pointer(r.u64(window + 0xd8)?)?;
-            let nswindow = pointer(r.u64(data + 8)?)?;
-            let view = pointer(r.u64(data + 0x10)?)?;
-            let listener = pointer(r.u64(data + 0x30)?)?;
+            let data = pointer(r.u64(window + mac_field(&WINDOW, 0xd8)?)?)?;
+            let nswindow = pointer(r.u64(data + mac_field(&COCOA, 8)?)?)?;
+            let view = pointer(r.u64(data + mac_field(&COCOA, 0x10)?)?)?;
+            let listener = pointer(r.u64(data + mac_field(&COCOA, 0x30)?)?)?;
             require(
-                r.u64(data)? == window && r.u64(data + 0x38)? == backend,
+                r.u64(data)? == window && r.u64(data + mac_field(&COCOA, 0x38)?)? == backend,
                 "Reciprocal Cocoa driver association required",
             )?;
             let view_offset = ivar(r, base, 0x36dcdf8)?;
@@ -247,10 +257,10 @@ pub(crate) fn from_reader(r: &Reader<'_>, base: u64) -> Result<Geometry> {
                 logical: canvas.logical,
                 scale: canvas.scale,
                 client: rect.try_into().unwrap(),
-                flags: r.i32(window + 0x40)? as u32,
+                flags: r.i32(window + mac_field(&WINDOW, 0x40)?)? as u32,
             });
         }
-        window = r.u64(window + 0xe8)?;
+        window = r.u64(window + mac_field(&WINDOW, 0xe8)?)?;
     }
     selected.ok_or_else(|| {
         Error::new(

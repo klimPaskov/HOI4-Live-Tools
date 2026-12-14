@@ -282,8 +282,18 @@ fn from_reader(
     exact(r, base, gui, 0x36a5810)?;
     owned(r, base + 0x37eda08, gui, &mut edges)?;
     // No focused receiver is followed; lifetime windows use a separate typed guard.
-    owned(r, gui + 0x138, 0, &mut edges)?;
-    owned(r, gui + 0x210, 0, &mut edges)?;
+    owned(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x138)?,
+        0,
+        &mut edges,
+    )?;
+    owned(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x210)?,
+        0,
+        &mut edges,
+    )?;
     // The Escape prepass may set this existing singleton's +411 byte before
     // routing; forbid unbound allocation/alternate types, not ordinary invalidation.
     let escape_invalidation = match r.byte(base + 0x37ed958)? {
@@ -300,7 +310,11 @@ fn from_reader(
         _ => return Err(changed("Unsupported Escape GUI invalidation flag")),
     };
     let popup_windows = hidden_lifetimes(r, base, gui, &mut edges)?;
-    let gfx = edge(r, gui + 0x98, &mut edges)?;
+    let gfx = edge(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x98)?,
+        &mut edges,
+    )?;
     exact(r, base, gfx, 0x35e5b58)?;
     let application = edge(r, idler + crate::xlayout::mac_idler(0x4f8)?, &mut edges)?;
     pointer(application)?;

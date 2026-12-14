@@ -274,6 +274,125 @@ def raw_reads(src_root, tf, conf):
     return out
 
 
+READ_METHOD = re.compile(r'\.(u64|i32|u32|u16|u8|f32|f64|i64|byte|read|string|string_bounded|wstring_bounded|'
+                         r'array_header|array_entry|pointer_array|object_type)\(')
+CALL_OPEN = re.compile(r'(?<![A-Za-z0-9_.])([a-z_][a-z0-9_]*)(?:::<[^>]*>)?\(')
+READER_PARAM = re.compile(r'\b([a-z_][a-z0-9_]*)\s*:\s*&(?:\'[a-z_]+\s+)?(?:\w+::)*Reader\b')
+READER_LET = re.compile(r'\blet\s+([a-z_][a-z0-9_]*)\s*=\s*&?(?:\w+::)*Reader::new\(')
+RAW_ARG = re.compile(r'^(.+?)\s*\+\s*(0x[0-9a-fA-F_]+|[0-9][0-9_]*|[A-Z][A-Z0-9_]*)$')
+NOT_A_READ = {'if', 'while', 'match', 'for', 'return', 'Some', 'Ok', 'Err', 'vec', 'assert', 'assert_eq',
+              'require', 'format', 'json', 'matches', 'write', 'writeln', 'println', 'eprintln'}
+# The reviewed list of raw struct offsets that the macOS runtime reads (native/layouts/raw_reads.json).
+RAW_ALLOW = 'raw_reads.json'
+
+
+def _call_args(text, j):
+    """(args, end) of the call whose '(' ends at text[j - 1]: the top-level arguments, whitespace-normalised."""
+    depth, k, args, cur = 1, j, [], []
+    while k < len(text) and depth:
+        c = text[k]
+        if c in '([{':
+            depth += 1
+        elif c in ')]}':
+            depth -= 1
+            if not depth:
+                break
+        if c == ',' and depth == 1:
+            args.append(' '.join(''.join(cur).split()))
+            cur = []
+        else:
+            cur.append(c)
+        k += 1
+    args.append(' '.join(''.join(cur).split()))
+    return [a for a in args if a], k
+
+
+def raw_offset_reads(src_root, mapping):
+    """Every read of `<expr> + <literal or constant>` on a macOS production line whose sum is not an image address.
+
+    Independent of variable names: a read is a Reader method (`.u64(`, `.read(`, `.byte(` ...) whose first argument is
+    such a sum, or any function called with a reader (a variable the file declares as a Reader: a `x: &Reader` parameter
+    or `let x = Reader::new`; `r` always) whose other arguments include one. The sum is an image address when its
+    offset (a constant resolved in the file) is a key of the map's image table and not listed as not_image; every
+    other sum is a struct offset at the key build's value, which a build whose fields move reads wrong unless the
+    offset goes through the build's table (xlayout::fld / macos_field / mac_idler / mac_field). Returns dicts
+    {file, line, base, offset, value}."""
+    image = {int(k, 16) for k in mapping.get('image', {})}
+    not_image = {int(k, 16) for k in mapping.get('variant', {}).get('not_image', {})}
+    by_file = {}
+    for f, rel, lines, i in production_lines(src_root):
+        mac_path = bool(MAC_PATH.search(rel))
+        if not (mac_path or rel.endswith('src/game.rs') or mac_block(lines, i)):
+            continue
+        if not mac_path and other_platform_block(lines, i):
+            continue
+        by_file.setdefault((f, rel), set()).add(i)
+    out = []
+    for (f, rel), keep in sorted(by_file.items(), key=lambda kv: kv[0][1]):
+        whole = read(f)
+        lines = whole.split('\n')
+        text = '\n'.join(code_only(lines[i]) if i in keep else '' for i in range(len(lines)))
+        consts = {m.group(1): m.group(2) for m in U64_CONST.finditer(whole)}
+        readers = {'r'} | set(READER_PARAM.findall(whole)) | set(READER_LET.findall(whole))
+        found = []
+        for m in READ_METHOD.finditer(text):
+            args, _ = _call_args(text, m.end())
+            if args:
+                found.append((m.start(), args[0]))
+        for m in CALL_OPEN.finditer(text):
+            if m.group(1) in NOT_A_READ:
+                continue
+            args, _ = _call_args(text, m.end())
+            if not any(a.lstrip('&') in readers for a in args):
+                continue
+            found.extend((m.start(), a) for a in args if a.lstrip('&') not in readers)
+        seen = set()
+        for pos, arg in sorted(found):
+            mm = RAW_ARG.match(arg)
+            if not mm or (pos, arg) in seen:
+                continue
+            seen.add((pos, arg))
+            base, off = mm.group(1), mm.group(2)
+            val = consts.get(off, off)
+            try:
+                n = int(val.replace('_', ''), 0)
+            except ValueError:
+                continue
+            if n in image and n not in not_image:
+                continue
+            out.append(dict(file=rel, line=text.count('\n', 0, pos) + 1, base=base, offset=off, value=hex(n)))
+    return out
+
+
+def unreviewed_raw_reads(src_root, mapping, tf, conf):
+    """Problems: a raw struct offset read on a macOS line that the reviewed list (native/layouts/raw_reads.json,
+    entries {file, base, offset, class?, reason}) does not name; a listed entry whose class the build's table moves
+    (read it through the table instead); and a listed entry the sources no longer hold (the list stays exact)."""
+    path = pathlib.Path(src_root) / 'layouts' / RAW_ALLOW
+    allow = json.loads(read(path)).get('reads', []) if path.exists() else []
+    index = {(a['file'], a['base'], a['offset']): a for a in allow}
+    problems, used = [], set()
+    for x in raw_offset_reads(src_root, mapping):
+        k = (x['file'], x['base'], x['offset'])
+        a = index.get(k)
+        if a is None or not a.get('reason'):
+            problems.append(f"{x['file']}:{x['line']}: unreviewed raw offset {x['base']} + {x['offset']} "
+                            f"({x['value']}): read it through the build's field table (xlayout::fld / mac_field), or "
+                            f"add it to native/layouts/{RAW_ALLOW} with its class and a reason")
+            continue
+        used.add(k)
+        cls = a.get('class')
+        if cls and cls in tf:
+            st, val = carry(tf, conf, cls, x['value'])
+            if val != x['value']:
+                problems.append(f"{x['file']}:{x['line']}: raw offset {x['base']} + {x['offset']} = {cls}+"
+                                f"{x['value']}, which this build reads at {val} ({st}): read it through the table")
+    for k in sorted(set(index) - used):
+        problems.append(f'native/layouts/{RAW_ALLOW} lists {k[0]}: {k[1]} + {k[2]}, which the sources no longer '
+                        f'read: remove the entry')
+    return problems
+
+
 def field_check(mapping, src_root, sites=(), keys=None):
     """(problems, summary): the target build's fields as the runtime will read them (see the module help)."""
     to = mapping['to']['build_id']
@@ -302,6 +421,7 @@ def field_check(mapping, src_root, sites=(), keys=None):
         problems.append('the map\'s fields_default is "identity": unmapped fields are claimed unchanged without '
                         'evidence; the build\'s table decides')
     problems.extend(raw_reads(src_root, tf, conf))
+    problems.extend(unreviewed_raw_reads(src_root, mapping, tf, conf))
     if keys is None:
         gen = _load_script('gen_linux_layout', 'gen_linux_layout.py')
         keys = gen.keys_document(gen.scan(str(src / 'src')))

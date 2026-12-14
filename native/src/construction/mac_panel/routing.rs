@@ -123,11 +123,19 @@ pub(in crate::construction) fn observe(
         ));
     }
 
-    let sources = entries(r, graphics + 0x50, 8)?
-        .chunks_exact(8)
-        .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
-        .collect();
-    let route = entries(r, graphics + 0x28, 16)?;
+    let sources = entries(
+        r,
+        graphics + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x50)?,
+        8,
+    )?
+    .chunks_exact(8)
+    .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
+    .collect();
+    let route = entries(
+        r,
+        graphics + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x28)?,
+        16,
+    )?;
     let mut targets = Vec::with_capacity(route.len() / 16);
     for entry in route.chunks_exact(16) {
         // Persisted CCollisionObject entries differ from the temporary
@@ -139,10 +147,26 @@ pub(in crate::construction) fn observe(
     }
     // Never follow other source nodes or route targets, including a competing
     // first target. Their membership still participates in the full witness.
-    let current = pair(r, graphics + 0x40, false)?;
-    let processed = pair(r, graphics + 0x48, false)?;
-    let to_graphics = pair(r, graphics + 0x1c0, true)?;
-    let to_event = pair(r, graphics + 0x1c8, true)?;
+    let current = pair(
+        r,
+        graphics + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x40)?,
+        false,
+    )?;
+    let processed = pair(
+        r,
+        graphics + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x48)?,
+        false,
+    )?;
+    let to_graphics = pair(
+        r,
+        graphics + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x1c0)?,
+        true,
+    )?;
+    let to_event = pair(
+        r,
+        graphics + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x1c8)?,
+        true,
+    )?;
     let target_point = [rect.x + rect.w / 2, rect.y + rect.h / 2];
     let stamp = convert(target_point.map(|v| v as f32), to_graphics)?;
     let processed_event_point = convert(processed, to_event)?;
@@ -162,9 +186,13 @@ pub(in crate::construction) fn observe(
         target_point,
         expected_stamp: stamp.map(|v| v as f32),
         processed_event_point,
-        aliases_match: [r.u64(gui + 0x120)? == button, r.u64(gui + 0x128)? == button],
-        dispatch_skip: r.byte(gui + 0x130)?,
-        conditional_enable: r.byte(gui + 0x12)?,
+        aliases_match: [
+            r.u64(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x120)?)? == button,
+            r.u64(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x128)?)? == button,
+        ],
+        dispatch_skip: r.byte(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x130)?)?,
+        conditional_enable: r
+            .byte(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x12)?)?,
         flags,
         wrapper_gate: r.byte(button + 0x1d9)?,
         optional_gate_present: r.u64(button + 0x180)? != 0,
