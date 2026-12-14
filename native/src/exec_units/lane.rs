@@ -654,6 +654,9 @@ impl UnitsLane {
         // stretch with no land link through our territory to the rest is held by one army outside
         // any group, kept apart from the structure (never grouped), out of the group's front
         let mut stretches: Vec<super::stretch::Stretch> = Vec::new();
+        // every stretch's states by operation, held or not (a stretch without a holder is no less
+        // apart from the group's front)
+        let mut apart: Vec<(String, BTreeSet<super::world::StateId>)> = Vec::new();
         let running: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land).map(|o| o.id.clone()).collect();
         self.mem.stretch_holders.retain(|(o, _, _)| running.contains(o));
         for op in self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
@@ -667,6 +670,7 @@ impl UnitsLane {
                         }
                     }
                     for st in v {
+                        apart.push((op.id.clone(), st.states.clone()));
                         let key = format!("{}|{:?}|{:?}", op.id, st.states, st.army);
                         if self.mem.stretch_rows.insert(key) {
                             let on = st.army.as_ref().and_then(|a| w.army_index.get(a)).map_or(0, |i| {
@@ -779,8 +783,8 @@ impl UnitsLane {
         let mut gp = super::lines::group_plans(&self.mem.ops, &w, &m);
         // the stretches held apart are out of their operation's group front
         for p in gp.iter_mut() {
-            for st in stretches.iter().filter(|s| s.op == p.op) {
-                p.border.retain(|s| !st.states.contains(s));
+            for (_, states) in apart.iter().filter(|(op, _)| *op == p.op) {
+                p.border.retain(|s| !states.contains(s));
             }
         }
         // the operations running, for the core's speed writer: a war speed is held while one runs
@@ -789,6 +793,9 @@ impl UnitsLane {
         rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
         let mut cp = ControlParams::from_plan(plan);
         let now_grouped: BTreeSet<String> = gp.iter().flat_map(|p| p.armies.iter().cloned()).collect();
+        // (a group holding a cover takes no group order until it is split: its armies stay free
+        // for the structure to split it, never for the allocation to strip them)
+        let splitting: BTreeSet<String> = gp.iter().filter(|p| !p.covers.is_empty()).flat_map(|p| p.armies.iter().cloned()).collect();
         cp.never_stop = now_grouped.union(&self.mem.group_armies).cloned().collect();
         // the armies of a group whose plan stands (its front read, or ours sent and not refused):
         // no rule of this lane moves or re-plans them; the group's own orders do (the emit guard
@@ -928,7 +935,8 @@ impl UnitsLane {
             // re-formed, Poland walked into an empty German state)
             let border = super::lines::hostile_border(&m);
             // no division leaves an operation's group for an army outside it while it runs
-            let grouped: BTreeSet<String> = cp.never_stop.clone();
+            // (an army of a mixed group is free for its split, unless its group's plan stands)
+            let grouped: BTreeSet<String> = cp.never_stop.iter().filter(|a| !splitting.contains(*a) || planned_armies.contains(*a)).cloned().collect();
             sp.orders.retain(|(o, why)| match o {
                 StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } if grouped.contains(from) && !grouped.contains(into) => {
                     self.mem.held_structure.push(format!("{from} -> {into} held: {from} is in a running operation's group: {why}"));
@@ -1129,6 +1137,7 @@ impl UnitsLane {
                     border,
                     objective: None,
                     ahead: false,
+                    covers: Vec::new(),
                     deadline: Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY),
                 };
                 let armies: Vec<&super::world::Army> = names.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();

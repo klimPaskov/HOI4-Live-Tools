@@ -486,11 +486,15 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
     let mut failures: Vec<String> = Vec::new();
     let mut objective: Option<u64> = None;
     let mut group_name: Option<String> = None;
+    let mut moved: BTreeMap<String, String> = BTreeMap::new();
     for (d, day) in days.iter().enumerate().skip(1) {
         let mut lapsed_at: BTreeMap<String, i64> = BTreeMap::new();
         for h in 0..24 {
             let hour = t0 + (d as i64 - 1) * 24 + h;
             let mut armies = day["armies"].clone();
+            // the game applies the groups our structure orders made (the recorded groups mix the
+            // western cover with the attackers)
+            split_into(&mut armies, &moved);
             // a new day: the game's own read decides whether the group's execution lapsed
             if h == 0 {
                 for (g, on) in executing.iter_mut() {
@@ -550,6 +554,13 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
                 let who = o.args["army"].as_str().unwrap_or("").to_string();
                 let is_group = armies["army_groups"].as_array().unwrap().iter().any(|g| g["army_group"] == who.as_str());
                 match o.tool.as_str() {
+                    "hoi4_army_group_create" => {
+                        let n = armies["army_groups"].as_array().unwrap().len() + 1;
+                        let name = o.args["group"].as_str().map(str::to_string).unwrap_or_else(|| format!("Army Group {n}"));
+                        for a in o.args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str()) {
+                            moved.insert(a.to_string(), name.clone());
+                        }
+                    }
                     "hoi4_army_front" if is_group => {
                         group_name.get_or_insert(who.clone());
                         group_plan.insert(who.clone(), json!({"id": hour * 10 + 1, "kind": "front", "line": {"states": o.args["own_states"]}, "offensives": []}));
@@ -688,6 +699,7 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
         army_plan.insert("Army 1".into(), json!([{"id": 7, "kind": "front", "line": {"states": [5]}, "offensives": []}]));
     }
     let mut army_exec: BTreeMap<String, bool> = BTreeMap::new();
+    let mut moved: BTreeMap<String, String> = BTreeMap::new();
     let mut sent = Vec::new();
     let mut recs = Vec::new();
     let mut objective = None;
@@ -695,6 +707,9 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
         let day = &days[1 + (k / 24) as usize];
         let hour = t0 + k;
         let mut armies = day["armies"].clone();
+        // the game applies the groups our structure orders made (a recorded group mixing the
+        // western cover with the attackers is split as the game would show it)
+        split_into(&mut armies, &moved);
         for g in armies["army_groups"].as_array_mut().unwrap() {
             let name = g["army_group"].as_str().unwrap_or("").to_string();
             if let Some(ex) = root.get(&name) {
@@ -731,6 +746,14 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
             let is_group = armies["army_groups"].as_array().unwrap().iter().any(|g| g["army_group"] == who.as_str());
             sent.push((k, o.tool.clone(), o.args.clone()));
             let result = match o.tool.as_str() {
+                "hoi4_army_group_create" => {
+                    let n = armies["army_groups"].as_array().unwrap().len() + 1;
+                    let name = o.args["group"].as_str().map(str::to_string).unwrap_or_else(|| format!("Army Group {n}"));
+                    for a in o.args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str()) {
+                        moved.insert(a.to_string(), name.clone());
+                    }
+                    OutcomeResult::Applied
+                }
                 "hoi4_army_front" if is_group => {
                     root.insert(who.clone(), false);
                     first.get_or_insert(who.clone());
@@ -778,6 +801,23 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
     // every group drawn executes its root
     let ex = !root.is_empty() && root.values().all(|v| *v);
     (sent, recs, first, objective, army_plan, army_exec, ex)
+}
+
+/// The armies read as the game shows it once our group creates and joins applied: each moved army
+/// names its new group, and a group not in the read is listed with the limit of the first one.
+fn split_into(armies: &mut Value, moved: &std::collections::BTreeMap<String, String>) {
+    for a in armies["armies"].as_array_mut().unwrap() {
+        if let Some(g) = a["army"].as_str().and_then(|n| moved.get(n)) {
+            a["army_group"] = json!(g);
+        }
+    }
+    let groups = armies["army_groups"].as_array_mut().unwrap();
+    let limit = groups.first().map_or(json!(5), |g| g["army_limit"].clone());
+    for g in moved.values().collect::<std::collections::BTreeSet<_>>() {
+        if !groups.iter().any(|x| x["army_group"] == g.as_str()) {
+            groups.push(json!({"army_group": g, "army_limit": limit, "plan": []}));
+        }
+    }
 }
 
 /// THE 30-DAY BED'S ANSWERS: the group offensive NotApplied and no offensive in the read. The
@@ -851,7 +891,10 @@ fn an_attached_group_offensive_is_not_resent_and_the_group_executes_by_its_root_
 fn a_group_army_on_its_own_front_gets_no_order_of_its_own() {
     let (sent, _, group, _, _, _, root_exec) = run_group_answers(GroupAnswers::AttachedWithPerArmyFront, 48);
     assert!(group.is_some());
-    assert!(sent.iter().any(|(_, t, a)| t == "hoi4_army_front" && a["army"] == "Army Group 1"), "Army 1's group draws its front");
+    // (the recorded group mixes the western cover with the attackers: the attackers leave it
+    // together, Army 1 with them, and their new group draws the front on Army 1's border state)
+    assert!(sent.iter().any(|(_, t, a)| t == "hoi4_army_front" && a["army"].as_str().is_some_and(|g| g.starts_with("Army Group"))
+        && a["own_states"].as_array().is_some_and(|v| v.contains(&json!(5)))), "Army 1's group draws its front");
     let own: Vec<&(i64, String, Value)> = sent.iter().filter(|(_, t, a)| t.starts_with("hoi4_army_") && a["army"] == "Army 1").collect();
     assert!(own.is_empty(), "{own:?}");
     assert!(root_exec);
@@ -901,7 +944,9 @@ fn structure_waits_for_the_read_to_show_the_last_merge() {
         cause: "c".into(), state: crate::exec_units::control::SentState::Applied, order_id: "u:x".into() });
     let r = lane.decide(&pic, &json!({}), &[]);
     assert!(r.records.iter().any(|x| x["kind"] == "command_structure" && x["chosen"] == "wait" && x["reason"].as_str().is_some_and(|s| s.contains(&src))), "a wait record");
-    assert!(!r.orders.iter().any(|o| o.tool == "hoi4_army_merge" || o.tool == "hoi4_army_detach" || o.tool == "hoi4_army_group_create"));
+    let st: Vec<(&str, &str)> = r.orders.iter().filter(|o| o.tool == "hoi4_army_merge" || o.tool == "hoi4_army_detach" || o.tool == "hoi4_army_group_create")
+        .map(|o| (o.tool.as_str(), o.cause.as_str())).collect();
+    assert!(st.is_empty(), "{st:?}");
 }
 
 /// AT WAR WITH TWO ENEMIES, ONE OPERATION (live beds: the Polish group drew offensives at
@@ -999,7 +1044,7 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
             let (w, m) = front(&pic);
             let g = w.groups.iter().find(|g| g.name == "Army Group 1").expect("the probe's group");
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
-            let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, armies: g.armies.iter().cloned().collect(),
+            let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: g.armies.iter().cloned().collect(),
                 border, objective: Some(10), deadline: Some(t0 + 35 * 24) };
             let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
             if k == "A" && n == 0 {
@@ -1335,7 +1380,7 @@ fn the_attack_read_counts_the_battles_the_probe_reads() {
         let pic = Picture::from_bodies(t0 + h, &[("clock", json!({"player": "GER"})), ("armies", f["armies"].clone()), ("wars", f["wars"].clone()), ("battles", f["battles"].clone())], &[]);
         let (w, _m) = front(&pic);
         let g = w.groups.first().expect("the probe's group");
-        let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, armies: g.armies.iter().cloned().collect(),
+        let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: g.armies.iter().cloned().collect(),
             border: BTreeSet::new(), objective: Some(10), deadline: Some(t0 + 35 * 24) };
         let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
         attack_read(&p, &w, &mut ledger, t0 + h, &[], &armies, true, &mut rows);
@@ -1546,11 +1591,21 @@ fn the_declared_enemy_is_the_first_operation_on_two_beds_of_reads() {
             .flat_map(|r| r["armies"]["army_groups"].as_array().cloned().unwrap_or_default())
             .filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
         let group_order = |tool: &str| all.iter().find(|(_, o)| o.tool == tool && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && o.cause.contains(&first)).map(|(h, o)| (*h, o.args.clone()));
-        let front = group_order("hoi4_army_front");
-        let off = group_order("hoi4_army_offensive");
-        eprintln!("[decl bed {n}] group front {front:?}; group offensive {off:?}");
-        assert!(front.as_ref().is_some_and(|(h, a)| *h < at_war + 24 && a["against"].to_string().contains(&first)), "bed {n}: group front at {first} in the first war day");
-        assert!(off.as_ref().is_some_and(|(h, _)| *h < at_war + 24), "bed {n}: group offensive in the first war day");
+        // (a recorded group holding another border's cover is never given the group front: when
+        // its split does not show in the reads, its attacking armies front and attack on their own
+        // under the same operation)
+        let held = |tool: &str| all.iter().find(|(_, o)| o.tool == tool && o.cause.contains(&first) && o.cause.contains(":held_group_")).map(|(h, o)| (*h, o.args.clone()));
+        // (the hold's own orders go once the split has not shown within its settle: a game day)
+        let settle = 24;
+        let in_time = |x: &Option<(i64, Value)>, h_held: &Option<(i64, Value)>| x.as_ref().is_some_and(|(h, _)| *h < at_war + 24)
+            || h_held.as_ref().is_some_and(|(h, _)| *h < at_war + 24 + settle);
+        let (front, held_front) = (group_order("hoi4_army_front"), held("hoi4_army_front"));
+        let (off, held_off) = (group_order("hoi4_army_offensive"), held("hoi4_army_offensive"));
+        eprintln!("[decl bed {n}] group front {front:?}; group offensive {off:?}; held {held_front:?} {held_off:?}");
+        assert!(front.as_ref().is_none_or(|(_, a)| a["against"].to_string().contains(&first)) && held_front.as_ref().is_none_or(|(_, a)| a["against"].to_string().contains(&first)));
+        // (a held army's offensive goes only from a front of its own standing on that border)
+        assert!(in_time(&front, &held_front) || in_time(&None, &held_off), "bed {n}: group front at {first} in the first war day");
+        assert!(in_time(&off, &held_off), "bed {n}: group offensive in the first war day");
         let other: Vec<&(i64, super::core_draft::Order)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && !o.cause.contains(&first)).collect();
         assert!(other.is_empty(), "bed {n}: a group offensive at another enemy: {:?}", other.iter().map(|(h, o)| (h, &o.cause)).collect::<Vec<_>>());
     }
@@ -1589,7 +1644,7 @@ fn an_ended_offensive_is_followed_by_one_group_offensive_at_the_next_objective()
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
             let obj = war_objective(&w, &m, &["POL".to_string()]);
             picked.get_or_insert(obj);
-            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, armies: grp.armies.iter().cloned().collect(),
+            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: grp.armies.iter().cloned().collect(),
                 border, objective: obj, deadline: Some(t1 + 10 * 24) };
             let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour);
             faults_not_attached += recs.iter().filter(|r| r["fault"] == "group_offensive_not_attached").count();
@@ -1686,9 +1741,11 @@ fn the_declared_war_is_prepared_ahead_of_its_date_on_two_beds_of_reads() {
         }
         let groups: BTreeSet<String> = armies["army_groups"].as_array().unwrap().iter().filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
         let by = |tool: &str, f: &dyn Fn(&Value) -> bool| sent.iter().find(|(_, o)| o.tool == tool && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && f(&o.args)).map(|(h, o)| (*h, o.args.clone()));
-        let fr = by("hoi4_army_front", &|a| a["against"].to_string().contains(&first));
-        let off = by("hoi4_army_offensive", &|_| true);
-        let ex = by("hoi4_army_plan", &|a| a["execute"] == json!(true));
+        // (a group holding another border's cover: its attacking armies instead, by the hold's orders)
+        let held = |tool: &str| sent.iter().find(|(_, o)| o.tool == tool && o.cause.contains(":held_group_")).map(|(h, o)| (*h, o.args.clone()));
+        let fr = by("hoi4_army_front", &|a| a["against"].to_string().contains(&first)).or_else(|| held("hoi4_army_front").filter(|(_, a)| a["against"].to_string().contains(&first)));
+        let off = by("hoi4_army_offensive", &|_| true).or_else(|| held("hoi4_army_offensive"));
+        let ex = by("hoi4_army_plan", &|a| a["execute"] == json!(true)).or_else(|| held("hoi4_army_plan"));
         eprintln!("[ahead bed {n}] front {fr:?}; offensive {off:?}; execute {ex:?}");
         assert!(fr.is_some_and(|(h, _)| h < war_hour), "bed {n}: the group front before the war");
         assert!(off.is_some_and(|(h, _)| h < war_hour), "bed {n}: the group offensive before the war");
@@ -1724,7 +1781,7 @@ fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
             let (w, m) = front(&pic);
             let grp = w.groups.iter().find(|x| x.name == g).unwrap();
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
-            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, armies: grp.armies.iter().cloned().collect(),
+            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), armies: grp.armies.iter().cloned().collect(),
                 border, objective: war_objective(&w, &m, &["POL".to_string()]), deadline: Some(t0 + 10 * 24) };
             rows.extend(simple_war(std::slice::from_ref(&p), &w, &mut ledger, t0 + h).1);
         }
@@ -1881,7 +1938,9 @@ fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
         .filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
     let group_fronts: Vec<&Value> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| groups.contains(a))).map(|(_, o)| &o.args).collect();
     assert!(!group_fronts.is_empty());
-    assert!(group_fronts.iter().all(|a| a["own_states"].as_array().unwrap().iter().all(|s| !exclave.contains(&s.as_u64().unwrap()))), "{group_fronts:?}");
+    let at: Vec<(i64, &Value)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| groups.contains(a))).map(|(h, o)| (*h, &o.args)).collect();
+    assert!(group_fronts.iter().all(|a| a["own_states"].as_array().unwrap().iter().all(|s| !exclave.contains(&s.as_u64().unwrap()))), "{at:?} {:?}",
+        records.iter().filter(|r| r["kind"] == "stretch_sized" || r["kind"] == "group_front_held").map(|r| (r["hour"].clone(), r["kind"].clone(), r["army"].clone(), r["covers"].clone())).collect::<Vec<_>>());
     // without the graph: nothing split
     let (_, _, _, plain) = run_war_bed(&f["beds"][0]);
     assert!(plain.iter().all(|r| r["kind"] != "stretch_split"));
@@ -2361,5 +2420,56 @@ fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
         let second = offs.iter().find(|(h, a)| *h >= h1 && a["army"] == g.as_str()).expect("the second re-plan");
         let stalled_obj = offs.first().and_then(|(_, a)| a["state_id"].as_u64());
         assert_ne!(second.1["state_id"].as_u64(), stalled_obj, "the next objective: {}", second.1);
+    }
+}
+
+/// A GROUP NEVER CARRIES ANOTHER BORDER'S COVER INTO THE ATTACK: a declared war from 18 game days
+/// before it to 16 days into it (a group formed before the operation existed held the cover of
+/// another hostile border beside two attacking armies; by the group's majority it got no plan for
+/// ten war days, then its group front on the target's border took the cover with it): the mixed
+/// group is split by whole armies in peace, and no group front goes to a group the read shows
+/// holding an army whose divisions stand mostly on another hostile border.
+#[test]
+fn a_group_holding_another_border_s_cover_is_split_and_never_given_the_group_front() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_group_holding_another_border_s_cover.json")).unwrap();
+    let bed = &f["beds"][0];
+    let run = run_war_bed_gated(bed, &mut |_, _| None);
+    let reads = bed["reads"].as_array().unwrap();
+    let at = |h: i64| reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= h).unwrap();
+    let world_at = |h: i64| {
+        let r = at(h);
+        let p = read_picture(h, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]));
+        front(&p)
+    };
+    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
+    let count = |tool: &str, peace: bool| run.sent.iter().filter(|(h, o)| o.tool == tool && (*h < war) == peace).count();
+    eprintln!("peace: creates {} merges {} detaches {} groups {}; war: merges {} detaches {} groups {}",
+        count("hoi4_army_create", true), count("hoi4_army_merge", true), count("hoi4_army_detach", true), count("hoi4_army_group_create", true),
+        count("hoi4_army_merge", false), count("hoi4_army_detach", false), count("hoi4_army_group_create", false));
+    // the split: a group order in peace naming armies of a group the read shows mixed
+    let mut split = None;
+    for (h, o) in run.sent.iter().filter(|(h, o)| *h < war && o.tool == "hoi4_army_group_create") {
+        let (w, m) = world_at(*h);
+        let sides = super::alloc::state_sides(&m, &BTreeSet::from(["POL".to_string()]));
+        let mixed = super::alloc::mixed_groups(&w, &sides);
+        let named: Vec<&str> = o.args["armies"].as_array().unwrap().iter().filter_map(|a| a.as_str()).collect();
+        if named.iter().any(|a| w.army_index.get(*a).and_then(|i| w.armies[*i].group.as_ref()).is_some_and(|g| mixed.contains(g))) {
+            split = Some((*h, o.args.clone()));
+            break;
+        }
+    }
+    eprintln!("war read {war}; split {split:?}");
+    assert!(split.is_some(), "the mixed group is split in peace");
+    // no group front on a group holding a cover
+    for (h, o) in run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group"))) {
+        let (w, m) = world_at(*h);
+        let targets: BTreeSet<String> = match &o.args["against"] {
+            Value::String(s) => BTreeSet::from([s.clone()]),
+            v => v.as_array().unwrap().iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        };
+        let sides = super::alloc::state_sides(&m, &targets);
+        let g = o.args["army"].as_str().unwrap();
+        let covers: Vec<&str> = w.armies.iter().filter(|a| a.group.as_deref() == Some(g) && !a.divs.is_empty() && super::alloc::army_side(&w, a, &sides) == super::alloc::Side::Screen).map(|a| a.name.as_str()).collect();
+        assert!(covers.is_empty(), "hour {h}: group front on {g} while {covers:?} cover another border");
     }
 }
