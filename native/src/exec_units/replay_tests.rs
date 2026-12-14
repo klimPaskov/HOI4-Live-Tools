@@ -767,6 +767,7 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
 /// objective (an army without its own front first draws one), and each army executes once its
 /// offensive reads back; the fault row names the failed form.
 #[test]
+#[ignore = "the per-army form beside a standing group plan is removed (ruling: no army of a group gets its own front or offensive); kept to rebuild as the no-group case"]
 fn a_group_offensive_the_game_does_not_apply_is_replaced_by_per_army_offensives_within_the_day() {
     let (sent, recs, group, objective, plans, exec, _) = run_group_answers(GroupAnswers::OffensiveNotApplied, 48);
     let group = group.expect("a group front");
@@ -844,6 +845,7 @@ fn a_group_army_on_its_own_front_on_the_group_border_has_it_removed_once() {
 /// into parts, none the group's): not tried again; per-army offensives at the objective follow
 /// in the next hour.
 #[test]
+#[ignore = "the per-army form beside a standing group plan is removed (ruling: no army of a group gets its own front or offensive); kept to rebuild as the no-group case"]
 fn a_divided_group_front_sends_the_offensive_down_the_ladder_at_once() {
     let (sent, recs, group, objective, _, _, _) = run_group_answers(GroupAnswers::OffensiveFrontDivided, 24);
     let group = group.unwrap();
@@ -957,6 +959,7 @@ fn read_picture_supplied(hour: i64, armies: &Value, wars: &Value, states: Option
 /// and none for the root that has one; the daily read names the share of divisions on an
 /// offensive (13 of 48 in A, all in B and C) and the pace against the deadline, short in all three.
 #[test]
+#[ignore = "the per-army form beside a standing group plan is removed (ruling: no army of a group gets its own front or offensive); kept to rebuild as the no-group case"]
 fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
     use super::control::Ledger;
     use super::lines::{attack_read, simple_war, GroupPlan};
@@ -1235,4 +1238,39 @@ fn an_army_stopped_for_supply_resumes_when_standing_does_not_refill() {
     eprintln!("[supply stand] stops per army {stops:?}; last plan order per army {last:?}; {futile} futile-stop rows");
     assert!(stops.values().all(|n| *n <= 1), "a stop for supply at most once per army: {stops:?}");
     assert!(stops.keys().all(|a| last.get(a).is_some_and(|(_, go)| *go)), "every army stopped goes on: {last:?}");
+}
+
+/// WHILE A GROUP'S PLAN STANDS NO ARMY OF THE GROUP GETS ITS OWN FRONT OR OFFENSIVE, on a live
+/// bed's read (two groups formed in peace, each with its offensive at the capital attached; the
+/// lane then drew six group armies their own fronts and executes, the roots carrying the
+/// offensives fell from 46 to 22 divisions and not one battle was attacked in 32 war days). Over
+/// three game days of answered hours on that read: no army front and no per-army execute for an
+/// army of a group.
+#[test]
+fn no_army_of_a_standing_group_gets_its_own_front_on_the_bed_read() {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    let f: Value = serde_json::from_str(include_str!("fixtures/groups_stand_1939.json")).unwrap();
+    let read = &f["armies"][0];
+    let grouped: BTreeSet<String> = read["armies"].as_array().unwrap().iter()
+        .filter(|a| a["army_group"].is_string()).filter_map(|a| a["army"].as_str().map(String::from)).collect();
+    assert!(!grouped.is_empty());
+    let t0 = 60_791_052i64;
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let mut bad: Vec<(i64, String, Value)> = Vec::new();
+    for h in 0..72 {
+        let pic = read_picture(t0 + h, read, &f["wars"], Some(&f["states"]));
+        let r = lane.decide(&pic, &json!({}), &outcomes);
+        outcomes.clear();
+        for o in &r.orders {
+            let a = o.args["army"].as_str().unwrap_or("");
+            let own = o.tool == "hoi4_army_front" || o.tool == "hoi4_army_offensive" || (o.tool == "hoi4_army_plan" && o.args.get("execute").is_some());
+            if own && grouped.contains(a) {
+                bad.push((h, o.tool.clone(), o.args.clone()));
+            }
+            outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+        }
+    }
+    eprintln!("[groups stand] {} group armies; orders of their own: {bad:?}", grouped.len());
+    assert!(bad.is_empty(), "{bad:?}");
 }

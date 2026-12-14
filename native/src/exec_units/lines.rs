@@ -457,9 +457,13 @@ pub fn draw(
         if drawn.contains(army) || reshaped.contains(army) || facing.is_empty() {
             continue;
         }
-        // a group army holds by its group's front on the operation's border; a share elsewhere
-        // (another enemy's border) still gets its own hold
-        if in_group.contains(army) && facing.is_subset(&group_border) {
+        // WHILE A GROUP'S PLAN STANDS NO ARMY OF THAT GROUP GETS A FRONT OF ITS OWN (a live bed:
+        // six group armies took their own fronts and left the roots with all their divisions;
+        // the roots carrying the offensive fell to 0): an army in a group with a front holds by
+        // that front, wherever its share lies
+        let grouped = w.army_index.get(army).and_then(|i| w.armies[*i].group.as_ref())
+            .is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front")));
+        if grouped || (in_group.contains(army) && facing.is_subset(&group_border)) {
             continue;
         }
         // ... and that hold covers only the other border: one form per state, never the group's
@@ -753,7 +757,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Applied && s.cause.starts_with(&format!("{}:offensive:{obj}", p.op)))
         });
         let off = off.or_else(|| attached.then(|| p.objective.into_iter().collect()));
-        let per_army_off = off.is_none() && off_fails >= 2;
+        // the per-army form exists only when no group can be formed, never beside a standing
+        // group plan: a group offensive the game does not apply is a fault row, answered by the
+        // group form again
+        let _ = off_fails;
+        let per_army_off = false;
         // the group's root fronts with divisions, and those the read shows without an offensive
         // once the group's offensive stands, with the armies standing on them
         let roots: Vec<&super::world::PlanOrder> =
@@ -788,22 +796,18 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                 }
             }
         }
-        let fallback: Vec<(&super::world::PlanOrder, Vec<&super::world::Army>)> = if !per_army_off && off.is_some() && answered {
-            let attacking: BTreeSet<String> =
-                roots.iter().filter(|r| root_covered(w, r)).flat_map(|r| armies_on(w, r, &armies)).map(|a| a.name.clone()).collect();
-            let mut bare: Vec<&super::world::PlanOrder> = roots.iter().copied().filter(|r| !root_covered(w, r) && ladder_roots.contains(&r.id)).collect();
-            bare.sort_by(|a, b| b.divisions.cmp(&a.divisions).then(a.id.cmp(&b.id)));
-            let mut taken: BTreeSet<String> = attacking;
-            bare.into_iter()
-                .map(|r| {
-                    let on: Vec<&super::world::Army> = armies_on(w, r, &armies).into_iter().filter(|a| taken.insert(a.name.clone())).collect();
-                    (r, on)
-                })
-                .filter(|(_, a)| !a.is_empty())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // a root still bare after two answers stays a hold with a row (a small bare root cost a
+        // probe nothing: 5 of 48 divisions, 43 attacking); the per-army ladder that drew the
+        // armies on it their own fronts pulled whole armies off the attacking roots
+        for r in roots.iter().filter(|r| ladder_roots.contains(&r.id)) {
+            let k = format!("{g}|{}|held", r.id);
+            if let std::collections::btree_map::Entry::Vacant(e) = ledger.root_answers.entry(k) {
+                e.insert((0, hour));
+                records.push(json!({"kind": "root_held", "operation": p.op, "group": g, "hour": hour, "root": r.id, "divisions": r.divisions,
+                    "reason": "the group's offensive left this root without one after two answers: it holds; no army of the group leaves the group's front"}));
+            }
+        }
+        let fallback: Vec<(&super::world::PlanOrder, Vec<&super::world::Army>)> = Vec::new();
         let on_fallback: BTreeSet<String> = fallback.iter().flat_map(|(_, a)| a.iter().map(|x| x.name.clone())).collect();
         // ONE FORM PER ARMY: under the group form an army's own front is removed (an army on its
         // own front does not follow the group's offensive); under the per-army form it stays
@@ -1080,12 +1084,6 @@ fn group_line(w: &World, p: &GroupPlan, obj: StateId) -> Value {
         args["states"] = json!(line);
     }
     args
-}
-
-/// The group's armies with divisions on a root front (by the root's division ids).
-fn armies_on<'a>(w: &World, r: &super::world::PlanOrder, armies: &[&'a super::world::Army]) -> Vec<&'a super::world::Army> {
-    let on: BTreeSet<&str> = r.division_ids.iter().filter_map(|d| w.div_index.get(d).and_then(|i| w.divs[*i].army.as_deref())).collect();
-    armies.iter().filter(|a| on.contains(a.name.as_str())).copied().collect()
 }
 
 /// Whether a root front carries a live offensive with divisions.

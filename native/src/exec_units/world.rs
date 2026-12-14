@@ -38,6 +38,8 @@ pub struct Div {
     pub strength: f64,
     /// supply status 0..1 (1 = fully supplied)
     pub supply: f64,
+    /// supply need a day when read (the weight of its supply in an army's mean), else None
+    pub supply_need: Option<f64>,
     pub in_combat: bool,
     /// the province it marches on, None when standing
     pub heading: Option<ProvId>,
@@ -558,6 +560,7 @@ impl World {
                 .as_f64()
                 .or_else(|| row["supply_percent"].as_f64().map(|p| p / 100.0))
                 .unwrap_or(1.0);
+            d.supply_need = row["supply_need"].as_f64();
             // the divisions section names the battle a division fights in (`combat`, null when none)
             d.in_combat = row["in_combat"].as_bool().unwrap_or(false) || row["combat"].is_object();
             d.heading = u32_of(&row["heading_province"])
