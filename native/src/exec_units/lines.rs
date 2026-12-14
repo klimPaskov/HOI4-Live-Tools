@@ -750,7 +750,7 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // live bed: Verified with group_attached while the group's read lists no offensive; the
         // re-send answered inproc_channel): what the read-back shows attached is never re-sent
         let attached = p.objective.is_some_and(|obj| {
-            ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Applied && s.cause == format!("{}:offensive:{obj}", p.op))
+            ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Applied && s.cause.starts_with(&format!("{}:offensive:{obj}", p.op)))
         });
         let off = off.or_else(|| attached.then(|| p.objective.into_iter().collect()));
         let per_army_off = off.is_none() && off_fails >= 2;
@@ -765,10 +765,33 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // answers per root: a root is judged by a read taken after that answer, never by one
         // from before it)
         let answered = ledger.sent.get(&format!("{gobj}|offensive")).is_none_or(|sv| sv.state != SentState::Pending && hour > sv.hour);
+        // A ROOT IS ANSWERED BY THE GROUP'S OWN OFFENSIVE FIRST (a live probe: the bridge draws
+        // from every root and answers per root; a root split off on day 8 stood bare; two small
+        // roots answered no_order): a root the read shows holding divisions and no offensive
+        // after an answer counts one answer against it; under two such answers the group
+        // offensive is sent again (one call: the attached roots answer already_attached); after
+        // two, that root goes down the per-army ladder. Never re-sent by the clock.
+        let mut resend_roots: Vec<i64> = Vec::new();
+        let mut ladder_roots: BTreeSet<i64> = BTreeSet::new();
+        if !per_army_off && off.is_some() && answered {
+            let sent_at = ledger.sent.get(&format!("{gobj}|offensive")).map(|sv| sv.hour);
+            for r in roots.iter().filter(|r| !root_covered(w, r)) {
+                let e = ledger.root_answers.entry(format!("{g}|{}", r.id)).or_insert((0, GameHour::MIN));
+                if let Some(h) = sent_at.filter(|h| *h > e.1) {
+                    e.0 += 1;
+                    e.1 = h;
+                }
+                if e.0 >= 2 {
+                    ladder_roots.insert(r.id);
+                } else {
+                    resend_roots.push(r.id);
+                }
+            }
+        }
         let fallback: Vec<(&super::world::PlanOrder, Vec<&super::world::Army>)> = if !per_army_off && off.is_some() && answered {
             let attacking: BTreeSet<String> =
                 roots.iter().filter(|r| root_covered(w, r)).flat_map(|r| armies_on(w, r, &armies)).map(|a| a.name.clone()).collect();
-            let mut bare: Vec<&super::world::PlanOrder> = roots.iter().copied().filter(|r| !root_covered(w, r)).collect();
+            let mut bare: Vec<&super::world::PlanOrder> = roots.iter().copied().filter(|r| !root_covered(w, r) && ladder_roots.contains(&r.id)).collect();
             bare.sort_by(|a, b| b.divisions.cmp(&a.divisions).then(a.id.cmp(&b.id)));
             let mut taken: BTreeSet<String> = attacking;
             bare.into_iter()
@@ -797,6 +820,24 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                         records.push(r);
                     }
                 }
+            }
+        }
+        if let (false, Some(obj)) = (resend_roots.is_empty() || off.is_none(), p.objective) {
+            resend_roots.sort_unstable();
+            let ids = resend_roots.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+            if let Some((o, r)) = push(
+                ledger,
+                &gobj,
+                "offensive",
+                "hoi4_army_offensive",
+                group_line(w, p, obj),
+                format!("{}:offensive:{obj}:roots:{ids}", p.op),
+                3.0,
+                SETTLE,
+                format!("{}: root fronts {ids} hold divisions and no offensive after the group's answer: the group offensive at state {obj} again (attached roots stand)", p.op),
+            ) {
+                orders.push(o);
+                records.push(r);
             }
         }
         if off.is_none() {
