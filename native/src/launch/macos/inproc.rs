@@ -232,7 +232,7 @@ impl Channel {
 
     fn call(&mut self, req: Value) -> Result<Value> {
         if !is_read_op(req["op"].as_str().unwrap_or("")) {
-            note_write();
+            note_write_of(&req);
         } else if let Some(kept) = super::inproc_bundle::serve(&req) {
             // the picture's bundle read it in its one main-thread job (inproc_bundle.rs)
             return Ok(kept);
@@ -387,7 +387,13 @@ pub(crate) fn post_many(reqs: &[Value]) -> Result<Vec<Value>> {
         let seg = ManySegment::create(&lines)?;
         let mut ch = Channel::connect_checked()?;
         space_posts();
-        let reply = ch.call_raw(json!({"op": "post_many", "segment": seg.name}))?;
+        let neutral = part
+            .iter()
+            .all(|r| r["cmd"].as_str().is_some_and(crate::image::army_neutral_cmd));
+        MANY_ARMY_NEUTRAL.with(|c| c.set(neutral));
+        let reply = ch.call_raw(json!({"op": "post_many", "segment": seg.name}));
+        MANY_ARMY_NEUTRAL.with(|c| c.set(false));
+        let reply = reply?;
         let answers = seg.answers();
         if answers.len() != part.len() {
             let why = reply["error"].as_str().unwrap_or("no answers").to_string();
@@ -556,9 +562,20 @@ pub(super) fn writes() -> u64 {
     WRITES.load(std::sync::atomic::Ordering::Acquire)
 }
 
-pub(super) fn note_write() {
+thread_local! {
+    /// The next post_many request carries only commands that leave the own armies as they were.
+    static MANY_ARMY_NEUTRAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// A write request: an army write unless its command (a post's `cmd`, or every order of a post_many) is of a
+/// domain that leaves the own armies as they were.
+fn note_write_of(req: &Value) {
+    let neutral = match req["op"].as_str() {
+        Some("post") => req["cmd"].as_str().is_some_and(crate::image::army_neutral_cmd),
+        Some("post_many") => MANY_ARMY_NEUTRAL.with(|c| c.replace(false)),
+        _ => false,
+    };
     WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    crate::image::note_write();
+    crate::image::note_write_scoped(!neutral);
 }
 
 static LAST_POST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);

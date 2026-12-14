@@ -92,9 +92,15 @@ pub fn is_image_read(name: &str) -> bool {
 
 /// Called for every adapter tool call that does not run on the image.
 pub fn note_call(name: &str) {
-    if !HARMLESS.contains(&name) && !is_image_read(name) {
+    // a later look at a posted order (hoi4_orders' verdicts) reads only: it neither drops the image nor counts as a
+    // write (every war hour with an order waiting broke the armies keep and the hour's shared reads)
+    let look = matches!(
+        image::verdict_mode(),
+        image::VerdictMode::Early | image::VerdictMode::Judge | image::VerdictMode::Final
+    );
+    if !HARMLESS.contains(&name) && !is_image_read(name) && !look {
         image::store().invalidate();
-        image::note_write();
+        image::note_write_scoped(!image::army_neutral_tool(name));
     }
 }
 
@@ -519,7 +525,13 @@ fn channel_input(name: &str, hour: i32) -> Option<u64> {
         return None;
     }
     let t = image::channel_token(name, Some(hour))?;
-    Some(t.rotate_left(17) ^ image::write_epoch().wrapping_mul(0x9e37_79b9_7f4a_7c15))
+    // the armies rows change only by writes that may change the armies (an order of research leaves them)
+    let writes = if name == "armies" {
+        image::army_write_epoch()
+    } else {
+        image::write_epoch()
+    };
+    Some(t.rotate_left(17) ^ writes.wrapping_mul(0x9e37_79b9_7f4a_7c15))
 }
 
 /// Whether a kept channel section answers at `hour` on its token (pure): the same token, its reader run at most
