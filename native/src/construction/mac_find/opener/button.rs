@@ -178,9 +178,19 @@ pub(super) fn observe(
     own(r, gui, base + 0x36a5810, &mut edges)?;
     own(r, base + 0x372afc0, idler, &mut edges)?;
     own(r, base + 0x37ed910, 0, &mut edges)?;
-    own(r, idler + crate::xlayout::mac_idler(0x4c0)?, gui, &mut edges)?;
+    own(
+        r,
+        idler + crate::xlayout::mac_idler(0x4c0)?,
+        gui,
+        &mut edges,
+    )?;
     own(r, base + 0x37eda08, gui, &mut edges)?;
-    own(r, idler + crate::xlayout::mac_idler(0x670)?, manager, &mut edges)?;
+    own(
+        r,
+        idler + crate::xlayout::mac_idler(0x670)?,
+        manager,
+        &mut edges,
+    )?;
     own(r, manager + 0x180, idler, &mut edges)?;
     own(r, manager + 0x190, find, &mut edges)?;
     if r.i32(manager + 0x3c0)? != 0 {
@@ -194,10 +204,24 @@ pub(super) fn observe(
     {
         return Err(changed("Ordinary owned main-frame receiver required"));
     }
-    own(r, gui + 0x138, 0, &mut edges)?;
-    own(r, gui + 0x210, 0, &mut edges)?;
+    own(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x138)?,
+        0,
+        &mut edges,
+    )?;
+    own(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x210)?,
+        0,
+        &mut edges,
+    )?;
     let popup_windows = hidden_lifetimes(r, base, gui, &mut edges)?;
-    let gfx = edge(r, gui + 0x98, &mut edges)?;
+    let gfx = edge(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x98)?,
+        &mut edges,
+    )?;
     own(r, gfx, base + 0x35e5b58, &mut edges)?;
     let app = edge(r, idler + crate::xlayout::mac_idler(0x4f8)?, &mut edges)?;
     pointer(app)?;

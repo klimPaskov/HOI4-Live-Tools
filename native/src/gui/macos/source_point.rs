@@ -151,10 +151,13 @@ pub(crate) fn from_reader(
     if r.u64(image(base, 0x384b480)?)? != video {
         return Err(changed("Original Mac SDL device changed before payload"));
     }
-    if r.u64(window)? != video + 0x2d8 {
+    if r.u64(window)? != video + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_VIDEO, 0x2d8)? {
         return Err(invalid("Original Mac SDL window magic required"));
     }
-    let size = [r.i32(window + 0x28)?, r.i32(window + 0x2c)?];
+    let size = [
+        r.i32(window + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_WINDOW, 0x28)?)?,
+        r.i32(window + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_WINDOW, 0x2c)?)?,
+    ];
     if size != geometry.physical {
         return Err(changed(
             "Mac mouse window dimensions differ from original geometry",

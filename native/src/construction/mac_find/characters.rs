@@ -63,7 +63,10 @@ fn edge(r: &Reader<'_>, at: u64, edges: &mut Vec<(u64, u64)>) -> Result<u64> {
 }
 
 fn ordinary(r: &Reader<'_>, base: u64, idler: u64, pump: u64) -> Result<()> {
-    if r.byte(idler + crate::xlayout::mac_idler(0x7e1)?)? != 1 || r.byte(base + 0x372b2b8)? != 0 || r.byte(pump + 0x44)? != 0 {
+    if r.byte(idler + crate::xlayout::mac_idler(0x7e1)?)? != 1
+        || r.byte(base + 0x372b2b8)? != 0
+        || r.byte(pump + 0x44)? != 0
+    {
         return Err(changed("Ordinary owned character dispatch required"));
     }
     Ok(())
@@ -174,10 +177,19 @@ fn observe(r: &Reader<'_>, base: u64, idler: u64, gui: u64) -> Result<Binding> {
     owned(r, base + game::MACOS.idler_global, idler, &mut edges)?;
     owned(r, idler, base + 0x35089d8, &mut edges)?;
     owned(r, base + 0x35089d8 + 0x20, base + 0x7bb2c0, &mut edges)?;
-    owned(r, idler + crate::xlayout::mac_idler(0x4c0)?, gui, &mut edges)?;
+    owned(
+        r,
+        idler + crate::xlayout::mac_idler(0x4c0)?,
+        gui,
+        &mut edges,
+    )?;
     owned(r, gui, base + 0x36a5810, &mut edges)?;
     owned(r, base + 0x37eda08, gui, &mut edges)?;
-    let gfx = edge(r, gui + 0x98, &mut edges)?;
+    let gfx = edge(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x98)?,
+        &mut edges,
+    )?;
     pointer(gfx)?;
     owned(r, gfx, base + 0x35e5b58, &mut edges)?;
     let application = edge(r, idler + crate::xlayout::mac_idler(0x4f8)?, &mut edges)?;

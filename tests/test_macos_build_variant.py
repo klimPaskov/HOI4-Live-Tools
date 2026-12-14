@@ -223,6 +223,39 @@ class FieldCheckTest(VariantTest):
         problems, _ = V.field_check(mapping(), root, keys=self.KEYS)
         self.assertEqual(len([p for p in problems if 'raw read' in p]), 2)
 
+    def test_every_raw_offset_on_a_macos_line_is_reviewed_whatever_its_variable_is_called(self):
+        f, c = TABLE['fields'], TABLE['confidence']['fields']
+        root, _ = self.crate({
+            'src/gui/macos.rs': (
+                'fn f(r: &Reader<\'_>, base: u64, gfx: u64) -> Result<()> {\n'
+                '    let a = r.read(gfx + 0x170, 16)?;\n'          # an unrelated name: named
+                '    let b = helper(r, gfx + 0x2c5b0)?;\n'          # a free function given the reader: named
+                '    let c = r.u64(base + 0x35089d8)?;\n'           # an image address: not a field
+                '    let d = r.u64(gfx + crate::xlayout::mac_field(&G, 0x98)?)?;\n'   # through the table
+                '    let e = r.u64(thing + 0x10)?;\n'
+                '    Ok(())\n}\n'),
+            'src/gui/linux.rs': 'fn h(r: &Reader<\'_>, x: u64) { r.u64(x + 0x10); }\n',
+        })
+        m = mapping()
+        found = V.raw_offset_reads(root, m)
+        self.assertEqual([(x['line'], x['base'], x['offset']) for x in found],
+                         [(2, 'gfx', '0x170'), (3, 'gfx', '0x2c5b0'), (6, 'thing', '0x10')])
+        problems = V.unreviewed_raw_reads(root, m, f, c)
+        self.assertEqual(len(problems), 3)
+        self.assertIn('native/src/gui/macos.rs:2: unreviewed raw offset gfx + 0x170', problems[0])
+        allow = [dict(file='native/src/gui/macos.rs', base='gfx', offset='0x170', reason='r'),
+                 dict(file='native/src/gui/macos.rs', base='gfx', offset='0x2c5b0', reason='r'),
+                 dict(file='native/src/gui/macos.rs', base='thing', offset='0x10', reason='r', **{'class': 'C'}),
+                 dict(file='native/src/gui/macos.rs', base='gone', offset='0x8', reason='r')]
+        (root / 'layouts' / V.RAW_ALLOW).write_text(json.dumps(dict(reads=allow)), encoding='utf-8')
+        problems = V.unreviewed_raw_reads(root, m, f, c)
+        # C+0x10 moves to 0x18 on this build: a listed read of a moved class fails; so does an entry no longer read
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn('thing + 0x10 = C+0x10, which this build reads at 0x18', problems[0])
+        self.assertIn('gone + 0x8, which the sources no longer read', problems[1])
+        problems, _ = V.field_check(mapping(), root, keys=self.KEYS)
+        self.assertEqual(len([p for p in problems if 'raw offset' in p or 'no longer read' in p]), 2)
+
     def test_check_refuses_a_not_clean_build_unless_accepted(self):
         root, tmp = self.crate({'src/launch/macos/x.rs': (
             'const C: Class = Class::new("C", 0);\nfn f(abi: StringAbi) { fld(abi, &C, 0x30); }\n')})
