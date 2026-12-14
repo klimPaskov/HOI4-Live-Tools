@@ -1048,3 +1048,72 @@ fn a_standing_alert_fault_needs_the_pools_own_read_and_unbroken_sightings() {
     let rows: Vec<Value> = (0..=24).filter_map(|h| w.see(&up(h), "free_military_factories", "decisions", true, None)).collect();
     assert!(rows[0]["why"].as_str().unwrap().contains("only read"), "{}", rows[0]);
 }
+
+/// Live 1939 (33 days): free dockyards idle 28.4 days on a plan without production rows. The core
+/// owns the pool: the plan's naval programme first, convoys when short, and convoys so that no
+/// dockyard stays free; a refused family rests until the lines change.
+#[test]
+fn idle_dockyards_go_to_the_programme_then_convoys_and_none_stays_free() {
+    let plan = json!({"executor": {"core": true}, "navy": {"programme": [{"role": "raid", "equipment": "ship_hull_submarine_2", "dockyards": 6}]}});
+    assert!(owned_by_core(&plan, "dockyards"));
+    assert!(!owned_by_core(&json!({"executor": {"core": true}, "production": [{"equipment": "x"}]}), "dockyards"));
+    let h = 1000;
+    let econ = json!({"player": "GER", "factory_trigger_count": {"naval": 10}});
+    let opts = json!({"designs": [{"equipment": "convoy_1", "design_id": 1, "name": "Convoy"},
+        {"equipment": "ship_hull_submarine_2", "design_id": 7, "name": "Sub"}]});
+    let convoys = json!({"convoys": {"total": 100.0, "free": 40.0, "needed": 50.0}});
+    let pic = |h, lines: Value| {
+        let mut p = pic_of(h, &["free_dockyards"], &[("hoi4_economy", econ.clone()), ("hoi4_naval_production_options", opts.clone()), ("hoi4_convoys", convoys.clone())]);
+        p.sections.insert("production".into(), crate::exec_core::Section { counter: h as u64, body: std::sync::Arc::new(json!({"lines": lines})), hour: h, error: None });
+        p
+    };
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let mut lane = DockyardsLane::default();
+    let d = lane.decide(&pic(h, json!([])), &mem, &plan, &[], &[]);
+    let o = d.orders.first().expect("an order");
+    assert_eq!((o.tool.as_str(), &o.args["equipment"], &o.args["factories"]), ("hoi4_production_add", &json!("ship_hull_submarine_2"), &json!(10)), "{:?}", d.records);
+    // the programme's line holds its 6: the 4 left go to a convoy line
+    let lines = json!([{"line_kind": "naval", "entry_index": 0, "equipment_id": "ship_hull_submarine_2", "factory_counters": {"requested_factories_raw_signed": 6}}]);
+    let mut lane = DockyardsLane::default();
+    let d = lane.decide(&pic(h, lines.clone()), &mem, &plan, &[], &[]);
+    let o = d.orders.first().expect("an order");
+    assert_eq!((&o.args["equipment"], &o.args["factories"]), (&json!("convoy_1"), &json!(4)), "{:?}", d.records);
+    let why = d.records.iter().find(|r| r["kind"] == "choose").unwrap()["why"].as_str().unwrap().to_string();
+    assert!(why.contains("no dockyard stays free"), "{why}");
+    // refused: convoys rest until the lines change, and the lane says what is left
+    let id = o.id.clone();
+    let out = Outcome { id, lane: "dockyards", tool: "hoi4_production_add".into(), hour: h + 1, result: Result_::Refused("x".into()) };
+    let d = lane.decide(&pic(h, lines), &mem, &plan, &[out], &[]);
+    assert!(d.orders.iter().all(|o| o.args["equipment"] != json!("convoy_1")), "{:?}", d.orders);
+    assert!(d.records.iter().any(|r| r["kind"] == "hold"), "{:?}", d.records);
+}
+
+/// Live: the state read's cost field read 0.0 for a decision that charged 20 political power
+/// (76.69 -> 56.69). A cost read 0 is unknown, never free: no take by value on it; an applied
+/// take's cost is learned from the power the next read shows spent, and priced from then on.
+#[test]
+fn a_cost_read_zero_is_unknown_and_a_take_teaches_the_real_cost() {
+    let plan = json!({"executor": {"core": true}});
+    let econ = json!({"player": "ZZA", "political_power": {"raw_signed": 76.69 * 100_000.0}, "factory_trigger_count": {"civilian": 30, "military": 20}});
+    let row = |cost: f64| json!({"decision": "d_mill", "enabled": true, "blocked": null, "cost": cost, "active_timer": false,
+        "effects": {"once": {"building:arms_factory": 2.0}}});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let a = ["decisions_available"];
+    let h0 = crate::plan_predicate::date_hour("1937.3.1").unwrap();
+    let mut lane = DecisionsLane::default();
+    let _ = lane.decide(&pic_of(h0, &a, &[("hoi4_economy", econ.clone())]), &mem, &plan, &[], &[]);
+    let read = |pp: f64, cost: f64| json!({"political_power": pp, "player_only": true, "decisions": [row(cost)]});
+    let d = lane.decide(&pic_of(h0 + 1, &a, &[("hoi4_economy", econ.clone()), ("hoi4_decisions_state", read(76.69, 0.0))]), &mem, &plan, &[], &[]);
+    assert!(d.orders.iter().all(|o| o.tool != "hoi4_decision_take"), "{:?}", d.orders);
+    let text = d.records.iter().map(|r| r["why"].to_string()).collect::<Vec<_>>().join(" | ");
+    assert!(text.contains("unknown, not free"), "{text}");
+    // a take the game applied (sent at 76.69), then a read showing 56.69: its cost is 20
+    lane.sent.insert("take:d_mill".into(), ("d_mill".into(), None));
+    lane.sent_pp.insert("take:d_mill".into(), 76.69);
+    let applied = Outcome { id: "take:d_mill".into(), lane: "decisions", tool: "hoi4_decision_take".into(), hour: h0 + 2, result: Result_::Applied };
+    let _ = lane.decide(&pic_of(h0 + 2, &a, &[("hoi4_economy", econ.clone())]), &mem, &plan, &[applied], &[]);
+    let d = lane.decide(&pic_of(h0 + 3, &a, &[("hoi4_economy", econ.clone()), ("hoi4_decisions_state", read(56.69, 0.0))]), &mem, &plan, &[], &[]);
+    let learn = d.records.iter().find(|r| r["kind"] == "learn").unwrap_or_else(|| panic!("{:?}", d.records));
+    assert!(learn["why"].as_str().unwrap().contains("its cost is 20"), "{learn}");
+    assert_eq!(lane.learned_cost.get("d_mill"), Some(&20.0));
+}

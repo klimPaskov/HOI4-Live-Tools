@@ -11,7 +11,7 @@ use crate::exec_core::{
 };
 use crate::owners;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 type GameHour = i64;
 const DAY: GameHour = 24;
@@ -20,17 +20,22 @@ const DAY: GameHour = 24;
 /// stay off: one writer per pool). Military factories belong to the core only when the plan has
 /// no production rows (a dated allocation stays the tick's); then the tick's other military line
 /// writers (the stockpile and balance rules, the logistics train line) stand down with it.
-pub const CORE_POOLS: [&str; 6] = [
+pub const CORE_POOLS: [&str; 7] = [
     "research",
     "construction",
     "factories",
+    "dockyards",
     "training",
     "decisions",
     "officer_corps",
 ];
 
 /// Every pool with a core lane, owned or not (the writers row names each one's writer).
-pub const POOLS: [&str; 6] = ["research", "construction", "factories", "training", "decisions", "officer_corps"];
+pub const POOLS: [&str; 7] = ["research", "construction", "factories", "dockyards", "training", "decisions", "officer_corps"];
+
+/// Pools the tick writes by a rule of its manage step, not a lane of that name (the dockyard and
+/// convoy rules): their tick writer runs whenever the core does not own them.
+const TICK_RULE_POOLS: [&str; 1] = ["dockyards"];
 
 /// Whether the old tick lane `name` is off because a core lane owns its pool. Construction is
 /// owned while the plan has no construction rows and no build order (the core lane builds what
@@ -38,7 +43,7 @@ pub const POOLS: [&str; 6] = ["research", "construction", "factories", "training
 pub fn owned_by_core(plan: &Value, name: &str) -> bool {
     plan["executor"]["core"] == json!(true)
         && CORE_POOLS.contains(&name)
-        && (name != "factories" || !has_production_rows(plan))
+        && (!matches!(name, "factories" | "dockyards") || !has_production_rows(plan))
 }
 
 /// The writer of every core pool, from the one ownership function: "core" (a registered core
@@ -50,7 +55,7 @@ pub fn pool_writers(plan: &Value, core_lanes: &[&str], tick_lanes: &[&str]) -> (
     for pool in POOLS {
         let core = owned_by_core(plan, pool);
         let in_core = core_lanes.contains(&pool);
-        let in_tick = tick_lanes.contains(&pool);
+        let in_tick = tick_lanes.contains(&pool) || (TICK_RULE_POOLS.contains(&pool) && !core);
         let off = pool == "construction" && plan["construction"] == json!(false);
         let writer = match (core && in_core, in_tick) {
             (true, false) => json!("core"),
@@ -166,6 +171,7 @@ pub fn lanes() -> Vec<Box<dyn Lane>> {
         Box::new(Routed(ResearchLane::default())),
         Box::new(Routed(ConstructionLane::default())),
         Box::new(Routed(FactoriesLane::default())),
+        Box::new(Routed(DockyardsLane::default())),
         Box::new(Routed(TrainingLane::default())),
         Box::new(Routed(DecisionsLane::default())),
         Box::new(Routed(OfficerCorpsLane::default())),
@@ -570,6 +576,11 @@ const STATES: &str = "hoi4_states";
 
 /// The state table's own states with a free shared slot (the table answers a country tag query
 /// only: the player's, from the economy read).
+/// Every own state (the state table answers a country tag query only).
+fn own_states_args(tag: &str) -> Value {
+    json!({"query": tag, "owned_only": true, "limit": 512})
+}
+
 fn room_args(tag: &str) -> Value {
     json!({"query": tag, "owned_only": true, "min_free_slots": 1, "limit": 128})
 }
@@ -814,6 +825,247 @@ impl Lane for ConstructionLane {
     }
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Dockyards
+
+const DOCK_ALERT: &str = "free_dockyards";
+const NAVAL_OPTIONS: &str = "hoi4_naval_production_options";
+const CONVOYS: &str = "hoi4_convoys";
+
+/// Idle dockyards (the economy's naval factories less every naval line's requested ones) go to
+/// what the fleet lacks, in this order: convoys when the free convoys are below the plan's floor
+/// (`manage.convoys_free`, a tenth of the stock or of the need) or the need passes the stock; the
+/// ship families of the plan's `navy.programme` whose `when` holds; then, so no dockyard stays
+/// free, convoys (trade, supply over sea and every landing draw on them). Within that order the
+/// tick's own dockyard decision places them (a family's line to its number, a missing family's
+/// line of the newest offered design, lines up to the game's cap). A refused family rests until
+/// the lines change. The core owns the pool when the plan has no production rows.
+#[derive(Default)]
+pub struct DockyardsLane {
+    economy: Option<(GameHour, Value)>,
+    options: Option<(GameHour, Vec<crate::plan_run::Offered>)>,
+    convoys: Option<(GameHour, Value)>,
+    /// family -> production signature a refusal of it was taken at
+    resting: HashMap<String, u64>,
+    sent: HashMap<String, String>,
+    waiting: Option<(GameHour, u64)>,
+    told: Option<GameHour>,
+    gate: Gate,
+    watch: IdleWatch,
+}
+
+impl DockyardsLane {
+    fn lines(pic: &Picture) -> Vec<(i64, String, i64)> {
+        pic.get("production")
+            .and_then(|p| p["lines"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter(|l| l["line_kind"] == json!("naval"))
+            .filter_map(|l| {
+                Some((
+                    l["entry_index"].as_i64()?,
+                    l["equipment_id"].as_str()?.to_string(),
+                    l["factory_counters"]["requested_factories_raw_signed"].as_i64().unwrap_or(0),
+                ))
+            })
+            .collect()
+    }
+    fn idle(&self, pic: &Picture) -> Option<i64> {
+        let total = self.economy.as_ref()?.1["factory_trigger_count"]["naval"].as_i64()?;
+        Some(total - Self::lines(pic).iter().map(|l| l.2).sum::<i64>())
+    }
+    fn quiet(&mut self, d: &mut Decision, hour: GameHour, why: String) {
+        if self.told.is_none_or(|t| hour - t >= DAY) {
+            self.told = Some(hour);
+            d.records.push(json!({"kind": "hold", "by": "pool:dockyards", "chose": {"id": "dockyards"}, "why": why}));
+        }
+    }
+    /// Whether the convoys are short (free below the floor, or the need above the stock), with
+    /// the numbers; None when the convoy read is missing.
+    fn convoys_short(&self, plan: &Value) -> Option<(bool, String)> {
+        let c = &self.convoys.as_ref()?.1["convoys"];
+        let (total, free) = (c["total"].as_f64()?, c["free"].as_f64()?);
+        let needed = c["needed"].as_f64().unwrap_or(0.0);
+        let share = plan["manage"]["convoys_free"].as_f64().unwrap_or(0.1);
+        let floor = share * total.max(needed);
+        Some((free < floor || needed > total,
+            format!("{free:.0} free of {total:.0} convoys, {needed:.0} needed, floor {floor:.0} ({share} of the stock or the need)")))
+    }
+}
+
+impl Lane for DockyardsLane {
+    fn name(&self) -> &'static str {
+        "dockyards"
+    }
+    fn sections(&self) -> &[&'static str] {
+        &["production", "alerts"]
+    }
+    fn due(&self, pic: &Picture, _mem: &dyn Memory) -> bool {
+        self.gate.asking(pic.hour)
+            || (self.gate.owns()
+                && (pic.changed.contains("production")
+                    || self.economy.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY)
+                    || self.idle(pic).is_some_and(|i| i > 0)
+                    || alert_up(pic, DOCK_ALERT)))
+    }
+    fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        if !self.gate.owns() {
+            return out;
+        }
+        let stale = |at: Option<GameHour>| at.is_none_or(|at| pic.hour - at >= DAY);
+        if stale(self.economy.as_ref().map(|e| e.0)) || pic.changed.contains("production") {
+            out.push((ECONOMY.to_string(), json!({})));
+        }
+        if self.idle(pic).is_some_and(|i| i > 0) {
+            if stale(self.options.as_ref().map(|o| o.0)) {
+                out.push((NAVAL_OPTIONS.to_string(), json!({})));
+            }
+            if stale(self.convoys.as_ref().map(|c| c.0)) {
+                out.push((CONVOYS.to_string(), json!({})));
+            }
+        }
+        out
+    }
+    fn decide(
+        &mut self,
+        pic: &Picture,
+        mem: &dyn Memory,
+        plan: &Value,
+        outcomes: &[Outcome],
+        _broken: &[crate::exec_core::Assumption],
+    ) -> Decision {
+        let mut d = Decision::default();
+        if !self.gate.set(plan, "dockyards", pic.hour) {
+            return d;
+        }
+        let h = pic.hour;
+        if let Some(e) = pic.extra(ECONOMY, &json!({})) {
+            self.economy = Some((h, e.clone()));
+        }
+        if let Some(o) = pic.extra(NAVAL_OPTIONS, &json!({})) {
+            let offered = o["designs"].as_array().into_iter().flatten()
+                .filter(|d| d["equipment"].as_str().is_some_and(|e| !e.is_empty()))
+                .map(|d| crate::plan_run::Offered {
+                    equipment: d["equipment"].as_str().unwrap_or("").to_string(),
+                    design: d["design_id"].as_i64(),
+                    name: d["name"].as_str().unwrap_or("").to_string(),
+                })
+                .collect();
+            self.options = Some((h, offered));
+        }
+        if let Some(c) = pic.extra(CONVOYS, &json!({})) {
+            self.convoys = Some((h, c.clone()));
+        }
+        let own = self.idle(pic).map(|i| i > 0);
+        d.records.extend(self.watch.see(pic, DOCK_ALERT, "dockyards", true, own));
+        let sig = pic.sections.get("production").map_or(0, |s| s.counter);
+        for o in outcomes {
+            if let Some(fam) = self.sent.get(&o.id) {
+                if let Result_::Refused(why) | Result_::Diverged(why) = &o.result {
+                    self.resting.insert(fam.clone(), sig);
+                    d.records.push(json!({"kind": "hold", "by": "pool:dockyards", "chose": {"id": fam},
+                        "why": format!("the game did not take it ({why}): {fam} rests until the lines change")}));
+                }
+            }
+            if !matches!(o.result, Result_::Pending) {
+                self.waiting = None;
+            }
+        }
+        self.resting.retain(|_, at| *at == sig);
+        if self.waiting.is_some_and(|(at, was)| was == sig && h - at < DAY) {
+            return d;
+        }
+        let Some(idle) = self.idle(pic) else {
+            self.quiet(&mut d, h, "no economy read yet (hoi4_economy): idle dockyards unknown".into());
+            return d;
+        };
+        if idle <= 0 {
+            return d;
+        }
+        let Some((_, offered)) = self.options.clone() else {
+            self.quiet(&mut d, h, format!("{idle} idle dockyards; the buildable designs are not read yet ({NAVAL_OPTIONS})"));
+            return d;
+        };
+        // what the fleet lacks, in order
+        use crate::plan_run::DockWant;
+        let mut wants: Vec<DockWant> = Vec::new();
+        let short = self.convoys_short(plan);
+        let convoy = |source: String| DockWant { family: "convoy".into(), target: None, design: None, source };
+        if let Some((true, why)) = &short {
+            wants.push(convoy(format!("convoys short: {why}")));
+        }
+        for e in plan["navy"]["programme"].as_array().into_iter().flatten() {
+            if e.get("when").filter(|w| !w.is_null()).is_some_and(|w| plan_when(mem, w, h) == Some(false)) {
+                continue;
+            }
+            let role = e["role"].as_str().unwrap_or("");
+            let fams: Vec<String> = match e["equipment"].as_str() {
+                Some(k) => vec![crate::plan_run::equipment_family(k).to_string()],
+                None => crate::plan_run::role_families(role).iter().map(|f| f.to_string()).collect(),
+            };
+            for fam in fams {
+                if wants.iter().any(|w| w.family == fam) {
+                    continue;
+                }
+                wants.push(DockWant {
+                    family: fam,
+                    target: e["dockyards"].as_i64(),
+                    design: e["design"].as_str().map(String::from).or_else(|| e["design"].as_i64().map(|d| d.to_string())),
+                    source: format!("the plan's naval programme ({role})"),
+                });
+            }
+        }
+        if !wants.iter().any(|w| w.family == "convoy") {
+            wants.push(convoy(match &short {
+                Some((_, why)) => format!("no dockyard stays free: convoys carry trade, supply over sea and landings ({why})"),
+                None => "no dockyard stays free: convoys carry trade, supply over sea and landings (convoys unread)".into(),
+            }));
+        }
+        let resting: HashSet<String> = self.resting.keys().cloned().collect();
+        let lines = Self::lines(pic);
+        let (act, skipped) = crate::plan_run::dockyard_decide(&lines, &wants, &offered, &resting, idle);
+        let passed = if skipped.is_empty() { String::new() } else { format!(" (passed over: {})", skipped.join("; ")) };
+        let Some(act) = act else {
+            self.quiet(&mut d, h, format!("{idle} idle dockyards; no wanted family can take them{passed}; wanted: {}",
+                wants.iter().map(|w| format!("{} ({})", w.family, w.source)).collect::<Vec<_>>().join(", ")));
+            return d;
+        };
+        let (o, what, fam) = match act {
+            crate::plan_run::DockAct::Set(index, equipment, to) => {
+                let id = format!("dockyards:{index}:{to}");
+                let mut o = Order::new("dockyards", id, "hoi4_production_set",
+                    json!({"line": index, "equipment": equipment, "factories": to}));
+                o.objects = vec![format!("line:{index}")];
+                o.cause = format!("{sig}:{index}");
+                let fam = crate::plan_run::equipment_family(&equipment).to_string();
+                (o, format!("{equipment} line {index} -> {to} dockyards"), fam)
+            }
+            crate::plan_run::DockAct::Add(equipment, n, design) => {
+                let id = format!("dockyards:add:{equipment}:{n}");
+                let mut args = json!({"equipment": equipment, "factories": n});
+                if let Some(dz) = design {
+                    args["design"] = json!(dz);
+                }
+                let mut o = Order::new("dockyards", id, "hoi4_production_add", args);
+                o.objects = vec![format!("equipment:{equipment}")];
+                o.cause = format!("{sig}:add:{equipment}");
+                let fam = crate::plan_run::equipment_family(&equipment).to_string();
+                let of = design.map_or(String::new(), |dz| format!(" (design {dz})"));
+                (o, format!("a new {equipment} line{of} with {n} dockyards"), fam)
+            }
+        };
+        let source = wants.iter().find(|w| w.family == fam).map_or(String::new(), |w| w.source.clone());
+        self.sent.insert(o.id.clone(), fam.clone());
+        self.waiting = Some((h, sig));
+        d.records.push(json!({"kind": "choose", "by": "pool:dockyards",
+            "chose": {"id": fam, "objects": o.objects, "order": o.tool},
+            "why": format!("{idle} idle dockyards: {what}: {source}{passed}")}));
+        d.orders.push(o);
+        d
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Military factories
@@ -1905,6 +2157,15 @@ pub struct DecisionsLane {
     state_failed: Option<GameHour>,
     /// the hour the pure state read was last asked
     state_asked: Option<GameHour>,
+    /// decision -> the power a take of it was seen to spend (the read's cost field reads 0 for
+    /// decisions that charge: live, 76.69 -> 56.69 for a cost read 0.0)
+    learned_cost: HashMap<String, f64>,
+    /// order id -> the power held when the take went out
+    sent_pp: HashMap<String, f64>,
+    /// a take the game applied whose cost is learned from the next read of the power
+    learning: Option<(String, f64)>,
+    /// the own states (hour, rows): what a state-scoped effect is worth
+    own_states: Option<(GameHour, Vec<Value>)>,
     gate: Gate,
     watch: IdleWatch,
 }
@@ -2058,6 +2319,11 @@ impl Lane for DecisionsLane {
         if self.state_read(pic.hour) {
             out.push((DECISIONS_STATE.to_string(), json!({})));
         }
+        if let Some(tag) = self.economy.as_ref().and_then(|(_, e)| e["player"].as_str()) {
+            if self.own_states.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY) {
+                out.push((STATES.to_string(), own_states_args(tag)));
+            }
+        }
         out
     }
     fn decide(
@@ -2083,6 +2349,12 @@ impl Lane for DecisionsLane {
         d.records.extend(self.watch.see(pic, DECISION_ALERT, "decisions", true, None));
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((h, e.clone()));
+        }
+        if let Some(tag) = self.economy.as_ref().and_then(|(_, e)| e["player"].as_str().map(str::to_string)) {
+            if let Some(s) = pic.extra(STATES, &own_states_args(&tag)) {
+                let rows: Vec<Value> = s["states"].as_array().into_iter().flatten().filter(|r| r["owner"] == r["controller"]).cloned().collect();
+                self.own_states = Some((h, rows));
+            }
         }
         if let Some(e) = pic.extra(EVENTS_READ, &json!({})) {
             self.events = Some(events_sig(e));
@@ -2110,11 +2382,26 @@ impl Lane for DecisionsLane {
             }
         }
         let pp_now = self.pp();
+        // a fresh read after an applied take: the power it spent is its cost
+        if let (Some((key, before)), Some((at, _)), Some(now)) = (self.learning.clone(), self.listing.as_ref(), pp_now) {
+            if *at > self.changed.unwrap_or(0) {
+                self.learning = None;
+                let spent = before - now;
+                if spent > 0.5 {
+                    self.learned_cost.insert(key.clone(), spent.round());
+                }
+                d.records.push(json!({"kind": "learn", "by": "pool:decisions", "chose": {"id": key},
+                    "why": format!("the take spent {spent:.1} political power ({before:.1} -> {now:.1}): its cost is {}", if spent > 0.5 { format!("{:.0}", spent.round()) } else { "not seen (power gained in between)".into() })}));
+            }
+        }
         for o in outcomes {
             if let Some((key, rule)) = self.sent.get(&o.id).cloned() {
                 match &o.result {
                     Result_::Pending => continue,
                     Result_::Applied => {
+                        if let Some(before) = self.sent_pp.remove(&o.id) {
+                            self.learning = Some((key.clone(), before));
+                        }
                         self.held.insert(key.clone(), DecisionHold::Taken(h));
                         if let Some(r) = rule {
                             *self.taken.entry(r).or_insert(0) += 1;
@@ -2265,7 +2552,8 @@ impl Lane for DecisionsLane {
                 self.economy.as_ref().map_or(&Value::Null, |(_, e)| e),
                 None,
                 plan,
-            );
+            )
+            .with_states(self.own_states.as_ref().map_or(&[][..], |(_, r)| r.as_slice()));
             let budget = pp - reserve;
             // a decision the plan's rules time is left to them while every rule of it is known
             // not to hold now (its date, its condition) or used up; a rule nobody can read is a
@@ -2319,7 +2607,15 @@ impl Lane for DecisionsLane {
                     }
                     continue;
                 }
-                let cost = r["cost"].as_f64().unwrap_or(0.0);
+                // a cost read 0 is unknown, never free: the power a take was seen to spend, else
+                // no take by value
+                let cost = match r["cost"].as_f64().filter(|c| *c > 0.0).or_else(|| self.learned_cost.get(key).copied()) {
+                    Some(c) => c,
+                    None => {
+                        why_not.push(format!("{key}: worth {value:+.1} factory-years, but its cost reads {} and no take has shown it yet: unknown, not free", r["cost"]));
+                        continue;
+                    }
+                };
                 if cost > budget + 1e-6 {
                     short.push(format!("{key} ({cost:.0} power, {value:+.1})"));
                     continue;
@@ -2368,6 +2664,7 @@ impl Lane for DecisionsLane {
         o.objects = vec![format!("decision:{key}")];
         o.cause = format!("{h}:{key}");
         o.max_age = DAY;
+        self.sent_pp.insert(id.clone(), pp);
         self.sent.insert(id, (key.clone(), rule));
         // no second take of it until the outcome
         self.pending.insert(key.clone(), h);
