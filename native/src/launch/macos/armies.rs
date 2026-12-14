@@ -3562,7 +3562,7 @@ pub(super) fn root_verdicts(
                         "target_states": o["target"]["states"], "verdict": "no_divisions",
                         "reason": "the game made the offensive but handed it no divisions"}),
                     (None, None) => json!({"front": root, "verdict": "no_order",
-                        "reason": "the post was taken but the game made no offensive under this root"}),
+                        "reason": "the post was taken but the game made no offensive under this root: its own path search found no way from this root's front to the objective (see contact)"}),
                 };
                 v["line_source"] = reply.get("line_source").cloned().unwrap_or(Value::Null);
                 v["divisions_on_root"] = json!(divisions_on_root);
@@ -3571,6 +3571,89 @@ pub(super) fn root_verdicts(
         }
     }
     out
+}
+
+/// (pure) the refusal of a root whose own front line already holds a province of the objective's line: the game's
+/// NewFront draws an arrow by its own path search from the root's front to the target and makes nothing when there is
+/// no way to go (1.20.2 0x100945f30: no candidate front with a path -> the new orders are destroyed). An ended
+/// offensive's objective re-sent to its root made nothing 24 times in a row.
+pub(super) fn root_objective_on_front(plan: &Value, root: i64, line: &[i32]) -> Option<(String, String)> {
+    let row = plan.as_array()?.iter().find(|r| r["id"].as_i64() == Some(root))?;
+    let on: Vec<i32> = row["line"]["ids"]
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_i64().map(|v| v as i32))
+        .filter(|p| line.contains(p))
+        .collect();
+    (!on.is_empty()).then(|| {
+        (
+            "objective_on_front".to_string(),
+            format!("the objective {on:?} is on this root's own front line: the game draws no offensive toward it; name the next objective"),
+        )
+    })
+}
+
+/// (pure) the province ids of one root front's line in a plan read back.
+pub(super) fn root_line(plan: &Value, root: i64) -> Vec<i32> {
+    plan.as_array()
+        .and_then(|a| a.iter().find(|r| r["id"].as_i64() == Some(root)))
+        .and_then(|r| r["line"]["ids"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_i64().map(|v| v as i32))
+        .collect()
+}
+
+/// (pure) each root the game made nothing under gets its `contact` facts (read before the post).
+pub(super) fn with_contact(roots: &mut [Value], contacts: &std::collections::BTreeMap<i64, Value>) {
+    for v in roots.iter_mut() {
+        if v["verdict"] == json!("no_order") {
+            if let Some(c) = v["front"].as_i64().and_then(|f| contacts.get(&f)) {
+                v["contact"] = c.clone();
+            }
+        }
+    }
+}
+
+/// (pure) what a root's front line touches, for a root the game made nothing under: its line provinces, how many of
+/// them border a province another country controls, and those controllers. A front with no such contact has no
+/// enemy to draw an arrow into (EXPECTED cause of the one-province roots that never took an offensive; the facts
+/// settle it on the next read).
+pub(super) fn root_contact(
+    plan: &Value,
+    root: i64,
+    neighbours: &dyn Fn(i32) -> Vec<i32>,
+    controller: &dyn Fn(i32) -> Option<String>,
+    player: &str,
+) -> Value {
+    let Some(row) = plan.as_array().and_then(|a| a.iter().find(|r| r["id"].as_i64() == Some(root))) else {
+        return Value::Null;
+    };
+    let line: Vec<i32> = row["line"]["ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_i64().map(|v| v as i32))
+        .collect();
+    let mut touching = 0usize;
+    let mut others: BTreeSet<String> = BTreeSet::new();
+    let mut unread = 0usize;
+    for p in &line {
+        let mut touches = false;
+        for n in neighbours(*p) {
+            match controller(n) {
+                Some(t) if t != player => {
+                    touches = true;
+                    others.insert(t);
+                }
+                Some(_) => {}
+                None => unread += 1,
+            }
+        }
+        touching += usize::from(touches);
+    }
+    json!({"line_provinces": line.len(), "touching_other_controller": touching,
+        "other_controllers": others, "neighbours_unread": unread})
 }
 
 /// (pure) per root front of a plan: whether it and each of its offensives execute, with their divisions.
@@ -7072,6 +7155,36 @@ mod tests {
         assert_eq!(ex.len(), 4, "area defence is no root front");
         assert_eq!((ex[2]["front"].clone(), ex[2]["executing"].clone(), ex[2]["offensives"][0]["executing"].clone()), (json!(3), json!(true), json!(true)));
         assert_eq!(ex[0]["executing"], json!(false));
+    }
+
+    #[test]
+    fn a_root_standing_on_its_objective_is_refused_before_posting_and_a_root_given_nothing_names_its_contact() {
+        // recorded plan read after a group offensive reached its objective (lines as read; divisions trimmed): the
+        // objective 3544 is on roots 2 and 3's own lines; roots 1 and 4 are one-province fronts the game never drew
+        // an offensive from in any form
+        let plan = json!([
+            {"id": 1, "kind": "front", "divisions": 6, "line": {"ids": [3583], "states": [74]}, "offensives": null},
+            {"id": 2, "kind": "front", "divisions": 50, "line": {"ids": [3544, 9400, 3482, 11532, 3586, 506, 6464, 9457], "states": [10, 90, 762, 67]}, "offensives": null},
+            {"id": 3, "kind": "front", "divisions": 61, "line": {"ids": [9327, 11386, 11329, 11274, 402, 524, 3544, 9400], "states": [5, 97, 10]}, "offensives": null},
+            {"id": 4, "kind": "front", "divisions": 5, "line": {"ids": [3384], "states": [763]}, "offensives": null}]);
+        let (code, reason) = root_objective_on_front(&plan, 2, &[3544]).unwrap();
+        assert_eq!(code, "objective_on_front");
+        assert!(reason.contains("3544"));
+        assert!(root_objective_on_front(&plan, 3, &[3544]).is_some());
+        assert_eq!(root_objective_on_front(&plan, 1, &[3544]), None);
+        assert_eq!(root_line(&plan, 4), vec![3384]);
+        // contact: a one-province root whose neighbours we all control touches no other country
+        let nb = |p: i32| match p { 3384 => vec![1, 2], 3583 => vec![3, 4], _ => vec![] };
+        let ctl = |p: i32| Some(if p == 4 { "BBB" } else { "AAA" }.to_string());
+        let c4 = root_contact(&plan, 4, &nb, &ctl, "AAA");
+        assert_eq!((c4["line_provinces"].clone(), c4["touching_other_controller"].clone()), (json!(1), json!(0)));
+        let c1 = root_contact(&plan, 1, &nb, &ctl, "AAA");
+        assert_eq!((c1["touching_other_controller"].clone(), c1["other_controllers"].clone()), (json!(1), json!(["BBB"])));
+        let mut roots = vec![json!({"front": 4, "verdict": "no_order"}), json!({"front": 2, "verdict": "attached"})];
+        let contacts: BTreeMap<i64, Value> = [(4, c4.clone()), (2, c1)].into_iter().collect();
+        with_contact(&mut roots, &contacts);
+        assert_eq!(roots[0]["contact"], c4);
+        assert!(roots[1].get("contact").is_none(), "only a root the game gave nothing carries contact");
     }
 
     #[test]
