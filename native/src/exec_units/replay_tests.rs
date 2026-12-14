@@ -923,6 +923,10 @@ fn a_refusal_that_never_reached_the_game_does_not_move_the_ladder() {
 /// A probe or bed read as a picture: the armies and wars as the game answered, division rows
 /// placed by each army's states.
 fn read_picture(hour: i64, armies: &Value, wars: &Value, states: Option<&Value>) -> Picture {
+    read_picture_supplied(hour, armies, wars, states, 1.0)
+}
+
+fn read_picture_supplied(hour: i64, armies: &Value, wars: &Value, states: Option<&Value>, supply: f64) -> Picture {
     let mut rows = Vec::new();
     for a in armies["armies"].as_array().into_iter().flatten() {
         let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
@@ -930,7 +934,7 @@ fn read_picture(hour: i64, armies: &Value, wars: &Value, states: Option<&Value>)
             for _ in 0..n.as_u64().unwrap_or(0) {
                 if let Some(id) = ids.next() {
                     rows.push(json!({"id": id, "army": a["army"], "state": st.parse::<u64>().unwrap_or(0), "strength": 1.0,
-                        "organisation_ratio": 1.0, "supply_percent": 100.0}));
+                        "organisation_ratio": 1.0, "supply_percent": supply * 100.0, "supply_ratio": supply}));
                 }
             }
         }
@@ -1171,4 +1175,44 @@ fn the_group_forms_first_and_the_structure_stands_on_the_bed_reads() {
     eprintln!("[structure] group at war hour {group_at:?}; merges and detaches by day {reshaping_by_day:?}");
     assert!(group_at.is_some_and(|h| h < 24), "the group goes within the first war day: {group_at:?}");
     assert!(reshaping_by_day.iter().skip(2).all(|n| *n == 0), "the structure stands: {reshaping_by_day:?}");
+}
+
+/// An army that executes stays executing until its offensive is done or replaced: a live bed's
+/// six armies executed in mid-September, were stopped for supply at 0.16 and stood a month at
+/// the same supply (930 rows "executed again" while nothing was sent). On that bed's reads at
+/// that supply the stop goes at most once per army, and after a game day standing the attack
+/// goes on.
+#[test]
+fn an_army_stopped_for_supply_resumes_when_standing_does_not_refill() {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    let f: Value = serde_json::from_str(include_str!("fixtures/supply_stand_1939.json")).unwrap();
+    let reads = f["armies"].as_array().unwrap();
+    let t0 = 60_791_052i64;
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let (mut stops, mut last): (std::collections::BTreeMap<String, usize>, std::collections::BTreeMap<String, (i64, bool)>) = Default::default();
+    let mut futile = 0;
+    for (d, read) in reads.iter().enumerate() {
+        for h in 0..24 {
+            let hour = t0 + d as i64 * 24 + h;
+            let pic = read_picture_supplied(hour, read, &f["wars"], Some(&f["states"]), 0.16);
+            let r = lane.decide(&pic, &json!({}), &outcomes);
+            outcomes.clear();
+            futile += r.records.iter().filter(|x| x["kind"] == "supply_stop_futile").count();
+            for o in &r.orders {
+                if o.tool == "hoi4_army_plan" {
+                    let a = o.args["army"].as_str().unwrap_or("").to_string();
+                    let go = o.args["execute"].as_bool().unwrap_or(true);
+                    if !go {
+                        *stops.entry(a.clone()).or_default() += 1;
+                    }
+                    last.insert(a, (hour - t0, go));
+                }
+                outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+            }
+        }
+    }
+    eprintln!("[supply stand] stops per army {stops:?}; last plan order per army {last:?}; {futile} futile-stop rows");
+    assert!(stops.values().all(|n| *n <= 1), "a stop for supply at most once per army: {stops:?}");
+    assert!(stops.keys().all(|a| last.get(a).is_some_and(|(_, go)| *go)), "every army stopped goes on: {last:?}");
 }

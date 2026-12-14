@@ -83,6 +83,9 @@ pub struct UnitsMemory {
     pub structure_armies: BTreeSet<String>,
     /// the hour an active land operation was first seen at war with no army group to fight it
     pub ungrouped_since: Option<GameHour>,
+    /// army -> (hour its attack was stopped for supply, the supply then; the supply standing did
+    /// not raise, once judged): a stop for supply stands only while it refills
+    pub supply_stops: BTreeMap<String, (GameHour, f64, Option<f64>)>,
     pub last_divs: usize,
     /// hoi4_front_plan's routes and second lines, and the enemy set it was read for
     pub front_plan: theatre::FrontPlanRead,
@@ -493,9 +496,35 @@ impl UnitsLane {
         let mut out = ops::outputs(&self.mem.ops, &w, &m);
         for op in self.mem.ops.iter().filter(|o| o.owns()) {
             for (a, wish) in theatre::axis_wishes(op, &m, &w, &tp) {
-                if !wish.0 {
-                    out.armies_want.insert(a, wish);
+                let supply = wish.1.split(":supply ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse::<f64>().ok());
+                let Some(sup) = supply.filter(|_| !wish.0) else {
+                    if !wish.0 {
+                        out.armies_want.insert(a, wish);
+                    } else {
+                        self.mem.supply_stops.remove(&a);
+                    }
+                    continue;
+                };
+                // a stop for supply is worth it only while standing refills (a live bed stopped
+                // all six armies at 0.16 and they stood a month at the same supply: the
+                // railhead, not the halt, sets it). Judged after a game day standing: risen by
+                // the resume band, it stands on; else the attack goes on, and stops again only
+                // below what standing could not raise by the band
+                let e = self.mem.supply_stops.entry(a.clone()).or_insert((hour, sup, None));
+                if let Some(futile) = e.2 {
+                    if sup + tp.supply_band > futile {
+                        continue;
+                    }
+                    *e = (hour, sup, None);
                 }
+                if hour - e.0 >= DAY && sup < e.1 + tp.supply_band {
+                    rep.records.push(json!({"kind": "supply_stop_futile", "army": a, "operation": op.id, "hour": hour,
+                        "supply_at_stop": e.1, "supply_now": sup, "hours_stood": hour - e.0,
+                        "reason": "standing did not refill the supply: the attack goes on"}));
+                    e.2 = Some(sup);
+                    continue;
+                }
+                out.armies_want.insert(a, wish);
             }
         }
         let t_ops = t0.elapsed().as_secs_f64() * 1e3;
