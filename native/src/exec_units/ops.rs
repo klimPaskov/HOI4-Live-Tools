@@ -718,38 +718,123 @@ pub fn declared_enemies(plan: &Value) -> Vec<String> {
     out
 }
 
-/// As [`propose`], with the plan's declared enemies first: THE WAR THE PLAN DECLARES IS THE
-/// OPERATION (two live beds: on the declaration the joiners became enemies and the computed
-/// choice by border gain took the western joiner first, 13.6 game days before the declared
-/// enemy; the declared enemy took our border states meanwhile). A declared enemy at war that no
-/// operation fights, with our divisions on its border, is the operation; every other enemy is
-/// held by the armies on its border. The plan is a prior: the row says when the choice departs
-/// from it and why (the declared enemy has no border we stand on).
-/// The game's planning figure: the bonus a standing line builds a game day (PLANNING_GAIN) and
-/// its cap (PLANNING_MAX), from the game's defines; a plan may name its own cap
-/// (`units.planning_cap`, a doctrine or marshal raising it).
-pub const PLANNING_GAIN_A_DAY: f64 = 0.02;
-pub const PLANNING_MAX: f64 = 0.3;
+/// The game's planning defines (NMilitary): the cap a standing line's planning bonus reaches and
+/// what it gains a game day. Read at run time (`hoi4_defines {names}`, mod-aware); the vanilla
+/// values below only when the read answers null or is not there, and the row says which was used.
+pub const PLANNING_DEFINES: [&str; 2] = ["PLANNING_MAX", "PLANNING_GAIN"];
+const VANILLA_PLANNING_MAX: f64 = 0.3;
+const VANILLA_PLANNING_GAIN: f64 = 0.02;
+
+/// The planning figure in use: cap, daily gain, and where each came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanningFigure {
+    pub max: f64,
+    pub gain: f64,
+    /// the defines read answered (false: no answer yet; the vanilla values stand meanwhile)
+    pub read: bool,
+    /// per define: "read" with its source file, or "vanilla" and why
+    pub used: Value,
+}
+
+impl Default for PlanningFigure {
+    fn default() -> Self {
+        planning_figure(None)
+    }
+}
+
+/// The planning figure from a `hoi4_defines` answer: `{NAME: value or null, ...}` with the source
+/// file as `source` (on the body or on the define: `{NAME: {value, source}}`); a define the answer
+/// leaves null, or no answer, takes the vanilla value.
+pub fn planning_figure(body: Option<&Value>) -> PlanningFigure {
+    let read = |name: &str| -> Option<(f64, Value)> {
+        let b = body?;
+        let v = b.get(name).or_else(|| b["values"].get(name)).or_else(|| b["defines"].get(name))?;
+        let x = v.as_f64().or_else(|| v["value"].as_f64()).filter(|x| x.is_finite() && *x > 0.0)?;
+        let src = [&v["source"], &b["sources"][name], &b["source"], &b["file"]].into_iter().find(|s| !s.is_null()).cloned().unwrap_or(Value::Null);
+        Some((x, src))
+    };
+    let mut used = serde_json::Map::new();
+    let mut take = |name: &str, vanilla: f64| -> f64 {
+        match read(name) {
+            Some((x, src)) => {
+                used.insert(name.into(), json!({"used": "read", "value": x, "source": src}));
+                x
+            }
+            None => {
+                let why = if body.is_some() { "the defines read answered null" } else { "no defines read answered" };
+                used.insert(name.into(), json!({"used": "vanilla", "value": vanilla, "why": why}));
+                vanilla
+            }
+        }
+    };
+    let max = take(PLANNING_DEFINES[0], VANILLA_PLANNING_MAX);
+    let gain = take(PLANNING_DEFINES[1], VANILLA_PLANNING_GAIN);
+    PlanningFigure { max, gain, read: body.is_some(), used: Value::Object(used) }
+}
 
 /// The game hours a group needs before a declaration to stand fronted at the full planning
-/// bonus: the cap over the daily gain (15 game days at the defines), and why.
-pub fn planning_lead(plan: &Value) -> (GameHour, String) {
-    let cap = plan["units"]["planning_cap"].as_f64().filter(|c| *c > 0.0).unwrap_or(PLANNING_MAX);
-    let days = (cap / PLANNING_GAIN_A_DAY).ceil() as i64;
-    (days * DAY, format!("{days} game days: the planning cap {cap} over its gain of {PLANNING_GAIN_A_DAY} a day"))
+/// bonus: the cap over the daily gain (a plan may name its own cap, `units.planning_cap`, a
+/// doctrine or marshal raising it), plus the read march time of the divisions that are not yet on
+/// that border; and why.
+pub fn planning_lead(plan: &Value, fig: &PlanningFigure, march: GameHour) -> (GameHour, String) {
+    let cap = plan["units"]["planning_cap"].as_f64().filter(|c| *c > 0.0).unwrap_or(fig.max);
+    let days = (cap / fig.gain).ceil() as i64;
+    let march = march.max(0);
+    let why = format!("{days} game days: the planning cap {cap} over its gain of {} a day", fig.gain);
+    if march > 0 {
+        (days * DAY + march, format!("{why}, plus {march} game hours for the divisions still marching to the border"))
+    } else {
+        (days * DAY, why)
+    }
+}
+
+/// The read march time to a declared enemy's border: the border's divisions missing at its war
+/// need (the front model's coverage) come from the nearest own divisions standing elsewhere, by
+/// the computed march (march.rs: centres, infrastructure, terrain, rail; the straight line between
+/// centres where the reads hold no own route); the time is the march of
+/// the last of them needed, in game hours; 0 when the border already holds its need. Returns the
+/// hours and (the farthest state marched from, its divisions, the divisions missing).
+pub fn march_to_border(w: &World, m: &FrontModel, tag: &str) -> (GameHour, Option<(StateId, usize, usize)>) {
+    let border: BTreeSet<StateId> = m.segments.iter().filter(|s| s.tag == tag).map(|s| s.own_state).collect();
+    let missing = m.missing(&[tag]);
+    if border.is_empty() || missing == 0 {
+        return (0, None);
+    }
+    let mut from: Vec<(f64, StateId, usize)> = w
+        .own_divs_by_state()
+        .into_iter()
+        .filter(|(s, d)| !border.contains(s) && !d.is_empty())
+        .filter_map(|(s, d)| {
+            // the route over own states the reads hold, else the straight line between centres
+            let h = border
+                .iter()
+                .filter_map(|b| w.reserve_hours(s, *b).or_else(|| super::march::straight_hours(w, &w.march, &w.mover, s, *b)))
+                .fold(f64::MAX, f64::min);
+            (h < f64::MAX).then_some((h, s, d.len()))
+        })
+        .collect();
+    from.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut got = 0;
+    for (h, s, n) in from {
+        got += n;
+        if got >= missing {
+            return (h.ceil() as GameHour, Some((s, n, missing)));
+        }
+    }
+    (0, None)
 }
 
 /// The plan's dated declarations due for preparation at `hour`: targets of `declare` rows whose
 /// expected date is at most `lead` hours away (or past), in date order; rows without a date are
 /// not prepared ahead (their war is fought when it comes).
-pub fn declarations_due(plan: &Value, hour: GameHour, lead: GameHour) -> Vec<String> {
+pub fn declarations_due(plan: &Value, hour: GameHour, lead: impl Fn(&str) -> GameHour) -> Vec<String> {
     let mut rows: Vec<(GameHour, String)> = plan["diplomacy"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|r| r["action"].as_str() == Some("declare"))
         .filter_map(|r| Some((crate::plan_predicate::date_hour(r["expect"].as_str()?)?, r["target"].as_str()?.to_string())))
-        .filter(|(at, _)| hour >= at - lead)
+        .filter(|(at, t)| hour >= at - lead(t))
         .collect();
     rows.sort();
     let mut out: Vec<String> = Vec::new();
@@ -781,6 +866,13 @@ pub fn propose_ahead(w: &World, m: &FrontModel, known: &[Operation], hour: GameH
     Some(op)
 }
 
+/// As [`propose`], with the plan's declared enemies first: THE WAR THE PLAN DECLARES IS THE
+/// OPERATION (two live beds: on the declaration the joiners became enemies and the computed
+/// choice by border gain took the western joiner first, 13.6 game days before the declared
+/// enemy; the declared enemy took our border states meanwhile). A declared enemy at war that no
+/// operation fights, with our divisions on its border, is the operation; every other enemy is
+/// held by the armies on its border. The plan is a prior: the row says when the choice departs
+/// from it and why (the declared enemy has no border we stand on).
 pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String]) -> Option<Operation> {
     // ONE OFFENSIVE WAR AT A TIME: while a land operation runs, every other war's border is held
     // (a front, no offensive) by the armies standing on it; the next war is proposed when no
@@ -848,6 +940,37 @@ mod tests {
 
     fn model(w: &World) -> FrontModel {
         FrontModel::build(w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla())
+    }
+
+    /// The lead adds the march of the divisions the border still needs: a border state with none,
+    /// the reserve two states back (centres 20 pixels apart, full infrastructure): the march of
+    /// the last division needed, about 71 game hours; with the border held, nothing is added.
+    #[test]
+    fn the_lead_adds_the_march_of_the_divisions_the_border_needs() {
+        let mut w = synth::two_borders(&[(1, 0), (2, 0), (3, 30)], &[(11, "E", Some(20.0))], &[(1, 11), (1, 2), (2, 3)]);
+        for (s, x) in [(1, 0.0), (2, 20.0), (3, 40.0), (11, -20.0)] {
+            w.state_centre.insert(s, (x, 0.0));
+            w.state_infra.insert(s, 5.0);
+        }
+        let m = model(&w);
+        assert!(m.missing(&["E"]) > 0);
+        let (h, far) = march_to_border(&w, &m, "E");
+        let step = 20.0 * crate::exec_units::march::MarchParams::default().km_per_pixel / 4.0;
+        assert_eq!(h, (2.0 * step).ceil() as GameHour, "{far:?}");
+        assert_eq!(far.map(|f| f.0), Some(3));
+        let (lead, why) = planning_lead(&json!({}), &PlanningFigure::default(), h);
+        assert_eq!(lead, 15 * DAY + h, "{why}");
+        // no own route in the reads (the interior never graph-read): the straight line between
+        // centres (collinear here: the same time)
+        w.adj.get_mut(&2).unwrap().clear();
+        w.adj.get_mut(&1).unwrap().remove(&2);
+        w.adj.get_mut(&3).unwrap().clear();
+        assert_eq!(march_to_border(&w, &m, "E").0, h);
+        // every division already on the border: no march added
+        let mut held = synth::two_borders(&[(1, 30)], &[(11, "E", Some(20.0))], &[(1, 11)]);
+        held.state_centre.insert(1, (0.0, 0.0));
+        let mh = model(&held);
+        assert_eq!(march_to_border(&held, &mh, "E").0, 0);
     }
 
     fn op_on(_w: &World) -> Operation {

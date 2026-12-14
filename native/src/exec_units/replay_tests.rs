@@ -1590,3 +1590,58 @@ fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
     assert!(rear.iter().all(|r| r["fault"].is_null() || !r.to_string().contains(&format!("\"root\":{small}"))), "no fault names it");
     assert_eq!(share(&rear), total - small_divs, "the attack share counts only roots facing the enemy");
 }
+
+/// THE PLANNING FIGURE COMES FROM THE GAME'S DEFINES (a mod changes them): the cap and the daily
+/// gain as the defines read answers them, the vanilla values only where it answers null or not at
+/// all, a row saying which; the lead to a dated declaration is the cap over the gain plus the
+/// read march time of the divisions not yet on that border. On both war beds' reads: asked in the
+/// first hour, once; a read of a larger cap starts the prepared operation earlier by that much.
+#[test]
+fn the_planning_lead_is_read_from_the_defines_and_adds_the_march() {
+    use super::ops::{planning_figure, planning_lead};
+    let plan = json!({});
+    let read = planning_figure(Some(&json!({"PLANNING_MAX": 0.5, "PLANNING_GAIN": null, "source": "common/defines/00_defines.lua"})));
+    assert_eq!((read.max, read.gain, read.read), (0.5, 0.02, true));
+    assert_eq!(read.used["PLANNING_MAX"]["used"], "read");
+    assert_eq!(read.used["PLANNING_MAX"]["source"], "common/defines/00_defines.lua");
+    assert_eq!(read.used["PLANNING_GAIN"]["used"], "vanilla");
+    let nested = planning_figure(Some(&json!({"PLANNING_MAX": {"value": 0.3, "source": "a.lua"}, "PLANNING_GAIN": {"value": 0.05, "source": "b.lua"}})));
+    assert_eq!((nested.max, nested.gain), (0.3, 0.05));
+    let none = planning_figure(None);
+    assert!(!none.read && none.used["PLANNING_GAIN"]["used"] == "vanilla");
+    assert_eq!(planning_lead(&plan, &none, 0).0, 15 * 24);
+    assert_eq!(planning_lead(&plan, &read, 0).0, 25 * 24);
+    assert_eq!(planning_lead(&plan, &nested, 0).0, 6 * 24);
+    let (lead, why) = planning_lead(&plan, &none, 40);
+    assert_eq!(lead, 15 * 24 + 40);
+    assert!(why.contains("marching"), "{why}");
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    for (n, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
+        let reads = bed["reads"].as_array().unwrap();
+        let r0 = &reads[0];
+        let h0 = r0["hour"].as_i64().unwrap();
+        let wars = &bed["wars"][r0["wars"].as_u64().unwrap() as usize];
+        let mut lane = UnitsLane::default();
+        let pic = read_picture(h0, &r0["armies"], wars, Some(&bed["states"]));
+        let asks = |lane: &UnitsLane, pic: &Picture| lane.extra_reads(pic).iter().filter(|(t, _)| t == "hoi4_defines").count();
+        assert_eq!(asks(&lane, &pic), 1, "bed {n}: asked in the first hour");
+        let r = lane.decide(&pic, &bed["plan"], &[]);
+        let row = r.records.iter().find(|x| x["kind"] == "planning_figure").expect("a row");
+        assert_eq!(row["defines"]["PLANNING_MAX"]["used"], "vanilla", "{row}");
+        let pic1 = read_picture(h0 + 1, &r0["armies"], wars, Some(&bed["states"]));
+        assert_eq!(asks(&lane, &pic1), 0, "bed {n}: not again within the game day");
+        // the read answers in the next hour: a row, and never asked again
+        let mut pic2 = read_picture(h0 + 24, &r0["armies"], wars, Some(&bed["states"]));
+        assert_eq!(asks(&lane, &pic2), 1);
+        pic2.extra.insert(super::core_draft::extra_key("hoi4_defines", &json!({"names": super::ops::PLANNING_DEFINES})), std::sync::Arc::new(json!({"PLANNING_MAX": 0.3, "PLANNING_GAIN": 0.02, "source": "common/defines/00_defines.lua"})));
+        let r = lane.decide(&pic2, &bed["plan"], &[]);
+        let row = r.records.iter().find(|x| x["kind"] == "planning_figure").expect("a row for the read");
+        assert_eq!(row["defines"]["PLANNING_GAIN"]["used"], "read", "{row}");
+        assert_eq!(asks(&lane, &read_picture(h0 + 72, &r0["armies"], wars, Some(&bed["states"]))), 0, "bed {n}: once a run");
+        // the march to the declared enemy's border on the first read
+        let first = super::ops::declared_enemies(&bed["plan"]).first().cloned().unwrap();
+        let (w, m) = front(&pic);
+        let (march, farthest) = super::ops::march_to_border(&w, &m, &first);
+        eprintln!("[defines bed {n}] missing on the {first} border {}, march {march} h, farthest {farthest:?}", m.missing(&[first.as_str()]));
+    }
+}

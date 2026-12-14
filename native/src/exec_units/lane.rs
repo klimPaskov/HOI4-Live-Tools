@@ -90,6 +90,10 @@ pub struct UnitsMemory {
     /// hoi4_front_plan's routes and second lines, and the enemy set it was read for
     pub front_plan: theatre::FrontPlanRead,
     pub front_plan_for: BTreeSet<String>,
+    /// the game's planning defines in use (read once a run; vanilla until the read answers) and
+    /// the hour they were last asked for while unanswered
+    pub planning: Option<ops::PlanningFigure>,
+    pub defines_asked: Option<GameHour>,
 }
 
 /// One hour's report (one `[units]` row in native.stderr and the live feed's groups).
@@ -274,6 +278,11 @@ impl UnitsLane {
                 out.push(("hoi4_states".into(), json!({"query": e, "limit": 300})));
             }
         }
+        // the game's planning defines (mod-aware), once a run; asked again a game day later while
+        // no answer came
+        if self.mem.planning.as_ref().is_none_or(|f| !f.read) && self.mem.defines_asked.is_none_or(|h| pic.hour - h >= DAY) {
+            out.push(("hoi4_defines".into(), json!({"names": ops::PLANNING_DEFINES})));
+        }
         if self.mem.weather_day.is_none_or(|d| pic.hour - d >= DAY) {
             let axis: BTreeSet<u32> = self
                 .mem
@@ -288,6 +297,11 @@ impl UnitsLane {
             }
         }
         out
+    }
+
+    /// Whether this hour's extra reads asked for the defines (what `extra_reads` decided).
+    fn defines_requested(&self, pic: &Picture) -> bool {
+        self.mem.defines_asked.is_none_or(|h| pic.hour - h >= DAY)
     }
 
     /// Note that the reads were made (the core calls it after building the picture).
@@ -424,8 +438,30 @@ impl UnitsLane {
         if plan["units"]["propose_operations"].as_bool() != Some(false) {
             // the plan's dated declaration prepared ahead by the planning figure: the operation
             // and its group stand before the war; at war it is the war's operation
-            let (lead, lead_why) = ops::planning_lead(plan);
-            let due = ops::declarations_due(plan, hour, lead);
+            if self.mem.planning.as_ref().is_none_or(|f| !f.read) {
+                let body = pic.extra_of("hoi4_defines").next();
+                if body.is_some() || self.mem.planning.is_none() {
+                    let fig = ops::planning_figure(body);
+                    rep.records.push(json!({"kind": "planning_figure", "hour": hour, "planning_max": fig.max, "planning_gain_a_day": fig.gain,
+                        "defines": fig.used, "reason": if fig.read { "the game's planning defines as read (vanilla only where the read answered null)" }
+                            else { "no defines read answered: the vanilla planning defines until one does" }}));
+                    self.mem.planning = Some(fig);
+                }
+                if body.is_none() && self.defines_requested(pic) {
+                    self.mem.defines_asked = Some(hour);
+                }
+            }
+            let fig = self.mem.planning.clone().unwrap_or_default();
+            let marches: BTreeMap<String, (GameHour, Option<(u32, usize, usize)>)> = ops::declared_enemies(plan).into_iter().map(|t| { let x = ops::march_to_border(&w, &m, &t); (t, x) }).collect();
+            let lead_of = |t: &str| ops::planning_lead(plan, &fig, marches.get(t).map_or(0, |x| x.0));
+            let due = ops::declarations_due(plan, hour, |t| lead_of(t).0);
+            let lead_why = due.first().map(|t| {
+                let (_, why) = lead_of(t);
+                match marches.get(t).and_then(|x| x.1) {
+                    Some((s, n, k)) => format!("{why}; {k} divisions missing on the border, the farthest needed: {n} in state {s}"),
+                    None => why,
+                }
+            }).unwrap_or_default();
             for op in self.mem.ops.iter_mut().filter(|o| o.ahead && o.enemies.iter().any(|e| w.enemies.contains(e))) {
                 op.ahead = false;
                 rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "war",
