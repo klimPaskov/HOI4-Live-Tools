@@ -237,7 +237,8 @@ impl Channel {
             // the picture's bundle read it in its one main-thread job (inproc_bundle.rs)
             return Ok(kept);
         }
-        let v = self.lease.call(req)?;
+        let v = self.lease.call(req.clone())?;
+        super::inproc_bundle::answered(&req, &v);
         let hello = self.lease.hello();
         if !hello.is_null() && *hello != self.hello {
             self.hello = hello.clone();

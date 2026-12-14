@@ -608,6 +608,8 @@ pub fn snapshot(
     // per section the game hour its body is of (a cadence-kept body: when its reader last ran; a channel
     // section: the live hour after its read)
     let mut fact_hour: BTreeMap<String, i32> = BTreeMap::new();
+    // per section read this picture: whether its body differs from the kept one (the change rate, measured)
+    let mut changed: BTreeMap<String, bool> = BTreeMap::new();
     sec_ms.insert("bundle".into(), json!(bundle_ms));
     for &name in &wanted {
         if name == "orders" || name == "signals" {
@@ -658,6 +660,7 @@ pub fn snapshot(
                         Some(k) => k.counter + 1,
                         None => 1,
                     };
+                    changed.insert(name.into(), kept.as_ref().is_none_or(|k| k.body_hash != h));
                     image::store().put_section(
                         name,
                         SectionKept {
@@ -765,6 +768,7 @@ pub fn snapshot(
                     Some(k) => k.counter + 1,
                     None => 1,
                 };
+                changed.insert(name.into(), kept.as_ref().is_none_or(|k| k.body_hash != h));
                 let input = trace
                     .and_then(image::Trace::into_reads)
                     .and_then(|reads| image::fingerprint(&img, &reads).map(|fp| (reads, fp)));
@@ -835,6 +839,9 @@ pub fn snapshot(
     let mut row = timing_row(img.date_raw, total_ms, capture_ms, &sec_ms, &how, take_between());
     // how many game hours apart the sections of this picture are (0: all of the image's hour)
     row["spread_hours"] = json!(fact_spread(img.date_raw, &fact_hour));
+    // the sections read this picture whose body changed since the kept one, and those read unchanged
+    row["changed"] = json!(changed.iter().filter(|c| *c.1).map(|c| c.0).collect::<Vec<_>>());
+    row["unchanged"] = json!(changed.iter().filter(|c| !*c.1).map(|c| c.0).collect::<Vec<_>>());
     eprintln!("[snapshot] {row}");
     // once per game day: every section's age (game hours since its reader last ran) and whether it was re-read or
     // held, so a section held stale is read in the log, never guessed
