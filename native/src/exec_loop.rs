@@ -190,6 +190,9 @@ impl Default for SpeedPolicy {
 impl SpeedPolicy {
     /// The window: one game day of hours.
     pub const WINDOW: usize = DAY as usize;
+    /// Wall seconds an unexplained pause stands in an unattended run before the core undoes it
+    /// (the default of the plan's `speed.pause_grace_s`).
+    pub const PAUSE_GRACE_S: u64 = 45;
 
     /// Feeds one picture: its hour, the game speed and pause, the loop's milliseconds for the
     /// previous hour. `now` is the wall clock of the picture.
@@ -421,6 +424,9 @@ pub struct PauseWatch {
     /// our pause standing: (the orders that began it, unpause tries)
     ours: Option<(String, u32)>,
     theirs: bool,
+    /// an unexplained pause: since when, and the last unattended unpause asked
+    theirs_since: Option<Instant>,
+    theirs_tried: Option<Instant>,
 }
 
 impl PauseWatch {
@@ -434,13 +440,21 @@ impl PauseWatch {
 
     /// One look at the clock: `paused` as read, `orders` of ours around the change (noted as
     /// leaving it paused, or in flight). Rows for the record, faults for the hour's report.
-    pub fn look(&mut self, hour: GameHour, paused: bool, orders: &[String], rows: &mut Vec<Value>, faults: &mut Vec<String>) -> PauseAct {
+    /// `window`: an event or menu the picture shows open (the game's own pause: answered by the
+    /// events lane, unpaused by the core). `grace`: in an unattended run (the plan's
+    /// `speed.alone`), the wall seconds after which an unexplained pause is undone; None in an
+    /// attended run (a human's pause is never fought).
+    #[allow(clippy::too_many_arguments)]
+    pub fn look(&mut self, hour: GameHour, paused: bool, orders: &[String], window: Option<&str>, grace: Option<u64>, now: Instant,
+        rows: &mut Vec<Value>, faults: &mut Vec<String>) -> PauseAct {
         self.running = Some(!paused);
         if !paused {
             if let Some((cause, tries)) = self.ours.take() {
                 rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_undone", "cause": cause, "tries": tries,
                     "why": "our own order left the game paused: unpaused; the clock runs again"}));
             }
+            self.theirs_since = None;
+            self.theirs_tried = None;
             if std::mem::take(&mut self.theirs) {
                 rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_ended_by_someone_else",
                     "why": "the pause someone else made ended: the clock runs"}));
@@ -468,12 +482,34 @@ impl PauseWatch {
             self.ours = Some((cause, 1));
             return PauseAct::Unpause(1);
         }
+        // the game's own pause: a window open at it (an event, a menu): the events lane answers
+        // it, the core unpauses
+        if let Some(win) = window {
+            self.theirs = false;
+            rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_by_open_window", "window": win,
+                "why": "the game paused with a window open: the events lane answers it and the core unpauses"}));
+            self.ours = Some((format!("window:{win}"), 1));
+            return PauseAct::Unpause(1);
+        }
         if self.theirs {
+            let since = *self.theirs_since.get_or_insert(now);
+            if let Some(g) = grace {
+                let stood = now.duration_since(since).as_secs();
+                if stood >= g && self.theirs_tried.is_none_or(|t| now.duration_since(t).as_secs() >= g) {
+                    self.theirs_tried = Some(now);
+                    faults.push(format!("pause_unexplained_undone:{stood}s"));
+                    rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_unexplained_undone", "stood_s": stood,
+                        "why": "an unattended run: a pause no order of ours and no open window explains is undone after the grace"}));
+                    return PauseAct::Unpause(1);
+                }
+            }
             return PauseAct::Nothing;
         }
         self.theirs = true;
+        self.theirs_since = Some(now);
         rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "paused_by_someone_else",
-            "why": "the game was paused with no order of ours around it: left alone; the core keeps judging"}));
+            "why": if grace.is_some() { "the game was paused with no order of ours around it: an unattended run undoes it after the grace" }
+                else { "the game was paused with no order of ours around it: left alone (an attended run); the core keeps judging" }}));
         PauseAct::Nothing
     }
 }
@@ -1003,6 +1039,8 @@ pub struct Core {
     /// the pause told apart by what began it (see [`PauseWatch`]), and its faults for the next row
     pub pause: PauseWatch,
     pause_faults: Vec<String>,
+    /// an event the last picture showed open (the game's own reason for a pause)
+    open_window: Option<String>,
 }
 
 impl Core {
@@ -1042,19 +1080,24 @@ impl Core {
             judge_records: Vec::new(),
             pause: PauseWatch::default(),
             pause_faults: Vec::new(),
+            open_window: None,
         }
     }
 
     /// One look at the pause (every picture and every clock probe, new hour or not): a pause of
     /// our own order is undone at once; someone else's is left alone (see [`PauseWatch`]).
-    fn pause_look(&mut self, tools: &dyn Tools, hour: GameHour, paused: bool, lease: &str) {
+    fn pause_look(&mut self, tools: &dyn Tools, plan: &Value, hour: GameHour, paused: bool, lease: &str) {
         let mut orders = take_left_paused();
         if paused && orders.is_empty() && self.pause.running_now() {
             orders.extend(self.in_flight.values().map(|(o, _)| o.tool.clone()));
             orders.extend(self.input_running.iter().cloned());
         }
         let mut rows = Vec::new();
-        if let PauseAct::Unpause(n) = self.pause.look(hour, paused, &orders, &mut rows, &mut self.pause_faults) {
+        // the unattended run's marker: the plan's speed.alone (no human in the game)
+        let grace = (plan["speed"]["alone"] == json!(true))
+            .then(|| plan["speed"]["pause_grace_s"].as_u64().unwrap_or(SpeedPolicy::PAUSE_GRACE_S));
+        let window = self.open_window.clone();
+        if let PauseAct::Unpause(n) = self.pause.look(hour, paused, &orders, window.as_deref(), grace, Instant::now(), &mut rows, &mut self.pause_faults) {
             let mut args = json!({"paused": false});
             args["request_id"] = json!(format!("{}:unpause:{hour}:{n}", self.run));
             args["lease_token"] = json!(lease);
@@ -1113,7 +1156,7 @@ impl Core {
             if self.in_flight.is_empty() && self.pending.is_empty() {
                 if let Ok(t) = tools.call("hoi4_time", &json!({})) {
                     if t["date"]["raw"].as_i64() == Some(last) {
-                        self.pause_look(tools, last, clock_of(&t).1, lease);
+                        self.pause_look(tools, plan, last, clock_of(&t).1, lease);
                         self.probes.0 += 1;
                         self.probes.1 += began.elapsed().as_secs_f64() * 1000.0;
                         return Ok(None);
@@ -1132,7 +1175,8 @@ impl Core {
             let n = self.judge(&pic, false).0;
             self.judged_between += n;
             if pic.hour != 0 {
-                self.pause_look(tools, pic.hour, clock_speed(&pic).1, lease);
+                self.open_window = open_window(&pic);
+                self.pause_look(tools, plan, pic.hour, clock_speed(&pic).1, lease);
             }
             return Ok(None);
         }
@@ -1145,7 +1189,8 @@ impl Core {
         let (speed, paused) = clock_speed(&pic);
         self.speed
             .observe(pic.hour, speed, paused, self.last_loop_ms, began);
-        self.pause_look(tools, pic.hour, paused, lease);
+        self.open_window = open_window(&pic);
+        self.pause_look(tools, plan, pic.hour, paused, lease);
         rep.faults.append(&mut self.pause_faults);
         // extra reads: every lane's (and the guard's), each made once
         let mut extra: Vec<(String, Value)> = Vec::new();
@@ -1931,6 +1976,13 @@ pub fn clock_speed(pic: &Picture) -> (Option<u8>, bool) {
         return (None, false);
     };
     clock_of(c)
+}
+
+/// An event window the picture shows open (the events section or read): its first event's name.
+fn open_window(pic: &Picture) -> Option<String> {
+    let body = pic.get("events").or_else(|| pic.extra.iter().find(|(k, _)| k.starts_with("hoi4_events")).map(|(_, v)| v.as_ref()))?;
+    let e = body["events"].as_array()?.first()?;
+    Some(e["event"].as_str().or(e["id"].as_str()).or(e["title"].as_str()).map_or_else(|| e["event"].to_string(), str::to_string))
 }
 
 /// The internal speed (0..4, the game's 1..5) and the pause flag of a clock answer

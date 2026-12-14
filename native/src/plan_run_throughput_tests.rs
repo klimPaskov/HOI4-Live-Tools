@@ -2458,3 +2458,16 @@ fn under_the_hosted_core_the_ticks_army_orders_of_the_q68_bed_are_refused_and_ne
     let (_, why) = state.act(&game, "l", "hoi4_army_move", json!({"army": "Army 2", "state": 10}), "so").unwrap();
     assert!(!why.starts_with("tick_army_order_blocked"), "{why}");
 }
+
+/// UNDER THE HOSTED CORE THE TICK'S SPEED WRITER SENDS NOTHING TO THE CLOCK, a pause included:
+/// the core is the one writer (it undoes a pause our own order made and leaves anyone else's).
+#[test]
+fn under_the_hosted_core_the_ticks_speed_writer_sends_nothing() {
+    let game = Game::new(true);
+    let mut state = State::default();
+    UNITS_HOSTED_TEST.with(|c| c.set(true));
+    let out = super::plan_speed::step(&mut state, &game, &json!({}), "l", START).unwrap();
+    UNITS_HOSTED_TEST.with(|c| c.set(false));
+    assert!(out.is_none());
+    assert!(game.calls.borrow().is_empty(), "{:?}", game.calls.borrow());
+}

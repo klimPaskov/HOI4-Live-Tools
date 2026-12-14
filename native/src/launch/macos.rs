@@ -2315,6 +2315,7 @@ impl MacClock {
                 "input_health": health,
                 "executor": crate::autopilot::autopilot().in_step()})
         );
+        crate::exec_loop::note_action_pause(name, arguments.get("request_id").is_some(), verdict.before, verdict.after);
         let result = match health {
             Some(report) => result.map(|mut value| {
                 if let Some(object) = value.as_object_mut() {

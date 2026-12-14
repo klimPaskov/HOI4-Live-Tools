@@ -706,7 +706,9 @@ pub(super) fn step(
     }
     // the executor core owns the speed and the resume of an unmade pause (exec_loop's
     // SpeedPolicy::want, one writer): this rule would set it back and the two would fight
-    if plan["executor"]["core"] == json!(true) {
+    // (and whenever the core runs, hosted by the server or beside the tick: the tick's writer
+    // sends nothing to the clock, pauses included)
+    if plan["executor"]["core"] == json!(true) || super::units_lane_hosted() {
         return Ok(None);
     }
     state.skip(now, "spd", "x", READ_HOURS);

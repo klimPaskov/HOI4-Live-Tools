@@ -932,16 +932,20 @@ fn an_already_attached_answer_is_applied() {
 fn a_pause_our_order_left_is_undone_and_another_is_left_alone_on_recorded_rows() {
     use crate::exec_loop::{left_paused, PauseAct, PauseWatch};
     let f: Value = serde_json::from_str(include_str!("testdata/pause_after_save.json")).unwrap();
-    let run = |rows: &Value| {
+    // one look per row, two wall seconds apart; `grace` as in an unattended run, None attended
+    let t0 = std::time::Instant::now();
+    let run_with = |rows: &Value, grace: Option<u64>| {
         let mut w = PauseWatch::default();
         let (mut recs, mut faults, mut acts) = (Vec::new(), Vec::new(), Vec::new());
         for (i, r) in rows.as_array().unwrap().iter().enumerate() {
             let (before, after) = (r[2].as_bool(), r[3].as_bool());
             let orders: Vec<String> = left_paused(r[0].as_str().unwrap(), r[1].as_bool().unwrap(), before, after).into_iter().collect();
-            acts.push((i, r[0].as_str().unwrap().to_string(), w.look(0, after == Some(true), &orders, &mut recs, &mut faults)));
+            let now = t0 + std::time::Duration::from_secs(2 * i as u64);
+            acts.push((i, r[0].as_str().unwrap().to_string(), w.look(0, after == Some(true), &orders, None, grace, now, &mut recs, &mut faults)));
         }
         (recs, faults, acts)
     };
+    let run = |rows: &Value| run_with(rows, None);
     let (recs, faults, acts) = run(&f["save"]);
     let save = acts.iter().position(|(_, t, _)| t == "hoi4_save").expect("the save row");
     assert_eq!(acts[save].2, PauseAct::Unpause(1), "the save's own look unpauses");
@@ -956,11 +960,25 @@ fn a_pause_our_order_left_is_undone_and_another_is_left_alone_on_recorded_rows()
     assert!(acts.iter().all(|a| a.2 == PauseAct::Nothing), "never unpaused");
     assert_eq!(recs.iter().filter(|r| r["kind"] == "paused_by_someone_else").count(), 1, "{recs:?}");
     assert!(faults.is_empty());
+    // UNATTENDED (the plan's speed.alone): the same host pause is undone after the grace, with a
+    // fault; never before it
+    let (recs, faults, acts) = run_with(&f["save"], Some(45));
+    let first = acts.iter().position(|a| a.2 != PauseAct::Nothing).unwrap();
+    assert!(first < acts.iter().position(|(_, t, _)| t == "hoi4_save").unwrap(), "the host pause before the save: undone after the grace");
+    assert!(first as u64 * 2 >= 45, "not before the grace: look {first}");
+    assert!(recs.iter().any(|r| r["kind"] == "pause_unexplained_undone"));
+    assert!(faults.iter().any(|f| f.starts_with("pause_unexplained_undone")), "{faults:?}");
+    // a window open at the pause: the game's own; unpaused at once with its row
+    let mut w = PauseWatch::default();
+    let (mut r, mut fl) = (Vec::new(), Vec::new());
+    w.look(0, false, &[], None, None, t0, &mut r, &mut fl);
+    assert_eq!(w.look(1, true, &[], Some("an event"), None, t0, &mut r, &mut fl), PauseAct::Unpause(1));
+    assert!(r.iter().any(|x| x["kind"] == "pause_by_open_window"));
     // the clock running again ends either kind with a row
     let mut w = PauseWatch::default();
     let (mut r, mut fl) = (Vec::new(), Vec::new());
-    w.look(0, false, &[], &mut r, &mut fl);
-    assert_eq!(w.look(1, true, &["hoi4_save".into()], &mut r, &mut fl), PauseAct::Unpause(1));
-    assert_eq!(w.look(2, false, &[], &mut r, &mut fl), PauseAct::Nothing);
+    w.look(0, false, &[], None, None, t0, &mut r, &mut fl);
+    assert_eq!(w.look(1, true, &["hoi4_save".into()], None, None, t0, &mut r, &mut fl), PauseAct::Unpause(1));
+    assert_eq!(w.look(2, false, &[], None, None, t0, &mut r, &mut fl), PauseAct::Nothing);
     assert!(r.iter().any(|x| x["kind"] == "pause_undone" && x["tries"] == 1));
 }
