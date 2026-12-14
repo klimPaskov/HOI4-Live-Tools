@@ -260,15 +260,26 @@ pub fn pool_available(pic: &Picture, pool: &str) -> Option<f64> {
     pic.get(section)?.pointer(ptr)?.as_f64()
 }
 
-/// Fits one batch to the pools: orders in the given order (best first) take from a running
-/// budget; an order whose spend no longer fits is dropped with the pool named. A pool the picture
-/// does not show lets one spender through (the game's own check then holds for it) and holds the
-/// rest to the next hour, when the picture shows what is left.
+/// Fits one batch to the pools BY VALUE: the orders that spend take from a running budget best
+/// value per unit spent first (`Order.value` over the sum of its spends; equal values keep the
+/// lanes' order), never first-come by lane registration; an order whose spend no longer fits is
+/// held with the pool named, and "lost on value" with the order that took it when an order queued
+/// after it took the pool on its better value. A pool the picture does not show lets one spender
+/// through (the game's own check then holds for it) and holds the rest to the next hour, when the
+/// picture shows what is left. The orders kept go out in the order given.
 pub fn fit_batch(orders: Vec<Order>, pic: &Picture) -> (Vec<Order>, Vec<(Order, String)>) {
+    let per_unit = |o: &Order| {
+        let spent: f64 = o.spends.iter().map(|(_, a)| a.max(0.0)).sum();
+        if spent > 0.0 { o.value / spent } else { f64::INFINITY }
+    };
+    let mut by_value: Vec<usize> = (0..orders.len()).collect();
+    by_value.sort_by(|&x, &y| per_unit(&orders[y]).total_cmp(&per_unit(&orders[x])));
     let mut left: BTreeMap<String, Option<f64>> = BTreeMap::new();
-    let mut keep = Vec::new();
-    let mut held = Vec::new();
-    for o in orders {
+    // per pool, the orders that took from it this batch (their place in the given order, id)
+    let mut takers: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
+    let mut why_held: Vec<Option<String>> = vec![None; orders.len()];
+    for &k in &by_value {
+        let o = &orders[k];
         let mut over: Option<String> = None;
         for (pool, amount) in &o.spends {
             let have = *left
@@ -283,12 +294,15 @@ pub fn fit_batch(orders: Vec<Order>, pic: &Picture) -> (Vec<Order>, Vec<(Order, 
                 }
                 _ => {}
             }
-            if over.is_some() {
+            if let Some(w) = over.as_mut() {
+                if let Some((_, id)) = takers.get(pool).into_iter().flatten().find(|(i, _)| *i > k) {
+                    w.push_str(&format!("; lost on value to {id}"));
+                }
                 break;
             }
         }
-        if let Some(why) = over {
-            held.push((o, why));
+        if over.is_some() {
+            why_held[k] = over;
             continue;
         }
         for (pool, amount) in &o.spends {
@@ -297,8 +311,16 @@ pub fn fit_batch(orders: Vec<Order>, pic: &Picture) -> (Vec<Order>, Vec<(Order, 
             } else {
                 left.insert(format!("spent:{pool}"), None);
             }
+            takers.entry(pool.clone()).or_default().push((k, o.id.clone()));
         }
-        keep.push(o);
+    }
+    let mut keep = Vec::new();
+    let mut held = Vec::new();
+    for (o, why) in orders.into_iter().zip(why_held) {
+        match why {
+            Some(w) => held.push((o, w)),
+            None => keep.push(o),
+        }
     }
     (keep, held)
 }
@@ -444,6 +466,26 @@ mod tests {
         // a pool the picture does not show: one spender, the rest wait for the next picture
         let (ok, held) = fit_batch(vec![edit("a", "Inf"), edit("b", "Arm")], &Picture::default());
         assert_eq!((ok.len(), held.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_pool_goes_to_the_best_value_per_unit_not_the_first_lane() {
+        // a lane registered first asks 30 for value 1, a later one 30 for value 9: the later wins
+        let spend = |id: &str, value: f64, amount: f64| {
+            let mut o = Order::new("t", id, "hoi4_template_edit", json!({"template": id}));
+            o.value = value;
+            o.spends = vec![("experience:army".into(), amount)];
+            o
+        };
+        let (ok, held) = fit_batch(vec![spend("first", 1.0, 30.0), spend("better", 9.0, 30.0)], &with_country(50.0));
+        assert_eq!(ok.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["better"]);
+        assert_eq!(held[0].0.id, "first");
+        assert!(held[0].1.starts_with("batch_budget: experience:army left 20.0") && held[0].1.ends_with("lost on value to better"), "{}", held[0].1);
+        // by value PER UNIT: 6 for 10 (0.6 a unit) beats 9 for 30 (0.3 a unit); the rest fits too
+        let (ok, held) = fit_batch(vec![spend("big", 9.0, 30.0), spend("small", 6.0, 10.0), spend("cheap", 0.1, 15.0)], &with_country(50.0));
+        assert_eq!(ok.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["big", "small"], "kept in the given order");
+        assert_eq!(held.iter().map(|h| h.0.id.as_str()).collect::<Vec<_>>(), ["cheap"]);
+        assert!(!held[0].1.contains("lost on value"), "nobody after it took it: {}", held[0].1);
     }
 
     #[test]
