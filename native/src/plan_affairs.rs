@@ -2931,6 +2931,27 @@ fn own_goal_on(tools: &dyn Tools, target: &str) -> Truth {
     }))
 }
 
+/// Whether the memory read lists a war goal of ours on `target` whose justification is complete
+/// (no progress figure, or a figure of one or more); Unknown when it does not read. Pure over the
+/// read.
+fn own_goal_complete(tools: &dyn Tools, target: &str) -> Truth {
+    let Ok(read) = tools.call("hoi4_diplomacy_state", &json!({})) else {
+        return Truth::Unknown;
+    };
+    let me = text(&read["player"]["tag"]).to_uppercase();
+    let Some(goals) = read["own_war_goals"].as_array() else {
+        return Truth::Unknown;
+    };
+    if me.is_empty() {
+        return Truth::Unknown;
+    }
+    Truth::from_bool(goals.iter().any(|g| {
+        text(&g["attacker"]["tag"]).eq_ignore_ascii_case(&me)
+            && text(&g["target"]["tag"]).eq_ignore_ascii_case(target)
+            && g["justification_progress"].as_f64().is_none_or(|p| p >= 1.0)
+    }))
+}
+
 /// Whether the target's diplomacy view offers Declare war enabled (hoi4_diplomacy rows).
 fn declare_ready(run: &Run<'_>, target: &str) -> Truth {
     let Ok(view) = run.tools.call(
@@ -3167,10 +3188,17 @@ fn declare_check(
         return Ok(None);
     }
     let ready_key = format!("dipready:{key}");
+    // THE WAR GOAL FROM MEMORY FIRST: a completed war goal of ours on the target in the memory
+    // read (hoi4_diplomacy_state, milliseconds, no input) is the readiness the view's Declare war
+    // row shows; the view (a panel, 2-3 s of the shared input, refused input_busy or events_open
+    // while another order holds it: "whether war can be declared is unknown") is opened only when
+    // the memory read shows no goal or does not read. The act's own check still refuses an
+    // expired goal (war_goal_required).
     let read_fresh = state
         .done
         .get(&ready_key)
-        .is_some_and(|t| now >= *t && now - t < DECLARE_READ_FRESH);
+        .is_some_and(|t| now >= *t && now - t < DECLARE_READ_FRESH)
+        || own_goal_complete(run.tools, target) == Truth::True;
     // the view said no war goal and the plan justifies none: the view (a panel, about 4.5 s, a
     // third of the war turns' slow reads in w129a: 57 opens for Denmark and Norway) is opened
     // again only once the memory read shows an own war goal on the target, or after
@@ -3304,6 +3332,11 @@ fn declare_check(
                 .as_str()
                 .and_then(crate::plan_predicate::date_hour)
                 .is_some_and(|at| now >= at + (grace * DAY as f64) as GameHour);
+            // On its date the declaration goes with the force that exists (the owner's word:
+            // force numbers are goals, never gates), so it carries accept_widening: the tool's own
+            // floor (a division in every border state) refused it war_would_widen and each refusal
+            // counted as a failure until it was given up. R39W (q69 bed): "POL: 48 divisions in 7
+            // border states, 1 empty" refused five times from 08.23, given up 11.07, no war.
             if due {
                 wake(
                     state,
@@ -3317,10 +3350,8 @@ fn declare_check(
                     ),
                     json!({"target": target, "borders_not_held": borders, "expect": item["expect"]}),
                 );
-                let mut args = json!({"action": "declare_war", "country": target, "confirm": "declare_war"});
-                if item["accept_widening"] == json!(true) {
-                    args["accept_widening"] = json!(true);
-                }
+                let args = json!({"action": "declare_war", "country": target, "confirm": "declare_war",
+                    "accept_widening": true});
                 return Ok(Some(args));
             }
             wake(
@@ -3395,7 +3426,13 @@ fn relation(
     if !equipment.is_empty() {
         args = json!({"action": action, "country": target, "equipment": equipment});
     }
-    let enemy = text(&item["enemy"]).trim().to_string();
+    let mut enemy = text(&item["enemy"]).trim().to_string();
+    // a call to arms into our war: its enemy from the war read when the row names none
+    if enemy.is_empty() && action == "call_to_arms" {
+        if let Ok(d) = run.tools.call("hoi4_diplomacy_state", &json!({})) {
+            enemy = war_enemy(&d).unwrap_or_default();
+        }
+    }
     if !enemy.is_empty() {
         args = json!({"action": action, "country": target, "enemy": enemy});
     }
@@ -3500,6 +3537,19 @@ fn call_candidates(cfg: &Value, diplomacy: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The enemy of the war a call to arms calls into: the first of our wars in the read that names
+/// its enemy (`wars[].enemy.tag`), else the read's first enemy.
+fn war_enemy(diplomacy: &Value) -> Option<String> {
+    let wars = &diplomacy["wars"];
+    wars["wars"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| text(&w["enemy"]["tag"]).trim().to_uppercase())
+        .chain(wars["enemies"].as_array().into_iter().flatten().map(|e| text(e).trim().to_uppercase()))
+        .find(|t| !t.is_empty())
+}
+
 /// `faction.call_allies` ("all" | [TAG..] | "none"): while we are at war, a faction member not
 /// in the war is called to arms (hoi4_diplomacy_act call_to_arms; the ally decides), one call a
 /// tick, each member again after 30 game days while it stays out. Absent: no call is sent and
@@ -3533,7 +3583,12 @@ fn call_allies_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> 
         if state.skipped(now, "call", &tag) {
             continue;
         }
-        let args = json!({"action": "call_to_arms", "country": tag});
+        // the enemy of the war it calls into, from the read (never the plan): with it the module
+        // builds the call by command; without it the order takes the screen route
+        let mut args = json!({"action": "call_to_arms", "country": tag});
+        if let Some(enemy) = war_enemy(&diplomacy) {
+            args["enemy"] = json!(enemy);
+        }
         let (ok, why) = state.act(tools, run.lease, "hoi4_diplomacy_act", args, "ca")?;
         state.skip(now, "call", &tag, 30 * DAY);
         return Ok(Some(format!("call_to_arms {tag}: {ok} {why}")));
@@ -7225,14 +7280,15 @@ mod tests {
         step(&mut state, &tools, &plan, "l", START + 6 * DAY).unwrap();
         assert_eq!(reads(&tools, "hoi4_diplomacy"), 1);
         assert!(state.affairs.notes["diplomacy"].contains("dow: no war goal on ETH"));
-        // a goal shows in memory: the view is read at once
+        // a completed goal shows in memory: it is the readiness, the view is not opened
         tools.reply(
             "hoi4_diplomacy_state",
             json!({"player": {"tag": "ITA"}, "world_tension": {"value": 0.1}, "own_war_goals": [
                 {"type": "take_state", "attacker": {"tag": "ITA"}, "target": {"tag": "ETH"}}]}),
         );
         step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap();
-        assert_eq!(reads(&tools, "hoi4_diplomacy"), 2);
+        assert_eq!(reads(&tools, "hoi4_diplomacy"), 1);
+        assert!(!state.affairs.notes["diplomacy"].contains("dow: no war goal on ETH"), "{:?}", state.affairs.notes);
     }
 
     #[test]
@@ -7391,6 +7447,37 @@ mod tests {
         let mut fresh = State::default();
         assert_eq!(declare_due_step(&mut fresh, &tools2, &undated, "l", at + 30 * DAY).unwrap(), None);
         assert!(actions(&tools2).is_empty());
+    }
+
+    /// R39W (q69 war bed): the target's diplomacy view (a panel) was refused input_busy or
+    /// events_open while other orders held the input ("whether war can be declared is unknown"),
+    /// and on its date the declaration went without accept_widening, so the tool's own border
+    /// floor refused it five times and it was given up. Now a completed war goal in the memory
+    /// read is the readiness (no panel), and on its date it carries accept_widening.
+    #[test]
+    fn r39w_the_war_goal_from_memory_declares_without_the_panel_and_on_its_date_past_the_floor() {
+        let goals = json!({"player": {"tag": "GER"}, "own_war_goals": [
+            {"attacker": {"tag": "GER"}, "target": {"tag": "POL"}, "justification_progress": null, "type": "take_state_focus"}]});
+        let thin = json!({"country": "POL", "would_join": ["ENG", "FRA"],
+            "borders_not_held": ["POL: 48 divisions in 7 border states, 1 empty"]});
+        let tools = fake(vec![("hoi4_diplomacy_state", goals.clone()), ("hoi4_war_risk", thin)]);
+        tools.unreadable.borrow_mut().insert("hoi4_diplomacy".into());
+        let (text, at) = ("1939.08.14", crate::plan_predicate::date_hour("1939.08.14").unwrap());
+        let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare",
+            "target": "POL", "joiners_ok": ["ENG", "FRA"], "expect": text}]});
+        let mut state = State::default();
+        let out = declare_due_step(&mut state, &tools, &plan, "l", at + 3 * DAY).unwrap();
+        assert_eq!(out.as_deref(), Some("diplomacy declare_war POL: true Verified"), "{:?}", tools.calls.borrow());
+        assert!(!tools.calls.borrow().iter().any(|(n, _)| n == "hoi4_diplomacy"), "no panel read");
+        assert_eq!(actions(&tools)[0].1["accept_widening"], true);
+        // a goal still being justified is no readiness: the view decides (unreadable: waits)
+        let mut justifying = goals;
+        justifying["own_war_goals"][0]["justification_progress"] = json!(0.4);
+        let tools = fake(vec![("hoi4_diplomacy_state", justifying)]);
+        tools.unreadable.borrow_mut().insert("hoi4_diplomacy".into());
+        let mut state = State::default();
+        assert_eq!(declare_due_step(&mut state, &tools, &plan, "l", at + 3 * DAY).unwrap(), None);
+        assert!(actions(&tools).is_empty());
     }
 
     /// FT row 1 (c9q-S1936 plan.json dip_declare_pol: accept_widening true, joiners_ok ENG and
@@ -8184,6 +8271,17 @@ mod tests {
         let mut peace = d.clone();
         peace["wars"]["at_war"] = json!(false);
         assert!(call_candidates(&json!("all"), &peace).is_empty());
+    }
+
+    /// A call to arms names the enemy of the war it calls into, from the read: the war rows first,
+    /// the enemies list after; none at peace.
+    #[test]
+    fn a_call_to_arms_names_the_enemy_of_our_war_from_the_read() {
+        let d = json!({"wars": {"at_war": true, "enemies": ["BBB"], "wars": [{"enemy": {"tag": "aaa", "name": "A"}}]}});
+        assert_eq!(war_enemy(&d).as_deref(), Some("AAA"));
+        let d = json!({"wars": {"at_war": true, "enemies": ["BBB"], "wars": []}});
+        assert_eq!(war_enemy(&d).as_deref(), Some("BBB"));
+        assert_eq!(war_enemy(&json!({"wars": {"at_war": false, "enemies": [], "wars": []}})), None);
     }
 
     #[test]

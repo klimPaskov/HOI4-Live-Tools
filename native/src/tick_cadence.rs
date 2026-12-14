@@ -93,6 +93,9 @@ pub struct TickResult {
     pub due_cut: bool,
     /// the tick's lanes with no turn in the last game day
     pub starved: Vec<String>,
+    /// each lane's counted turns in the run's game day and the lanes owed the input
+    /// (`plan_run::lane_turns_today`)
+    pub turns: Value,
 }
 
 /// The cadence's state and counters (pure: the clock and the run are given).
@@ -105,6 +108,8 @@ pub struct Cadence {
     pub yielded: u64,
     pub outlasted_hours: u64,
     pub aside_player: u64,
+    /// wall milliseconds the runs took (the tick's wall per game day is this over the day)
+    pub wall_ms: u64,
     /// the steps the yields carried
     pub carried: Vec<String>,
     last_hour: Option<GameHour>,
@@ -112,6 +117,8 @@ pub struct Cadence {
     day: Option<GameHour>,
     day_from: Option<Value>,
     faulted_day: Option<GameHour>,
+    /// the last run's per-lane turns of its game day (the day's row carries the day before's)
+    last_turns: Option<Value>,
 }
 
 impl Cadence {
@@ -140,7 +147,9 @@ impl Cadence {
             return rows;
         }
         self.started += 1;
+        let began = Instant::now();
         let out = run();
+        self.wall_ms += began.elapsed().as_millis() as u64;
         if let Some(end) = end_hour() {
             // never two at once: the hours that passed while it ran got no run of their own
             if end > hour + 1 {
@@ -155,6 +164,9 @@ impl Cadence {
             }
             Ok(r) => {
                 self.finished += 1;
+                if !r.turns.is_null() {
+                    self.last_turns = Some(r.turns.clone());
+                }
                 if r.acted {
                     self.acted += 1;
                     self.again = true;
@@ -184,7 +196,7 @@ impl Cadence {
         if self.day.is_some_and(|d| day > d) {
             let now = self.counters();
             rows.push(json!({"kind": "day", "by": "tick_cadence", "hour": hour, "counters": now,
-                "since_day_before": self.day_from.clone()}));
+                "since_day_before": self.day_from.clone(), "lanes_day_before": self.last_turns.take()}));
         }
         if self.day != Some(day) {
             self.day = Some(day);
@@ -198,7 +210,7 @@ impl Cadence {
         let w = *WAITS.lock().unwrap_or_else(|e| e.into_inner());
         json!({"runs_started": self.started, "runs_finished": self.finished, "runs_failed": self.failed,
             "runs_acted": self.acted, "yielded_to_core_order": self.yielded,
-            "hours_a_run_outlasted": self.outlasted_hours, "left_to_plan_run_call": self.aside_player,
+            "hours_a_run_outlasted": self.outlasted_hours, "run_wall_ms": self.wall_ms, "left_to_plan_run_call": self.aside_player,
             "tick_reads": crate::plan_run::tick_read_counts(),
             "carried": self.carried.len(), "carried_last": self.carried.iter().rev().take(8).collect::<Vec<_>>(),
             "input_waits_behind_tick": {"count": w.0, "total_ms": (w.1 * 10.0).round() / 10.0, "max_ms": (w.2 * 10.0).round() / 10.0}})
@@ -268,7 +280,7 @@ mod tests {
 
     fn res(acted: bool, carried: Option<&str>, starved: &[&str]) -> Result<TickResult, String> {
         Ok(TickResult { acted, carried: carried.map(str::to_string), due_cut: carried.is_some(),
-            starved: starved.iter().map(|s| s.to_string()).collect() })
+            starved: starved.iter().map(|s| s.to_string()).collect(), turns: Value::Null })
     }
 
     /// With no plan-run call at all the tick runs: again at once while it acts or yielded, else

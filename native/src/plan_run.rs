@@ -13,7 +13,8 @@
 //!                          request id; skipped when the overview already says paused), reports
 //!                          `stopped_on_date:true` with a `reason`, and takes no other action again. A refused or
 //!                          uncertain pause is reported in `stop_on_date_pause` and never retried. Alarm `target_date_reached`
-//!   stop_on_date_pause     false: only stop acting at stop_on_date, never pause (default true)
+//!   stop_on_date_pause     false: only stop acting at stop_on_date, never pause (default true;
+//!                          a pause only with speed.alone: otherwise the stop only stops acting)
 //!   stop_on_failure        true returns the first refused/diverged action instead of trying other work
 //!   (all timers are GAME time, measured in in-game hours from `hoi4_overview`'s date,
 //!   so a failed action is skipped for N game days whatever the speed, and nothing
@@ -858,6 +859,31 @@ thread_local! {
     static TICK_CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The dated declaration block runs: the budget cuts nothing until its declarations are sent.
     static TICK_EXEMPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The ownership table's facts of the running tick under the hosted core (None: no core, the
+    /// tick owns what it runs): `State::act` refuses an order of a family another owner holds.
+    static TICK_FACTS: std::cell::Cell<Option<crate::ownership::Facts>> = const { std::cell::Cell::new(None) };
+}
+
+/// One row a game day under the hosted core: the tick lanes the ownership table switched off,
+/// each with its owner and what it did that the owner does not do yet (stderr and the feed).
+fn ownership_day_row(state: &mut State, plan: &Value, facts: crate::ownership::Facts, now: GameHour) {
+    let key = "ownership:day";
+    if state.done.get(key).is_some_and(|t| now.saturating_sub(*t) < DAY) {
+        return;
+    }
+    state.done.insert(key.to_string(), now);
+    let mut names: Vec<&'static str> = Vec::new();
+    for war_first in [true, false] {
+        names.extend(lanes_unfiltered(plan, war_first).iter().map(|(n, _)| *n));
+    }
+    names.extend(WAR_BLOCK_ISSUE_LANES.iter().map(|(n, _)| *n));
+    names.sort_unstable();
+    names.dedup();
+    if let Some(mut row) = crate::ownership::switched_off_row(&names, facts) {
+        row["hour"] = json!(now);
+        eprintln!("[ownership] {row}");
+        crate::watch::feed().note("ownership_switched_off", false, row);
+    }
 }
 
 /// How often (wall) the tick's budget reads the clock.
@@ -1101,6 +1127,12 @@ impl Tools for TickReads<'_> {
             return out;
         }
         // a read through the interface (it takes the lease: a panel, a click) is never shared
+        // the command round sends no read through a panel (seconds of the input): the lane is
+        // owed the input and reads it in its input turn
+        if in_command_round() && args.get("lease_token").is_some() && !budget_exempt(name) {
+            COMMAND_PANEL_READS.with(|c| c.set(c.get() + 1));
+            return Err(Error::new("tick_budget", "the command round reads no panel: the lane's input turn reads it"));
+        }
         if args.get("lease_token").is_some() || TICK_UNSHARED_READS.contains(&name) {
             return self.inner.call(name, args);
         }
@@ -1665,6 +1697,14 @@ struct Sched {
     /// Lanes whose last offered turn ended blocked (input_busy, events_open, a failed read-back):
     /// the block's code and hour. Such a turn does not count as the lane's turn ([`turn_counted`]).
     blocked: HashMap<&'static str, (String, GameHour)>,
+    /// THE COMMAND ROUND (see [`command_round`]): lane (or fast key) -> the game hour of its last
+    /// turn there, so a lane is judged by command once a game hour however many ticks the hour has.
+    cmd_hour: HashMap<&'static str, GameHour>,
+    /// Lanes whose command turn deferred an order (or a panel read) that needs the input: since
+    /// when, and what waits. Cleared by a turn of the lane that needed nothing more.
+    owed: HashMap<&'static str, (GameHour, String)>,
+    /// The game day (its first hour) and each lane's counted turns in it (the cadence's day row).
+    day_turns: (GameHour, BTreeMap<&'static str, u32>),
     /// Dated rows (`lane:row`) whose urgent turn was quiet: the hour, so the row is offered
     /// urgently again on the next game day, not every tick ([`dated_turn`]).
     dated_quiet: HashMap<String, GameHour>,
@@ -2106,6 +2146,7 @@ fn turn_counted(
 ) -> Option<String> {
     let Some(code) = turn_block(state) else {
         state.sched.blocked.remove(name);
+        count_day_turn(state, name, now);
         return None;
     };
     match last {
@@ -3576,6 +3617,28 @@ impl State {
     /// tick (tags of, oo, ox, so, st) sent one army of a group ten fronts by state, offensives,
     /// executes, moves and a merge while the units lane held the group's front: 48, then 24, then
     /// 0 divisions on it, no province taken.
+    /// The tick's order of a family the ownership table gives the core (see
+    /// [`crate::ownership::check`]): why it is refused, with one row a game day per lane and tool.
+    fn family_owned_elsewhere(&mut self, name: &str, tag: &str) -> Option<String> {
+        let facts = TICK_FACTS.with(|c| c.get())?;
+        // the army family has its own refusal (it also covers exercises at war)
+        if crate::ownership::family_of(name).is_some_and(|f| f.name == "army") {
+            return None;
+        }
+        let lane = if self.sched.cur_lane.is_empty() { "war" } else { self.sched.cur_lane };
+        let mut row = crate::ownership::check(&format!("tick:{lane}"), name, facts).err()?;
+        let why = format!("ownership_violation: {}", row["why"].as_str().unwrap_or(""));
+        let told = format!("ownblk:{lane}:{name}");
+        if self.done.get(&told).is_none_or(|t| self.clock.saturating_sub(*t) >= DAY) {
+            self.done.insert(told, self.clock);
+            row["step"] = json!(tag);
+            row["hour"] = json!(self.clock);
+            eprintln!("[ownership_violation] {row}");
+            crate::watch::feed().note("ownership_violation", true, row);
+        }
+        Some(why)
+    }
+
     fn army_order_blocked(&mut self, name: &str, args: &Value, tag: &str) -> Option<String> {
         let units_hosted = units_lane_hosted();
         let at_war_exercise = name == "hoi4_army_exercise" && self.war_active;
@@ -3625,6 +3688,13 @@ impl State {
         if let Some(why) = self.army_order_blocked(name, &args, tag) {
             self.last_ok = Some(false);
             self.last_answer = json!({"code": "tick_army_order_blocked"});
+            return Ok((false, why));
+        }
+        // ONE OWNER PER FAMILY: an order of a family the core owns (crate::ownership) is refused
+        // here, with one row a game day per lane and tool naming the owner
+        if let Some(why) = self.family_owned_elsewhere(name, tag) {
+            self.last_ok = Some(false);
+            self.last_answer = json!({"code": "ownership_violation"});
             return Ok((false, why));
         }
         // A6: an order that turns a setting back to the value our last change of it left, within
@@ -5196,7 +5266,7 @@ fn tick_inner(
     // stop_on_date comes before everything, events included: once the date is
     // reached the runner pauses once (journal-safe) and then never acts again.
     if let Some((target, label)) = crate::alarms::stop_on_date(plan)? {
-        let pause = match plan.get("stop_on_date_pause") {
+        let asked = match plan.get("stop_on_date_pause") {
             None | Some(Value::Bool(true)) => true,
             Some(Value::Bool(false)) => false,
             _ => {
@@ -5206,6 +5276,9 @@ fn tick_inner(
                 ))
             }
         };
+        // MULTIPLAYER: the date stop pauses only when the plan says the agent is alone in the
+        // game (`speed.alone`); otherwise it only stops acting (the clock is not ours)
+        let pause = asked && plan["speed"]["alone"] == json!(true) && plan_speed::clock_owned(plan);
         let known = matches!(&state.date_stop, Some((t, _)) if *t == target);
         if known || now >= target {
             if !known {
@@ -5680,6 +5753,11 @@ fn lanes_turns(
         swept?;
         pass_over_turned(state, plan, now);
     }
+    // every lane the tick's turns left is judged by command once a game hour (see
+    // `command_round`), whatever held the input in this tick (a declaration due, the war's turn)
+    if many {
+        command_round(state, tools, plan, lease, now, &mut lines)?;
+    }
     trace_lanes(
         now,
         &format!(
@@ -5886,6 +5964,206 @@ fn sweep(
         }
         if key == name {
             turn_counted(state, name, last, now);
+        }
+        if input {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// A counted turn of `name` at `now` (its turn stands at `now`) in the day's per-lane counts.
+fn count_day_turn(state: &mut State, name: &'static str, now: GameHour) {
+    if state.sched.turns.get(name) == Some(&now) {
+        add_day_turn(state, name, now);
+    }
+}
+
+/// One turn of `name` in the day's per-lane counts.
+fn add_day_turn(state: &mut State, name: &'static str, now: GameHour) {
+    let day = now.div_euclid(DAY) * DAY;
+    if state.sched.day_turns.0 != day {
+        state.sched.day_turns = (day, BTreeMap::new());
+    }
+    *state.sched.day_turns.1.entry(name).or_insert(0) += 1;
+}
+
+/// The cadence's view of the lanes in the game day of `now`: each lane's counted turns, and the
+/// lanes owed the input (since when, what waits).
+pub fn lane_turns_today(state: &State, now: GameHour) -> Value {
+    let day = now.div_euclid(DAY) * DAY;
+    let turns = if state.sched.day_turns.0 == day {
+        json!(state.sched.day_turns.1)
+    } else {
+        json!({})
+    };
+    let owed: BTreeMap<&str, Value> = state
+        .sched
+        .owed
+        .iter()
+        .map(|(k, (at, what))| (*k, json!({"since": hour_ymd(*at), "hours": now.saturating_sub(*at), "waits": what})))
+        .collect();
+    json!({"day": hour_ymd(day), "turns": turns, "owed_input": owed})
+}
+
+thread_local! {
+    /// Inside a command round: a read through a panel (it takes the input lease) is not sent; the
+    /// count of such reads tells the round the lane needs the input.
+    static COMMAND_ROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COMMAND_PANEL_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the tick is in its command round now.
+fn in_command_round() -> bool {
+    COMMAND_ROUND.with(|c| c.get())
+}
+
+/// The lanes' urgency in the command round (smaller first): a lane whose plan rows have just
+/// fallen due, then a lane owed the input longest, then the lane whose last turn is oldest
+/// (never first). Pure.
+fn command_urgency(
+    key: &'static str,
+    turns: &HashMap<&'static str, GameHour>,
+    cmd_hour: &HashMap<&'static str, GameHour>,
+    due_fresh: &HashMap<&'static str, GameHour>,
+    owed: &HashMap<&'static str, (GameHour, String)>,
+) -> (u8, GameHour) {
+    if let Some(at) = due_fresh.get(key) {
+        return (0, *at);
+    }
+    if let Some((at, _)) = owed.get(key) {
+        return (1, *at);
+    }
+    let last = turns.get(key).or(cmd_hour.get(key)).copied().unwrap_or(GameHour::MIN);
+    (2, last)
+}
+
+/// THE COMMAND ROUND: ONE ENGINE'S TURN FOR EVERY LANE OF THE TICK. Each tick, after its own
+/// turns and whatever held the input in them (a declaration due, the war's turn, a pick by mouse),
+/// every lane of the tick (the fast lanes and the pass) not yet judged in this game hour has a turn by
+/// command alone, most urgent first (rows just fallen due, then owed the input longest, then the
+/// oldest turn), within the tick's budget: its orders by the game's own command go (milliseconds);
+/// an order that needs the input and a read through a panel are not sent: the lane is OWED THE
+/// INPUT (kept with what waits, named in the rows of lanes without a turn, first in the next
+/// rounds' urgency), its skip timers go back. A lane whose turn needed nothing more is
+/// judged: its turn counts. Before this a tick gave one input sequence and the rest only to lanes
+/// whose last turn needed no input, and nothing at all while a declaration was due: q69 war bed
+/// (R39W, 152 game days): 50 old-tick runs, 52 lanes without a turn in a game day, the
+/// declaration overdue and refused all the while. On under the hosted core (`executor.core`);
+/// `scheduler.command_round` true or false sets it either way.
+fn command_round(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let on = match plan["scheduler"]["command_round"].as_bool() {
+        Some(on) => on,
+        None => plan["executor"]["core"] == json!(true),
+    };
+    if !on || state.sched.events_blocked {
+        return Ok(());
+    }
+    let started = Wall::now();
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    let fast = FAST_LANES
+        .iter()
+        .filter(|(name, _)| !crate::exec_owner_lanes::owned_by_core(plan, name))
+        .map(|&(name, step)| (name, fast_key(name), step));
+    let pass = lanes(plan, war_first);
+    let mut order: Vec<(&'static str, &'static str, Step)> = fast
+        .chain(pass.iter().map(|&(name, step)| (name, name, step)))
+        .filter(|(_, key, _)| state.sched.cmd_hour.get(key) != Some(&now))
+        .collect();
+    let mut seen = HashSet::new();
+    order.retain(|(_, key, _)| seen.insert(*key));
+    order.sort_by_key(|(_, key, _)| {
+        command_urgency(key, &state.sched.turns, &state.sched.cmd_hour, &state.sched.due_fresh, &state.sched.owed)
+    });
+    for (name, key, step) in order {
+        if started.elapsed() >= TICK_BUDGET || state.sched.events_blocked {
+            break;
+        }
+        if state.sched.tick_turned.contains(key) {
+            continue;
+        }
+        if war_holds_lane(state, name, now)
+            || opening_holds(state, tools, plan, name, now)
+            || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
+        {
+            state.sched.tick_held.insert(key);
+            state.sched.cmd_hour.insert(key, now);
+            continue;
+        }
+        state.sched.cmd_hour.insert(key, now);
+        let last = state.sched.turns.get(name).copied();
+        if key == name {
+            state.sched.turns.insert(name, now);
+        }
+        state.last_ok = None;
+        let before = all_notes(state);
+        let at = Wall::now();
+        let yielded = state.sched.yielded;
+        let panel_before = COMMAND_PANEL_READS.with(|c| c.get());
+        let outer = (state.sched.input_yield, state.sched.input_probe);
+        state.sched.input_yield = true;
+        state.sched.input_probe = true;
+        COMMAND_ROUND.with(|c| c.set(true));
+        let journal = journal_open(state);
+        let opened = open_turn(state, key, now);
+        let stepped = step(state, tools, plan, lease, now);
+        COMMAND_ROUND.with(|c| c.set(false));
+        (state.sched.input_yield, state.sched.input_probe) = outer;
+        let mut pending = Vec::new();
+        journal_close(state, journal, &mut pending);
+        let panel = COMMAND_PANEL_READS.with(|c| c.get()) != panel_before;
+        let owes = state.sched.yielded != yielded || panel;
+        if owes {
+            // the order is decided again in the lane's input turn
+            undo_deferred_skips(state, pending);
+        }
+        let result = match stepped {
+            Ok(r) => r,
+            // a panel read refused here reads as the tick's budget to the lane: no evidence
+            Err(e) if e.code == "tick_budget" => None,
+            Err(e) => return Err(e),
+        };
+        let (result, input) = close_turn(state, key, opened, result);
+        state.round.timed(name, result.is_some(), at);
+        record_turn(state, name, result.as_ref(), &before, now);
+        if owes && result.is_none() {
+            // owed the input: open for this tick's input turns, its wait kept
+            state.sched.tick_turned.remove(key);
+            if key == name {
+                match last {
+                    Some(t) => state.sched.turns.insert(name, t),
+                    None => state.sched.turns.remove(name),
+                };
+            }
+            let what = if panel { "a read through a panel" } else { "an order by the input" };
+            state.sched.owed.entry(key).or_insert((now, what.to_string()));
+            trace_lanes(now, &format!("command {key} owed the input ({what})"));
+            continue;
+        }
+        state.sched.owed.remove(key);
+        state.sched.tick_turned.insert(key);
+        if let Some(line) = result {
+            state.sched.turns.insert(name, now);
+            state.round.lane_acted(now);
+            if key == name {
+                state.round.acted.push(name);
+            }
+            trace_lanes(now, &format!("command {key} acted"));
+            lines.push(line);
+        }
+        if key == name {
+            turn_counted(state, name, last, now);
+        } else {
+            add_day_turn(state, key, now);
         }
         if input {
             break;
@@ -15194,7 +15472,7 @@ fn slow_lane_waits(
         && last.is_some_and(|at| now.saturating_sub(at) < DEFERRED_MAX_WAIT)
 }
 
-fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
+fn lanes_unfiltered(plan: &Value, war_first: bool) -> Vec<Lane> {
     let manage = &plan_manage::LANES;
     let affairs = &plan_affairs::LANES;
     let military = &plan_military::LANES;
@@ -15315,8 +15593,18 @@ fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
             out.push(("disband", disband_step));
         }
     }
-    // a pool a core lane owns has one writer (crate::exec_owner_lanes)
-    out.retain(|(name, _)| !crate::exec_owner_lanes::owned_by_core(plan, name));
+    out
+}
+
+/// The tick's lanes of a plan: every lane, less a pool a core lane owns (one writer,
+/// crate::exec_owner_lanes) and a domain another owner holds (switched off by the one ownership
+/// table, crate::ownership; kept, not deleted).
+fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
+    let facts = crate::ownership::Facts::of(plan, units_lane_hosted());
+    let mut out = lanes_unfiltered(plan, war_first);
+    out.retain(|(name, _)| {
+        !crate::exec_owner_lanes::owned_by_core(plan, name) && crate::ownership::switched_off(name, facts).is_none()
+    });
     out
 }
 
@@ -15388,7 +15676,11 @@ fn formations_lane(
 /// the war block's own steps that answer an issue alone (WAR_BLOCK_ISSUE_LANES).
 fn issue_owners(plan: &Value, war_first: bool) -> Vec<Lane> {
     let mut out = lanes(plan, war_first);
+    let facts = crate::ownership::Facts::of(plan, units_lane_hosted());
     for lane in WAR_BLOCK_ISSUE_LANES {
+        if crate::ownership::switched_off(lane.0, facts).is_some() {
+            continue;
+        }
         if !out.iter().any(|(n, _)| *n == lane.0) {
             out.push(lane);
         }
@@ -18008,11 +18300,12 @@ const CAMERA_AFTER_TICK: Duration = Duration::from_secs(5);
 /// builder 287: the spectator camera's step after every tick (launch/macos/camera.rs owns the
 /// view: back to the subject at unit zoom after the tick's actions, calm otherwise). One call;
 /// a calm tick costs the tool a clock check, a reselection (at most every 40 s) a battles and an
-/// armies memory read. Off with the plan's "camera": false or HOI4_SPECTATOR_CAMERA=off; a
+/// armies memory read. Only in a filmed run (`camera_on`); a
 /// backend without the tool is not asked again.
 fn spectator_step(tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) {
+    // (see `camera_on`: filmed runs only)
     static MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if plan["camera"] == json!(false) || MISSING.load(std::sync::atomic::Ordering::Relaxed) {
+    if !camera_on(plan) || MISSING.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let args = json!({"auto": true, "hour": now, "lease_token": lease});
@@ -18023,6 +18316,17 @@ fn spectator_step(tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) {
         ) {
             MISSING.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+/// THE CAMERA ONLY IN A FILMED RUN: the spectator camera decides nothing and held the shared
+/// input longest of all (a recorded 150-day war bed: 282 s in 406 calls, ahead of the diplomacy
+/// panel's 145 s), so it runs only when the plan asks for it (`"camera": true`) or the process is
+/// told to film (HOI4_SPECTATOR_CAMERA=on); default off. Pure but for the environment.
+fn camera_on(plan: &Value) -> bool {
+    match plan["camera"].as_bool() {
+        Some(on) => on,
+        None => std::env::var("HOI4_SPECTATOR_CAMERA").is_ok_and(|v| v == "on"),
     }
 }
 
@@ -18170,13 +18474,15 @@ pub fn lanes_without_turn(state: &State, now: GameHour) -> Vec<String> {
         .fair_seen
         .keys()
         .chain(state.sched.turns.keys())
+        .chain(state.sched.owed.keys())
         .filter(|n| {
-            let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).copied().unwrap_or(now);
+            let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).or(state.sched.owed.get(*n).map(|o| &o.0)).copied().unwrap_or(now);
             now.saturating_sub(last) >= DAY
         })
-        .map(|n| match state.sched.blocked.get(n) {
-            Some((code, at)) => format!("{n} (blocked: {code} at {})", hour_ymd(*at)),
-            None => n.to_string(),
+        .map(|n| match (state.sched.blocked.get(n), state.sched.owed.get(n)) {
+            (Some((code, at)), _) => format!("{n} (blocked: {code} at {})", hour_ymd(*at)),
+            (None, Some((at, what))) => format!("{n} (owed the input since {}: {what})", hour_ymd(*at)),
+            (None, None) => n.to_string(),
         })
         .collect();
     out.sort();
@@ -18495,8 +18801,17 @@ pub fn run(
         let tick_tools: &dyn Tools = if core_on { &tap } else { &shared };
         TICK_CUT.with(|c| c.set(false));
         TICK_HOUR.with(|c| c.set(Some(now)));
+        // the ownership table's facts for this tick's order exit (None without the core: the tick
+        // owns everything it runs); the switched-off lanes said once a game day
+        let facts = core_on.then(|| crate::ownership::Facts::of(&plan, units_lane_hosted()));
+        TICK_FACTS.with(|c| c.set(facts));
+        if let Some(f) = facts {
+            ownership_day_row(state, &plan, f, now);
+        }
         let tick_began = Wall::now();
-        let step = match tick(state, tick_tools, &plan, lease, now) {
+        let ticked = tick(state, tick_tools, &plan, lease, now);
+        TICK_FACTS.with(|c| c.set(None));
+        let step = match ticked {
             // what the tick did not reach goes in the next one (its lane is offered first)
             Err(e) if e.code == "tick_budget" || TICK_CUT.with(|c| c.get()) => {
                 state.sched.carried = Some(state.sched.cur_lane);
@@ -19539,7 +19854,8 @@ mod tests {
     }
 
     #[test]
-    fn an_end_save_takes_the_timeout_choice_without_a_rule_and_follows_a_chain() {
+    fn an_end_save_never_answers_an_event_by_a_default_for_the_saves_sake() {
+        // an event its owner has no choice for is left to the events lane: the save waits for it
         let game = EndSaveGame {
             open: RefCell::new(vec!["germany.14"]),
             chain: RefCell::new(Some("germany.15")),
@@ -19547,16 +19863,21 @@ mod tests {
         };
         let path = end_save_plan(json!({}));
         let mut state = State::default();
+        let e = end_save(&mut state, &game, &path, "l", "end").unwrap_err();
+        assert_eq!(e.code, "end_save_refused");
+        assert!(answers(&game).is_empty(), "{:?}", answers(&game));
+        assert!(e.message.contains("left to the events lane"), "{}", e.message);
+        // the plan's own option is its owner's choice: answered, and the chain followed
+        let game = EndSaveGame {
+            open: RefCell::new(vec!["germany.14"]),
+            chain: RefCell::new(Some("germany.15")),
+            calls: RefCell::new(Vec::new()),
+        };
+        let path = end_save_plan(json!({"event_options": {"germany.14": 0, "germany.15": 0}}));
+        let mut state = State::default();
         let saved = end_save(&mut state, &game, &path, "l", "end").unwrap();
         assert_eq!(saved["save_rounds"], 3);
-        assert_eq!(
-            answers(&game),
-            vec![json!(["germany.14", 0]), json!(["germany.15", 0])]
-        );
-        assert!(saved["events_answered"][0]["how"]
-            .as_str()
-            .unwrap()
-            .contains("timeout choice"));
+        assert_eq!(answers(&game), vec![json!(["germany.14", 0]), json!(["germany.15", 0])]);
     }
 
     #[test]
@@ -19577,7 +19898,7 @@ mod tests {
                 }
             }
         }
-        let path = end_save_plan(json!({"auto_events": true}));
+        let path = end_save_plan(json!({"auto_events": true, "event_options": {"germany.14": 0}}));
         let mut state = State::default();
         let e = end_save(&mut state, &Stuck, &path, "l", "end").unwrap_err();
         assert_eq!(e.code, "end_save_refused");
@@ -30272,8 +30593,25 @@ mod tests {
             .map(|(_, a)| a.clone())
             .collect()
     }
+    /// The date stop of an agent alone in the game (`speed.alone`): only then does it pause.
     fn date_plan() -> Value {
-        json!({"stop_on_date": "1939.09.01", "research_priority": ["radio"], "focus_path": ["F"]})
+        json!({"stop_on_date": "1939.09.01", "research_priority": ["radio"], "focus_path": ["F"],
+            "speed": {"alone": true}})
+    }
+
+    /// MULTIPLAYER: not alone (or the clock not ours), the date stop only stops acting: no pause.
+    #[test]
+    fn a_date_stop_not_alone_only_stops_acting_and_never_pauses() {
+        for plan in [
+            json!({"stop_on_date": "1939.09.01", "focus_path": ["F"]}),
+            json!({"stop_on_date": "1939.09.01", "focus_path": ["F"], "speed": {"alone": true, "owner": "none"}}),
+        ] {
+            let tools = fake(vec![]);
+            let mut state = State::default();
+            let step = tick(&mut state, &tools, &plan, "l", date_hour("1939.9.2").unwrap()).unwrap();
+            assert!(matches!(step, Tick::DateStop(_)), "{step:?}");
+            assert!(!tools.calls.borrow().iter().any(|(n, a)| n == "hoi4_time" && a.get("paused").is_some()), "{plan}");
+        }
     }
 
     #[test]

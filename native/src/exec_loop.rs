@@ -2142,6 +2142,7 @@ fn record(
         "chose": order.map(|o| json!({"id": o.id, "order": o.tool, "objects": o.objects,
             "value": o.value, "order_id": o.id})),
         "why": why, "rejected": [], "assumptions": [], "facts": facts, "rule": rule,
+        "fact_ages": order.map(|o| pic.fact_ages(&o.facts)), "spread_hours": pic.spread_hours(),
         "refs": {"cause": order.map(|o| o.cause.clone())}})
 }
 

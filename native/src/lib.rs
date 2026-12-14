@@ -40,6 +40,7 @@ pub mod memory;
 pub mod operation_rules;
 pub mod own_focus;
 pub mod owners;
+pub mod ownership;
 pub mod exec_owner_lanes;
 pub(crate) mod pause_guard;
 pub(crate) mod phase;
@@ -128,6 +129,7 @@ pub mod daily_governor;
 #[doc(hidden)]
 pub mod daily_observation;
 
+mod controller_queue;
 mod daily_worker;
 
 #[cfg(any(target_os = "linux", all(test, unix)))]

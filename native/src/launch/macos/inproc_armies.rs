@@ -72,6 +72,8 @@ impl Snapshot {
                 .or(reply["error"].as_str())
                 .unwrap_or("refused")));
         }
+        // the armies read runs on the main thread each picture and states the session's type it read there
+        crate::image_route::note_session(reply);
         let epoch = reply["epoch"].as_str().ok_or_else(|| bad("no epoch"))?;
         let gen = reply["gen"].as_u64().ok_or_else(|| bad("no generation"))?;
         let player = reply["player_tag_id"]

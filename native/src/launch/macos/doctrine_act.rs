@@ -1299,6 +1299,19 @@ pub(super) fn officer_call(
                         ));
                     }
                 }
+                // a spirit whose script asks for a doctrine the country does not hold is drawn but takes no click (a
+                // recorded war bed: grand_battleplan_army_spirit asks has_doctrine grand_battleplan; three picks each
+                // clicked, read back not taken for 3 s and answered action_diverged, 6.9 s each on the controller):
+                // refused before the click with the doctrines missing
+                if let Some(missing) = missing_doctrines(process, want, entry["name"].as_str().unwrap_or("")) {
+                    return Err(refuse(
+                        "spirit_not_available",
+                        format!(
+                            "{want} needs the doctrine(s) {}, which the country does not hold; nothing clicked",
+                            missing.join(", ")
+                        ),
+                    ));
+                }
                 pk::click(process, keys, "officer corps spirit", |_, _| Ok(target))?;
                 // the slot is read again until it shows the spirit (the view refreshes on the
                 // game's own tick, not at once), up to three seconds
@@ -1332,6 +1345,27 @@ pub(super) fn officer_call(
 
 pub(super) fn officer_tool() -> Value {
     json!({"name":"hoi4_officer_corps","description":"Live-verified read (pp18, pp23, 17 Nov 2026) and pick (fk1, 18 Nov 2026: army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot button's rect, selected, taken: a spirit shown in the slot) and closes it, changing nothing. With slot \"VIEW:INDEX\" (e.g. \"army:0\") it also opens that slot's spirit window and returns its title and the spirits offered (index, name, cost in the branch's experience, entry rect); the window closes with the view. With slot and spirit (a name the window shows) it picks that spirit: clicks its entry and verifies the slot shows a spirit it did not show before (taken_before/taken_after; Diverged otherwise, e.g. too little experience). Refusals while driving: slot_missing, spirit_unknown (lists the spirits offered), slot_taken (the slot already holds a spirit; before the click). Results carry verification gui_only.","inputSchema":{"type":"object","properties":{"list":{"type":"boolean"},"slot":{"type":"string","maxLength":16},"spirit":{"type":"string","maxLength":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}})
+}
+
+/// The doctrines a spirit's script asks for that the country does not hold (None: none missing, or the spirit's
+/// trigger is not one this check reads, or a read failed: the click decides as before).
+fn missing_doctrines(process: &dyn Process, want: &str, shown: &str) -> Option<Vec<String>> {
+    let dir = mgmt::game_dir(process).ok()?;
+    let cats = super::officer_state::spirits(&dir);
+    let names = super::officer_state::spirit_names(&dir, &cats);
+    let spirit = cats.iter().flat_map(|c| c.spirits.iter()).find(|s| {
+        s.key == want
+            || names
+                .get(&s.key)
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(shown.trim()) || loc::same(n, shown))
+    })?;
+    if spirit.needs_doctrines.is_empty() {
+        return None;
+    }
+    let catalog = doctrines::catalog(&dir);
+    let held = read(process, |r, i| Ok(doctrines::held_ids(&doctrines::snapshot(r, i)?, &catalog))).ok()?;
+    let missing: Vec<String> = spirit.needs_doctrines.iter().filter(|d| !held.contains(d)).cloned().collect();
+    (!missing.is_empty()).then_some(missing)
 }
 
 #[cfg(test)]
@@ -1707,3 +1741,4 @@ mod tests {
         assert!(required.iter().any(|v| v == "lease_token"));
     }
 }
+

@@ -25,9 +25,9 @@
     },
     "camera": {
       "type": "boolean",
-      "default": true,
+      "default": false,
       "x-owner": "executor",
-      "description": "false switches off the spectator camera's step after every tick (plan_run.rs spectator_step; also HOI4_SPECTATOR_CAMERA=off)"
+      "description": "true runs the spectator camera's step after every tick (plan_run.rs spectator_step; filmed runs only: it decides nothing and holds the shared input); default off, also on with HOI4_SPECTATOR_CAMERA=on"
     },
     "_rules": {
       "x-owner": "executor",
@@ -1225,7 +1225,8 @@
             "wait": {"type": "integer", "minimum": 1, "maximum": 4},
             "far": {"type": "integer", "minimum": 1, "maximum": 5},
             "floor": {"type": "integer", "minimum": 1, "maximum": 5, "description": "the lowest speed the step-span bound may ask for (default 2): in the war and peace phases, while the executor's longest step of the last 3 game days spans more than a game day at the phase's speed, the rule asks for the highest speed at or above the floor at which it spans a day or less, and says so (plan_speed.rs span_bound)"},
-            "alone": {"type": "boolean", "description": "no human is in the game (an unattended harness): only then may the rule set speed 5; default false (a human may be present: only the human chooses 5)"},
+            "alone": {"type": "boolean", "description": "no human is in the game (an unattended harness): only then may the rule set speed 5, an unexplained pause be undone after its grace, and the date stop pause the game; default false (a human may be present: only the human chooses 5)"},
+            "owner": {"type": "string", "enum": ["agent", "none"], "default": "agent", "description": "who owns the game clock: agent (default) or none (multiplayer, a host, a session whose clock is someone else's): with none no speed and no pause is written by any rule (the speed rule, the resume of a pause, the date stop only stops acting); the core's speed writer reads it too"},
             "pause_grace_s": {"type": "integer", "minimum": 1, "description": "with alone (an unattended run): the wall seconds a pause no order of ours and no open window explains stands before the core undoes it (default 45); an attended run never undoes such a pause"},
             "hold_pause": {"type": "boolean", "description": "a pause in the game is meant to stand (an owner's hold): without it, or a HOLD file in the run folder, a pause nobody marked is resumed after its grace (with executor.core the core's speed writer, exec_loop SpeedPolicy; else plan_speed.rs resume_unmade_pause)"},
             "max": {"type": "integer", "minimum": 1, "maximum": 5, "description": "the ceiling of the executor core's speed writer (executor.core), in the game's own speeds 1..5 (default 5): a test bed's or a host's wish. The core writes the fastest speed at which the game hours with work are seen (its measured cycle against the measured game hour at each speed), the top speed whenever nothing waits, never above this ceiling; each write is read back and recorded with both figures"}
@@ -1957,6 +1958,7 @@
         "quiet_rest": {"type": "boolean", "default": true, "description": "false: a lane whose last input turns found nothing does not rest (plan_run.rs quiet_rests)"},
         "war_floor": {"type": "boolean", "default": true, "description": "false: at war a lane past the fairness's promise gets no input turn of its own in a tick the fairness did not serve"},
         "sweep_while_declaring": {"type": "boolean", "default": true, "description": "false holds the sweep's command orders while a declaration waits"},
+        "command_round": {"type": "boolean", "description": "the command round (plan_run.rs command_round): after the tick's own turns every lane not judged in this game hour has a turn by command alone; an order that needs the input or a panel read is not sent and the lane is owed the input. Default: on under executor.core, off otherwise; true or false sets it either way"},
         "why": {
           "type": "string",
           "description": "Free text for people and the player; never read by the executor."

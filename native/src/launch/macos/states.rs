@@ -147,10 +147,24 @@ pub(super) fn province_controllers(
     image: u64,
     provinces: &[i32],
 ) -> Result<Vec<(i32, String)>> {
+    Ok(province_controllers_or_none(r, image, provinces)?
+        .into_iter()
+        .filter_map(|(p, tag)| tag.map(|t| (p, t)))
+        .collect())
+}
+
+/// Each read province with its controller's tag, or None for a province no country controls
+/// (its controller index is 0: seas, lakes, impassable wasteland). Asked with neighbours, a coastal
+/// province brings its sea zones in; one of them refused the whole read before (invalid_tag).
+pub(super) fn province_controllers_or_none(
+    r: &Reader<'_>,
+    image: u64,
+    provinces: &[i32],
+) -> Result<Vec<(i32, Option<String>)>> {
     let mut out = Vec::new();
     for &p in provinces {
         if let Some(tag) = province_controller_id(r, image, p)? {
-            out.push((p, tag_name(r, image, tag)?));
+            out.push((p, (tag > 0).then(|| tag_name(r, image, tag)).transpose()?));
         }
     }
     Ok(out)

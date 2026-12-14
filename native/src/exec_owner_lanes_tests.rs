@@ -1053,21 +1053,21 @@ fn a_standing_alert_fault_needs_the_pools_own_read_and_unbroken_sightings() {
     let up = |h| pic_of(h, &["free_military_factories"], &[]);
     // the alert stands a day but the pool's own read says nothing is free: no fault
     for h in 0..30 {
-        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(false)).is_none());
+        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(false)).iter().all(|r| r["kind"] != "fault"));
     }
     // sightings a day apart (the lane not due between them) are not one stand
     let mut w = IdleWatch::default();
     for h in [0, 24, 48, 72] {
-        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(true)).is_none(), "{h}");
+        assert!(w.see(&up(h), "free_military_factories", "factories", true, Some(true)).iter().all(|r| r["kind"] != "fault"), "{h}");
     }
     // seen every hour for a day with the own read agreeing: the fault, naming both
     let mut w = IdleWatch::default();
-    let rows: Vec<Value> = (0..=24).filter_map(|h| w.see(&up(h), "free_military_factories", "factories", true, Some(true))).collect();
+    let rows: Vec<Value> = (0..=24).flat_map(|h| w.see(&up(h), "free_military_factories", "factories", true, Some(true))).filter(|r| r["kind"] == "fault").collect();
     assert_eq!(rows.len(), 1);
     assert!(rows[0]["why"].as_str().unwrap().contains("own read agrees"), "{}", rows[0]);
     // no own read (decisions, officer corps): the alert alone, said so
     let mut w = IdleWatch::default();
-    let rows: Vec<Value> = (0..=24).filter_map(|h| w.see(&up(h), "free_military_factories", "decisions", true, None)).collect();
+    let rows: Vec<Value> = (0..=24).flat_map(|h| w.see(&up(h), "free_military_factories", "decisions", true, None)).filter(|r| r["kind"] == "fault").collect();
     assert!(rows[0]["why"].as_str().unwrap().contains("only read"), "{}", rows[0]);
 }
 
@@ -1357,4 +1357,88 @@ fn a_never_taken_decision_is_named_and_one_short_of_power_is_valued() {
     assert!(why.contains("worth taking when the power pays: d_short (50 power, +"), "{why}");
     assert!(!why.contains("d_gated"), "a decision the game's trigger holds is not weighed: {why}");
     assert!(!why.contains("none enabled is affordable and unheld"), "{why}");
+}
+
+/// A recorded 150-day war bed: the research lane sent one slot's technology every game hour after
+/// its route refused it (1,234 ui_route_only rows). A route refusal holds the technology like the
+/// game's refusal, until the researched set changes or a game day passes; input_busy (it never
+/// reached the game) holds nothing.
+#[test]
+fn a_route_refused_technology_is_held_a_day_not_resent_hourly() {
+    let plan = json!({"executor": {"core": true}});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h = 5000;
+    let pic = |h| {
+        let mut p = pic_of(h, &["research_slot_available"], &[]);
+        p.sections.insert("research".into(), crate::exec_core::Section { counter: 1, body: std::sync::Arc::new(json!({"slots": []})), hour: h, error: None });
+        p
+    };
+    let o = |r: Result_| Outcome { id: "research:0:x".into(), lane: "research", tool: "hoi4_research_start".into(), hour: h, result: r };
+    let mut l = ResearchLane::default();
+    l.sent.insert("research:0:x".into(), "x".into());
+    let d = l.decide(&pic(h), &mem, &plan, &[o(Result_::Refused("ui_route_only".into()))], &[]);
+    assert!(l.held.contains_key("x"), "{:?}", d.records);
+    l.decide(&pic(h + 1), &mem, &plan, &[], &[]);
+    assert!(l.held.contains_key("x"), "still held the next hour");
+    l.decide(&pic(h + DAY), &mem, &plan, &[], &[]);
+    assert!(!l.held.contains_key("x"), "asked again after a game day");
+    let mut l = ResearchLane::default();
+    l.sent.insert("research:0:x".into(), "x".into());
+    l.decide(&pic(h), &mem, &plan, &[o(Result_::Refused("input_busy".into()))], &[]);
+    assert!(!l.held.contains_key("x"), "input_busy never reached the game");
+    // its one try by the screen had: held until the researched set changes, not re-asked daily
+    let mut l = ResearchLane::default();
+    l.sent.insert("research:0:x".into(), "x".into());
+    l.input_tried.insert("x".into());
+    l.decide(&pic(h), &mem, &plan, &[o(Result_::Refused("ui_route_only".into()))], &[]);
+    l.decide(&pic(h + DAY), &mem, &plan, &[], &[]);
+    assert!(l.held.contains_key("x"), "held past the day after the screen's try");
+}
+
+/// A research order its lane marked as the technology's first try goes once alone by the input
+/// route when its in-process route is refused; unmarked (the next try) the refusal holds it.
+#[test]
+fn a_first_route_refusal_goes_once_by_the_screen_then_holds() {
+    let mut o = Order::new("research", "research:0:x", "hoi4_research_start", json!({"technology": "x"}));
+    assert!(no_input_fallback_of(&o), "unmarked: the refusal holds it");
+    o.input_once = true;
+    assert!(!no_input_fallback_of(&o), "the first try goes alone by the screen");
+}
+
+/// The idle measure means idleness: a pool whose owner judged and declined by value is counted
+/// apart from a pool whose owner decided nothing, in one row a game day with the best declined
+/// option's value; a declined pool raises no fault.
+#[test]
+fn the_pool_day_row_splits_declined_by_value_from_nothing_decided() {
+    let up = |h| pic_of(h, &["decisions_available"], &[]);
+    let mut w = IdleWatch::default();
+    let mut rows = Vec::new();
+    for h in 0..12 {
+        rows.extend(w.see(&up(h), "decisions_available", "decisions", true, None));
+    }
+    w.judged(Verdict::Declined(-1.5));
+    for h in 12..=24 {
+        rows.extend(w.see(&up(h), "decisions_available", "decisions", true, None));
+    }
+    assert!(rows.iter().all(|r| r["kind"] != "fault"), "{rows:?}");
+    let day = rows.iter().find(|r| r["kind"] == "pool_day").unwrap_or_else(|| panic!("{rows:?}"));
+    assert_eq!(day["hours"]["nothing"], json!(12), "{day}");
+    assert_eq!(day["hours"]["declined"], json!(12), "{day}");
+    assert_eq!(day["best_declined_value"], json!(-1.5), "{day}");
+    assert_eq!(worth_of("k: worth +2.5 factory-years against"), Some(2.5));
+    assert_eq!(worth_of("k: nothing in its script"), None);
+}
+
+/// A new production line names the nearest existing own design of its kind (one on a line
+/// first, then the newest; never an obsolete one), so the module has a route for it.
+#[test]
+fn a_new_line_names_the_nearest_existing_design_of_its_kind() {
+    let r = json!({"designs": [
+        {"design_id": 3, "hull_or_chassis": "medium_tank_chassis_1", "obsolete": false, "production_lines": []},
+        {"design_id": 9, "hull_or_chassis": "medium_tank_chassis_2", "obsolete": true, "production_lines": []},
+        {"design_id": 5, "hull_or_chassis": "medium_tank_chassis_1", "obsolete": false, "production_lines": [{"line_handle": 1}]},
+        {"design_id": 7, "hull_or_chassis": "light_tank_chassis_1", "obsolete": false, "production_lines": []}]});
+    assert_eq!(FactoriesLane::design_for(&r, "medium_tank_chassis"), Some(5));
+    assert_eq!(FactoriesLane::design_for(&r, "light_tank_chassis"), Some(7));
+    assert_eq!(FactoriesLane::design_for(&r, "infantry_equipment"), None);
 }

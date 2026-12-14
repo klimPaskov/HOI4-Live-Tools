@@ -646,7 +646,8 @@ const RESUME_TRIED: &str = "spdw:resume_tried";
 const PAUSE_GRACE: i64 = 45;
 
 /// FT row 4 (S1936, 13 Dec 2026: the game paused itself at its monthly autosave, 1945.09.01.03,
-/// and stood paused 6 h 30 min; `decide` keeps any pause): a pause with no owner or host marker
+/// and stood paused 6 h 30 min; `decide` keeps any pause): only when the plan says the agent is
+/// alone in the game (`speed.alone`; in multiplayer a pause is a host's), a pause with no marker
 /// (the plan's `speed.hold_pause`, a HOLD file in the run folder) is resumed after PAUSE_GRACE
 /// wall seconds and the resume is logged with how long the game stood. The executor never
 /// pauses in a campaign, so a pause it sees is the game's, a host's or a human's; a human who
@@ -659,7 +660,11 @@ fn resume_unmade_pause(
 ) -> Result<Option<String>> {
     let real = real_secs();
     let since = *state.done.entry(PAUSED_SINCE.into()).or_insert(real);
-    let marked = plan["speed"]["hold_pause"] == json!(true)
+    // MULTIPLAYER: an unexplained pause is undone only when the plan says the agent is alone in
+    // the game (`speed.alone`); otherwise a pause is a host's or another player's, and stands
+    let alone = plan["speed"]["alone"] == json!(true) && clock_owned(plan);
+    let marked = !alone
+        || plan["speed"]["hold_pause"] == json!(true)
         || state
             .issues
             .run_dir()
@@ -691,6 +696,14 @@ fn resume_unmade_pause(
 }
 
 /// The fast lane: at most one `hoi4_time` a phase (and again after a launcher's unpause).
+/// WHETHER THE AGENT OWNS THE CLOCK: `speed.owner` "agent" (the default) or "none" (multiplayer,
+/// a host, a session whose clock is someone else's): with "none" no speed and no pause is ever
+/// written by the plan's rules (the speed rule, the resume of a pause, the date stop's pause);
+/// the core's speed writer reads the same key. Pure.
+pub(crate) fn clock_owned(plan: &Value) -> bool {
+    plan["speed"]["owner"] != json!("none")
+}
+
 pub(super) fn step(
     state: &mut State,
     tools: &dyn Tools,
@@ -700,6 +713,7 @@ pub(super) fn step(
 ) -> Result<Option<String>> {
     if strings(&plan["manage"], "off").iter().any(|r| r == RULE)
         || plan["speed"] == json!(false)
+        || !clock_owned(plan)
         || state.skipped(now, "spd", "x")
     {
         return Ok(None);
@@ -1219,7 +1233,27 @@ mod tests {
     /// a pause nobody marked is resumed after its grace; a marked one stands.
     #[test]
     fn s1936_a_pause_nobody_marked_is_resumed_after_its_grace() {
-        let plan = json!({"operations": [{"id": "op_low", "enemies": ["HOL"]}]});
+        // not alone (multiplayer, a host): any pause stands, whatever its length
+        let shared = json!({"operations": [{"id": "op_low", "enemies": ["HOL"]}]});
+        let tools = Game::new(2, true, wars(&[], &[]));
+        let mut st = State::default();
+        set_real(4_000_000);
+        assert!(step(&mut st, &tools, &shared, "l", 1000).unwrap().is_none());
+        set_real(4_000_000 + 10 * PAUSE_GRACE);
+        st.unskip("spd", "x");
+        assert!(step(&mut st, &tools, &shared, "l", 1000).unwrap().is_none());
+        assert!(tools.sent.borrow().is_empty(), "a pause is undone only when the agent is alone");
+        // alone but the clock is not ours (speed.owner none): nothing is written either
+        let not_ours = json!({"speed": {"alone": true, "owner": "none"}});
+        assert!(!clock_owned(&not_ours) && clock_owned(&json!({"speed": {"alone": true}})));
+        let mut st = State::default();
+        set_real(4_500_000);
+        assert!(step(&mut st, &tools, &not_ours, "l", 1000).unwrap().is_none());
+        set_real(4_500_000 + 10 * PAUSE_GRACE);
+        st.unskip("spd", "x");
+        assert!(step(&mut st, &tools, &not_ours, "l", 1000).unwrap().is_none());
+        assert!(tools.sent.borrow().is_empty(), "speed.owner none writes no clock");
+        let plan = json!({"speed": {"alone": true}, "operations": [{"id": "op_low", "enemies": ["HOL"]}]});
         let tools = Game::new(2, true, wars(&[], &[]));
         let mut st = State::default();
         set_real(5_000_000);
@@ -1234,7 +1268,7 @@ mod tests {
         assert!(out.contains("resumed: true"), "{out}");
         assert_eq!(tools.sent.borrow()[0]["paused"], json!(false));
         // the owner's marker: it stands
-        let held = json!({"speed": {"hold_pause": true}});
+        let held = json!({"speed": {"alone": true, "hold_pause": true}});
         let tools = Game::new(2, true, wars(&[], &[]));
         let mut st = State::default();
         set_real(6_000_000);

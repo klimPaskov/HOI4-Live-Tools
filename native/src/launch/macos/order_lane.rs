@@ -232,6 +232,75 @@ mod tests {
         assert_eq!(family("hoi4_research_start", &args(json!({"technology": "x"}))), None);
     }
 
+    /// A recorded war bed's burst: an input order (the officer corps) took the controller and held it 6,974 ms; in the
+    /// next 160 ms ten orders came and every one was refused input_busy (two of them the army-group fronts). Replayed
+    /// in the recorded arrival order, each order entering the queue before the next is sent (a barrier on the queue's
+    /// own count, no sleeps): the module's kinds take no controller, every input order waits and is served in order
+    /// of priority then arrival, none refused.
+    #[test]
+    fn the_recorded_burst_is_served_in_priority_order_and_none_refused() {
+        use crate::controller_queue::{Gate, Priority};
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        use std::sync::{Arc, Mutex};
+        // the tools in their recorded arrival order (7 ms to 157 ms after the holder took the controller)
+        const BURST: [&str; 10] = [
+            "hoi4_train",
+            "hoi4_decision_take",
+            "hoi4_decision_take",
+            "hoi4_army_merge",
+            "hoi4_army_merge",
+            "hoi4_army_front",
+            "hoi4_decision_take",
+            "hoi4_decision_take",
+            "hoi4_army_front",
+            "hoi4_research_start",
+        ];
+        // the recorded hold fits in every waiting order's default wait: none of them is refused for it
+        const HELD: Duration = Duration::from_millis(6974);
+        assert!(HELD < Priority::Urgent.default_wait());
+        let gate = Arc::new(Gate::new());
+        let control = Arc::new(Mutex::new(Vec::<(&'static str, bool)>::new()));
+        let released = Arc::new(AtomicBool::new(false));
+        let mut lane = Vec::new();
+        let order = args(json!({"request_id": "r", "lease_token": "t"}));
+        let holder = gate.hold(&control, "hoi4_officer_corps", Priority::Economy, Instant::now() + HELD).unwrap();
+        let mut joins = Vec::new();
+        for tool in BURST {
+            if family(tool, &order).is_some() {
+                // the module lane: served at once, beside the holder
+                lane.push(tool);
+                continue;
+            }
+            let queued = gate.waiting();
+            let (g, c, r) = (gate.clone(), control.clone(), released.clone());
+            joins.push(std::thread::spawn(move || {
+                let p = Priority::of_tool(tool);
+                let mut held = g.hold(&c, tool, p, Instant::now() + p.default_wait())?;
+                let during = !r.load(Relaxed);
+                held.push((tool, during));
+                Ok::<(), crate::error::Error>(())
+            }));
+            // the barrier: this order is in the queue before the next one arrives
+            while gate.waiting() == queued {
+                std::thread::yield_now();
+            }
+        }
+        released.store(true, Relaxed);
+        drop(holder);
+        for j in joins {
+            j.join().unwrap().unwrap();
+        }
+        assert_eq!(lane.len(), 5, "{lane:?}");
+        assert!(lane.iter().all(|t| matches!(*t, "hoi4_decision_take" | "hoi4_research_start")));
+        let served = control.lock().unwrap().clone();
+        // every input order served after the holder let go, unit orders in arrival order (all urgent)
+        assert_eq!(
+            served.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            vec!["hoi4_train", "hoi4_army_merge", "hoi4_army_merge", "hoi4_army_front", "hoi4_army_front"]
+        );
+        assert!(served.iter().all(|(_, during)| !during), "{served:?}");
+    }
+
     #[test]
     fn a_declined_family_stands_aside_for_a_while() {
         assert!(!declined("lane_test_family"));

@@ -105,6 +105,29 @@ pub fn note_call(name: &str) {
 const SHARED_READS: &[&str] = &["hoi4_armies", "hoi4_supply", "hoi4_battles", "hoi4_province_controllers"];
 
 /// key -> (game hour, write epoch, body). Bounded: one game hour's reads.
+/// The game session's type as the in-process module last read it on the main thread (the server class of the
+/// session it posts to): single_player, host or client; "" before a read or without the module (answered unknown).
+/// The runtime owns the game's clock only in single player: in a multiplayer session the host's clock runs.
+static SESSION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Keep the session type a module answer states (`"session"`: a type string, or {type, server}).
+pub fn note_session(answer: &Value) {
+    let kind = answer["session"]["type"].as_str().or_else(|| answer["session"].as_str());
+    if let Some(kind) = kind.filter(|k| matches!(*k, "single_player" | "host" | "client" | "unknown")) {
+        let mut s = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        if *s != kind {
+            eprintln!("[session] {}", json!({"type": kind, "was": if s.is_empty() { "unknown" } else { s.as_str() }}));
+            *s = kind.to_string();
+        }
+    }
+}
+
+/// The session type for the picture's header (unknown before the module read it).
+pub fn session() -> String {
+    let s = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+    if s.is_empty() { "unknown".into() } else { s.clone() }
+}
+
 static SHARED: std::sync::Mutex<BTreeMap<String, (i32, u64, Value)>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn shared_get(k: &str, hour: i32, epoch: u64) -> Option<Value> {
@@ -266,10 +289,18 @@ fn day_turned(hour: i32) -> bool {
     LAST_DAY.swap(day, std::sync::atomic::Ordering::Relaxed) != day
 }
 
-/// The daily `[sections]` row (pure): per section how this picture answered it (ran, kept, shared, error) and its
+/// The daily `[sections]` row (pure): per section how this picture answered it (ran, kept, shared, error), its
 /// age in game hours since its reader last ran (`ran_at`: the hour of the image the reader last ran on; a section
-/// re-read now is 0). `held` lists the sections answered from a kept body.
-fn section_ages(hour: i32, how: &Map<String, Value>, ran_at: &BTreeMap<String, i32>) -> Value {
+/// re-read now is 0) and the age of its facts as the answer dates them (`fact_age_hours`, from `fact`: the hour
+/// its body is of; a body confirmed unchanged by its input bytes is 0, a channel section read after the image
+/// is negative). `held` lists the sections answered from a kept body; `spread_hours` how far apart the sections'
+/// hours are.
+fn section_ages(
+    hour: i32,
+    how: &Map<String, Value>,
+    ran_at: &BTreeMap<String, i32>,
+    fact: &BTreeMap<String, i32>,
+) -> Value {
     let mut out = Map::new();
     let mut held = Vec::new();
     for (k, h) in how {
@@ -278,9 +309,30 @@ fn section_ages(hour: i32, how: &Map<String, Value>, ran_at: &BTreeMap<String, i
             held.push(k.clone());
         }
         let age = if kept { ran_at.get(k).map(|r| hour - r) } else { Some(0) };
-        out.insert(k.clone(), json!({"how": h, "age_hours": age}));
+        let fact_age = hour - fact.get(k).copied().unwrap_or(hour);
+        out.insert(
+            k.clone(),
+            json!({"how": h, "age_hours": age, "fact_age_hours": fact_age}),
+        );
     }
-    json!({"hour": hour, "day": hour.div_euclid(24), "sections": out, "held": held})
+    json!({"hour": hour, "day": hour.div_euclid(24), "sections": out, "held": held,
+        "spread_hours": fact_spread(hour, fact)})
+}
+
+/// The game hour a kept body is of (pure): a body kept on its cadence is of the hour its reader last ran
+/// (`ran`); one confirmed by unchanged input bytes is of this image's hour.
+fn kept_fact_hour(cadenced: bool, ran: i32, image_hour: i32) -> i32 {
+    if cadenced {
+        ran
+    } else {
+        image_hour
+    }
+}
+
+/// How many game hours apart the sections of one picture are (pure): the image's hour and every section's own.
+fn fact_spread(image_hour: i32, fact: &BTreeMap<String, i32>) -> i32 {
+    let hours = || fact.values().copied().chain(std::iter::once(image_hour));
+    hours().max().unwrap_or(image_hour) - hours().min().unwrap_or(image_hour)
 }
 
 fn is_structural(e: &Error) -> bool {
@@ -354,6 +406,91 @@ const HOURLY_SECTIONS: &[&str] = &["alerts"];
 /// median and up to ~240 ms on a busy war hour (a 30-day war bed's reads between pictures): read every 3 game hours.
 const CADENCED_SECTIONS: &[(&str, i32)] = &[("supply", 3)];
 
+/// The sections the executor's lanes ask sized to the game (`sized: "game"`): (section, arguments, read every
+/// page). Battles: every own battle up to the read's maximum; production and construction lines and completed
+/// focuses: every page of the collection (a page holds at most the read's maximum).
+const GAME_SIZED: &[(&str, &str, bool)] = &[
+    ("battles", r#"{"limit":200}"#, false),
+    ("production", r#"{"limit":128}"#, true),
+    ("construction", r#"{"limit":128}"#, true),
+    ("focus", r#"{"limit":100}"#, true),
+];
+
+/// Pages read at most for one section (production's offset bound is 2048 lines).
+const MAX_PAGES: usize = 17;
+
+fn game_size(name: &str) -> Option<(&'static str, bool)> {
+    GAME_SIZED.iter().find(|g| g.0 == name).map(|g| (g.1, g.2))
+}
+
+/// The image store's key of a section (pure): a body sized to the game is kept apart from the model-sized one.
+fn store_key(name: &str, game: bool) -> String {
+    if game {
+        format!("{name}@game")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Every page of a paged read (`next_offset` until none, at most [`MAX_PAGES`]): the first page's answer with each
+/// list the pages share extended by the later pages, `next_offset` of the last page read, and the pages read.
+fn all_pages(
+    call: &dyn Fn(&str, &Value) -> Result<Value>,
+    tool: &str,
+    args: &Value,
+) -> Result<(Value, usize)> {
+    let mut body = call(tool, args)?;
+    let mut pages = 1;
+    while let Some(next) = body.get("next_offset").and_then(Value::as_u64) {
+        if pages >= MAX_PAGES {
+            break;
+        }
+        let mut a = args.clone();
+        a["offset"] = json!(next);
+        let page = call(tool, &a)?;
+        merge_page(&mut body, &page);
+        pages += 1;
+    }
+    Ok((body, pages))
+}
+
+/// Appends a later page to the answer so far (pure): every top-level list both hold is extended, a numeric
+/// `page_count` is summed, and `next_offset` is the later page's.
+fn merge_page(acc: &mut Value, page: &Value) {
+    let (Some(a), Some(p)) = (acc.as_object_mut(), page.as_object()) else {
+        return;
+    };
+    for (k, v) in p {
+        match (a.get_mut(k), v) {
+            (Some(Value::Array(x)), Value::Array(y)) => x.extend(y.iter().cloned()),
+            (Some(n), Value::Number(m)) if k == "page_count" => {
+                *n = json!(n.as_u64().unwrap_or(0) + m.as_u64().unwrap_or(0));
+            }
+            _ => {}
+        }
+    }
+    a.insert("next_offset".into(), p.get("next_offset").cloned().unwrap_or(Value::Null));
+}
+
+/// How a body is still cut short (pure): a paged read with a `next_offset` left, or a read showing fewer items than
+/// it counts (`shown` below `battles`). None when it is whole.
+fn truncation(body: &Value) -> Option<Value> {
+    if let Some(next) = body.get("next_offset").and_then(Value::as_u64) {
+        return Some(json!({"next_offset": next, "total": body.get("total_count").cloned().unwrap_or(Value::Null)}));
+    }
+    let shown = body.get("shown").and_then(Value::as_u64)?;
+    let total = body.get("battles").and_then(Value::as_u64)?;
+    (shown < total).then(|| json!({"shown": shown, "total": total}))
+}
+
+/// Whether a `[truncated]` row for `section` is due (once a game day per section).
+fn truncated_today(section: &str, hour: i32) -> bool {
+    static LAST: std::sync::Mutex<BTreeMap<String, i32>> = std::sync::Mutex::new(BTreeMap::new());
+    let day = hour.div_euclid(24);
+    let mut m = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    m.insert(section.to_string(), day) != Some(day)
+}
+
 /// Whether a kept body of a cadenced section is still young enough for game hour `hour` (pure).
 fn cadence_keeps(name: &str, kept_hour: i32, hour: i32) -> bool {
     CADENCED_SECTIONS
@@ -391,13 +528,14 @@ pub fn snapshot(
             "args",
             "same_hour",
             "view",
+            "sized",
         ]
         .contains(&k.as_str())
         {
             return Err(Error::new(
                 "invalid_arguments",
                 format!(
-                    "hoi4_snapshot takes sections, since, max_age_ms, args, same_hour, view; not {k}"
+                    "hoi4_snapshot takes sections, since, max_age_ms, args, same_hour, view, sized; not {k}"
                 ),
             ));
         }
@@ -424,6 +562,12 @@ pub fn snapshot(
         Some(_) => return Err(Error::new("invalid_arguments", "sections must be an array")),
     };
     let since = args.get("since").and_then(Value::as_object);
+    // the executor's lanes ask sections sized to the game, not pages capped for a language model
+    let sized = match args.get("sized") {
+        None => false,
+        Some(v) if v == "game" => true,
+        Some(_) => return Err(Error::new("invalid_arguments", "sized must be \"game\"")),
+    };
     let max_age = Duration::from_millis(
         args.get("max_age_ms")
             .and_then(Value::as_u64)
@@ -461,6 +605,9 @@ pub fn snapshot(
     let mut sections = Map::new();
     let mut sec_ms = Map::new();
     let mut how = Map::new();
+    // per section the game hour its body is of (a cadence-kept body: when its reader last ran; a channel
+    // section: the live hour after its read)
+    let mut fact_hour: BTreeMap<String, i32> = BTreeMap::new();
     sec_ms.insert("bundle".into(), json!(bundle_ms));
     for &name in &wanted {
         if name == "orders" || name == "signals" {
@@ -539,27 +686,46 @@ pub fn snapshot(
         }
         let (_, tool, raw) = SECTIONS.iter().find(|s| s.0 == name).copied().unwrap();
         let mut a: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({}));
+        // sized to the game: the lanes' arguments, kept apart from the model-sized body of the same section
+        let game = if sized { game_size(name) } else { None };
+        if let Some((g, _)) = game {
+            if let Ok(Value::Object(g)) = serde_json::from_str::<Value>(g) {
+                for (k, v) in g {
+                    a[k] = v;
+                }
+            }
+        }
+        let key = store_key(name, game.is_some());
         if let Some(Value::Object(extra)) = args.get("args").and_then(|x| x.get(name)) {
             for (k, v) in extra {
                 a[k] = v.clone();
             }
         }
         let st = Instant::now();
-        let kept = image::store().section(name).filter(|k| k.body_hash != 0);
-        // unchanged input bytes (same arguments): the reader is not run at all
-        let skip = kept.as_ref().is_some_and(|k| {
-            (cadence_keeps(name, k.hour, img.date_raw)
-                || keep_allowed(name, k.hour, img.date_raw)
+        let kept = image::store().section(&key).filter(|k| k.body_hash != 0);
+        let own_args = args.get("args").and_then(|x| x.get(name)).is_some();
+        // kept on its cadence: the body is of the hour its reader last ran
+        let cadenced = !own_args
+            && kept
+                .as_ref()
+                .is_some_and(|k| cadence_keeps(name, k.hour, img.date_raw));
+        // unchanged input bytes (same arguments): the reader is not run at all, and the body is confirmed as of
+        // this image
+        let confirmed = !own_args
+            && !cadenced
+            && kept.as_ref().is_some_and(|k| {
+                keep_allowed(name, k.hour, img.date_raw)
                     && k.input
                         .as_ref()
-                        .is_some_and(|(reads, fp)| image::fingerprint(&img, reads) == Some(*fp)))
-                && args.get("args").and_then(|x| x.get(name)).is_none()
-        });
-        if skip {
+                        .is_some_and(|(reads, fp)| image::fingerprint(&img, reads) == Some(*fp))
+            });
+        if cadenced || confirmed {
             let k = kept.unwrap();
+            let hour = kept_fact_hour(cadenced, k.hour, img.date_raw);
+            fact_hour.insert(name.into(), hour);
             sections.insert(
                 name.into(),
-                section_value(k.counter, since, name, &k.body, img.date_raw),
+                section_value(k.counter, since, name, &k.body, hour),
             );
             sec_ms.insert(name.into(), json!(ms(st)));
             how.insert(name.into(), json!("kept"));
@@ -568,9 +734,16 @@ pub fn snapshot(
         SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
         TRACE.with(|c| *c.borrow_mut() = None);
         SHARED_HITS.with(|c| c.set(0));
-        let got = call(tool, &a);
+        let (got, pages) = match game {
+            Some((_, true)) => match all_pages(call, tool, &a) {
+                Ok((b, n)) => (Ok(b), n),
+                Err(e) => (Err(e), 1),
+            },
+            _ => (call(tool, &a), 1),
+        };
         SNAP.with(|s| *s.borrow_mut() = None);
-        let trace = TRACE.with(|c| c.borrow_mut().take());
+        // a body read in several pages is never kept on a trace (the trace holds the last page's reads only)
+        let trace = TRACE.with(|c| c.borrow_mut().take()).filter(|_| pages == 1);
         if SHARED_HITS.with(|c| c.replace(0)) > 0 {
             how.insert(name.into(), json!("shared"));
         }
@@ -581,6 +754,7 @@ pub fn snapshot(
         } else {
             img.date_raw
         };
+        fact_hour.insert(name.into(), hour);
         sec_ms.insert(name.into(), json!(ms(st)));
         match got {
             Ok(body) => {
@@ -595,7 +769,7 @@ pub fn snapshot(
                     .and_then(image::Trace::into_reads)
                     .and_then(|reads| image::fingerprint(&img, &reads).map(|fp| (reads, fp)));
                 image::store().put_section(
-                    name,
+                    &key,
                     SectionKept {
                         counter,
                         body_hash: h,
@@ -605,10 +779,17 @@ pub fn snapshot(
                         hour: img.date_raw,
                     },
                 );
-                sections.insert(
-                    name.into(),
-                    section_value(counter, since, name, &body, hour),
-                );
+                let mut v = section_value(counter, since, name, &body, hour);
+                if let Some(t) = truncation(&body) {
+                    if game.is_some() && truncated_today(name, img.date_raw) {
+                        eprintln!(
+                            "[truncated] {}",
+                            json!({"hour": img.date_raw, "section": name, "pages": pages, "cut": t})
+                        );
+                    }
+                    v["truncated"] = t;
+                }
+                sections.insert(name.into(), v);
             }
             Err(e) => {
                 how.insert(name.into(), json!("error"));
@@ -651,10 +832,10 @@ pub fn snapshot(
         );
     }
     let total_ms = ms(began);
-    eprintln!(
-        "[snapshot] {}",
-        timing_row(img.date_raw, total_ms, capture_ms, &sec_ms, &how, take_between())
-    );
+    let mut row = timing_row(img.date_raw, total_ms, capture_ms, &sec_ms, &how, take_between());
+    // how many game hours apart the sections of this picture are (0: all of the image's hour)
+    row["spread_hours"] = json!(fact_spread(img.date_raw, &fact_hour));
+    eprintln!("[snapshot] {row}");
     // once per game day: every section's age (game hours since its reader last ran) and whether it was re-read or
     // held, so a section held stale is read in the log, never guessed
     if day_turned(img.date_raw) {
@@ -665,9 +846,15 @@ pub fn snapshot(
             .collect();
         let ran_at: BTreeMap<String, i32> = answered
             .keys()
-            .filter_map(|k| image::store().section(k).map(|s| (k.clone(), s.hour)))
+            .filter_map(|k| {
+                let kept = |key: &str| image::store().section(key).map(|s| (k.clone(), s.hour));
+                if sized { kept(&store_key(k, true)).or_else(|| kept(k)) } else { kept(k) }
+            })
             .collect();
-        eprintln!("[sections] {}", section_ages(img.date_raw, &answered, &ran_at));
+        eprintln!(
+            "[sections] {}",
+            section_ages(img.date_raw, &answered, &ran_at, &fact_hour)
+        );
     }
     let clock_fields = &clock_body;
     Ok(json!({
@@ -679,6 +866,8 @@ pub fn snapshot(
         "speed": clock_fields.get("speed").cloned().unwrap_or(Value::Null),
         "paused": clock_fields.get("paused").cloned().unwrap_or(Value::Null),
         "image": img.summary(),
+        // single_player, host, client or unknown: whether the runtime owns the clock (only in single player)
+        "session": session(),
         "ms": {"total": total_ms, "capture": capture_ms, "sections": sec_ms},
         "sections": sections,
     }))
@@ -1241,6 +1430,19 @@ mod tests {
     /// A war bed (1.20.2): the picture's armies and divisions reads were made again by tool calls of the same game hour.
     /// One read is shared in its hour while nothing is written; a new hour or a write reads again.
     #[test]
+    fn the_session_type_is_kept_from_a_hello_or_an_armies_answer() {
+        // before any module read: unknown (the core then cannot assume it owns the clock)
+        note_session(&json!({"ok": true}));
+        note_session(&json!({"session": {"type": "host", "server": "14CNetworkServer"}}));
+        assert_eq!(session(), "host");
+        note_session(&json!({"session": "single_player"}));
+        assert_eq!(session(), "single_player");
+        // a value the module never states is not kept
+        note_session(&json!({"session": "sideways"}));
+        assert_eq!(session(), "single_player");
+    }
+
+    #[test]
     fn a_read_is_shared_within_its_hour_until_a_write() {
         let k = key("hoi4_armies", &json!({"threat": false, "t": "share-test"}));
         let e = image::write_epoch();
@@ -1526,13 +1728,60 @@ mod tests {
         how.insert("battles".into(), json!("kept"));
         how.insert("armies".into(), json!("ran"));
         let ran_at: BTreeMap<String, i32> = [("battles".to_string(), 100), ("armies".to_string(), 172)].into_iter().collect();
-        let row = section_ages(172, &how, &ran_at);
-        assert_eq!(row["sections"]["battles"], json!({"how": "kept", "age_hours": 72}));
-        assert_eq!(row["sections"]["armies"], json!({"how": "ran", "age_hours": 0}));
+        // battles confirmed by its input bytes (of this image), armies read live an hour after the image
+        let fact: BTreeMap<String, i32> = [("battles".to_string(), 172), ("armies".to_string(), 173)].into_iter().collect();
+        let row = section_ages(172, &how, &ran_at, &fact);
+        assert_eq!(row["sections"]["battles"], json!({"how": "kept", "age_hours": 72, "fact_age_hours": 0}));
+        assert_eq!(row["sections"]["armies"], json!({"how": "ran", "age_hours": 0, "fact_age_hours": -1}));
         assert_eq!(row["held"], json!(["battles"]));
+        assert_eq!(row["spread_hours"], json!(1));
         assert_eq!(row["day"], json!(7));
         assert!(day_turned(24 * 9_000));
         assert!(!day_turned(24 * 9_000 + 5), "one row a game day");
         assert!(day_turned(24 * 9_001));
+    }
+
+    #[test]
+    fn a_section_sized_to_the_game_reads_every_page_and_says_when_it_is_still_cut() {
+        // three pages of two lines; the reader answers by offset
+        let call = |_: &str, a: &Value| -> Result<Value> {
+            let off = a["offset"].as_u64().unwrap_or(0);
+            let next = if off + 2 < 6 { json!(off + 2) } else { Value::Null };
+            Ok(json!({"total_count": 6, "page_count": 2, "next_offset": next,
+                "lines": [off, off + 1], "unsupported": []}))
+        };
+        let (body, pages) = all_pages(&call, "hoi4_production_lines", &json!({"limit": 2})).unwrap();
+        assert_eq!(pages, 3);
+        assert_eq!(body["lines"], json!([0, 1, 2, 3, 4, 5]));
+        assert_eq!(body["page_count"], json!(6));
+        assert!(body["next_offset"].is_null());
+        assert_eq!(truncation(&body), None);
+        // a collection longer than the page bound stays marked
+        let endless = |_: &str, a: &Value| -> Result<Value> {
+            Ok(json!({"total_count": 9999, "next_offset": a["offset"].as_u64().unwrap_or(0) + 1, "lines": [1]}))
+        };
+        let (body, pages) = all_pages(&endless, "hoi4_production_lines", &json!({})).unwrap();
+        assert_eq!(pages, MAX_PAGES);
+        assert_eq!(truncation(&body).unwrap()["total"], json!(9999));
+        // battles: fewer shown than fought
+        assert_eq!(truncation(&json!({"battles": 230, "shown": 200})), Some(json!({"shown": 200, "total": 230})));
+        assert_eq!(truncation(&json!({"battles": 12, "shown": 12})), None);
+        assert_eq!(game_size("battles"), Some((r#"{"limit":200}"#, false)));
+        assert_eq!(game_size("armies"), None);
+        assert_eq!(store_key("battles", true), "battles@game");
+        assert_eq!(store_key("battles", false), "battles");
+        assert!(truncated_today("production", 24 * 500));
+        assert!(!truncated_today("production", 24 * 500 + 3));
+    }
+
+    #[test]
+    fn a_body_kept_on_its_cadence_is_dated_when_its_reader_ran_and_a_confirmed_one_by_the_image() {
+        assert_eq!(kept_fact_hour(true, 100, 102), 100);
+        assert_eq!(kept_fact_hour(false, 100, 102), 102);
+        let fact: BTreeMap<String, i32> = [("supply".to_string(), 100)].into_iter().collect();
+        let v = section_value(5, None, "supply", &json!({"x": 1}), kept_fact_hour(true, 100, 102));
+        assert_eq!(v["hour"], json!(100));
+        assert_eq!(fact_spread(102, &fact), 2);
+        assert_eq!(fact_spread(102, &BTreeMap::new()), 0);
     }
 }
