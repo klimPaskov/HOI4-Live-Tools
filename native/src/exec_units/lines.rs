@@ -1135,7 +1135,110 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // THE ATTACK AS THE READ SHOWS IT, one row a game day: the share of the group's divisions
         // on a front that carries an offensive, the battles they attack in, the enemy's surrender
         // progress a day and the days to its capitulation at that pace against the deadline
-        attack_read(p, w, ledger, hour, &roots, &armies, executing, &mut records);
+        let stalled = attack_read(p, w, ledger, hour, &roots, &armies, executing, &mut records);
+        // A STALLED ATTACK IS RE-PLANNED, never left (live beds: one offensive at a far state read
+        // 0 of 1 for 60 days while three of five roots held no offensive; one objective kept for 27
+        // days at a pace that missed the deadline): the first re-plan is the broad line across the
+        // enemy states facing every root (every root takes it), the next the next objective with
+        // the stalled ones taken out; the new offensive goes first, the stalled ones are removed
+        // once it is applied
+        if stalled && executing && !ledger.replan.contains_key(g) {
+            let theirs = |s: &StateId| w.states.get(s).and_then(|x| x.owner.as_deref()).is_some_and(|o| p.enemies.iter().any(|e| e == o));
+            let olds: Vec<&super::world::PlanOrder> = w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter())
+                .flat_map(|o| o.children.iter()).filter(|o| o.kind == "offensive" && o.states.iter().any(theirs)).collect();
+            let n = ledger.replanned.get(g).map_or(0, |x| x.1) + 1;
+            ledger.replan.insert(g.clone(), control::Replan { hour, n, stalled: olds.iter().map(|o| o.id).collect(),
+                stalled_states: olds.iter().flat_map(|o| o.states.iter().copied()).collect() });
+        }
+        if let Some(rp) = ledger.replan.get(g).cloned() {
+            let okey = format!("{gobj}|offensive");
+            let posted = ledger.sent.get(&okey).filter(|sv| sv.cause.starts_with(&format!("{}:replan{}:", p.op, rp.n)));
+            match posted.map(|sv| sv.state.clone()) {
+                Some(SentState::Applied) => {
+                    // the stalled offensives go, one a pass; then the re-plan is complete
+                    let next_del = rp.stalled.iter().find(|id| !ledger.sent.contains_key(&format!("{gobj}|delete:{id}")));
+                    match next_del {
+                        Some(id) => {
+                            let key = format!("{gobj}|delete:{id}");
+                            let cause = format!("{}:replan{}:remove:{id}", p.op, rp.n);
+                            let oid = format!("u:{hour}:{:016x}", control::fxhash(&key));
+                            ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: oid.clone() });
+                            records.push(json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": "hoi4_army_plan", "group_plan": true,
+                                "args": {"army": g, "delete_order": id}, "reason": format!("{}: the stalled offensive {id} is removed; the re-planned one stands", p.op)}));
+                            orders.push(Order { id: oid, lane: LANE, tool: "hoi4_army_plan".into(), args: json!({"army": g, "delete_order": id}),
+                                objects: vec![format!("army_group:{g}")], cause, value: 3.5, expect: None, undoes: vec![] });
+                        }
+                        None => {
+                            ledger.replan.remove(g);
+                            ledger.replanned.insert(g.clone(), (hour, rp.n));
+                            records.push(json!({"kind": "replan_done", "operation": p.op, "group": g, "hour": hour, "replan": rp.n,
+                                "reason": "the re-planned offensive stands and the stalled ones are removed: the next stall is judged on a day after this"}));
+                        }
+                    }
+                }
+                Some(SentState::Pending) => {}
+                _ => {
+                    // the new offensive: the broad line on an odd re-plan, the next objective on an even one
+                    let refused = posted.filter(|sv| matches!(sv.state, SentState::Refused(_))).map(|sv| sv.cause.ends_with(":line"));
+                    if refused == Some(false) {
+                        // the next objective refused too: the attack stands as it is until the next stall
+                        ledger.replan.remove(g);
+                        ledger.replanned.insert(g.clone(), (hour, rp.n));
+                        records.push(json!({"kind": "replan_done", "operation": p.op, "group": g, "hour": hour, "replan": rp.n,
+                            "reason": "the re-planned offensive was refused: the attack stands as it is until the next stall"}));
+                        continue;
+                    }
+                    let broad = rp.n % 2 == 1 && refused.is_none();
+                    let form: Option<(String, Value, String)> = if broad {
+                        let mut facing: Vec<StateId> = Vec::new();
+                        for r in &roots {
+                            for (_, _, st) in root_forms(w, r, &p.enemies, p.objective) {
+                                for x in st {
+                                    if !facing.contains(&x) {
+                                        facing.push(x);
+                                    }
+                                }
+                            }
+                        }
+                        facing.truncate(12);
+                        facing.first().map(|f| {
+                            let mut args = json!({"army": g, "state_id": f});
+                            if facing.len() >= 2 {
+                                args["states"] = json!(facing);
+                            }
+                            ("line".to_string(), args, format!("the broad line across the {} enemy states facing the group's roots {facing:?}", facing.len()))
+                        })
+                    } else {
+                        let out = ledger.objective_out.entry(g.clone()).or_default();
+                        for s in &rp.stalled_states {
+                            out.entry(*s).or_insert_with(|| "stalled".into());
+                        }
+                        next_objective(w, p, &line, ledger.objective_out.get(g)).map(|(obj, far, why)| {
+                            let args = match far {
+                                Some(far) => json!({"army": g, "state_id": obj, "states": far}),
+                                None => group_line(w, p, obj),
+                            };
+                            (format!("{obj}"), args, why)
+                        })
+                    };
+                    match form {
+                        Some((name, args, why)) => {
+                            if let Some((o, r)) = push(ledger, &gobj, "offensive", "hoi4_army_offensive", args,
+                                format!("{}:replan{}:{name}", p.op, rp.n), 3.0, SETTLE,
+                                format!("{}: the attack stalled (re-plan {}): {why}; the stalled offensives {:?} go once it stands", p.op, rp.n, rp.stalled)) {
+                                orders.push(o);
+                                records.push(r);
+                            }
+                        }
+                        None => {
+                            // nothing to re-plan to: the attack stands as it is
+                            ledger.replan.remove(g);
+                            ledger.replanned.insert(g.clone(), (hour, rp.n));
+                        }
+                    }
+                }
+            }
+        }
         if executing {
             ledger.idle_since.remove(g);
             ledger.gate.remove(g);
@@ -1303,13 +1406,14 @@ fn planning_of(armies: &[&super::world::Army]) -> Option<f64> {
 
 /// The day's attack read of one group (see simple_war).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: GameHour, roots: &[&super::world::PlanOrder], armies: &[&super::world::Army], executing: bool, records: &mut Vec<Value>) {
+pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: GameHour, roots: &[&super::world::PlanOrder], armies: &[&super::world::Army], executing: bool, records: &mut Vec<Value>) -> bool {
     let g = &p.group;
     if !executing && !ledger.attack_day.contains_key(g) {
-        return;
+        return false;
     }
     let surrender = p.enemies.iter().filter_map(|e| w.surrender.get(e)).copied().max_by(|a, b| a.0.total_cmp(&b.0));
-    let day = ledger.attack_day.entry(g.clone()).or_insert_with(|| control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), ..Default::default() });
+    let line_now = front_line(w, p, armies);
+    let day = ledger.attack_day.entry(g.clone()).or_insert_with(|| control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), line: line_now.clone(), ..Default::default() });
     day.read_hours += 1;
     if executing {
         day.executing_hours += 1;
@@ -1338,9 +1442,9 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
         }
     }
     if hour - day.start < DAY {
-        return;
+        return false;
     }
-    let day = ledger.attack_day.insert(g.clone(), control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), ..Default::default() }).unwrap_or_default();
+    let day = ledger.attack_day.insert(g.clone(), control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), line: line_now.clone(), ..Default::default() }).unwrap_or_default();
     // the share of the group's divisions on a front that carries an offensive: the roots, else
     // the armies' own plans (the per-army form)
     let (on_off, all) = if !roots.is_empty() {
@@ -1387,6 +1491,7 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
             "hour": hour, "share_on_offensive": share,
             "reason": "the group's plan executed a whole game day and its divisions attacked in no battle: a front that executes is not an attack"}));
     }
+    let mut stalled = false;
     if day.executing_hours > 0 {
         if let (Some(l), Some((now, limit))) = (left, surrender) {
             let short = match to_cap { Some(d) => d > l, None => now < limit };
@@ -1394,9 +1499,30 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
                 records.push(json!({"kind": "fault", "fault": "pace_short", "code": "pace_short", "operation": p.op, "group": g, "hour": hour,
                     "surrender": now, "surrender_per_day": rate, "days_to_capitulation": to_cap, "days_to_deadline": l, "share_on_offensive": share,
                     "reason": "at the day's pace of the enemy's surrender progress the war outlasts the operation's deadline"}));
+                // A STALL: a whole day executing, the pace short of the deadline and the line
+                // where it stood at the day's start (no ground moved), on a day that began after
+                // the group's last re-plan was complete
+                let after_replan = ledger.replanned.get(g).is_none_or(|h| day.start > h.0);
+                stalled = day.executing_hours == day.read_hours && !day.line.is_empty() && day.line == line_now && after_replan;
+                if stalled {
+                    records.push(json!({"kind": "fault", "fault": "attack_stalled", "code": "attack_stalled", "operation": p.op, "group": g, "hour": hour,
+                        "days_to_capitulation": to_cap, "days_to_deadline": l, "line_provinces": line_now.len(),
+                        "reason": "a whole game day executing with the pace short of the deadline and the front line where it stood: the attack is re-planned"}));
+                }
             }
         }
     }
+    stalled
+}
+
+/// The group's front line now: its root fronts' provinces, else its armies' own fronts'.
+fn front_line(w: &World, p: &GroupPlan, armies: &[&super::world::Army]) -> BTreeSet<super::world::ProvId> {
+    let roots: BTreeSet<super::world::ProvId> = w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter())
+        .filter(|o| o.kind == "front").flat_map(|o| o.provinces.iter().copied()).collect();
+    if !roots.is_empty() {
+        return roots;
+    }
+    armies.iter().flat_map(|a| a.orders.iter()).filter(|o| o.kind == "front").flat_map(|o| o.provinces.iter().copied()).collect()
 }
 
 /// Whether the army holds a live offensive of its own (its plan or a line under it).
