@@ -179,6 +179,9 @@ pub struct Ledger {
     pub idle_since: BTreeMap<String, GameHour>,
     /// army -> the hour its plan was first seen executing (the stall clock's start)
     pub executing_since: BTreeMap<String, GameHour>,
+    /// an order form the game did not apply, by its ledger key: (failures, the last code). Two
+    /// failures, or one route failure, replace the form by the next that gives the same effect
+    pub form_fails: BTreeMap<String, (u32, String)>,
 }
 
 impl Ledger {
@@ -246,7 +249,10 @@ impl Ledger {
             let shown = match kind {
                 "execute" => {
                     let want = parts.next().is_none_or(|x| x != "false");
-                    (!armies.is_empty()).then(|| armies.iter().all(|a| a.executing == want))
+                    // a group's plan executes on its root front (its armies' own flags may stay
+                    // false under it): the root's flag, else every army's
+                    let root = obj.starts_with("group:") && group_orders.iter().any(|o| o.kind == "front" && o.executing == want);
+                    (!armies.is_empty() || root).then(|| root || armies.iter().all(|a| a.executing == want))
                 }
                 "front" => Some(group_orders.iter().any(|o| o.kind == "front")),
                 "offensive" => Some(group_orders.iter().any(|o| o.kind == "offensive" || o.children.iter().any(|c| c.kind == "offensive"))),
@@ -259,6 +265,12 @@ impl Ledger {
                 }
                 Some(false) => {
                     drop.push(k.clone());
+                    // a group form not shown by the read: a failure of that form
+                    if obj.starts_with("group:") {
+                        let f = self.form_fails.entry(k.clone()).or_insert((0, String::new()));
+                        f.0 += 1;
+                        f.1 = "not_shown_in_read".into();
+                    }
                     "not shown in the armies read: decided again"
                 }
                 None => {
@@ -272,6 +284,26 @@ impl Ledger {
             self.sent.remove(&k);
         }
         records
+    }
+
+    /// The failures of the order form under `key`, counted once each: a row the game refused
+    /// (one route failure counts as two: the form cannot reach the game) is taken off so the
+    /// next form, or the same form once more, may go this hour. Returns (failures, last code).
+    pub fn form_failures(&mut self, key: &str) -> (u32, String) {
+        if let Some(SentState::Refused(c)) = self.sent.get(key).map(|s| s.state.clone()) {
+            // an order that never reached the game (a call's end) is no answer about the form:
+            // it goes again as it was
+            if c == NEVER_RAN {
+                self.sent.remove(key);
+                return self.form_fails.get(key).cloned().unwrap_or((0, String::new()));
+            }
+            let route = c.contains("channel") || c.contains("route");
+            let f = self.form_fails.entry(key.to_string()).or_insert((0, String::new()));
+            f.0 += if route { 2 } else { 1 };
+            f.1 = c;
+            self.sent.remove(key);
+        }
+        self.form_fails.get(key).cloned().unwrap_or((0, String::new()))
     }
 
     /// Fold this lane's outcomes in.
@@ -596,10 +628,14 @@ pub fn control_with(
             continue;
         }
         if let Some(army) = &d.army {
-            // no division leaves a running operation's group for an army outside it
+            // no division leaves an army of a running operation's group, for an army outside it
+            // or inside it: the group front spreads its divisions itself (a live war bed: Army
+            // 22 fell from 21 to 12 by border-share transfers to two armies of the same group,
+            // each a reset of the divisions' orders mid-war for no change of the group's line)
             if let Intent::Transfer { into } = &it {
-                if p.never_stop.contains(army) && !p.never_stop.contains(into) {
-                    out.held.push((id.clone(), format!("{army} is in a running operation's group: no transfer to {into}")));
+                if p.never_stop.contains(army) {
+                    let where_ = if p.never_stop.contains(into) { "inside the group" } else { "outside it" };
+                    out.held.push((id.clone(), format!("{army} is in a running operation's group: no transfer to {into} ({where_})")));
                     continue;
                 }
             }
