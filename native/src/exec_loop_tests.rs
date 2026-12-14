@@ -982,3 +982,61 @@ fn a_pause_our_order_left_is_undone_and_another_is_left_alone_on_recorded_rows()
     assert_eq!(w.look(2, false, &[], None, None, t0, &mut r, &mut fl), PauseAct::Nothing);
     assert!(r.iter().any(|x| x["kind"] == "pause_undone" && x["tries"] == 1));
 }
+
+/// THE OLD TICK'S WAITING WORK SETS A CEILING, ONE STEP AT A TIME, over a recorded war bed's
+/// cadence rows (the tick's runs and its lanes a game day without a turn, by game hour, from the
+/// hosted core's 30 war days, where the speed stood at the top for 2,173 of 2,789 hours): each
+/// fault row becomes the waiting fact's `lanes_without_turn` at its hour, each day row a fact with
+/// nothing waiting. The ceiling steps down one a game day while lanes starve, never two in a day,
+/// names the lanes, and goes again one step a clean day until the top; no fact, no ceiling; a
+/// paused game gets no speed write.
+#[test]
+fn the_tick_s_waiting_work_steps_the_speed_down_one_a_day_over_recorded_cadence_rows() {
+    // (hour offset from the first row, lanes a game day without a turn; 0 = a day row, runs only)
+    const ROWS: [(i64, usize); 33] = [
+        (0, 12), (29, 12), (69, 52), (116, 52), (149, 52), (188, 52), (224, 52), (309, 52), (961, 52), (1106, 52),
+        (1253, 52), (1355, 52), (1456, 52), (1568, 52), (1726, 52), (1844, 52), (1971, 52), (1995, 2), (2006, 2),
+        (2032, 52), (2073, 0), (2075, 52), (2101, 26), (2130, 52), (2215, 24), (2220, 6), (2244, 2), (2271, 2),
+        (2294, 2), (2316, 1), (2341, 1), (2400, 0), (2424, 0),
+    ];
+    assert!(tick_wait(None, 10).is_none(), "no fact: the tick is not hosted, nothing waits");
+    assert!(tick_wait(Some(&json!({"hour": 0, "waiting": false})), 10).is_none());
+    assert!(tick_wait(Some(&json!({"hour": 0, "waiting": false})), DAY).is_some(), "a fact a game day old: no lane had a turn");
+    assert!(tick_wait(Some(&json!({"hour": 0, "waiting": true, "order_due": true, "steps": ["research"]})), 1).unwrap().contains("research"));
+    let t0 = Instant::now();
+    let mut p = SpeedPolicy { at_war: true, ..Default::default() };
+    let (mut speed, mut top_hours, mut fact) = (4u8, 0u32, None::<Value>);
+    let mut downs: Vec<GameHour> = Vec::new();
+    let end = ROWS[ROWS.len() - 1].0 + 6 * DAY;
+    for h in 0..end {
+        if let Some((_, n)) = ROWS.iter().find(|(at, _)| *at == h) {
+            let lanes: Vec<String> = (0..*n).map(|i| format!("lane{i}")).collect();
+            fact = Some(json!({"hour": h, "waiting": false, "order_due": false, "lanes_without_turn": lanes}));
+        }
+        // after the last row the tick runs every hour with nothing waiting
+        if h > ROWS[ROWS.len() - 1].0 {
+            fact = Some(json!({"hour": h, "waiting": false}));
+        }
+        p.tick_wait = tick_wait(fact.as_ref(), h);
+        if let Some(w) = p.want(h, Some(speed), false, None, false, t0) {
+            let v = w["speed"].as_u64().unwrap() as u8;
+            if v < speed {
+                downs.push(h);
+                assert!(p.last_reason.contains("lanes") || p.last_reason.contains("tick"), "{}", p.last_reason);
+            }
+            speed = v;
+        }
+        if speed == 4 && h <= ROWS[ROWS.len() - 1].0 {
+            top_hours += 1;
+        }
+    }
+    eprintln!("[tick ceiling] top {top_hours} of {} hours; steps down at {downs:?}; end speed {speed}", ROWS[ROWS.len() - 1].0);
+    assert!(!downs.is_empty() && downs[0] == 0, "the first starved fact steps down at once");
+    assert!(downs.windows(2).all(|w| w[1] - w[0] >= DAY), "never two steps down in a game day: {downs:?}");
+    assert!(top_hours < 100, "the top no longer stands while lanes starve: {top_hours}");
+    assert_eq!(speed, 4, "clean game days bring it back to the top");
+    assert!(p.tick_cap.is_none(), "the ceiling goes at the top");
+    // a paused game gets no speed write, ceiling or not
+    p.tick_wait = Some("lanes".into());
+    assert_eq!(p.want(end + 1, Some(4), true, None, false, t0), None);
+}

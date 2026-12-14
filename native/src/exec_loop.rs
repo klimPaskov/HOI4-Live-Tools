@@ -158,6 +158,14 @@ pub struct SpeedPolicy {
     pub war_miss: bool,
     /// set by the core each hour: the player is at war
     pub at_war: bool,
+    /// set by the core each hour from the old tick's waiting fact (`tick:waiting`): why tick
+    /// work waits (its steps with an order due, or lanes a game day without a turn); None when
+    /// nothing of the tick's is due
+    pub tick_wait: Option<String>,
+    /// the ceiling the tick's waiting work sets: (internal speed, the hour it last moved)
+    tick_cap: Option<(u8, GameHour)>,
+    /// the ceiling's last reason
+    pub tick_last: String,
 }
 
 impl Default for SpeedPolicy {
@@ -183,9 +191,31 @@ impl Default for SpeedPolicy {
             war: None,
             war_miss: false,
             at_war: false,
+            tick_wait: None,
+            tick_cap: None,
+            tick_last: String::new(),
         }
     }
 }
+
+/// Why the old tick's work waits, from its waiting fact (`tick:waiting`, written when a tick run
+/// ends): its steps with an order due (`order_due`), or the lanes a game day without a turn (the
+/// fact's `lanes_without_turn` when it carries them; else a fact a game day old: no tick run
+/// ended in a game day, so no lane had a turn). No fact: the tick is not hosted, nothing waits.
+pub fn tick_wait(fact: Option<&Value>, hour: GameHour) -> Option<String> {
+    let f = fact?;
+    let at = f["hour"].as_i64()?;
+    let steps = f["steps"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let starved: Vec<&str> = f["lanes_without_turn"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if f["waiting"] == json!(true) && f["order_due"] == json!(true) {
+        return Some(format!("tick steps with an order due: {}", if steps.is_empty() { "unnamed" } else { &steps }));
+    }
+    if !starved.is_empty() {
+        return Some(format!("{} tick lanes a game day without a turn: {}", starved.len(), starved.iter().take(6).copied().collect::<Vec<_>>().join(", ")));
+    }
+    (hour - at >= DAY).then(|| format!("no tick run ended for {} game hours: no tick lane had a turn", hour - at))
+}
+
 
 impl SpeedPolicy {
     /// The window: one game day of hours.
@@ -261,6 +291,63 @@ impl SpeedPolicy {
     /// order's args and records the reason.
     pub fn want(&mut self, hour: GameHour, speed: Option<u8>, paused: bool, pressure: Option<String>, hold: bool, now: Instant) -> Option<Value> {
         let s = speed?;
+        // THE OLD TICK'S WAITING WORK SETS A CEILING, ONE STEP AT A TIME (q67 beds: the tick ran
+        // 4 times in 5 peace days and once a game day at war, every lane a game day without a
+        // turn each day, while the speed stood at the top 775 of 777 and 2,173 of 2,789 hours):
+        // down one when tick work with an order due waits or a lane went a game day without a
+        // turn, and down one more each further game day it still does; up one after a game day
+        // with none; the ceiling goes when it is back at the top (then nothing of the tick's is
+        // due and the top is the speed)
+        if !paused {
+            let top = self.max;
+            let cap = match (self.tick_cap, &self.tick_wait) {
+                (None, Some(why)) => {
+                    let v = s.min(top).saturating_sub(1);
+                    self.tick_reason(format!("the old tick's work waits ({why}): one step down"), hour);
+                    Some((v, hour))
+                }
+                (Some((v, at)), Some(why)) if hour - at >= DAY => {
+                    self.tick_reason(format!("the old tick's work still waits a game day on ({why}): one step down"), hour);
+                    Some((v.saturating_sub(1), hour))
+                }
+                (Some((v, at)), None) if hour - at >= DAY => {
+                    if v + 1 >= top {
+                        self.tick_reason("a game day with none of the old tick's work waiting: the ceiling goes".into(), hour);
+                        None
+                    } else {
+                        self.tick_reason("a game day with none of the old tick's work waiting: one step up".into(), hour);
+                        Some((v + 1, hour))
+                    }
+                }
+                (c, _) => c,
+            };
+            self.tick_cap = cap;
+        }
+        let want = self.want_below_cap(hour, s, paused, pressure, hold, now);
+        // (a paused game gets no speed write: a pause is the pause watch's)
+        if paused {
+            return want;
+        }
+        let Some((cap, _)) = self.tick_cap else { return want };
+        // the ceiling applies to what the rules want and to the speed the game runs at
+        let target = want.as_ref().and_then(|w| w["speed"].as_u64()).map_or(s, |v| v as u8);
+        if target <= cap {
+            return want;
+        }
+        if s == cap || self.asked.is_some_and(|(a, h)| a == cap && hour - h < 6) {
+            return None;
+        }
+        self.asked = Some((cap, hour));
+        self.last_change = Some(hour);
+        self.last_reason = format!("{} (ceiling: the game's speed {})", self.tick_last, u32::from(cap) + 1);
+        Some(json!({"speed": cap}))
+    }
+
+    fn tick_reason(&mut self, why: String, hour: GameHour) {
+        self.tick_last = format!("hour {hour}: {why}");
+    }
+
+    fn want_below_cap(&mut self, hour: GameHour, s: u8, paused: bool, pressure: Option<String>, hold: bool, now: Instant) -> Option<Value> {
         if paused {
             // a pause is undone only when an order of ours began it (PauseWatch); one nobody of
             // ours made is left alone: the speed writer neither resumes it nor writes over it
@@ -1386,6 +1473,7 @@ impl Core {
         // orders waited, one own state lost, 544 open fault rows, the speed at the top 97%)
         let lane_open = self.mem.get("units:operation").filter(|v| v["hour"].as_i64().is_some_and(|h| pic.hour - h <= DAY))
             .map(|v| v["open"].as_u64().unwrap_or(0)).unwrap_or(0);
+        self.speed.tick_wait = tick_wait(self.mem.get(crate::tick_cadence::WAITING_ROW), pic.hour);
         self.speed.at_war = at_war;
         self.speed.war_miss = missed && at_war && (units_waiting > 0 || lane_open > 0);
         // the operation the units lane runs (its last word within a game day)
