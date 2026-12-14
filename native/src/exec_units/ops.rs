@@ -686,6 +686,13 @@ fn axes_against(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>) 
 /// axis of it. A war that exists is fought from its first day: the prepare wait is one day (the
 /// lines are drawn and planning builds under them), not the planned operations' two weeks.
 pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -> Option<Operation> {
+    // ONE OFFENSIVE WAR AT A TIME: while a land operation runs, every other war's border is held
+    // (a front, no offensive) by the armies standing on it; the next war is proposed when no
+    // land operation runs (live beds: a computed operation against France started one hour
+    // after Poland's and drew offensives at Alsace-Lorraine with the Polish group)
+    if known.iter().any(|o| o.owns() && o.kind == Kind::Land) {
+        return None;
+    }
     let covered: BTreeSet<&str> = known.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
     let mut gain: BTreeMap<&str, f64> = BTreeMap::new();
     for s in m.segments.iter().filter(|s| s.relation == Relation::War && !covered.contains(s.tag.as_str()) && !s.own.is_empty()) {

@@ -864,3 +864,16 @@ fn the_clock_write_is_taken_only_if_the_read_back_shows_the_target() {
     assert!(clock_read_back(&keys, Some(3)));
     assert_eq!(clock_of_answer(&keys), json!({"speed": 3}));
 }
+
+/// A re-sent offensive the tool answers `already_attached` (it stands, read back; nothing sent)
+/// is applied, never pending.
+#[test]
+fn an_already_attached_answer_is_applied() {
+    let mut core = Core::new("t", None);
+    let o = Order::new("units", "u:1:x", "hoi4_army_offensive", json!({"army": "Army Group 1", "state_id": 10}));
+    let row = json!({"id": "u:1:x", "tool": "hoi4_army_offensive", "result": "pending",
+        "receipt": {"result": "already_attached", "standing": {"offensive": 10, "front": 7, "divisions": 74, "states": [10]}}});
+    assert!(!core.take_result(o, 1, &row, true), "final, not pending");
+    assert!(core.pending.is_empty());
+    assert!(core.outcomes["units"].iter().any(|x| matches!(x.result, Result_::Applied)));
+}

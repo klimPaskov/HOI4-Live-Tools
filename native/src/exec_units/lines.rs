@@ -666,6 +666,56 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // group offensive Posted then NotApplied three times, 26 fault rows and no change): two
         // failures of a form by its read-back, or one route failure, and the next form that
         // gives the same effect goes in the same hour; the fault row names the failed form
+        // THE GROUP ROOT KEEPS ITS DIVISIONS while the group plan stands (a live war bed ended
+        // with four root fronts at 0 divisions, the 26 placed at creation taken by per-army
+        // fronts drawn later on the same border): a root front that loses divisions, and one
+        // at 0, is a fault row in the same hour naming our orders on the group's armies since
+        // the last read (none: the game's losses or another hand)
+        for o in w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter()).filter(|o| o.kind == "front") {
+            let k = format!("{g}|{}", o.id);
+            let before = ledger.root_divs.insert(k.clone(), (o.divisions, hour));
+            if let Some((n0, h0)) = before {
+                if o.divisions < n0 {
+                    let by: Vec<String> = ledger.sent.iter()
+                        .filter(|(key, s)| s.hour >= h0 && p.armies.iter().any(|a| key.starts_with(&format!("army:{a}|")) || key.contains(&format!("+{a}")))
+                            && !key.ends_with("|execute"))
+                        .map(|(key, s)| format!("{key} ({})", s.order_id))
+                        .collect();
+                    let fault = if o.divisions == 0 { "group_root_emptied" } else { "group_root_shrank" };
+                    if o.divisions == 0 || !by.is_empty() {
+                        records.push(json!({"kind": "fault", "fault": fault, "code": fault, "operation": p.op, "group": g, "front": o.id,
+                            "hour": hour, "divisions": o.divisions, "was": n0, "since": h0, "orders": by,
+                            "reason": if by.is_empty() { "the group's root front lost divisions with no order of ours on its armies: losses or another hand".to_string() }
+                                else { format!("the group's root front fell from {n0} to {} divisions after our orders on its armies", o.divisions) }}));
+                    }
+                }
+            }
+        }
+        // EXECUTING WITHOUT AN OFFENSIVE IS NO OPERATION (a live bed: armies executed bare
+        // fronts for 25 days and took nothing): with no offensive standing for the group, an army
+        // executing a bare front for a game day is a fault row, and counts once a day against
+        // the offensive's current form (the ladder moves on)
+        let bare_off = group_offensive(w, p).is_none();
+        let mut bare: Vec<(String, GameHour)> = Vec::new();
+        for a in p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])) {
+            if bare_off && a.executing && !army_offensive(w, a) {
+                let since = *ledger.bare_since.entry(a.name.clone()).or_insert(hour);
+                if hour - since >= DAY && (hour - since) % DAY == 0 {
+                    bare.push((a.name.clone(), since));
+                }
+            } else {
+                ledger.bare_since.remove(&a.name);
+            }
+        }
+        if !bare.is_empty() {
+            // once per group and game day, whatever the number of armies
+            let f = ledger.form_fails.entry(format!("{gobj}|offensive")).or_insert((0, String::new()));
+            f.0 += 1;
+            f.1 = "executing_without_offensive".into();
+            records.push(json!({"kind": "fault", "fault": "executing_without_offensive", "code": "executing_without_offensive",
+                "operation": p.op, "group": g, "armies": bare, "hour": hour,
+                "reason": "armies execute fronts with no offensive for a game day: no ground is taken; counted once against the offensive's form"}));
+        }
         let (off_fails, off_code) = ledger.form_failures(&format!("{gobj}|offensive"));
         let (ex_fails, ex_code) = ledger.form_failures(&format!("{gobj}|execute"));
         let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();

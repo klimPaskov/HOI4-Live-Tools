@@ -259,6 +259,12 @@ impl UnitsLane {
                 .flatten()
                 .filter_map(|e| e.as_str().map(str::to_string))
                 .collect();
+            // the operations' enemies first (a live bed at war with 16 countries read the first 8
+            // alphabetically: Poland never, so Warsaw's victory points were unknown and the
+            // objective fell back to a border state)
+            let mut enemies: Vec<String> = enemies.into_iter().collect();
+            let targets: BTreeSet<&String> = self.mem.ops.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter()).collect();
+            enemies.sort_by_key(|e| !targets.contains(e));
             for e in enemies.into_iter().take(8) {
                 out.push(("hoi4_states".into(), json!({"query": e, "limit": 300})));
             }
@@ -555,8 +561,40 @@ impl UnitsLane {
         let structure_in_flight = self.mem.ledger.sent.iter().any(|(k, s)| {
             s.state == control::SentState::Pending && hour - s.hour < 24 && ["|merge|", "|spill|", "|group", "|join|"].iter().any(|t| k.contains(t))
         });
+        // ... nor before the read shows the last structure orders settled: a merge Applied while
+        // the armies read still lists its source with divisions, a group or join whose armies
+        // are not yet in one group (live beds: 12 and 14 merges refused army_unknown, 4 over_cap:
+        // decided on a read from before the previous merges took effect)
+        let unsettled: Vec<String> = self
+            .mem
+            .ledger
+            .sent
+            .iter()
+            .filter(|(_, s)| s.state == control::SentState::Applied && hour - s.hour < DAY)
+            .filter_map(|(k, _)| {
+                let obj = k.strip_prefix("army:")?;
+                if let Some((from, _)) = obj.split_once("|merge|") {
+                    let shown = w.army_index.get(from).is_none_or(|i| w.armies[*i].divs.is_empty());
+                    return (!shown).then(|| k.clone());
+                }
+                let armies: Vec<&str> = if let Some((a, _)) = obj.split_once("|join|") {
+                    a.split('+').collect()
+                } else {
+                    obj.strip_suffix("|group")?.split('+').collect()
+                };
+                let groups: BTreeSet<Option<&str>> =
+                    armies.iter().map(|a| w.army_index.get(*a).and_then(|i| w.armies[*i].group.as_deref())).collect();
+                let shown = groups.len() == 1 && !groups.contains(&None);
+                (!shown).then(|| k.clone())
+            })
+            .collect();
+        if !unsettled.is_empty() && self.mem.structure_day.is_none_or(|d| hour - d >= DAY) {
+            rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": "wait",
+                "reason": format!("the read does not show {} structure orders settled yet: {}", unsettled.len(), unsettled.join(", "))}));
+        }
         if (self.mem.structure_day.is_none_or(|d| hour - d >= DAY) || army_set != self.mem.structure_armies)
             && !structure_in_flight
+            && unsettled.is_empty()
             && offered("structure", &caps).is_ok()
         {
             self.mem.structure_day = Some(hour);

@@ -1638,6 +1638,13 @@ impl Core {
     /// The receipt's result; true when the order now waits for a verdict or a sign.
     fn take_result(&mut self, o: Order, hour: GameHour, r: &Value, batched: bool) -> bool {
         let code = r["code"].as_str().unwrap_or("").to_string();
+        // the tool answered that what the order asks already stands, read back (an attached
+        // offensive re-sent): applied, never pending
+        if r["receipt"]["result"] == "already_attached" {
+            self.outcome(&o, hour, Result_::Applied);
+            self.settled.insert(o.id.clone(), (o, Result_::Applied, hour));
+            return false;
+        }
         let final_now = match r["result"].as_str() {
             Some("refused") => Some(Result_::Refused(code)),
             Some("diverged") => Some(Result_::Diverged(code)),
