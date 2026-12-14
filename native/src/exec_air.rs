@@ -485,6 +485,29 @@ pub struct AirLane {
     day_row: Option<GameHour>,
     war_seen: bool,
     told: BTreeMap<String, GameHour>,
+    /// per wing, the state its last mission read back applied named
+    flown: BTreeMap<String, i64>,
+    /// per state, the air region the game flew a mission over it in (learned from the wings)
+    learned: BTreeMap<i64, i64>,
+}
+
+/// THE AIR REGION OF A STATE, LEARNED FROM THE GAME: a wing whose mission over state S was read
+/// back applied now flies over region R, so S lies in R. The states read gives no region for some
+/// states (the axis then keys them by -S); a wing flying over R was never seen as flying over the
+/// axis and was sent the same mission again (a live 1939 war bed: KG 3 'Blitz' close support over state 87
+/// verified at six hours, the axis region read -87, the wing over region 38). Pure; learned regions
+/// fill the geo's gaps only, never replace a read.
+pub fn learn_regions(geo: &mut BTreeMap<i64, Geo>, learned: &mut BTreeMap<i64, i64>, wings: &[Wing], flown: &BTreeMap<String, i64>) {
+    for w in wings {
+        if let (Some(r), Some(st)) = (w.region, flown.get(&w.name)) {
+            learned.insert(*st, r);
+        }
+    }
+    for (st, r) in learned.iter() {
+        if let Some(g) = geo.get_mut(st) {
+            g.region.get_or_insert(*r);
+        }
+    }
 }
 
 fn player(pic: &Picture) -> Option<String> {
@@ -557,7 +580,13 @@ impl AirLane {
             let Some(sent) = self.sent.get(&o.id).cloned() else { continue };
             match &o.result {
                 Result_::Pending => continue,
-                Result_::Applied => {}
+                Result_::Applied => {
+                    if let (MISSION, Some(st)) = (sent.want.tool, sent.want.state) {
+                        for w in &sent.want.wings {
+                            self.flown.insert(w.clone(), st);
+                        }
+                    }
+                }
                 Result_::Deferred(_) => {}
                 Result_::Refused(why) | Result_::Diverged(why) => {
                     {
@@ -647,8 +676,9 @@ impl Lane for AirLane {
         };
         let ops = operations(mem);
         let phase = self.phase(pic, &ops);
-        let axis = if phase == Phase::Peace { Vec::new() } else { axis(wars, &ops, &self.geo, &self.sup) };
         let wings = wings_of(air);
+        learn_regions(&mut self.geo, &mut self.learned, &wings, &self.flown);
+        let axis = if phase == Phase::Peace { Vec::new() } else { axis(wars, &ops, &self.geo, &self.sup) };
         // no rebase before the own states are read (the air read lists other countries' bases too)
         let bases = if self.own.is_empty() { Vec::new() } else { bases_of(air, &self.own) };
         let pending: BTreeSet<String> = self.sent.values().flat_map(|s| s.want.wings.clone()).collect();

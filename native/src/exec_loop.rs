@@ -110,6 +110,19 @@ pub struct HourReport {
     pub shed: Vec<Value>,
     pub speed_hours: BTreeMap<String, GameHour>,
     pub faults: Vec<String>,
+    /// THE OUTBOX at the hour's end: orders decided and not yet handed to the poster (it had a
+    /// batch in hand), the oldest one's wait in game hours, the orders a newer decision of the same
+    /// kind replaced there, those cut as older than their kind's tolerance, the batch's cap
+    pub outbox: usize,
+    pub outbox_wait_max: GameHour,
+    pub superseded: usize,
+    pub stale_cut: usize,
+    pub post_cap: Option<usize>,
+    /// orders waiting for the input route (no in-process route for their kind), counted apart
+    pub input_queue: usize,
+    /// the held speed's change this hour and why ([`SpeedPolicy::keep_up`]); the speed held
+    pub speed_choice: Option<Value>,
+    pub speed_held: Option<u8>,
 }
 
 impl HourReport {
@@ -119,15 +132,18 @@ impl HourReport {
             "ms": {"picture": self.picture_ms, "picture_parts": self.picture_parts, "decide": self.decide_ms, "lanes": self.lanes_ms, "records": self.records_ms, "send": self.send_ms, "total": self.total_ms, "between": self.between},
             "lanes": self.lanes_run, "sent": self.sent, "alone": self.alone, "unreceipted": self.unreceipted,
             "refused": self.refused, "deferred": self.deferred,
-            "judged": self.judged, "settled_at_send": self.settled_at_send, "speed_order": self.speed_order, "missed_with_work": self.missed_with_work, "speed": self.speed, "speed_reason": self.speed_reason, "speed_verdict": self.speed_verdict, "speed_term": self.speed_term, "tick_wait": self.tick_wait, "shed": self.shed, "speed_hours": self.speed_hours, "faults": self.faults})
+            "judged": self.judged, "settled_at_send": self.settled_at_send, "speed_order": self.speed_order, "missed_with_work": self.missed_with_work, "speed": self.speed, "speed_reason": self.speed_reason, "speed_verdict": self.speed_verdict, "speed_term": self.speed_term, "tick_wait": self.tick_wait, "shed": self.shed, "speed_hours": self.speed_hours, "faults": self.faults,
+            "outbox": self.outbox, "outbox_wait_max": self.outbox_wait_max, "superseded": self.superseded, "stale_cut": self.stale_cut,
+            "post_cap": self.post_cap, "input_queue": self.input_queue,
+            "speed_choice": self.speed_choice, "speed_held": self.speed_held.map(|v| v + 1)})
     }
 }
 
 /// THE SPEED WRITER (the owner: "as fast as possible always"; and the clock is the agent's only
 /// when it owns it: see [`clock_ours`]). When the core owns the clock it asks for the plan's top
-/// speed (`max`) and keeps it. Nothing lowers it: work that does not fit before the next game hour
-/// is shed by priority (the hour's load shedding, [`shed_plan`]), never paid for with a slower
-/// game. A paused game gets no speed write (a pause is [`PauseWatch`]'s).
+/// speed (`max`), held lower only while the core does not keep up ([`SpeedPolicy::keep_up`]: the
+/// owner's "fastest speed it keeps up with"); work that does not fit is also shed by priority
+/// ([`shed_plan`]). A paused game gets no speed write (a pause is [`PauseWatch`]'s).
 ///
 /// Measured, for the shedding budget and the rows: the wall milliseconds a game hour lasts at each
 /// speed seen (a speed never measured is assumed to halve the hour of the one below it, replaced
@@ -147,7 +163,40 @@ pub struct SpeedPolicy {
     pub hours_at: BTreeMap<String, GameHour>,
     /// the clock as the last read showed it: the hours up to the next read went at it
     counted: Option<(Option<u8>, bool)>,
+    /// THE SPEED HELD (internal 0..4, never above `max`): the fastest the core keeps up with
+    /// ([`Self::keep_up`]); None until the first judgement (then `max`)
+    pub held: Option<u8>,
+    /// consecutive rows behind, game hours of slack since, and the hour of the last change
+    behind_rows: u32,
+    slack_since: Option<GameHour>,
+    changed_at: Option<GameHour>,
 }
+
+/// What the core measured this hour for [`SpeedPolicy::keep_up`].
+#[derive(Clone, Debug, Default)]
+pub struct KeepUp {
+    /// the core's own work per row (ms, smoothed), and the game hours a row covered (smoothed:
+    /// 1.0 sees every hour)
+    pub cycle_ms: f64,
+    pub hours_a_row: f64,
+    /// the oldest decision waiting in the outbox, in game hours, and the smallest tolerance of
+    /// the kinds waiting; orders cut stale this hour
+    pub queue_age: GameHour,
+    pub queue_tolerance: GameHour,
+    pub stale_cut: usize,
+    /// game hours the post in hand has run (0: none in hand)
+    pub post_age: GameHour,
+}
+
+/// A row sees this many game hours at most and still serves its orders within the hour they are
+/// decided or the next.
+pub const KEEP_UP_HOURS: f64 = 2.0;
+/// Rows behind in a row before a step down; game hours of slack before a step up (and its margin
+/// on the next speed's predicted hours a row); game hours after a change before the next.
+pub const BEHIND_ROWS: u32 = 3;
+pub const SLACK_HOURS: GameHour = 12;
+pub const UP_MARGIN: f64 = 1.25;
+pub const CHANGE_DWELL_HOURS: GameHour = 6;
 
 impl Default for SpeedPolicy {
     fn default() -> Self {
@@ -163,6 +212,10 @@ impl Default for SpeedPolicy {
             asked: None,
             hours_at: BTreeMap::new(),
             counted: None,
+            held: None,
+            behind_rows: 0,
+            slack_since: None,
+            changed_at: None,
         }
     }
 }
@@ -249,17 +302,82 @@ impl SpeedPolicy {
         Some(v * f64::from(1u32 << (s - speed).min(8)))
     }
 
+    /// THE SPEED BY WHAT THE CORE KEEPS UP WITH (the owner's decision: the fastest speed at which
+    /// the core still sees the hours that matter and serves its orders; never a pause). Behind: a
+    /// row covers more than [`KEEP_UP_HOURS`] game hours at the speed held, or an order waited half
+    /// its kind's tolerance or was cut stale, or the post in hand has run longer than its
+    /// tolerance allows. [`BEHIND_ROWS`] rows behind step the held speed down one; [`SLACK_HOURS`]
+    /// of slack where the next speed's predicted hours a row fit with [`UP_MARGIN`] step it up one;
+    /// no change within [`CHANGE_DWELL_HOURS`] of the last. Returns the `speed_choice` row of a
+    /// change (why, with the numbers).
+    pub fn keep_up(&mut self, hour: GameHour, speed: Option<u8>, paused: bool, k: &KeepUp) -> Option<Value> {
+        let held = *self.held.get_or_insert(self.max);
+        if held > self.max {
+            self.held = Some(self.max);
+            return Some(json!({"from": held + 1, "to": self.max + 1, "why": "the plan's ceiling is lower"}));
+        }
+        let (Some(_), false) = (speed, paused) else { return None };
+        let hour_ms = self.hour_ms_at(held).unwrap_or(0.0);
+        let per_row = k.hours_a_row;
+        let tol = k.queue_tolerance.max(1);
+        let mut why: Vec<String> = Vec::new();
+        if per_row > KEEP_UP_HOURS {
+            why.push(format!("a row takes {:.0} ms, {per_row:.1} game hours at speed {} ({hour_ms:.0} ms an hour), over {KEEP_UP_HOURS}", k.cycle_ms, held + 1));
+        }
+        if k.queue_age * 2 > tol {
+            why.push(format!("an order waited {} game hours, over half its kind's {tol}", k.queue_age));
+        }
+        if k.stale_cut > 0 {
+            why.push(format!("{} orders cut stale", k.stale_cut));
+        }
+        if k.post_age > tol {
+            why.push(format!("the post in hand has run {} game hours", k.post_age));
+        }
+        let settled = self.changed_at.is_none_or(|c| hour - c >= CHANGE_DWELL_HOURS);
+        if !why.is_empty() {
+            self.slack_since = None;
+            self.behind_rows += 1;
+            if self.behind_rows >= BEHIND_ROWS && settled && held > 0 {
+                self.behind_rows = 0;
+                self.held = Some(held - 1);
+                self.changed_at = Some(hour);
+                return Some(json!({"from": held + 1, "to": held, "why": format!("behind for {BEHIND_ROWS} rows: {}", why.join("; ")),
+                    "cycle_ms": k.cycle_ms, "hour_ms": hour_ms, "hours_a_row": per_row}));
+            }
+            return None;
+        }
+        self.behind_rows = 0;
+        let since = *self.slack_since.get_or_insert(hour);
+        if held < self.max && settled && hour - since >= SLACK_HOURS {
+            let next = self.hour_ms_at(held + 1)?;
+            let predicted = k.cycle_ms / next;
+            if predicted * UP_MARGIN <= KEEP_UP_HOURS {
+                self.held = Some(held + 1);
+                self.changed_at = Some(hour);
+                self.slack_since = None;
+                return Some(json!({"from": held + 1, "to": held + 2, "why": format!(
+                    "{} game hours with slack: a row takes {:.0} ms, {predicted:.1} game hours at speed {} ({next:.0} ms an hour)", hour - since, k.cycle_ms, held + 2),
+                    "cycle_ms": k.cycle_ms, "hour_ms": next, "hours_a_row": predicted}));
+            }
+        }
+        None
+    }
+
     /// The writer's intent this hour: the plan's top speed when the game runs below it (asked
     /// again only after [`Self::ASK_AGAIN_HOURS`]); None at the top, paused, or unread. The caller
     /// writes it only when the clock is ours ([`clock_ours`]); otherwise it becomes a row.
     pub fn want(&mut self, hour: GameHour, speed: Option<u8>, paused: bool) -> Option<Value> {
         let s = speed?;
-        let top = self.max;
+        let top = self.held.unwrap_or(self.max).min(self.max);
         if paused || s == top || self.asked.is_some_and(|(v, h)| v == top && hour - h < Self::ASK_AGAIN_HOURS) {
             return None;
         }
         self.asked = Some((top, hour));
-        self.last_reason = format!("as fast as possible: the plan's top speed {} (the game ran at {})", u32::from(top) + 1, u32::from(s) + 1);
+        self.last_reason = if top == self.max {
+            format!("as fast as possible: the plan's top speed {} (the game ran at {})", u32::from(top) + 1, u32::from(s) + 1)
+        } else {
+            format!("the fastest speed the core keeps up with: {} (the game ran at {}; the plan's top {})", u32::from(top) + 1, u32::from(s) + 1, u32::from(self.max) + 1)
+        };
         Some(json!({"speed": top}))
     }
 
@@ -842,6 +960,10 @@ pub fn run_core(
         for (_, o, h) in dropped {
             c.outcome(&o, h, Result_::Diverged("never_ran:run_call_ended".into()));
         }
+        // the outbox never left the core: its orders are free to be decided again
+        for (o, h) in std::mem::take(&mut c.outbox) {
+            c.outcome(&o, h, Result_::Deferred("run_call_ended".into()));
+        }
         // the input worker's orders still queued at the stop: never ran (decided again next
         // time). Without a worker the queue is the plan-run call's to run, and stays.
         for (o, h) in if input_worker { c.take_ui_queue() } else { Vec::new() } {
@@ -975,7 +1097,10 @@ pub fn cut_stale(b: &mut PostBatch, now: GameHour) -> (Vec<StaleOrder>, Vec<(&'s
         let tool = o["tool"].as_str().unwrap_or_default().to_string();
         let (kind, tolerance, _) = post_tolerance(&tool);
         if lag > tolerance {
-            stale.push(StaleOrder { id: o["id"].as_str().unwrap_or_default().to_string(), tool, kind, decided: b.hour, now, tolerance });
+            // the list carries each order's wire id; the stale row names the order's own
+            let wire = o["id"].as_str().unwrap_or_default();
+            let id = b.ids.iter().find(|i| wire_id(i) == wire).cloned().unwrap_or_else(|| wire.to_string());
+            stale.push(StaleOrder { id, tool, kind, decided: b.hour, now, tolerance });
         } else {
             lags.push((kind, lag));
             keep.push(o);
@@ -1006,6 +1131,26 @@ pub fn ownership_gate(orders: Vec<Order>, facts: crate::ownership::Facts) -> (Ve
         }
     }
     (pass, refused)
+}
+
+/// The longest order id the batch tool takes (its schema's `id` maxLength); the server joins the
+/// batch's request id and the order id into the order's journal request id (at most 96 bytes).
+pub const WIRE_ID_MAX: usize = 48;
+
+/// AN ORDER'S ID ON THE WIRE of a batch: the id itself when short enough, else its head and a
+/// hash of the whole ([`WIRE_ID_MAX`] bytes; stable, so answers and verdicts map back). A live war
+/// bed: 344 air orders with ids of up to 96 bytes were refused "Invalid request_id" by the journal
+/// (run:hour:id over 96 bytes), and their lanes held them as refused for their cause.
+pub fn wire_id(id: &str) -> String {
+    if id.len() <= WIRE_ID_MAX {
+        return id.to_string();
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut h);
+    let tail = format!(".{:016x}", h.finish());
+    let head: String = id.chars().take(WIRE_ID_MAX - tail.len()).collect();
+    format!("{head}{tail}")
 }
 
 /// One batch for the poster thread (the core hour posts it and moves on).
@@ -1151,6 +1296,63 @@ pub struct Core {
     pause_faults: Vec<String>,
     /// an event the last picture showed open (the game's own reason for a pause)
     open_window: Option<String>,
+    /// THE OUTBOX: orders decided while the poster had a batch in hand, with their decision hour.
+    /// They are not pending in the game (no rule holds a new decision for them): a newer decision
+    /// of the same kind on the same objects replaces one; one older than its kind's tolerance is
+    /// cut (its lane decides again); the rest go as the next batch when the poster is free
+    outbox: Vec<(Order, GameHour)>,
+    /// per lane, the game hour since which it has had orders waiting with none posted (the
+    /// starvation bound: [`STARVE_HOURS`])
+    lane_wait: BTreeMap<&'static str, GameHour>,
+    /// the poster's wall ms per order, smoothed (the batch's cap)
+    order_ms: f64,
+    /// the game's speed at the last picture
+    last_speed: Option<u8>,
+    /// counts for the hour's row
+    superseded: usize,
+    stale_cut: usize,
+    stale_prev: usize,
+    post_cap: Option<usize>,
+    /// game hours a row covers, smoothed (the keep-up judgement)
+    hours_a_row: f64,
+}
+
+/// THE STARVATION BOUND: a lane whose orders have waited this many game hours with none posted
+/// goes before every lane's value (oldest wait first), so no lane waits longer while another floods.
+pub const STARVE_HOURS: GameHour = 3;
+/// A batch is cut to what the poster runs in this many game hours of wall at the game's speed
+/// (the unit orders' tolerance: an order at the batch's tail still meets its picture), and never
+/// to fewer than [`POST_CAP_MIN`] orders.
+pub const POST_SPAN_HOURS: f64 = 6.0;
+pub const POST_CAP_MIN: usize = 4;
+
+/// THE BATCH'S ORDER AND CAP from the outbox (pure): starved lanes first (waited at least
+/// [`STARVE_HOURS`] since `lane_wait`), oldest wait first; then value, highest first; then the
+/// decision hour, oldest first; ties keep the order given. Returns (batch, rest).
+pub fn pick_batch(mut queue: Vec<(Order, GameHour)>, now: GameHour, lane_wait: &BTreeMap<&'static str, GameHour>, cap: Option<usize>)
+    -> (Vec<(Order, GameHour)>, Vec<(Order, GameHour)>) {
+    let starved = |o: &Order| lane_wait.get(o.lane).filter(|&&w| now - w >= STARVE_HOURS).copied();
+    queue.sort_by(|(a, da), (b, db)| {
+        let (sa, sb) = (starved(a), starved(b));
+        match (sa, sb) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+        .then(b.value.partial_cmp(&a.value).unwrap_or(std::cmp::Ordering::Equal))
+        .then(da.cmp(db))
+    });
+    let n = cap.map_or(queue.len(), |c| c.min(queue.len()));
+    let rest = queue.split_off(n);
+    (queue, rest)
+}
+
+/// The batch's cap: what the poster runs in [`POST_SPAN_HOURS`] game hours of wall (`hour_ms`)
+/// at its measured ms per order; None while either is unknown.
+pub fn post_cap(hour_ms: Option<f64>, order_ms: f64) -> Option<usize> {
+    let h = hour_ms.filter(|h| *h > 0.0)?;
+    (order_ms > 0.0).then(|| ((h * POST_SPAN_HOURS / order_ms) as usize).max(POST_CAP_MIN))
 }
 
 impl Core {
@@ -1198,6 +1400,15 @@ impl Core {
             pause: PauseWatch::default(),
             pause_faults: Vec::new(),
             open_window: None,
+            outbox: Vec::new(),
+            lane_wait: BTreeMap::new(),
+            order_ms: 0.0,
+            last_speed: None,
+            superseded: 0,
+            stale_cut: 0,
+            stale_prev: 0,
+            post_cap: None,
+            hours_a_row: 1.0,
         }
     }
 
@@ -1317,7 +1528,11 @@ impl Core {
             ..Default::default()
         };
         rep.hours_missed = (rep.advanced - 1).max(0);
+        if self.last_hour.is_some() && !clock_speed(&pic).1 {
+            self.hours_a_row = 0.7 * self.hours_a_row + 0.3 * rep.advanced.max(1) as f64;
+        }
         let (speed, paused) = clock_speed(&pic);
+        self.last_speed = speed;
         self.speed
             .observe(pic.hour, speed, paused, began);
         self.session = pic.session.clone();
@@ -1512,11 +1727,11 @@ impl Core {
         rep.deferred = deferred.len();
         rep.refused = refused.len();
 
-        // THE CLOCK (one writer, SpeedPolicy::want): the plan's top speed, written only when the
-        // clock is ours (clock_ours); otherwise every intent is a row. Work that waits never
-        // lowers it (a live war bed: 6.5 s of a 9.95 s game day was the writer holding speed 2-3):
-        // what does not fit an hour is shed by priority in the decide step above.
-        let waiting = self.in_flight.len() + self.pending.len() + deferred.len();
+        // THE CLOCK (one writer, SpeedPolicy::want): the speed held (the plan's top unless the
+        // core's own measurements show it does not keep up: SpeedPolicy::keep_up), written only
+        // when the clock is ours (clock_ours); otherwise every intent is a row. Waiting work alone
+        // never lowers it; what does not fit an hour is shed by priority in the decide step above.
+        let waiting = self.in_flight.len() + self.pending.len() + deferred.len() + self.outbox.len();
         // THE CORE'S OWN WORK PER GAME HOUR, smoothed: the last hour's row less its clock write,
         // plus the same-hour pictures and probes since (never the wall between rows: at a slow
         // speed that is the game's own hour)
@@ -1533,6 +1748,22 @@ impl Core {
         self.speed.max = plan["speed"]["max"].as_u64().map_or(4, |m| (m.clamp(1, 5) - 1) as u8);
         rep.tick_wait = tick_wait(self.mem.get(crate::tick_cadence::WAITING_ROW), pic.hour, crate::tick_cadence::other_than_tick());
         let clock = clock_ours(plan, &pic.session);
+        // the speed held comes from the core's own measurements (when the clock is ours it is
+        // written; when not, the intent is a row and the shedding serves the hour)
+        let k = KeepUp {
+            cycle_ms: self.speed.cycle_ms,
+            hours_a_row: self.hours_a_row,
+            queue_age: self.outbox.iter().map(|(_, d)| pic.hour - d).max().unwrap_or(0),
+            queue_tolerance: self.outbox.iter().map(|(o, _)| post_tolerance(&o.tool).1).min().unwrap_or(DAY),
+            stale_cut: self.stale_prev,
+            post_age: self.in_flight.values().map(|(_, h)| pic.hour - h).max().unwrap_or(0),
+        };
+        if let Some(mut row) = self.speed.keep_up(pic.hour, speed, paused, &k) {
+            row["clock"] = json!(if clock.is_ok() { "ours" } else { "not_ours" });
+            records.push(json!({"v": 1, "hour": pic.hour, "by": "core:speed", "kind": "speed_choice", "choice": row.clone()}));
+            rep.speed_choice = Some(row);
+        }
+        rep.speed_held = self.speed.held;
         let wanted = self.speed.want(pic.hour, speed, paused);
         // a write not read back is asked again every hour until the game shows it
         let retry = self.speed_unwritten.as_ref().map(|(a, _)| a.clone()).filter(|a| clock.is_ok() && !paused
@@ -1599,7 +1830,7 @@ impl Core {
         let t = Instant::now();
         let mut s = std::mem::take(&mut self.carry);
         s.add(taken);
-        if !orders.is_empty() {
+        if !orders.is_empty() || !self.outbox.is_empty() {
             s.add(self.send(tools, lease, pic.hour, orders)?);
         }
         {
@@ -1622,6 +1853,13 @@ impl Core {
         rep.send_ms = t.elapsed().as_secs_f64() * 1000.0;
         rep.refusals = self.take_refusals();
         rep.in_flight = self.in_flight.len();
+        rep.outbox = self.outbox.len();
+        rep.outbox_wait_max = self.outbox.iter().map(|(_, d)| pic.hour - d).max().unwrap_or(0);
+        rep.superseded = std::mem::take(&mut self.superseded);
+        rep.stale_cut = std::mem::take(&mut self.stale_cut);
+        self.stale_prev = rep.stale_cut;
+        rep.post_cap = self.post_cap;
+        rep.input_queue = self.ui_queue.len();
         self.last_hour = Some(pic.hour);
         rep.total_ms = began.elapsed().as_secs_f64() * 1000.0;
         rep.between = json!({
@@ -1686,7 +1924,7 @@ impl Core {
         for mut s in std::mem::take(&mut self.pending) {
             if !new_hour {
                 // between hours only the verdicts count (no picture of a new hour was seen)
-                if let Some(r) = verdicts.get(&s.order.id).and_then(verdict) {
+                if let Some(r) = verdicts.get(&s.order.id).or_else(|| verdicts.get(&wire_id(&s.order.id))).and_then(verdict) {
                     self.outcome(&s.order, pic.hour, r);
                     n += 1;
                 } else {
@@ -1695,7 +1933,7 @@ impl Core {
                 continue;
             }
             s.pictures += 1;
-            if let Some(v) = verdicts.get(&s.order.id) {
+            if let Some(v) = verdicts.get(&s.order.id).or_else(|| verdicts.get(&wire_id(&s.order.id))) {
                 let code = v["code"].as_str().unwrap_or("").to_string();
                 let r = match v["result"].as_str() {
                     Some("applied") => Some(Result_::Applied),
@@ -1841,11 +2079,25 @@ impl Core {
     fn send(&mut self, tools: &dyn Tools, lease: &str, hour: GameHour, orders: Vec<Order>) -> Result<SendReport> {
         let rid = format!("{}:{hour}", self.run);
         let mut rep = SendReport::default();
+        let mut orders = orders;
+        if self.post.is_some() {
+            // the poster runs one batch at a time: while it has one in hand, the hour's orders
+            // wait in the outbox (replacing an older decision of their kind), never in its queue
+            self.enqueue(orders, hour);
+            self.cut_outbox(hour);
+            if !self.in_flight.is_empty() {
+                return Ok(rep);
+            }
+            orders = self.take_outbox(hour);
+        }
+        if orders.is_empty() {
+            return Ok(rep);
+        }
         let alone: Vec<Order>;
         if self.batch != Some(false) {
             let list: Vec<Value> = orders
                 .iter()
-                .map(|o| json!({"id": o.id, "tool": o.tool, "args": o.args}))
+                .map(|o| json!({"id": wire_id(&o.id), "tool": o.tool, "args": o.args}))
                 .collect();
             let args = json!({"orders": list, "lease_token": lease, "request_id": rid});
             if let Some(post) = &self.post {
@@ -1904,6 +2156,65 @@ impl Core {
         Ok(rep)
     }
 
+    /// Orders into the outbox. A newer decision replaces a waiting order with the same id, or of
+    /// the same tool on the same objects (that one ends Deferred "superseded": its lane is free of
+    /// it); each lane's wait starts with its first waiting order.
+    fn enqueue(&mut self, orders: Vec<Order>, hour: GameHour) {
+        for o in orders {
+            let same = self.outbox.iter().position(|(q, _)| q.id == o.id || (q.tool == o.tool && !o.objects.is_empty() && q.objects == o.objects));
+            if let Some(i) = same {
+                let (old, _) = self.outbox.remove(i);
+                if old.id != o.id {
+                    self.superseded += 1;
+                    self.ledger.release(&old);
+                    self.outcome(&old, hour, Result_::Deferred(format!("superseded by {}", o.id)));
+                }
+            }
+            self.lane_wait.entry(o.lane).or_insert(hour);
+            self.outbox.push((o, hour));
+        }
+    }
+
+    /// Every hour, the poster free or not: outbox orders older than their kind's tolerance are cut
+    /// (Deferred, a row each: their lanes decide again on the current picture). With supersession
+    /// this bounds the outbox by the lanes' decisions within their kinds' tolerances.
+    fn cut_outbox(&mut self, now: GameHour) {
+        let mut fresh = Vec::new();
+        for (o, decided) in std::mem::take(&mut self.outbox) {
+            let (kind, tolerance, _) = post_tolerance(&o.tool);
+            if now - decided > tolerance {
+                self.stale_cut += 1;
+                let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided, now, tolerance };
+                self.stale_out(&o, &st);
+            } else {
+                fresh.push((o, decided));
+            }
+        }
+        self.outbox = fresh;
+    }
+
+    /// The next batch from the outbox, the poster being free: ordered by [`pick_batch`] and cut to
+    /// the poster's measured cap; what is left waits.
+    fn take_outbox(&mut self, now: GameHour) -> Vec<Order> {
+        let fresh = std::mem::take(&mut self.outbox);
+        let hour_ms = self.last_speed.and_then(|v| self.speed.hour_ms_at(v));
+        self.post_cap = post_cap(hour_ms, self.order_ms);
+        let (batch, rest) = pick_batch(fresh, now, &self.lane_wait, self.post_cap);
+        self.outbox = rest;
+        for (o, decided) in &batch {
+            let kind = post_tolerance(&o.tool).0;
+            *self.post_lag.entry(kind).or_default().entry(now - decided).or_insert(0) += 1;
+            self.lane_wait.remove(o.lane);
+        }
+        // a lane still waiting keeps its start; one with nothing left waits no more
+        let waiting: BTreeSet<&'static str> = self.outbox.iter().map(|(o, _)| o.lane).collect();
+        for (o, _) in &self.outbox {
+            self.lane_wait.entry(o.lane).or_insert(now);
+        }
+        self.lane_wait.retain(|l, w| waiting.contains(l) || now - *w < DAY);
+        batch.into_iter().map(|(o, _)| o).collect()
+    }
+
     /// A batch answer's rows into receipts and outcomes; the orders with no in-process route back.
     fn take_batch(&mut self, orders: Vec<Order>, hour: GameHour, ans: &Value, rep: &mut SendReport) -> Vec<Order> {
         let mut alone = Vec::new();
@@ -1914,7 +2225,7 @@ impl Core {
             .filter_map(|r| Some((r["id"].as_str()?.to_string(), r.clone())))
             .collect();
         for o in orders {
-            match by_id.get(&o.id) {
+            match by_id.get(&o.id).or_else(|| by_id.get(&wire_id(&o.id))) {
                 // an order with an in-process route never falls back to the input on its own (live
                 // a live 1939 war bed: offensives, training and diplomacy acts went by the input for 3-15 s each,
                 // 40-200 game hours at the top speed): it did not run, and goes again by its lane
@@ -1957,6 +2268,10 @@ impl Core {
             rep.answers += 1;
             rep.answered_orders += a.ids.len();
             rep.ms_max = rep.ms_max.max(a.ms);
+            if !a.ids.is_empty() {
+                let per = a.ms / a.ids.len() as f64;
+                self.order_ms = if self.order_ms > 0.0 { 0.7 * self.order_ms + 0.3 * per } else { per };
+            }
             for (kind, lag) in &a.lags {
                 *self.post_lag.entry(kind).or_default().entry(*lag).or_insert(0) += 1;
             }
@@ -1998,7 +2313,7 @@ impl Core {
         // offensive re-sent): applied, never pending
         if r["receipt"]["result"] == "already_attached" {
             self.outcome(&o, hour, Result_::Applied);
-            self.settled.insert(o.id.clone(), (o, Result_::Applied, hour));
+            self.settled.insert(wire_id(&o.id), (o, Result_::Applied, hour));
             return false;
         }
         let final_now = match r["result"].as_str() {
@@ -2011,7 +2326,7 @@ impl Core {
             self.outcome(&o, hour, res.clone());
             // the server hands it over once more (at_send); an old one never handed over is dropped
             self.settled.retain(|_, (_, _, h)| hour - *h < 48);
-            self.settled.insert(o.id.clone(), (o, res, hour));
+            self.settled.insert(wire_id(&o.id), (o, res, hour));
             return false;
         }
         match r["result"].as_str() {
@@ -2078,13 +2393,17 @@ impl Core {
         true
     }
 
-    /// A stale order's end: Diverged (its lane decides again on the current picture) and its row.
+    /// A stale order's end: Deferred, its pending mark released (it never reached the game: no
+    /// rule and no lane holds its cause; its lane decides again on the current picture) and its row.
+    /// (A live war bed: a group creation cut stale was Diverged, its lane read that as the game's
+    /// refusal and never sent it again for the same cause: 16 days without a unit order.)
     fn stale_out(&mut self, o: &Order, st: &StaleOrder) {
         let why = post_tolerance(&o.tool).2;
         self.judge_records.push(json!({"v": 1, "hour": st.now, "by": "core:post", "kind": "stale_at_post", "lane": o.lane, "id": o.id,
             "tool": o.tool, "order_kind": st.kind, "decided_hour": st.decided, "post_hour": st.now, "tolerance_hours": st.tolerance,
             "why": format!("decided {} game hours before its post, over its kind's {}: {why}; its lane decides again", st.now - st.decided, st.tolerance)}));
-        self.outcome(o, st.now, Result_::Diverged(format!("stale_at_post:{}:{}", st.decided, st.now)));
+        self.ledger.release(o);
+        self.outcome(o, st.now, Result_::Deferred(format!("stale_at_post:{}:{}", st.decided, st.now)));
     }
 
     /// The slow path ran a queued order: its tool's answer becomes its receipt and outcome.
