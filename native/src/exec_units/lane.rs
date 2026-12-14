@@ -422,7 +422,18 @@ impl UnitsLane {
         // operations: plan rows, then a computed one for an uncovered war front
         ops::from_plan(plan, &mut self.mem.ops, hour);
         if plan["units"]["propose_operations"].as_bool() != Some(false) {
-            if let Some(mut op) = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan)) {
+            // the plan's dated declaration prepared ahead by the planning figure: the operation
+            // and its group stand before the war; at war it is the war's operation
+            let (lead, lead_why) = ops::planning_lead(plan);
+            let due = ops::declarations_due(plan, hour, lead);
+            for op in self.mem.ops.iter_mut().filter(|o| o.ahead && o.enemies.iter().any(|e| w.enemies.contains(e))) {
+                op.ahead = false;
+                rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "war",
+                    "reason": "the war prepared ahead began: the operation executes"}));
+            }
+            let proposed = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan))
+                .or_else(|| ops::propose_ahead(&w, &m, &self.mem.ops, hour, &due, &lead_why));
+            if let Some(mut op) = proposed {
                 // the front plan's best route from each axis's front gives its objectives in order
                 if let Some(routes) = self.mem.front_plan.routes.get(&op.enemies[0]) {
                     for axis in op.axes.iter_mut() {
@@ -826,6 +837,7 @@ impl UnitsLane {
                     armies: names.clone(),
                     border,
                     objective: None,
+                    ahead: false,
                     deadline: Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY),
                 };
                 let armies: Vec<&super::world::Army> = names.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
