@@ -46,6 +46,7 @@ mod inproc_navy;
 mod inproc_orders;
 mod inproc_picks;
 mod inproc_decisions;
+mod defines_read;
 mod inproc_politics;
 mod inproc_projects;
 mod inproc_research;
@@ -1682,6 +1683,7 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(std::iter::once(pockets::tool()))
     .chain(std::iter::once(officer_state::tool()))
     .chain(std::iter::once(inproc_decisions::tool()))
+    .chain(std::iter::once(defines_read::tool()))
     .collect()
 }
 
@@ -1742,6 +1744,7 @@ impl Commands for MacClock {
             || name == pockets::TOOL
             || name == officer_state::TOOL
             || name == inproc_decisions::TOOL
+            || name == defines_read::TOOL
             || name == abilities::TOOL
             // ---- seat T
             || name == raids::TOOL
@@ -2955,6 +2958,9 @@ impl MacClock {
         }
         if name == inproc_decisions::TOOL {
             return inproc_decisions::call(process, args);
+        }
+        if name == defines_read::TOOL {
+            return defines_read::call(process, args);
         }
         if name == pockets::TOOL {
             return pockets::call(process, args);

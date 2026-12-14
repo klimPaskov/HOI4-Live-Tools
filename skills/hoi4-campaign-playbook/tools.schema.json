@@ -2237,6 +2237,29 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_defines": {
+   "description": "Read-only, from the game's files (no memory, no input, no lease): the value of each named define as the running game loads it: the install's common/defines/*.lua with the enabled mods layered over it, files in name order, a later assignment wins (a mod's NDefines.NX.NAME = v included). names: 1 to 64 define names (e.g. PLANNING_MAX). Answer: values {name: number, or a list for a table define, or null when no file assigns it}, file {name: the file that set it}, content (the folder read).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "names": {
+      "items": {
+       "maxLength": 96,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "names"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_deploy_locations": {
    "description": "Give every training line without a deployment location the own state state_id (Find view, the line's location button, one click on the state). Lines without a location never deploy. Verified by the lines' deployment provinces.",
    "inputSchema": {
