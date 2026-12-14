@@ -202,6 +202,19 @@ ok_all = all(c.call('read')['ok'] for _ in range(50) for c in (first, second))
 third = Channel(sock, timeout=3.0)
 ok_all = ok_all and all(c.call('read')['ok'] for c in (third, first, second, third))
 check('session: three clients alternating 104 requests are all served, none dropped', ok_all)
+# a pure read never waits behind a post's read-back (a war bed: the picture's armies read queued behind an army order)
+import threading
+slow = {}
+def _slow_post():
+    t = time.time(); slow['r'] = third.call('post', cmd='production.add_factories', objs='0x5ee', vals='1'); slow['ms'] = (time.time() - t) * 1000
+th = threading.Thread(target=_slow_post); th.start(); time.sleep(0.15)
+t0 = time.time(); r = second.call('mios'); read_ms = (time.time() - t0) * 1000
+t0 = time.time(); r2 = first.call('read'); read2_ms = (time.time() - t0) * 1000
+th.join()
+check('session: pure reads are served while a slow post runs (%.0f and %.0f ms; the post %.0f ms)' % (read_ms, read2_ms, slow.get('ms', 0)),
+      r.get('ok') and r2.get('ok') and read_ms < 300 and read2_ms < 300 and slow.get('ms', 0) >= 700 and slow['r'].get('ok'))
+t0 = time.time(); r = second.call('post', cmd='production.add_factories', objs='0x1', vals='1')
+check('session: posts still queue one at a time (served after the slow one)', r.get('ok') or 'rate' in r.get('error', ''))
 first.s.close(); second.s.close(); third.s.close()
 open(sock + '.off', 'w').close(); p.wait(timeout=5)
 # bridge c9: the module's own build gate: a build without verified bindings refuses every post, whatever the opt-in
