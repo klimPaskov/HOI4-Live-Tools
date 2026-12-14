@@ -370,7 +370,7 @@ struct Control {
 
 /// `Control` held by a call; when it is let go, the lease and the campaign identity are copied for the clock lane.
 struct Held<'a> {
-    control: std::sync::MutexGuard<'a, Control>,
+    control: crate::controller_queue::Controlled<'a, Control>,
     mirror: &'a Mutex<Option<clock_lane::Mirror>>,
 }
 impl std::ops::Deref for Held<'_> {
@@ -409,6 +409,8 @@ pub struct MacClock {
     /// The pause watch on `keys`; every input lane brackets its actions with it.
     pause: Arc<crate::pause_guard::Watch>,
     state: Arc<Mutex<Control>>,
+    /// the queue at `state`: an input order waits there by priority until its deadline (crate::controller_queue)
+    gate: crate::controller_queue::Gate,
     /// the second Control: a clock write the module serves runs beside `state`, never behind it (clock_lane.rs)
     lane: clock_lane::Lane,
     /// The game journal's receipts outside `state` (a handle on the same journal with its own short lock): verdict
@@ -878,6 +880,7 @@ impl MacClock {
             pause,
             process,
             receipts,
+            gate: crate::controller_queue::Gate::new(),
             lane: clock_lane::Lane {
                 mirror: Arc::new(Mutex::new(None)),
                 journal: journal.clone(),
@@ -2092,10 +2095,12 @@ impl MacClock {
     /// `Control` for one call (input_busy while another call holds it); its lease and identity are copied for the
     /// clock lane when it is let go.
     fn hold(&self) -> Result<Held<'_>> {
-        let control = crate::daily_worker::input_state(&self.state, || self.daily.input_check())?;
+        let control = crate::daily_worker::input_state(&self.gate, &self.state, || self.daily.input_check())?;
         Ok(Held { control, mirror: &self.lane.mirror })
     }
     fn call_resolved(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
+        // the name this call waits and holds the controller by (crate::controller_queue)
+        let _calling = crate::controller_queue::calling(name);
         // D12: the argument rules the replay gate applies offline (crate::arg_check), applied here first, so the
         // server's answer and the gate's are the same
         crate::arg_check::check(name, arguments)?;

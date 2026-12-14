@@ -196,6 +196,8 @@ struct ControlState {
 }
 pub(super) struct ClockService {
     state: Arc<Mutex<ControlState>>,
+    /// the queue at `state`: an input order waits there by priority until its deadline (crate::controller_queue)
+    gate: crate::controller_queue::Gate,
     input_gate: Arc<RwLock<bool>>,
     research_enabled: bool,
     focus_enabled: bool,
@@ -204,8 +206,8 @@ pub(super) struct ClockService {
     daily: daily::Controller,
 }
 impl ClockService {
-    fn input_state(&self) -> Result<MutexGuard<'_, ControlState>> {
-        crate::daily_worker::input_state(&self.state, || self.daily.input_check())
+    fn input_state(&self) -> Result<crate::controller_queue::Controlled<'_, ControlState>> {
+        crate::daily_worker::input_state(&self.gate, &self.state, || self.daily.input_check())
     }
     pub(super) fn bind(
         process: &dyn Process,
@@ -305,6 +307,7 @@ impl ClockService {
             focus_enabled: focus.is_some(),
             construction_enabled: construction.is_some(),
             production_enabled: production.is_some(),
+            gate: crate::controller_queue::Gate::new(),
             state: Arc::new(Mutex::new(ControlState {
                 controls,
                 guard: Guard {
