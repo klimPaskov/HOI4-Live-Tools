@@ -151,6 +151,8 @@ extern const int IPC_ALLOWED_COUNT;
 extern const int IPC_LIVE_PASSED[];
 /* the family of a stage-2 op ("air.transfer" -> index of "air"), or -1 */
 int ipc_family_of(const char *op);
+/* Whether an op is a pure read served under the read lock (never queued behind a post). */
+int ipc_pure_read_op(const char *op);
 /* 1 if every name in the comma-separated opt-in list is on the allow-list (and the list is not empty). */
 int ipc_optin_valid(const char *list, char *why, size_t n);
 int ipc_optin_has(const char *list, const char *name);

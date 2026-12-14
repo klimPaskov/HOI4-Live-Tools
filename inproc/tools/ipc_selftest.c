@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static const char *g_sock;
 static int g_speed = 0, g_posts2 = 0;
@@ -41,6 +42,7 @@ static int post2(const char *op, const char *objs, const char *vals, const char 
     (void)vals; (void)obj2; (void)flag; (void)provs; (void)divs;
     if (strstr(objs, "0x666")) { *unexplained = 1; snprintf(o, n, "\"op\":\"%s\",\"result\":\"dropped_by_post\",\"stage\":\"accepted\",\"id\":%ld", op, id); return 0; }
     if (strstr(objs, "0x777")) { snprintf(o, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\"", op); return 0; } /* bridge c9 */
+    if (strstr(objs, "0x5ee")) usleep(800000); /* a slow post (its read-back waiting on the game): reads must not queue behind it */
     int posted = 0, refused = 0;
     char b[700]; snprintf(b, sizeof b, "%s", objs);
     for (char *s = NULL, *t = strtok_r(b, ",", &s); t; t = strtok_r(NULL, ",", &s)) {
