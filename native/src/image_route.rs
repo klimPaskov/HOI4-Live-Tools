@@ -380,7 +380,7 @@ const DERIVED: &[&str] = &["clock", "orders", "divisions", "signals"];
 
 /// c10 step 5: the typed signals between the kept body and the new one of a section (signals.rs).
 fn note_signals(name: &str, kept: Option<&SectionKept>, body: &Value, hour: i32) {
-    let Some(k) = kept.filter(|k| k.body_hash != 0 && k.body_hash != image::body_hash(body)) else {
+    let Some(k) = kept.filter(|k| k.body_hash != 0 && k.body_hash != section_hash(body)) else {
         return;
     };
     let found = crate::signals::derive(name, &k.body, body);
@@ -572,7 +572,7 @@ fn differences(a: &Value, b: &Value, at: &str, paths: &mut Vec<String>) -> usize
     };
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
-            let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            let keys: BTreeSet<&String> = x.keys().chain(y.keys()).filter(|k| !is_stamp(k)).collect();
             let mut n = 0;
             for k in keys {
                 let p = format!("{at}/{k}");
@@ -593,6 +593,43 @@ fn differences(a: &Value, b: &Value, at: &str, paths: &mut Vec<String>) -> usize
         _ if a == b => 0,
         _ => one(paths, at.to_string()),
     }
+}
+
+/// Whether a body's key is a stamp of the read rather than a fact of the game (pure): a time (`ms`, `*_ms`), the
+/// read's `freshness`, an age (`age_*`) or the date it was seen at (`seen_at`).
+fn is_stamp(key: &str) -> bool {
+    key == "ms" || key.ends_with("_ms") || key == "freshness" || key.starts_with("age_") || key == "seen_at"
+}
+
+/// The hash a section's change is judged by (pure): its body without the read's stamps at any depth, so two reads of
+/// an unchanged game hash equal (a body carrying its read time counted as changed on every picture, which defeats
+/// every keep and the changed/unchanged rates).
+fn section_hash(body: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn feed(v: &Value, h: &mut std::collections::hash_map::DefaultHasher) {
+        match v {
+            Value::Object(m) => {
+                0xA1u8.hash(h);
+                for (k, x) in m.iter().filter(|(k, _)| !is_stamp(k)) {
+                    k.hash(h);
+                    feed(x, h);
+                }
+                0xA2u8.hash(h);
+            }
+            Value::Array(a) => {
+                0xB1u8.hash(h);
+                a.len().hash(h);
+                for x in a {
+                    feed(x, h);
+                }
+            }
+            other => other.to_string().hash(h),
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    feed(body, &mut h);
+    // 0 means "nothing kept" to the keep checks
+    h.finish().max(1)
 }
 
 /// The game hour of the newest image (None before the first capture).
@@ -709,7 +746,7 @@ pub fn snapshot(
         }
         if name == "clock" {
             let kept = image::store().section("clock");
-            let h = image::body_hash(&clock_body);
+            let h = section_hash(&clock_body);
             let counter = match &kept {
                 Some(k) if k.body_hash == h => k.counter,
                 Some(k) => k.counter + 1,
@@ -746,7 +783,7 @@ pub fn snapshot(
                 Ok(body) => {
                     let kept = image::store().section(name);
                     note_signals(name, kept.as_ref(), &body, img.date_raw);
-                    let h = image::body_hash(&body);
+                    let h = section_hash(&body);
                     let counter = match &kept {
                         Some(k) if k.body_hash == h => k.counter,
                         Some(k) => k.counter + 1,
@@ -871,7 +908,7 @@ pub fn snapshot(
         match got {
             Ok(body) => {
                 note_signals(name, kept.as_ref(), &body, hour);
-                let h = image::body_hash(&body);
+                let h = section_hash(&body);
                 let counter = match &kept {
                     Some(k) if k.body_hash == h => k.counter,
                     Some(k) => k.counter + 1,
@@ -1948,5 +1985,17 @@ mod tests {
         assert_eq!(row["kept_hours"], json!(6));
         assert_eq!(row["fault"], json!(true));
         assert_eq!(row["paths"], json!(["/armies/0/planning/mean", "/new", "/unassigned"]));
+    }
+
+    #[test]
+    fn two_reads_of_an_unchanged_game_hash_equal_whatever_their_read_times() {
+        let a = json!({"wars": [{"enemy": "X", "states": [1, 2]}], "seen_at": "1 May, 10:00",
+            "freshness": {"elapsed_ms": 12.5, "parts_ms": {"seen": 3.0}}, "ms": 40.1, "age_hours": 2});
+        let b = json!({"wars": [{"enemy": "X", "states": [1, 2]}], "seen_at": "1 May, 11:00",
+            "freshness": {"elapsed_ms": 97.0, "parts_ms": {"seen": 70.2}}, "ms": 5.0, "age_hours": 3});
+        assert_eq!(section_hash(&a), section_hash(&b));
+        let c = json!({"wars": [{"enemy": "X", "states": [1, 3]}], "seen_at": "1 May, 10:00"});
+        assert_ne!(section_hash(&a), section_hash(&c), "a fact that moved is a change");
+        assert_eq!(json_differences(&a, &b).0, 0, "the consistency row ignores stamps too");
     }
 }
