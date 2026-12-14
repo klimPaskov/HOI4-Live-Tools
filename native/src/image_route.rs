@@ -1394,6 +1394,13 @@ pub fn pending() -> &'static PendingTable {
 /// verdicts settled now plus any not yet delivered, and how many still wait.
 /// A verdict slower than this is named in an `[orders_slow]` row.
 const SLOW_VERDICT_MS: f64 = 50.0;
+/// A look skipped for a held input controller keeps its order waiting this many game hours at most.
+const LOOK_SKIP_HOURS: i32 = 24;
+/// Looks skipped for a held input controller (the orders section's count).
+static SKIPPED_LOOKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn skipped_looks() -> u64 {
+    SKIPPED_LOOKS.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 pub fn judge_pending(
     generation: u64,
@@ -1411,8 +1418,18 @@ pub fn judge_pending(
             image::VerdictMode::Early
         };
         let t = Instant::now();
-        let out = image::without_ui(|| image::with_verdict_mode(mode, || call(&p.tool, &p.args)));
+        // a look finding the input controller held by an input order's UI run is skipped (looked at again on the
+        // next picture), not waited for, until the order is a day old
+        let may_skip = p.hour.is_none_or(|h| hour < h + LOOK_SKIP_HOURS);
+        let out = image::without_ui(|| {
+            image::with_look_may_skip(may_skip, || image::with_verdict_mode(mode, || call(&p.tool, &p.args)))
+        });
         let took = ms(t);
+        if may_skip && out.as_ref().is_ok_and(|v| v.get("look_skipped").is_some()) {
+            SKIPPED_LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            table.back(Pending { generation, hour: p.hour.or(Some(hour)), ..p });
+            continue;
+        }
         // the orders section's stalls (a picture's orders part up to seconds): each verdict is its tool's own settle
         // look, run in the picture; a slow one is named with its tool and look
         if took > SLOW_VERDICT_MS {
@@ -1439,7 +1456,7 @@ pub fn judge_pending(
         r["judged_at"] = json!({"generation": generation, "hour": hour});
         table.deliver(r);
     }
-    json!({"verdicts": table.delivered(), "waiting": table.len()})
+    json!({"verdicts": table.delivered(), "waiting": table.len(), "looks_skipped": skipped_looks()})
 }
 
 /// One order's result from its tool's receipt. Pure.
@@ -1727,6 +1744,35 @@ mod tests {
         assert!(got.iter().any(|v| v["id"] == "b" && v["result"] == "applied"));
         assert!(got.iter().any(|v| v["id"] == "c" && v["result"] == "refused" && v["code"] == "unknown_commander"));
         assert!(mine(&judge_pending(g, 1, &|_, _| unreachable!())).is_empty(), "handed over once");
+    }
+
+    #[test]
+    fn a_look_skipped_for_a_held_controller_is_looked_at_again_until_a_day_has_passed() {
+        let _one = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        let args: Map<String, Value> =
+            serde_json::from_value(json!({"lease_token":"l","request_id":"sk",
+            "orders":[{"id":"m1","tool":"hoi4_army_detach","args":{"army":"X","divisions":["d"]}}]}))
+            .unwrap();
+        let post = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Posted"}})) };
+        orders(&args, &post).unwrap();
+        let g = image::store().generation();
+        let mine = |v: &Value| {
+            v["verdicts"].as_array().unwrap().iter().filter(|v| v["request_id"] == "sk:m1").count()
+        };
+        let skip = |_: &str, _: &Value| -> Result<Value> {
+            if image::look_may_skip() {
+                Ok(json!({"status":"Posted","look_skipped":"held"}))
+            } else {
+                Ok(json!({"receipt":{"status":"Verified"}}))
+            }
+        };
+        // first look at hour 10 (its counted hour), then the last-look hour passes while the controller is held
+        let before = skipped_looks();
+        assert_eq!(mine(&judge_pending(g + 1, 10, &skip)), 0);
+        assert_eq!(mine(&judge_pending(g + 2, 13, &skip)), 0, "a skipped last look is not closed");
+        assert!(skipped_looks() >= before + 2);
+        // a day after its first look the look waits as before and settles
+        assert_eq!(mine(&judge_pending(g + 3, 10 + LOOK_SKIP_HOURS, &skip)), 1);
     }
 
     #[test]

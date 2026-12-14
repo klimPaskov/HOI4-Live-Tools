@@ -254,6 +254,20 @@ pub fn with_verdict_mode<T>(m: VerdictMode, f: impl FnOnce() -> T) -> T {
     VERDICT.with(|c| c.set(was));
     out
 }
+thread_local! {
+    static LOOK_MAY_SKIP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Whether a look at a posted order may answer `look_skipped` instead of waiting for the input controller an input
+/// order holds (the picture's looks, until the order is a day old: crate::image_route::judge_pending).
+pub fn look_may_skip() -> bool {
+    LOOK_MAY_SKIP.with(|c| c.get())
+}
+pub fn with_look_may_skip<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let was = LOOK_MAY_SKIP.with(|c| c.replace(on));
+    let out = f();
+    LOOK_MAY_SKIP.with(|c| c.set(was));
+    out
+}
 /// A deferred order's own judge input, noted by the tool while it posts (what it sent and what it
 /// saw before), kept in its `Posted` receipt so a later look needs no baseline of its own.
 pub fn note_expect(v: Value) {
