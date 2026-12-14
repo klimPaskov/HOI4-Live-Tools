@@ -570,6 +570,7 @@ typedef struct {
      * drawing group, and the before-state the read-back compares */
     int32_t provs[J2_PROVS]; int nprov;
     uint64_t order, drawer; int32_t order_id;
+    char nf_line[200]; /* NewFront: what the game's line builder will draw the new line from (orders_nf_source) */
     uint64_t divs[J2_DIVS]; int ndiv;
     int32_t before_children; uint8_t before_exec;
     /* orders2 (engineer 74): the divisions named by the request (CUnit pointers, checked) and their handles, the
@@ -705,11 +706,18 @@ static int roundtrip(const cmd_type *ct, uint64_t obj, uint64_t *handle) {
  * command's "can do" check calls: a pure read over the group's three lists), on the main thread after the group passed
  * its resolver and owner checks. Returns NULL when ready, else the reason (nothing is posted). */
 typedef void *(*div_get_fn)(void *);
+/* NewFront's line source (core/orders.c orders_line_source): the parent's own group's lookup, the game's function */
+static uint64_t g_nf_group;
+static int nf_in_group(void *ctx, int32_t id) {
+    uint64_t lk = (uint64_t)(uintptr_t)ctx;
+    return code_ptr(lk) && ((order_lookup_fn)(uintptr_t)lk)((void *)(uintptr_t)g_nf_group, id) != NULL;
+}
+static int nf_rd(uint64_t a, void *b, size_t n) { return sread(a, b, n); }
 static const char *orders_prep(job2_t *j) {
     const orders_facts *of = &g_t.st2.orders;
     const char *op = j->ct->spec->op;
     uint64_t grp = j->obj[0], vt = of->vt_order + (uint64_t)g_slide, v = 0, own = 0;
-    static char why[160];
+    static char why[400];
     if (!strcmp(op, "orders.execute") && j->order_id == 0) return NULL; /* 0 = the whole plan (the plan bar's button) */
     int new_front = !strcmp(op, "orders.new_front") || !strcmp(op, "orders2.spearhead");
     /* orders2 ops without an order: nothing to find here (new_root, unassign, fallback; a paradrop source with order 0
@@ -747,6 +755,11 @@ static const char *orders_prep(job2_t *j) {
         }
         j->ndiv = k;
         if (!sread(o + of->child_cnt[0], &j->before_children, 4)) return "the parent's children are unreadable";
+        g_nf_group = grp; /* the main thread only: one job at a time */
+        int src = orders_line_source(of, nf_rd, o, nf_in_group, (void *)(uintptr_t)(of->lookup_fn + (uint64_t)g_slide), j->nf_line,
+                                     sizeof j->nf_line, why, sizeof why);
+        if (src < 0) return "the parent order's line source is unreadable";
+        if (src == 0) return why;
         j->drawer = grp;
         if (j->obj2) { /* the drawing group (the UI's selected army or army group): a live own COrdersGroup */
             const cmd_type *dt = stage2_find(&g_t.st2, "orders.delete");
@@ -3130,7 +3143,7 @@ static int post2_finish(job2_t *j, const char *op, long id, long long t0, char *
                 if (!pending) {
                     uint64_t cd = 0; int32_t nid = 0;
                     if (sq(j->order + of->child_off[0], &cd) && sread(cd + 8 * (uint64_t)(cn - 1), &cd, 8) && sread(cd + of->id_off, &nid, 4))
-                        snprintf(rbx, sizeof rbx, ",\"new_children\":%d,\"last_child_id\":%d,\"divisions_handed\":%d", cn - j->before_children, nid, j->ndiv);
+                        snprintf(rbx, sizeof rbx, ",\"new_children\":%d,\"last_child_id\":%d,\"divisions_handed\":%d%s", cn - j->before_children, nid, j->ndiv, j->nf_line);
                 }
             }
             if (pending) usleep(2000);
@@ -3143,7 +3156,7 @@ static int post2_finish(job2_t *j, const char *op, long id, long long t0, char *
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
             /* what the arrow was given, so a miss can be told apart (no free divisions to hand over, children unchanged) */
             if (!strcmp(op, "orders.new_front") || !strcmp(op, "orders2.spearhead"))
-                snprintf(rbx, sizeof rbx, ",\"children_before\":%d,\"divisions_handed\":%d", j->before_children, j->ndiv);
+                snprintf(rbx, sizeof rbx, ",\"children_before\":%d,\"divisions_handed\":%d%s", j->before_children, j->ndiv, j->nf_line);
         }
     }
     /* units (engineer 75): the divisions' own army field (the one Assign's check reads): a new army = every division in

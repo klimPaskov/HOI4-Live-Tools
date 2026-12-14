@@ -3478,6 +3478,19 @@ pub(super) fn group_offensive_refusal_why(splits: &[(i32, u8)]) -> Option<&'stat
     }
 }
 
+/// (pure) the group's offensive that already reaches one of `want` (target states) and holds divisions, as
+/// {offensive, front, divisions, states}; None when there is none (the order is sent).
+pub(super) fn group_offensive_standing(plan: &Value, want: &[i32]) -> Option<Value> {
+    plan.as_array()?.iter().find_map(|row| {
+        row["offensives"].as_array()?.iter().find_map(|o| {
+            let n = o["divisions"].as_i64().unwrap_or(0);
+            let states: Vec<i64> = o["target"]["states"].as_array()?.iter().filter_map(Value::as_i64).collect();
+            (n > 0 && states.iter().any(|s| want.iter().any(|w| i64::from(*w) == *s)))
+                .then(|| json!({"offensive": o["id"], "front": row["id"], "divisions": n, "states": states}))
+        })
+    })
+}
+
 /// round 24 (pure): the offensive a group post made, read back: a new offensive under one of the group's fronts that
 /// carries divisions, as {offensive, front, divisions}; None while there is none.
 pub(super) fn group_attached(before: &Value, after: &Value) -> Option<Value> {
@@ -7072,6 +7085,13 @@ mod tests {
         let grew_only = json!([{"id": 70, "offensives": [{"id": 72, "divisions": 30}]}]);
         assert_eq!(group_attached(&two_before, &grew_only), None);
         assert_eq!(group_attached(&two_before, &json!(null)), None);
+        // an offensive already standing toward the asked state (with divisions) is not sent again
+        let plan = json!([{"id": 7, "offensives": [{"id": 10, "divisions": 74, "target": {"states": [28, 29]}}]},
+                          {"id": 8, "offensives": [{"id": 11, "divisions": 0, "target": {"states": [72]}}]}]);
+        assert_eq!(group_offensive_standing(&plan, &[28]), Some(json!({"offensive": 10, "front": 7, "divisions": 74, "states": [28, 29]})));
+        assert_eq!(group_offensive_standing(&plan, &[72]), None, "an arrow without divisions is no attached offensive");
+        assert_eq!(group_offensive_standing(&plan, &[5]), None);
+        assert_eq!(group_offensive_standing(&json!(null), &[28]), None);
         // w25g: the group front emptied Armee Pommern's front and removed Armee Mitte's area defence
         let was = vec![
             (
