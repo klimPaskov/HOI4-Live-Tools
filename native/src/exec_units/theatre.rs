@@ -87,14 +87,22 @@ pub fn axis_wishes(op: &Operation, m: &FrontModel, w: &World, p: &TheatreParams)
             .flat_map(|s| m.by_state.get(s).into_iter().flatten().copied())
             .filter(|i| op.enemies.contains(&m.segments[*i].tag))
             .collect();
-        let supply = segs.iter().filter_map(|i| m.segments[*i].own_supply).fold(1.0, f64::min);
         let ground = axis_ground(op, k, m);
         for a in &axis.armies {
             let Some(&ai) = w.army_index.get(a) else { continue };
             let executing = w.armies[ai].executing;
+            // THE ARMY'S OWN SUPPLY, as hoi4_supply weighs it (each division by its need when
+            // read): the lowest per-state mean over the states the axis started from measured
+            // whatever stood there after reshaping (a live bed stopped all six armies at 0.16
+            // while the armies read 96 to 100%); an overdrawn stack is the front line's to
+            // spread, never a stop for the army
+            let (sw, ww) = w.armies[ai].divs.iter().map(|d| &w.divs[*d]).filter(|d| d.read)
+                .fold((0.0, 0.0), |(s, n), d| { let k = d.supply_need.filter(|x| *x > 0.0).unwrap_or(1.0); (s + d.supply * k, n + k) });
+            let supply = if ww > 0.0 { sw / ww } else { 1.0 };
+            let _ = &segs;
             let floor = op.params.min_supply + if executing { 0.0 } else { p.supply_band };
             let (go, why) = if supply < floor {
-                (false, format!("{}:axis{k}:supply {supply:.2} below {floor:.2}", op.id))
+                (false, format!("{}:axis{k}:supply {supply:.2} below {floor:.2} (army mean; from states {:?})", op.id, axis.from_states))
             } else if ground <= p.bad_ground {
                 (false, format!("{}:axis{k}:ground {ground:+.2}", op.id))
             } else {
@@ -550,6 +558,38 @@ mod tests {
         }
         let m = model(&w);
         assert!(axis_wishes(&op, &m, &w, &TheatreParams::default()).values().all(|(go, _)| *go));
+    }
+
+    /// The axis supply is its army's own (a live bed stopped six armies at 0.16 from the lowest
+    /// per-state mean of the states the axes started from, while the armies read 96 to 100%): a
+    /// starving stack of other divisions in the axis's start state never stops the army; the
+    /// army's own low mean does, each division weighed by its need when read.
+    #[test]
+    fn the_axis_supply_is_its_armys_own_need_weighted_mean() {
+        let mut w = synth::line(4, 96, 2.0);
+        let mut op = three_axes(&w);
+        op.axes.truncate(1);
+        op.phase = Phase::Breakthrough;
+        let army = op.axes[0].armies[0].clone();
+        let start = op.axes[0].from_states[0];
+        // the start state's divisions not of the army starve; the army's own are supplied
+        for d in w.divs.iter_mut() {
+            if d.army.as_deref() != Some(army.as_str()) && d.state == Some(start) {
+                d.supply = 0.05;
+            }
+        }
+        let m = model(&w);
+        assert!(axis_wishes(&op, &m, &w, &TheatreParams::default()).values().all(|(go, _)| *go), "a stack not of the army stops nothing");
+        // the army's own: one heavy division starving outweighs light supplied ones
+        let ai = w.army_index[&army];
+        let own: Vec<usize> = w.armies[ai].divs.clone();
+        for (k, d) in own.iter().enumerate() {
+            let x = &mut w.divs[*d];
+            (x.supply, x.supply_need) = if k == 0 { (0.1, Some(100.0)) } else { (1.0, Some(1.0)) };
+        }
+        let m = model(&w);
+        let wish = axis_wishes(&op, &m, &w, &TheatreParams::default());
+        assert!(wish.values().all(|(go, why)| !go && why.contains("army mean") && why.contains("from states")), "{wish:?}");
     }
 
     #[test]

@@ -788,6 +788,11 @@ pub fn control_with(
         if army.orders.is_empty() {
             continue;
         }
+        // an army of a group with a front executes or stops by its group's plan, never by its own
+        // order (a live bed stopped and executed group armies one by one beside the group plan)
+        if army.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))) {
+            continue;
+        }
         // once per plan: the key names the army's newest plan order (a new line is a new plan);
         // the army's executing flag in the armies read judges it
         let plan_id = army.orders.iter().flat_map(|o| std::iter::once(o.id).chain(o.children.iter().map(|c| c.id))).max().unwrap_or(0);
