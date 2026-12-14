@@ -464,6 +464,9 @@ pub struct Order {
     /// experience:<army|navy|air> and equipment:<name>. The game checks every order of a batch
     /// against the pools as they stood before the batch, so the core keeps the running budget
     pub spends: Vec<(String, f64)>,
+    /// a pool owner's order whose in-process route was refused may go ONCE alone by the input
+    /// route (its lane marks the first try of an object; the next refusal holds it)
+    pub input_once: bool,
 }
 
 impl Order {
@@ -481,6 +484,7 @@ impl Order {
             expect: None,
             undoes: None,
             spends: Vec::new(),
+            input_once: false,
         }
     }
 }

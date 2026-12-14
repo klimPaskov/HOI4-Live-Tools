@@ -156,13 +156,40 @@ impl Gate {
 }
 
 /// The game's idle alert of a pool the core lane writes: standing a game day is a fault row
-/// (repeated daily while it stands), so an owner that decides nothing is never silent.
+/// (repeated daily while it stands), so an owner that decides nothing is never silent. The hours
+/// the alert stands are split by what the owner did with them, in one `pool_day` row a game day:
+/// `nothing` (the pool had room and its owner decided nothing: idleness), `declined` (the owner
+/// judged the options and declined them by value, the best one's value named), `acted` (an order
+/// of the owner's was out) and `not_idle` (the pool's own read says it has no room).
 #[derive(Default)]
 struct IdleWatch {
     since: Option<GameHour>,
     /// the last hour the lane saw the alert up on a fresh read
     last: Option<GameHour>,
     told: Option<GameHour>,
+    /// the owner's last verdict on the pool (set by the lane after it decides)
+    verdict: Verdict,
+    /// the day being counted and its hours by kind: nothing, declined, acted, not_idle
+    day: Option<GameHour>,
+    hours: [GameHour; 4],
+    /// the best declined option's value seen in the day
+    best_declined: Option<f64>,
+    /// the last hour the alert's hours were counted to
+    counted: Option<GameHour>,
+}
+
+/// What the owner did with the pool at its last decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Verdict {
+    /// no judgement recorded: an alert-up hour is idleness
+    #[default]
+    Nothing,
+    /// judged every option and declined them by value; the best one's value
+    Declined(f64),
+    /// an order of the owner's is out
+    Acted,
+    /// the owner judged that no option is open to it (none affordable, allowed or offered)
+    NoRoom,
 }
 
 /// The longest gap between two sightings of a standing alert that still counts as one stand: a
@@ -171,17 +198,62 @@ struct IdleWatch {
 const ALERT_GAP: GameHour = 6;
 
 impl IdleWatch {
+    /// The owner's verdict at its decision: declined by value (the best option's value), acted
+    /// (an order out) or nothing.
+    fn judged(&mut self, v: Verdict) {
+        self.verdict = v;
+    }
+
+    /// The day row of the hours counted, when the game day turned (or none counted).
+    fn day_row(&mut self, pic: &Picture, alert: &str, pool: &str) -> Option<Value> {
+        let today = pic.hour / DAY;
+        let prev = self.day.replace(today);
+        if prev.is_none_or(|d| d == today) || self.hours.iter().all(|h| *h == 0) {
+            return None;
+        }
+        let [nothing, declined, acted, not_idle] = std::mem::take(&mut self.hours);
+        let best = self.best_declined.take();
+        Some(json!({"kind": "pool_day", "by": format!("pool:{pool}"), "chose": {"id": alert},
+            "hours": {"nothing": nothing, "declined": declined, "acted": acted, "not_idle": not_idle},
+            "best_declined_value": best,
+            "why": format!("the {alert} alert stood {} game hours of the day: {nothing} with nothing decided (idle), {declined} declined by value{}, {acted} with an order out, {not_idle} with the pool's own read showing no room",
+                nothing + declined + acted + not_idle,
+                best.map(|b| format!(" (best option {b:+.2})")).unwrap_or_default())}))
+    }
+
     /// `own`: the pool's own read where the lane has one (free slots, idle factories, queued
     /// lines): it overrules the alert. Live, the picture's alerts section was read once and
     /// "kept" on 1543 of 1545 pictures (its input fingerprint does not move when the alerts do),
     /// so an alert alone is no proof that it still stands.
-    fn see(&mut self, pic: &Picture, alert: &str, pool: &str, owns: bool, own: Option<bool>) -> Option<Value> {
+    fn see(&mut self, pic: &Picture, alert: &str, pool: &str, owns: bool, own: Option<bool>) -> Vec<Value> {
+        let mut out: Vec<Value> = self.day_row(pic, alert, pool).into_iter().collect();
         // the alerts read must be of this hour's picture: a stale section says nothing now
         let fresh = pic.sections.get("alerts").is_some_and(|s| s.error.is_none() && pic.hour - s.hour <= 1);
-        if !owns || !fresh || !alert_up(pic, alert) || own == Some(false) {
+        if !owns || !fresh || !alert_up(pic, alert) {
+            self.counted = None;
+        } else {
+            // the hours since the last count (a lane decided only while due sees the alert at its
+            // hours; a gap longer than a stand's is one hour)
+            let dh = self.counted.map(|c| pic.hour - c).filter(|g| (1..=ALERT_GAP).contains(g)).unwrap_or(1);
+            if self.counted != Some(pic.hour) {
+                let k = match (self.verdict, own) {
+                    (Verdict::Declined(b), _) => {
+                        self.best_declined = Some(self.best_declined.map_or(b, |x: f64| x.max(b)));
+                        1
+                    }
+                    (_, Some(false)) | (Verdict::NoRoom, _) => 3,
+                    (Verdict::Acted, _) => 2,
+                    (Verdict::Nothing, _) => 0,
+                };
+                self.hours[k] += dh;
+            }
+            self.counted = Some(pic.hour);
+        }
+        let declined = matches!(self.verdict, Verdict::Declined(_) | Verdict::NoRoom);
+        if !owns || !fresh || !alert_up(pic, alert) || own == Some(false) || declined {
             self.since = None;
             self.last = None;
-            return None;
+            return out;
         }
         if self.last.is_some_and(|l| pic.hour - l > ALERT_GAP) {
             self.since = None;
@@ -190,12 +262,18 @@ impl IdleWatch {
         let since = *self.since.get_or_insert(pic.hour);
         if pic.hour - since >= DAY && self.told.is_none_or(|t| pic.hour - t >= DAY) {
             self.told = Some(pic.hour);
-            return Some(json!({"kind": "fault", "by": format!("pool:{pool}"), "chose": {"id": alert},
+            out.push(json!({"kind": "fault", "by": format!("pool:{pool}"), "chose": {"id": alert},
                 "why": format!("the game's {alert} alert has stood {} game hours while the core lane writes the pool (seen up on every read{})", pic.hour - since,
                     if own.is_some() { ", and the pool's own read agrees" } else { "; the alert is the only read of this pool" })}));
         }
-        None
+        out
     }
+}
+
+/// The value a decline line names ("<key>: worth <v> ...").
+fn worth_of(line: &str) -> Option<f64> {
+    let rest = line.split(": worth ").nth(1)?;
+    rest.split_whitespace().next()?.trim_end_matches(',').parse().ok()
 }
 
 fn has_production_rows(plan: &Value) -> bool {
@@ -277,6 +355,12 @@ pub fn no_input_fallback(lane: &str, tool: &str) -> bool {
     OWNER_LANES.contains(&lane) && route_of(tool) == "in_process"
 }
 
+/// The same judged on the order: an order its lane marked `input_once` (a research order's first
+/// route refusal) goes once alone by the input route; the lane holds the object after that.
+pub fn no_input_fallback_of(o: &Order) -> bool {
+    !o.input_once && no_input_fallback(o.lane, &o.tool)
+}
+
 /// A branch's best spirit: (rank, score, spirit, slot arg, category, cost, why).
 type SpiritPick = (u8, f64, String, String, String, f64, String);
 
@@ -307,6 +391,8 @@ pub struct ResearchLane {
     /// tech -> the hour its order's route refused it (the module declined, no in-process route):
     /// held as the game's refusal is, until the researched set changes or a game day passes
     route_held: HashMap<String, GameHour>,
+    /// techs whose order had its one try alone by the input route after a route refusal
+    input_tried: HashSet<String>,
     /// the slots read (hoi4_research) and its hour, when the image's research section has none
     slots: Option<(GameHour, Value)>,
     /// the hour the game's research_slot_available alert rose (the offer read before it is stale)
@@ -453,9 +539,17 @@ impl Lane for ResearchLane {
             if let (Some(why), Some(tech)) = (due_again(&o.result), self.sent.get(&o.id)) {
                 if ROUTE_REFUSALS.iter().any(|c| why.contains(c)) {
                     self.held.insert(tech.clone(), sig);
-                    self.route_held.insert(tech.clone(), pic.hour);
+                    // its one try by the screen was had (the module refuses a technology the
+                    // game's own check refuses, and the screen's verdict came back): held until
+                    // the researched set changes, never re-asked daily; the slot takes the next
+                    // technology meanwhile
+                    let tried = self.input_tried.contains(tech);
+                    if !tried {
+                        self.route_held.insert(tech.clone(), pic.hour);
+                    }
                     d.records.push(json!({"kind": "hold", "by": "pool:research", "chose": {"id": tech},
-                        "why": format!("its route refused it ({why}): held until the researched set changes or a game day passes")}));
+                        "why": format!("its route refused it ({why}): held until the researched set changes{}",
+                            if tried { " (its one try by the screen was had)" } else { " or a game day passes" })}));
                 }
             }
             if let (Some(why), Some(tech)) = (not_taken, self.sent.get(&o.id).cloned()) {
@@ -588,6 +682,9 @@ impl Lane for ResearchLane {
             o.value = pick.1;
             o.facts = vec!["research".into()];
             o.max_age = DAY;
+            // a technology's first route refusal goes once alone by the screen; after that its
+            // route refusal holds it (a slot left empty costs more than one input turn)
+            o.input_once = self.input_tried.insert(pick.2.clone());
             // the effect is seen in the section only where it carries the slots (else the order
             // tool's verdict judges it)
             if Self::on_image(pic).is_some() {
@@ -2053,6 +2150,9 @@ impl Lane for TrainingLane {
                 d.orders.push(o);
             }
         }
+        if self.waiting.is_some() {
+            self.watch.judged(Verdict::Acted);
+        }
         if !alert_up(pic, TRAIN_ALERT) || self.waiting.is_some() {
             return d;
         }
@@ -2162,7 +2262,9 @@ impl Lane for TrainingLane {
                     .collect()
             });
             names.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            for (_, template) in names.iter().take(3) {
+            // every template the game has, most fielded first: one the equipment or the
+            // manpower does not bind (a template of other equipment) trains when the usual do not
+            for (_, template) in names.iter() {
                 match self.need(pic, plan, template, None) {
                     Some(need) if need.lines > 0 => {
                         pick = Some((template.clone(), need.lines, deploy_default, format!("by need; {}", need.why)));
@@ -2182,6 +2284,8 @@ impl Lane for TrainingLane {
             }
         }
         let Some((template, count, deploy, why)) = pick else {
+            // judged: every template is bound (equipment, manpower, its queue): no room, not idle
+            self.watch.judged(Verdict::NoRoom);
             let shown: Vec<String> = why_not.iter().take(6).cloned().collect();
             self.quiet(&mut d, h, format!("nothing trains: {}", shown.join("; ")));
             return d;
@@ -2203,6 +2307,7 @@ impl Lane for TrainingLane {
             "chose": {"id": template, "order": "hoi4_train", "count": count, "deploy_state": deploy},
             "why": why}));
         d.orders.push(o);
+        self.watch.judged(Verdict::Acted);
         d
     }
 }
@@ -2847,6 +2952,10 @@ impl Lane for DecisionsLane {
             if self.worth_untaken.is_none() {
                 self.worth_untaken = Some(false);
             }
+            // the verdict for the idle measure: declined by value (the best option's worth), or
+            // nothing open to it
+            let best = why_not.iter().filter_map(|w| worth_of(w)).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |x| x.max(v))));
+            self.watch.judged(best.map_or(Verdict::NoRoom, Verdict::Declined));
             // what the value judged first (each with its numbers), then the rules
             let shown: Vec<String> = why_not.iter().take(8).cloned().collect();
             let offered = rows.iter().filter(|r| r["enabled"] == json!(true)).count();
@@ -2880,6 +2989,7 @@ impl Lane for DecisionsLane {
         d.records.push(json!({"kind": "choose", "by": "pool:decisions",
             "chose": {"id": key, "order": "hoi4_decision_take", "target": target}, "why": why}));
         d.orders.push(o);
+        self.watch.judged(Verdict::Acted);
         d
     }
 }
@@ -3182,10 +3292,12 @@ impl Lane for OfficerCorpsLane {
         // the better of the two gets the experience, and the spirit that wins has its price
         // kept back from the doctrine fill (`xp:spirit_first`)
         let mut spirit_first = serde_json::Map::new();
+        let mut declined_best: Option<f64> = None;
         best.retain(|branch, (rank, score, spirit, _, _, cost, _)| {
             let doctrine = self.doctrines.as_ref().and_then(|r| owners::best_doctrine_per_xp(r, branch, plan, h));
             match doctrine {
                 Some((id, per, dcost)) if *rank <= 1 && per > *score => {
+                    declined_best = Some(declined_best.map_or(*score, |x: f64| x.max(*score)));
                     let line = format!("{branch}: the experience goes to the doctrine {id} ({per:.4} per point for {dcost:.0}) before the spirit {spirit} ({score:.4} per point for {cost:.0}; {})", owners::DOCTRINE_SCALE);
                     if self.saving_told.get(branch).is_none_or(|t| h - *t >= DAY) {
                         self.saving_told.insert(branch.clone(), h);
@@ -3217,6 +3329,7 @@ impl Lane for OfficerCorpsLane {
             let xp = Self::xp(&read, &branch).unwrap_or(0.0);
             let reserve = reserve_of(&branch);
             if xp - reserve + 1e-6 < cost {
+                declined_best = Some(declined_best.map_or(score, |x: f64| x.max(score)));
                 let line = format!("{branch}: saves for {spirit} ({why}): costs {cost:.0}, {xp:.1} held, {reserve:.0} kept back");
                 // a saving branch is said once a game day, each branch on its own
                 if self.saving_told.get(&branch).is_none_or(|t| h - *t >= DAY) {
@@ -3241,6 +3354,13 @@ impl Lane for OfficerCorpsLane {
                 "why": format!("{why}; {xp:.1} {branch} experience, {reserve:.0} kept back")}));
             d.orders.push(o);
         }
+        // the verdict for the idle measure: an order out, declined by value (the experience saved
+        // or given to a doctrine), or no spirit open
+        self.watch.judged(if !d.orders.is_empty() || !self.waiting.is_empty() {
+            Verdict::Acted
+        } else {
+            declined_best.map_or(Verdict::NoRoom, Verdict::Declined)
+        });
         if d.orders.is_empty() && self.waiting.is_empty() {
             let shown: Vec<String> = why_not.iter().take(6).cloned().collect();
             self.quiet(&mut d, h, format!("no spirit picked: {}", if shown.is_empty() { "no empty slot offers a spirit not held".to_string() } else { shown.join("; ") }));

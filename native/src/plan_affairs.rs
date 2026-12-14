@@ -3426,7 +3426,13 @@ fn relation(
     if !equipment.is_empty() {
         args = json!({"action": action, "country": target, "equipment": equipment});
     }
-    let enemy = text(&item["enemy"]).trim().to_string();
+    let mut enemy = text(&item["enemy"]).trim().to_string();
+    // a call to arms into our war: its enemy from the war read when the row names none
+    if enemy.is_empty() && action == "call_to_arms" {
+        if let Ok(d) = run.tools.call("hoi4_diplomacy_state", &json!({})) {
+            enemy = war_enemy(&d).unwrap_or_default();
+        }
+    }
     if !enemy.is_empty() {
         args = json!({"action": action, "country": target, "enemy": enemy});
     }
@@ -3531,6 +3537,19 @@ fn call_candidates(cfg: &Value, diplomacy: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The enemy of the war a call to arms calls into: the first of our wars in the read that names
+/// its enemy (`wars[].enemy.tag`), else the read's first enemy.
+fn war_enemy(diplomacy: &Value) -> Option<String> {
+    let wars = &diplomacy["wars"];
+    wars["wars"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| text(&w["enemy"]["tag"]).trim().to_uppercase())
+        .chain(wars["enemies"].as_array().into_iter().flatten().map(|e| text(e).trim().to_uppercase()))
+        .find(|t| !t.is_empty())
+}
+
 /// `faction.call_allies` ("all" | [TAG..] | "none"): while we are at war, a faction member not
 /// in the war is called to arms (hoi4_diplomacy_act call_to_arms; the ally decides), one call a
 /// tick, each member again after 30 game days while it stays out. Absent: no call is sent and
@@ -3564,7 +3583,12 @@ fn call_allies_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> 
         if state.skipped(now, "call", &tag) {
             continue;
         }
-        let args = json!({"action": "call_to_arms", "country": tag});
+        // the enemy of the war it calls into, from the read (never the plan): with it the module
+        // builds the call by command; without it the order takes the screen route
+        let mut args = json!({"action": "call_to_arms", "country": tag});
+        if let Some(enemy) = war_enemy(&diplomacy) {
+            args["enemy"] = json!(enemy);
+        }
         let (ok, why) = state.act(tools, run.lease, "hoi4_diplomacy_act", args, "ca")?;
         state.skip(now, "call", &tag, 30 * DAY);
         return Ok(Some(format!("call_to_arms {tag}: {ok} {why}")));
@@ -8247,6 +8271,17 @@ mod tests {
         let mut peace = d.clone();
         peace["wars"]["at_war"] = json!(false);
         assert!(call_candidates(&json!("all"), &peace).is_empty());
+    }
+
+    /// A call to arms names the enemy of the war it calls into, from the read: the war rows first,
+    /// the enemies list after; none at peace.
+    #[test]
+    fn a_call_to_arms_names_the_enemy_of_our_war_from_the_read() {
+        let d = json!({"wars": {"at_war": true, "enemies": ["BBB"], "wars": [{"enemy": {"tag": "aaa", "name": "A"}}]}});
+        assert_eq!(war_enemy(&d).as_deref(), Some("AAA"));
+        let d = json!({"wars": {"at_war": true, "enemies": ["BBB"], "wars": []}});
+        assert_eq!(war_enemy(&d).as_deref(), Some("BBB"));
+        assert_eq!(war_enemy(&json!({"wars": {"at_war": false, "enemies": [], "wars": []}})), None);
     }
 
     #[test]
