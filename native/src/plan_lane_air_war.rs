@@ -56,7 +56,7 @@ pub(super) fn air_war_missions(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
-    if default_war_missions_on(state, plan, now) && !state.skipped(now, "aircheck", "x") {
+    if !state.skipped(now, "aircheck", "x") && default_war_missions_on(state, plan, now, tools) {
         let wars = tools.call("hoi4_wars", &json!({}))?;
         let operation = operation_targets(tools);
         let at_war = state.war_active
@@ -130,7 +130,11 @@ pub(super) fn air_war_missions(
                     (now.saturating_sub(*at) < 7 * DAY).then_some(base)
                 })
                 .collect();
-            for wing in list(&air, "wings") {
+            // superiority first: the fighters' order goes before the support it covers (the
+            // batch is one mission over one region, the first wing's)
+            let mut wings: Vec<&Value> = list(&air, "wings").iter().collect();
+            wings.sort_by_key(|w| war_mission(text(&w["aircraft_type"])) != Some("air_superiority"));
+            for wing in wings {
                 let name = text(&wing["wing"]).to_string();
                 // a wing training in peace (plan_manage air_idle_step) is free for the war
                 let training_only = strings(wing, "missions") == ["training"];
@@ -405,18 +409,30 @@ pub(super) fn air_war_missions(
 }
 
 /// Whether `air.war_missions` sends the wings no `air_plan` entry flies now: `true` at every
-/// war hour (and over a prepared operation in peace); `"operations"` only while an operation
-/// executes or its declaration is being prepared (`plan_operation::executing_any`,
-/// `pre_executing`), so the wings serve the attack without flying over a quiet border all
-/// winter (w155a burned about 1,150 fuel a day that way, the reason e160 set it false, after
-/// which w189a and w215a kept 7 medium-bomber wings on the ground for the whole West war).
-pub(super) fn default_war_missions_on(state: &State, plan: &Value, now: GameHour) -> bool {
+/// war hour (and over a prepared operation in peace); `false` never. `"operations"`, and a plan
+/// that says nothing (the plan is a prior, not a precondition: a plan without an air key kept
+/// every wing on peace training through a whole war, the game's air_wings_without_mission alert
+/// standing 29.5 of 33 days), fly while an operation executes or its declaration is being
+/// prepared (`plan_operation::executing_any`, `pre_executing`) or, at war, while an own land
+/// battle is fought (`hoi4_battles`; unreadable at war counts as fought: unknown is not quiet),
+/// so the wings serve the fighting without flying over a quiet border all winter (w155a burned
+/// about 1,150 fuel a day that way; with false w189a and w215a kept 7 medium-bomber wings on the
+/// ground for the whole West war, and an offensive that never executed kept them there too).
+pub(super) fn default_war_missions_on(state: &State, plan: &Value, now: GameHour, tools: &dyn Tools) -> bool {
+    let fighting = || {
+        state.war_active
+            && tools
+                .call("hoi4_battles", &json!({}))
+                .map_or(true, |b| b["battles"].as_u64().is_none_or(|n| n > 0))
+    };
     match &plan["air"]["war_missions"] {
         Value::Bool(on) => *on,
-        Value::String(s) if s == "operations" => {
-            plan_operation::executing_any(state) || plan_operation::pre_executing(state, now)
+        Value::String(s) if s != "operations" => false,
+        _ => {
+            plan_operation::executing_any(state)
+                || plan_operation::pre_executing(state, now)
+                || fighting()
         }
-        _ => false,
     }
 }
 
