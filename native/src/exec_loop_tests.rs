@@ -790,8 +790,7 @@ fn no_order_is_left_in_flight_without_an_outcome_at_a_stop_a_call_end_or_a_poste
 #[test]
 fn while_an_operation_runs_the_speed_steps_by_unseen_hours_of_waiting_work() {
     let t0 = Instant::now();
-    let mut p = SpeedPolicy::default();
-    p.operation = Some("op_poland".into());
+    let mut p = SpeedPolicy { operation: Some("op_poland".into()), ..Default::default() };
     // at the top, hours missed while nothing waits: stays
     for h in 0..30 {
         p.war_miss = false;
@@ -823,27 +822,39 @@ fn while_an_operation_runs_the_speed_steps_by_unseen_hours_of_waiting_work() {
 fn the_war_speed_over_the_live_beds_core_hours_takes_a_fraction_of_its_wall() {
     let f: Value = serde_json::from_str(include_str!("exec_units/fixtures/war_hours_1939.json")).unwrap();
     let hour_ms = |v: u8| match v { 4 => 50.0, 3 => 212.0, 2 => 424.0, 1 => 1350.0, _ => 2700.0 };
-    let t0 = Instant::now();
-    let mut p = SpeedPolicy::default();
-    p.operation = Some("op_poland".into());
-    let (mut v, mut hour, mut wall) = (4u8, 0i64, 0.0f64);
-    let mut at: BTreeMap<u8, i64> = BTreeMap::new();
-    for r in f["rows"].as_array().unwrap() {
-        let (c, waiting) = (r[0].as_f64().unwrap(), r[1] == 1);
-        let hv = hour_ms(v);
-        let adv = if c <= hv { 1 } else { (c / hv).ceil() as i64 };
-        wall += c.max(hv);
-        hour += adv;
-        *at.entry(v).or_default() += adv;
-        p.war_miss = adv > 1 && waiting;
-        if let Some(w) = p.want(hour, Some(v), false, None, false, t0) {
-            v = w["speed"].as_u64().unwrap() as u8;
+    // the policy over one bed's core hours: (wall s per game day, game hours by speed, hours
+    // missed while work waited)
+    let run = |rows: &Vec<Value>, operation: bool| {
+        let t0 = Instant::now();
+        let mut p = SpeedPolicy { operation: operation.then(|| "op_poland".to_string()), at_war: true, ..Default::default() };
+        let (mut v, mut hour, mut wall, mut missed) = (4u8, 0i64, 0.0f64, 0u32);
+        let mut at: BTreeMap<u8, i64> = BTreeMap::new();
+        for r in rows {
+            let (c, waiting) = (r[0].as_f64().unwrap(), r[1] == 1);
+            let hv = hour_ms(v);
+            let adv = if c <= hv { 1 } else { (c / hv).ceil() as i64 };
+            wall += c.max(hv);
+            hour += adv;
+            *at.entry(v).or_default() += adv;
+            p.war_miss = adv > 1 && waiting;
+            missed += u32::from(p.war_miss);
+            if let Some(w) = p.want(hour, Some(v), false, None, false, t0) {
+                v = w["speed"].as_u64().unwrap() as u8;
+            }
         }
-    }
-    let per_day = wall / 1000.0 / (hour as f64 / 24.0);
-    eprintln!("[war speed] {hour} game hours, {per_day:.1} s of wall per game day, hours by speed {at:?}");
+        (wall / 1000.0 / (hour as f64 / 24.0), at, missed)
+    };
+    let (per_day, at, missed) = run(f["rows"].as_array().unwrap(), true);
+    eprintln!("[war speed] first bed: {per_day:.1} s of wall per game day, hours by speed {at:?}, {missed} hours missed with work waiting");
     let bed = f["wall_s_per_game_day"].as_f64().unwrap();
     assert!(per_day < bed / 3.0, "{per_day:.1} s per day against the bed's {bed}");
+    assert!(at.get(&0).copied().unwrap_or(0) == 0, "never the slowest: {at:?}");
+    // the second bed (no army group, so no operation named: the war alone holds the rule; live it
+    // missed 267 hours with work waiting at the top 97% of the war)
+    let (per_day, at, missed) = run(f["second"]["rows"].as_array().unwrap(), false);
+    let live = f["second"]["missed_with_work"].as_u64().unwrap() as u32;
+    eprintln!("[war speed] second bed: {per_day:.1} s of wall per game day, hours by speed {at:?}, {missed} hours missed with work waiting (live {live})");
+    assert!(missed * 3 < live, "{missed} missed hours with work waiting against the live {live}");
     assert!(at.get(&0).copied().unwrap_or(0) == 0, "never the slowest: {at:?}");
 }
 

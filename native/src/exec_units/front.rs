@@ -122,6 +122,8 @@ pub struct Segment {
     pub own: Vec<usize>,
     pub own_value: f64,
     pub enemy: Option<f64>,
+    /// the enemy divisions the reads show next to it (before the enemy reader's expectation)
+    pub enemy_seen: Option<f64>,
     pub terrain: f64,
     pub river: f64,
     pub enemy_forts: f64,
@@ -316,6 +318,7 @@ impl FrontModel {
                 }
                 None => theirs.iter().filter_map(|t| w.threat.get(t)).sum(),
             };
+            let enemy_seen = enemy;
             let enemy = match (enemy, expected > 0.0) {
                 (Some(e), true) => Some(e.max(expected)),
                 (None, true) => Some(expected),
@@ -396,6 +399,7 @@ impl FrontModel {
                 own_value: att.iter().map(Fighter::value).sum(),
                 own,
                 enemy,
+                enemy_seen,
                 terrain,
                 river,
                 enemy_forts,

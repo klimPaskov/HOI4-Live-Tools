@@ -923,6 +923,10 @@ fn a_refusal_that_never_reached_the_game_does_not_move_the_ladder() {
 /// A probe or bed read as a picture: the armies and wars as the game answered, division rows
 /// placed by each army's states.
 fn read_picture(hour: i64, armies: &Value, wars: &Value, states: Option<&Value>) -> Picture {
+    read_picture_supplied(hour, armies, wars, states, 1.0)
+}
+
+fn read_picture_supplied(hour: i64, armies: &Value, wars: &Value, states: Option<&Value>, supply: f64) -> Picture {
     let mut rows = Vec::new();
     for a in armies["armies"].as_array().into_iter().flatten() {
         let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
@@ -930,7 +934,7 @@ fn read_picture(hour: i64, armies: &Value, wars: &Value, states: Option<&Value>)
             for _ in 0..n.as_u64().unwrap_or(0) {
                 if let Some(id) = ids.next() {
                     rows.push(json!({"id": id, "army": a["army"], "state": st.parse::<u64>().unwrap_or(0), "strength": 1.0,
-                        "organisation_ratio": 1.0, "supply_percent": 100.0}));
+                        "organisation_ratio": 1.0, "supply_percent": supply * 100.0, "supply_ratio": supply}));
                 }
             }
         }
@@ -1085,4 +1089,130 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
     assert!(offensives > 0, "offensives were drawn");
     assert!(group_at.is_some_and(|h| h < 24), "the group is created within the first war day: {group_at:?}");
     assert!(not_formed, "at war a day with no group is a fault row naming what the structure waits for");
+}
+
+/// THE OPERATION GETS WHAT ITS OBJECTIVE NEEDS, on the declaration bed's first war read (122
+/// divisions; 48 Polish next to the Polish border, 27 French next to the French one; France at
+/// war and never attacking). The live bed's allocation rows show a hold shortfall of 337
+/// divisions and no attack at all: the enemy reader's expectation on the hostile borders made
+/// every hold need exceed the army. Here the reader expects four times the French divisions
+/// seen; with the operation against Poland the French border keeps a screen judged on what is
+/// seen there (on our forts and rivers; France has not attacked), the rest goes to Poland, the
+/// row states the ratio it attacks with (2.33 to 1 on this read, against the bed's 1.1) and what
+/// each other border keeps and why. (On this read the plain allocation already gives Poland
+/// 112: the bed's 53 on the border is the gap between the allocation and where the divisions
+/// stood, which the next bed's ratio rows measure.)
+#[test]
+fn the_operation_takes_what_the_screens_leave_on_the_bed_read() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/decl_group_1939.json")).unwrap();
+    let plain = read_picture(60_791_152, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+    let (w0, m0) = front(&plain);
+    let segs: Vec<Value> = m0.segments.iter().filter(|s| s.tag == "FRA")
+        .map(|s| json!({"key": format!("{}:FRA", s.own_state), "expected": s.enemy.unwrap_or(0.0) * 4.0, "worst": s.enemy.unwrap_or(0.0) * 4.0, "horizon_h": 24}))
+        .collect();
+    drop(w0);
+    let mut pic = plain.clone();
+    pic.extra.insert("enemy_estimate {}".into(), std::sync::Arc::new(json!({"segments": segs})));
+    let (w, m) = front(&pic);
+    let on = |a: &super::alloc::Allocation, tag: &str| -> usize {
+        m.segments.iter().filter(|s| s.tag == tag).map(|s| a.quota.get(&s.key).map_or(0, |q| q.0 + q.1)).sum()
+    };
+    let seen = |tag: &str| -> f64 { m.segments.iter().filter(|s| s.tag == tag).map(|s| s.enemy_seen.unwrap_or(0.0)).sum() };
+    let base = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &Default::default(), None, 1);
+    let ap = AllocParams { focus: ["POL".to_string()].into_iter().collect(), ..Default::default() };
+    let op = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &ap, &Default::default(), None, 1);
+    eprintln!("[allocation] divisions {} | no operation: POL {} vs {:.0} seen, FRA {} vs {:.0} seen (shortfall {}) | operation POL: POL {} (ratio {:?}), FRA {}",
+        w.divs.len(), on(&base, "POL"), seen("POL"), on(&base, "FRA"), seen("FRA"), base.hold_shortfall, on(&op, "POL"), op.attack_ratio, on(&op, "FRA"));
+    for s in &op.screens {
+        eprintln!("  screen {s}");
+    }
+    assert!(on(&op, "POL") >= on(&base, "POL"), "the operation never takes less than the spread");
+    for sc in op.screens.iter().filter(|s| s["tag"] == "FRA") {
+        assert!(sc["keeps"].as_u64().unwrap() <= sc["full_need"].as_u64().unwrap(), "a screen keeps no more than the full hold: {sc}");
+        assert!(sc["enemy_seen"].as_f64().unwrap() < sc["enemy_expected"].as_f64().unwrap(), "judged on what is seen: {sc}");
+    }
+    let r = op.attack_ratio.expect("the ratio it attacks with");
+    assert!(r > 53.0 / 48.0, "{r} against the bed's 1.1");
+    assert!(op.screens.iter().any(|s| s["tag"] == "FRA" && s["why"].as_str().unwrap().contains("screen")));
+}
+
+/// THE STRUCTURE IS BUILT ONCE AND THEN STANDS, on a live declaration bed's own armies reads
+/// (no army group ever formed: the group held "to the next pass" 94 times because some army was
+/// reshaped in every pass; 173 detaches in 83 game days, one army filled from another and back
+/// at a share the whole army could not give every army at once). Each read stands for a game
+/// day of the lane's hours, our orders answered. The group goes within the first war day; from
+/// the third day on the lane sends no merge or detach on a read that is only its own answer.
+#[test]
+fn the_group_forms_first_and_the_structure_stands_on_the_bed_reads() {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    let f: Value = serde_json::from_str(include_str!("fixtures/structure_bed_1939.json")).unwrap();
+    let reads = f["armies"].as_array().unwrap();
+    let t0 = 60_791_052i64;
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let mut group_at: Option<i64> = None;
+    let mut reshaping_by_day: Vec<usize> = Vec::new();
+    for (d, read) in reads.iter().enumerate().skip(1) {
+        let mut n = 0;
+        for h in 0..24 {
+            let hour = t0 + (d as i64 - 1) * 24 + h;
+            let pic = read_picture(hour, read, &f["wars"], Some(&f["states"]));
+            let r = lane.decide(&pic, &json!({}), &outcomes);
+            outcomes.clear();
+            for o in &r.orders {
+                match o.tool.as_str() {
+                    "hoi4_army_group_create" => {
+                        group_at.get_or_insert((d as i64 - 1) * 24 + h);
+                    }
+                    "hoi4_army_merge" | "hoi4_army_detach" => n += 1,
+                    _ => {}
+                }
+                outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+            }
+        }
+        reshaping_by_day.push(n);
+    }
+    eprintln!("[structure] group at war hour {group_at:?}; merges and detaches by day {reshaping_by_day:?}");
+    assert!(group_at.is_some_and(|h| h < 24), "the group goes within the first war day: {group_at:?}");
+    assert!(reshaping_by_day.iter().skip(2).all(|n| *n == 0), "the structure stands: {reshaping_by_day:?}");
+}
+
+/// An army that executes stays executing until its offensive is done or replaced: a live bed's
+/// six armies executed in mid-September, were stopped for supply at 0.16 and stood a month at
+/// the same supply (930 rows "executed again" while nothing was sent). On that bed's reads at
+/// that supply the stop goes at most once per army, and after a game day standing the attack
+/// goes on.
+#[test]
+fn an_army_stopped_for_supply_resumes_when_standing_does_not_refill() {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    let f: Value = serde_json::from_str(include_str!("fixtures/supply_stand_1939.json")).unwrap();
+    let reads = f["armies"].as_array().unwrap();
+    let t0 = 60_791_052i64;
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let (mut stops, mut last): (std::collections::BTreeMap<String, usize>, std::collections::BTreeMap<String, (i64, bool)>) = Default::default();
+    let mut futile = 0;
+    for (d, read) in reads.iter().enumerate() {
+        for h in 0..24 {
+            let hour = t0 + d as i64 * 24 + h;
+            let pic = read_picture_supplied(hour, read, &f["wars"], Some(&f["states"]), 0.16);
+            let r = lane.decide(&pic, &json!({}), &outcomes);
+            outcomes.clear();
+            futile += r.records.iter().filter(|x| x["kind"] == "supply_stop_futile").count();
+            for o in &r.orders {
+                if o.tool == "hoi4_army_plan" {
+                    let a = o.args["army"].as_str().unwrap_or("").to_string();
+                    let go = o.args["execute"].as_bool().unwrap_or(true);
+                    if !go {
+                        *stops.entry(a.clone()).or_default() += 1;
+                    }
+                    last.insert(a, (hour - t0, go));
+                }
+                outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+            }
+        }
+    }
+    eprintln!("[supply stand] stops per army {stops:?}; last plan order per army {last:?}; {futile} futile-stop rows");
+    assert!(stops.values().all(|n| *n <= 1), "a stop for supply at most once per army: {stops:?}");
+    assert!(stops.keys().all(|a| last.get(a).is_some_and(|(_, go)| *go)), "every army stopped goes on: {last:?}");
 }

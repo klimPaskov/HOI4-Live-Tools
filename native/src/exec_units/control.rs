@@ -290,6 +290,14 @@ impl Ledger {
                 }
                 Some(false) => {
                     drop.push(k.clone());
+                    // an army's offensive the game took and never drew (posted, not seen in a game
+                    // day): its objective is refused like a not-applied one (a live bed drew the
+                    // line at state 72 again and again; each was posted and never seen)
+                    if let (Some(a), "offensive") = (obj.strip_prefix("army:"), kind) {
+                        if let Some(st) = s.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok()) {
+                            self.refused_objectives.entry(a.to_string()).or_default().insert(st);
+                        }
+                    }
                     // a group form not shown by the read: a failure of that form
                     if obj.starts_with("group:") {
                         let f = self.form_fails.entry(k.clone()).or_insert((0, String::new()));

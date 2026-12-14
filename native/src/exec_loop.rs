@@ -157,6 +157,8 @@ pub struct SpeedPolicy {
     war: Option<(u8, GameHour, u32)>,
     /// set by the core each hour: at war, game hours went by unseen while unit orders waited
     pub war_miss: bool,
+    /// set by the core each hour: the player is at war
+    pub at_war: bool,
 }
 
 impl Default for SpeedPolicy {
@@ -182,6 +184,7 @@ impl Default for SpeedPolicy {
             operation: None,
             war: None,
             war_miss: false,
+            at_war: false,
         }
     }
 }
@@ -283,7 +286,9 @@ impl SpeedPolicy {
         // without one steps it UP one. Hours missed while nothing waited cost nothing: a group
         // plan executing by itself runs at the top speed, the core judging what it can. Input
         // orders never move it (the input worker sets the speed its own order needs).
-        if let Some(op) = self.operation.clone() {
+        // at war with or without an operation the lane names (a live bed with no army group
+        // published none: the peace rule ran and jumped to the top on one quiet hour)
+        if let Some(op) = self.operation.clone().or_else(|| self.at_war.then(|| "war".to_string())) {
             let (mut v, mut start, mut misses) = self.war.unwrap_or((s.min(top), hour, 0));
             if self.war_miss {
                 misses += 1;
@@ -1191,8 +1196,15 @@ impl Core {
         // the plan's ceiling (speed.max, the game's 1..5; a test bed's or a host's wish): the
         // writer never asks above it
         self.speed.max = plan["speed"]["max"].as_u64().map_or(4, |m| (m.clamp(1, 5) - 1) as u8);
-        // the war speed's measure: at war, hours went by unseen while unit orders waited
-        self.speed.war_miss = missed && at_war && units_waiting > 0;
+        // the war speed's measure: at war, hours went by unseen while work waited: unit orders in
+        // flight, or what the units lane says is open (a fault row of its own, an execute gate
+        // waiting, an own state the enemy holds): the unseen hours are not free when the core
+        // cannot know what it would have done in them (a live bed: 267 hours missed while unit
+        // orders waited, one own state lost, 544 open fault rows, the speed at the top 97%)
+        let lane_open = self.mem.get("units:operation").filter(|v| v["hour"].as_i64().is_some_and(|h| pic.hour - h <= DAY))
+            .map(|v| v["open"].as_u64().unwrap_or(0)).unwrap_or(0);
+        self.speed.at_war = at_war;
+        self.speed.war_miss = missed && at_war && (units_waiting > 0 || lane_open > 0);
         // the operation the units lane runs (its last word within a game day)
         self.speed.operation = self.mem.get("units:operation").filter(|v| {
             v["hour"].as_i64().is_some_and(|h| pic.hour - h <= DAY) && v["ops"].as_array().is_some_and(|a| !a.is_empty())

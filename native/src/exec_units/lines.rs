@@ -761,7 +761,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // (an army with divisions on a root that attacks stays on the group's form: its own
         // front would take them off that attack; an army on two roots without one is taken once,
         // on the larger)
-        let fallback: Vec<(&super::world::PlanOrder, Vec<&super::world::Army>)> = if !per_army_off && off.is_some() {
+        // (the bridge draws the group's offensive from every root that holds divisions and
+        // answers per root: a root is judged by a read taken after that answer, never by one
+        // from before it)
+        let answered = ledger.sent.get(&format!("{gobj}|offensive")).is_none_or(|sv| sv.state != SentState::Pending && hour > sv.hour);
+        let fallback: Vec<(&super::world::PlanOrder, Vec<&super::world::Army>)> = if !per_army_off && off.is_some() && answered {
             let attacking: BTreeSet<String> =
                 roots.iter().filter(|r| root_covered(w, r)).flat_map(|r| armies_on(w, r, &armies)).map(|a| a.name.clone()).collect();
             let mut bare: Vec<&super::world::PlanOrder> = roots.iter().copied().filter(|r| !root_covered(w, r)).collect();
