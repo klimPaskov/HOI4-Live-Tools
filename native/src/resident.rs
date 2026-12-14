@@ -149,6 +149,10 @@ pub const SLOW_STEP: std::time::Duration = std::time::Duration::from_secs(5);
 /// One executor step on the input lane when it is idle (see `hoi4_autopilot`). True when it ran.
 pub fn autopilot_step(server: &Server, commands: &dyn crate::protocol::Commands) -> bool {
     use crate::{autopilot::autopilot, watch::feed};
+    // under the hosted core the old tick has one driver, the core host's (tick_cadence)
+    if crate::tick_cadence::active() {
+        return false;
+    }
     // a quiet executor looks again on the next game hour (the memory clock, no input)
     let Some(token) = autopilot().due_at(|| {
         read_tool(server, commands, "hoi4_overview", serde_json::json!({}))

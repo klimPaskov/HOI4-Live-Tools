@@ -126,7 +126,17 @@ impl crate::plan_run::Tools for Internal<'_> {
         }
         // every input-route call takes the process's one input lane (exec_loop::with_input)
         if crate::exec_loop::is_input_call(name, args) {
-            return crate::exec_loop::with_input(|| crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands))));
+            // the old tick's own orders take the lane as they are; any other caller's (the core's
+            // input worker) is counted waiting, so the tick yields to it, and its wait measured
+            if crate::tick_cadence::in_cadence() {
+                return crate::exec_loop::with_input(|| crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands))));
+            }
+            return crate::tick_cadence::other_input(|got| {
+                crate::exec_loop::with_input(|| {
+                    got();
+                    crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands)))
+                })
+            });
         }
         crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands)))
     }
@@ -176,10 +186,76 @@ pub fn core_host(server: &Server, commands: &dyn Commands, stop: &std::sync::ato
         Some(r) => r,
         None => &poll,
     };
-    let hours = crate::exec_loop::run_core(crate::plan_run::cores(), &key, &tools, &plan, &lease, signal, stop, true);
+    // the old tick's daily cadence beside the core, stopping with it (tick_cadence)
+    let core_done = std::sync::atomic::AtomicBool::new(false);
+    let hours = std::thread::scope(|s| {
+        s.spawn(|| daily_ticks(&tools, &key, stop, &core_done));
+        let hours = crate::exec_loop::run_core(crate::plan_run::cores(), &key, &tools, &plan, &lease, signal, stop, true);
+        core_done.store(true, Ordering::Relaxed);
+        hours
+    });
     eprintln!("[core] {}", json!({"hosted": true, "hours": hours}));
     crate::exec_loop::CORE_HOSTED.store(false, Ordering::Relaxed);
 }
+/// The old tick's one driver beside the hosted core (tick_cadence), on wherever the core is
+/// hosted and stopping with it: `hoi4_plan_run` with the attached lease, run again at once while
+/// it acts, else on the next game hour; aside for a plan-run call in flight (the autopilot's step
+/// stands aside while this runs). Rows to stderr (`[cadence]`), counters and the waiting work to
+/// the core memory (`tick:cadence`, `tick:waiting`).
+fn daily_ticks(
+    tools: &Internal,
+    key: &std::path::Path,
+    stop: &std::sync::atomic::AtomicBool,
+    core_done: &std::sync::atomic::AtomicBool,
+) {
+    use crate::plan_run::Tools as _;
+    use std::sync::atomic::Ordering;
+    let halt = std::sync::atomic::AtomicBool::new(false);
+    let clock = || {
+        if stop.load(Ordering::Relaxed) || core_done.load(Ordering::Relaxed) {
+            halt.store(true, Ordering::Relaxed);
+        }
+        tools.call("hoi4_time", &json!({})).ok().and_then(|t| t["date"]["raw"].as_i64())
+    };
+    let tick = || -> std::result::Result<crate::tick_cadence::TickResult, String> {
+        let lease = crate::exec_loop::ATTACH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|a| a.1.clone())
+            .ok_or("no lease attached")?;
+        let body = tools
+            .call("hoi4_plan_run", &json!({"seconds": crate::plan_run::run_yield_secs(), "lease_token": lease}))
+            .map_err(|e| format!("{}: {}", e.code, e.message))?;
+        let acted = body["actions"].as_array().is_some_and(|a| !a.is_empty());
+        let hour = tools.call("hoi4_time", &json!({})).ok().and_then(|t| t["date"]["raw"].as_i64()).unwrap_or(0);
+        let (carried, due_cut, starved) = PLAN_STATE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|s| {
+                let (c, d) = crate::plan_run::tick_carry(s);
+                (c.map(str::to_string), d, crate::plan_run::lanes_without_turn(s, hour))
+            })
+            .unwrap_or((None, false, Vec::new()));
+        Ok(crate::tick_cadence::TickResult { acted, carried, due_cut, starved })
+    };
+    let record = |rows: Vec<Value>, counters: Value, fact: Option<Value>| {
+        for r in &rows {
+            eprintln!("[cadence] {r}");
+        }
+        let mut map = crate::plan_run::cores().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = map.get_mut(key) {
+            c.mem.insert(crate::tick_cadence::CADENCE_ROW.into(), counters);
+            if let Some(f) = fact {
+                c.mem.insert(crate::tick_cadence::WAITING_ROW.into(), f);
+            }
+        }
+    };
+    let c = crate::tick_cadence::host(&halt, Duration::from_millis(100), &clock, &crate::plan_run::run_in_flight, &tick, &record);
+    eprintln!("[cadence] {}", json!({"kind": "end", "by": "tick_cadence", "counters": c.counters()}));
+}
+
 /// The server's read tools for a rule that only reads (with or without a command adapter).
 struct Reads<'a> {
     server: &'a Server,
@@ -2074,7 +2150,7 @@ impl Server {
                 // pr9b 1939.09.07-12: the orders went out in the player's hoi4_plan_run calls,
                 // their lines went back only to the player, and the decisions log had no row.
                 if !crate::autopilot::autopilot().in_step() {
-                    note_player_run_actions(&body);
+                    note_player_run_actions(&body, if crate::tick_cadence::in_cadence() { "core_daily_tick" } else { "player_plan_run" });
                 }
                 Ok(body)
             }
@@ -2397,13 +2473,13 @@ impl Server {
 
 /// The actions of a standing-plan run the player called, as `autopilot_action` feed notes with
 /// `by: "player_plan_run"` (builder 286c).
-fn note_player_run_actions(body: &Value) {
+fn note_player_run_actions(body: &Value, by: &str) {
     for a in body["actions"].as_array().into_iter().flatten() {
         if let Some(a) = a.as_str() {
             crate::watch::feed().note(
                 "autopilot_action",
                 false,
-                json!({"action": a, "by": "player_plan_run"}),
+                json!({"action": a, "by": by}),
             );
         }
     }

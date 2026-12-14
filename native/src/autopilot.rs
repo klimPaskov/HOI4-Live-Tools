@@ -135,6 +135,10 @@ impl Autopilot {
         on.as_ref()
             .map(|on| on.next.saturating_duration_since(Instant::now()))
     }
+    /// Whether the autopilot is on (its background step runs the old tick).
+    pub fn is_on(&self) -> bool {
+        self.on.lock().map(|o| o.is_some()).unwrap_or(false)
+    }
     pub fn set_in_step(&self, on: bool) {
         self.in_step.store(on, Ordering::SeqCst);
     }

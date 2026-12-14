@@ -53,6 +53,7 @@ pub mod research;
 pub mod research_folders;
 pub mod research_ui;
 pub mod resident;
+pub mod tick_cadence;
 pub mod save_edit;
 pub mod screenshot;
 pub(crate) mod script;

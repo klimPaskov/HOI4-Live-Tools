@@ -996,6 +996,12 @@ impl Tools for TickReads<'_> {
             if TICK_CUT.with(|c| c.get()) {
                 return Err(Error::new("tick_budget", "the tick's budget is spent"));
             }
+            // the hosted core's daily tick: its budget is its work, yielding between its own
+            // orders (never mid-order: orders are not cut here) to a core input order waiting
+            if crate::tick_cadence::in_cadence() && crate::tick_cadence::core_input_waiting() {
+                TICK_CUT.with(|c| c.set(true));
+                return Err(Error::new("tick_budget", "the tick yields to a core input order waiting"));
+            }
             let due = self
                 .clock_at
                 .get()
@@ -1010,7 +1016,7 @@ impl Tools for TickReads<'_> {
                 if let Some(h) = hour {
                     TICK_HOUR.with(|c| c.set(Some(h)));
                 }
-                if hour.is_some_and(|h| h >= stop) {
+                if hour.is_some_and(|h| h >= stop) && !crate::tick_cadence::in_cadence() {
                     TICK_CUT.with(|c| c.set(true));
                     return Err(Error::new(
                         "tick_budget",
@@ -5354,6 +5360,12 @@ fn tick_inner(
 /// calls wait behind a run: w17, plan runs held the broker 63% of the wall time); a tick takes
 /// further input orders only within it (see [`lanes_turns`]).
 const RUN_YIELD: Duration = Duration::from_secs(3);
+
+/// [`RUN_YIELD`] in whole seconds: the hosted core's daily tick runs the plan-run tool for this
+/// long, the run's own yield point (beyond it a run returns anyway).
+pub fn run_yield_secs() -> u64 {
+    RUN_YIELD.as_secs().max(1)
+}
 
 /// `scheduler.input_rounds: false` keeps one input order a tick (the cut9 behaviour); pure.
 fn input_rounds_off(plan: &Value) -> bool {
@@ -17745,6 +17757,36 @@ impl Tools for CoreTap<'_> {
 /// runs a core hour itself; it only runs the core's queued input orders and copies shared rows.
 static CORE_BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether a plan-run call is in flight beside the hosted core (the daily tick cadence waits).
+pub fn run_in_flight() -> bool {
+    CORE_BESIDE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the last tick left: the step it was cut at (carried to the next tick) and whether an
+/// order that was due was cut with it.
+pub fn tick_carry(state: &State) -> (Option<&'static str>, bool) {
+    (state.sched.carried, !state.sched.due_fresh.is_empty())
+}
+
+/// The tick's lanes with no turn in the game day before `now` (their last turn, or since they
+/// were first seen waiting, a game day ago or more), sorted.
+pub fn lanes_without_turn(state: &State, now: GameHour) -> Vec<String> {
+    let mut out: Vec<String> = state
+        .sched
+        .fair_seen
+        .keys()
+        .chain(state.sched.turns.keys())
+        .filter(|n| {
+            let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).copied().unwrap_or(now);
+            now.saturating_sub(last) >= DAY
+        })
+        .map(|n| n.to_string())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The old tick's step boundary for the executor core (CONTRACT "the core owns the loop"):
 /// guard intents written by the tick (`intent:guard:<TAG>` in `State::done`) go to the core, the
 /// core's border coverage comes back (`units:missing:<TAG>` for the declaration rule), the orders
@@ -18061,11 +18103,15 @@ pub fn run(
                 if !state.sched.due_fresh.is_empty() {
                     state.done.insert(plan_speed::DUE_CUT.into(), now);
                 }
-                Ok(Tick::Acted(format!(
-                    "tick ended at its budget ({}): {} carried to the next tick",
-                    hour_ymd(stop_at),
-                    state.sched.cur_lane
-                )))
+                Ok(Tick::Acted(if crate::tick_cadence::in_cadence() {
+                    format!("tick yielded to a core input order: {} carried to the next tick", state.sched.cur_lane)
+                } else {
+                    format!(
+                        "tick ended at its budget ({}): {} carried to the next tick",
+                        hour_ymd(stop_at),
+                        state.sched.cur_lane
+                    )
+                }))
             }
             other => other,
         };
