@@ -2471,3 +2471,37 @@ fn under_the_hosted_core_the_ticks_speed_writer_sends_nothing() {
     assert!(out.is_none());
     assert!(game.calls.borrow().is_empty(), "{:?}", game.calls.borrow());
 }
+
+/// THE COMMAND ROUND: every lane of the tick is judged by command once a game hour; a lane whose
+/// order needs the input sends nothing, is owed the input (named in the rows of lanes without a
+/// turn) and stays open for the tick's input turns; the same hour does not judge it twice.
+#[test]
+fn the_command_round_judges_every_lane_once_an_hour_and_an_input_order_is_owed() {
+    let game = Game::new(false);
+    let mut state = State::default();
+    let mut plan = two_picks();
+    plan["executor"] = json!({"core": true});
+    let mut lines = Vec::new();
+    command_round(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
+    assert_eq!(game.count("hoi4_politics_choose"), 0, "an order not known to go by command waits for the input");
+    let owed: Vec<&str> = state.sched.owed.keys().copied().collect();
+    assert!(owed.iter().any(|k| k.contains("politics")), "politics owed the input: {owed:?}");
+    assert!(owed.iter().all(|k| !state.sched.tick_turned.contains(k)), "owed lanes stay open for the input turns");
+    let judged = state.sched.cmd_hour.len();
+    assert!(judged > 20, "every lane of the tick judged: {judged}");
+    let today = lane_turns_today(&state, START);
+    assert!(today["turns"].as_object().is_some_and(|t| !t.is_empty()), "{today}");
+    assert!(today["owed_input"].as_object().is_some_and(|o| o.keys().any(|k| k.contains("politics"))), "{today}");
+    // the same game hour: nothing judged again
+    let calls = game.calls.borrow().len();
+    state.sched.begin_tick(START);
+    command_round(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
+    assert_eq!(game.calls.borrow().len(), calls, "one command turn a lane a game hour");
+    // a day later a lane still owed is named with what waits
+    let starved = lanes_without_turn(&state, START + DAY);
+    assert!(starved.iter().any(|l| l.contains("politics (owed the input since")), "{starved:?}");
+    // off by the plan
+    let mut state = State::default();
+    command_round(&mut state, &game, &json!({"scheduler": {"command_round": false}}), "l", START, &mut lines).unwrap();
+    assert!(state.sched.cmd_hour.is_empty());
+}

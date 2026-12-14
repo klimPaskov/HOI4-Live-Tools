@@ -1101,6 +1101,12 @@ impl Tools for TickReads<'_> {
             return out;
         }
         // a read through the interface (it takes the lease: a panel, a click) is never shared
+        // the command round sends no read through a panel (seconds of the input): the lane is
+        // owed the input and reads it in its input turn
+        if in_command_round() && args.get("lease_token").is_some() && !budget_exempt(name) {
+            COMMAND_PANEL_READS.with(|c| c.set(c.get() + 1));
+            return Err(Error::new("tick_budget", "the command round reads no panel: the lane's input turn reads it"));
+        }
         if args.get("lease_token").is_some() || TICK_UNSHARED_READS.contains(&name) {
             return self.inner.call(name, args);
         }
@@ -1665,6 +1671,14 @@ struct Sched {
     /// Lanes whose last offered turn ended blocked (input_busy, events_open, a failed read-back):
     /// the block's code and hour. Such a turn does not count as the lane's turn ([`turn_counted`]).
     blocked: HashMap<&'static str, (String, GameHour)>,
+    /// THE COMMAND ROUND (see [`command_round`]): lane (or fast key) -> the game hour of its last
+    /// turn there, so a lane is judged by command once a game hour however many ticks the hour has.
+    cmd_hour: HashMap<&'static str, GameHour>,
+    /// Lanes whose command turn deferred an order (or a panel read) that needs the input: since
+    /// when, and what waits. Cleared by a turn of the lane that needed nothing more.
+    owed: HashMap<&'static str, (GameHour, String)>,
+    /// The game day (its first hour) and each lane's counted turns in it (the cadence's day row).
+    day_turns: (GameHour, BTreeMap<&'static str, u32>),
     /// Dated rows (`lane:row`) whose urgent turn was quiet: the hour, so the row is offered
     /// urgently again on the next game day, not every tick ([`dated_turn`]).
     dated_quiet: HashMap<String, GameHour>,
@@ -2106,6 +2120,7 @@ fn turn_counted(
 ) -> Option<String> {
     let Some(code) = turn_block(state) else {
         state.sched.blocked.remove(name);
+        count_day_turn(state, name, now);
         return None;
     };
     match last {
@@ -5680,6 +5695,11 @@ fn lanes_turns(
         swept?;
         pass_over_turned(state, plan, now);
     }
+    // every lane the tick's turns left is judged by command once a game hour (see
+    // `command_round`), whatever held the input in this tick (a declaration due, the war's turn)
+    if many {
+        command_round(state, tools, plan, lease, now, &mut lines)?;
+    }
     trace_lanes(
         now,
         &format!(
@@ -5886,6 +5906,206 @@ fn sweep(
         }
         if key == name {
             turn_counted(state, name, last, now);
+        }
+        if input {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// A counted turn of `name` at `now` (its turn stands at `now`) in the day's per-lane counts.
+fn count_day_turn(state: &mut State, name: &'static str, now: GameHour) {
+    if state.sched.turns.get(name) == Some(&now) {
+        add_day_turn(state, name, now);
+    }
+}
+
+/// One turn of `name` in the day's per-lane counts.
+fn add_day_turn(state: &mut State, name: &'static str, now: GameHour) {
+    let day = now.div_euclid(DAY) * DAY;
+    if state.sched.day_turns.0 != day {
+        state.sched.day_turns = (day, BTreeMap::new());
+    }
+    *state.sched.day_turns.1.entry(name).or_insert(0) += 1;
+}
+
+/// The cadence's view of the lanes in the game day of `now`: each lane's counted turns, and the
+/// lanes owed the input (since when, what waits).
+pub fn lane_turns_today(state: &State, now: GameHour) -> Value {
+    let day = now.div_euclid(DAY) * DAY;
+    let turns = if state.sched.day_turns.0 == day {
+        json!(state.sched.day_turns.1)
+    } else {
+        json!({})
+    };
+    let owed: BTreeMap<&str, Value> = state
+        .sched
+        .owed
+        .iter()
+        .map(|(k, (at, what))| (*k, json!({"since": hour_ymd(*at), "hours": now.saturating_sub(*at), "waits": what})))
+        .collect();
+    json!({"day": hour_ymd(day), "turns": turns, "owed_input": owed})
+}
+
+thread_local! {
+    /// Inside a command round: a read through a panel (it takes the input lease) is not sent; the
+    /// count of such reads tells the round the lane needs the input.
+    static COMMAND_ROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COMMAND_PANEL_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the tick is in its command round now.
+fn in_command_round() -> bool {
+    COMMAND_ROUND.with(|c| c.get())
+}
+
+/// The lanes' urgency in the command round (smaller first): a lane whose plan rows have just
+/// fallen due, then a lane owed the input longest, then the lane whose last turn is oldest
+/// (never first). Pure.
+fn command_urgency(
+    key: &'static str,
+    turns: &HashMap<&'static str, GameHour>,
+    cmd_hour: &HashMap<&'static str, GameHour>,
+    due_fresh: &HashMap<&'static str, GameHour>,
+    owed: &HashMap<&'static str, (GameHour, String)>,
+) -> (u8, GameHour) {
+    if let Some(at) = due_fresh.get(key) {
+        return (0, *at);
+    }
+    if let Some((at, _)) = owed.get(key) {
+        return (1, *at);
+    }
+    let last = turns.get(key).or(cmd_hour.get(key)).copied().unwrap_or(GameHour::MIN);
+    (2, last)
+}
+
+/// THE COMMAND ROUND: ONE ENGINE'S TURN FOR EVERY LANE OF THE TICK. Each tick, after its own
+/// turns and whatever held the input in them (a declaration due, the war's turn, a pick by mouse),
+/// every lane of the tick (the fast lanes and the pass) not yet judged in this game hour has a turn by
+/// command alone, most urgent first (rows just fallen due, then owed the input longest, then the
+/// oldest turn), within the tick's budget: its orders by the game's own command go (milliseconds);
+/// an order that needs the input and a read through a panel are not sent: the lane is OWED THE
+/// INPUT (kept with what waits, named in the rows of lanes without a turn, first in the next
+/// rounds' urgency), its skip timers go back. A lane whose turn needed nothing more is
+/// judged: its turn counts. Before this a tick gave one input sequence and the rest only to lanes
+/// whose last turn needed no input, and nothing at all while a declaration was due: q69 war bed
+/// (R39W, 152 game days): 50 old-tick runs, 52 lanes without a turn in a game day, the
+/// declaration overdue and refused all the while. On under the hosted core (`executor.core`);
+/// `scheduler.command_round` true or false sets it either way.
+fn command_round(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let on = match plan["scheduler"]["command_round"].as_bool() {
+        Some(on) => on,
+        None => plan["executor"]["core"] == json!(true),
+    };
+    if !on || state.sched.events_blocked {
+        return Ok(());
+    }
+    let started = Wall::now();
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    let fast = FAST_LANES
+        .iter()
+        .filter(|(name, _)| !crate::exec_owner_lanes::owned_by_core(plan, name))
+        .map(|&(name, step)| (name, fast_key(name), step));
+    let pass = lanes(plan, war_first);
+    let mut order: Vec<(&'static str, &'static str, Step)> = fast
+        .chain(pass.iter().map(|&(name, step)| (name, name, step)))
+        .filter(|(_, key, _)| state.sched.cmd_hour.get(key) != Some(&now))
+        .collect();
+    let mut seen = HashSet::new();
+    order.retain(|(_, key, _)| seen.insert(*key));
+    order.sort_by_key(|(_, key, _)| {
+        command_urgency(key, &state.sched.turns, &state.sched.cmd_hour, &state.sched.due_fresh, &state.sched.owed)
+    });
+    for (name, key, step) in order {
+        if started.elapsed() >= TICK_BUDGET || state.sched.events_blocked {
+            break;
+        }
+        if state.sched.tick_turned.contains(key) {
+            continue;
+        }
+        if war_holds_lane(state, name, now)
+            || opening_holds(state, tools, plan, name, now)
+            || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
+        {
+            state.sched.tick_held.insert(key);
+            state.sched.cmd_hour.insert(key, now);
+            continue;
+        }
+        state.sched.cmd_hour.insert(key, now);
+        let last = state.sched.turns.get(name).copied();
+        if key == name {
+            state.sched.turns.insert(name, now);
+        }
+        state.last_ok = None;
+        let before = all_notes(state);
+        let at = Wall::now();
+        let yielded = state.sched.yielded;
+        let panel_before = COMMAND_PANEL_READS.with(|c| c.get());
+        let outer = (state.sched.input_yield, state.sched.input_probe);
+        state.sched.input_yield = true;
+        state.sched.input_probe = true;
+        COMMAND_ROUND.with(|c| c.set(true));
+        let journal = journal_open(state);
+        let opened = open_turn(state, key, now);
+        let stepped = step(state, tools, plan, lease, now);
+        COMMAND_ROUND.with(|c| c.set(false));
+        (state.sched.input_yield, state.sched.input_probe) = outer;
+        let mut pending = Vec::new();
+        journal_close(state, journal, &mut pending);
+        let panel = COMMAND_PANEL_READS.with(|c| c.get()) != panel_before;
+        let owes = state.sched.yielded != yielded || panel;
+        if owes {
+            // the order is decided again in the lane's input turn
+            undo_deferred_skips(state, pending);
+        }
+        let result = match stepped {
+            Ok(r) => r,
+            // a panel read refused here reads as the tick's budget to the lane: no evidence
+            Err(e) if e.code == "tick_budget" => None,
+            Err(e) => return Err(e),
+        };
+        let (result, input) = close_turn(state, key, opened, result);
+        state.round.timed(name, result.is_some(), at);
+        record_turn(state, name, result.as_ref(), &before, now);
+        if owes && result.is_none() {
+            // owed the input: open for this tick's input turns, its wait kept
+            state.sched.tick_turned.remove(key);
+            if key == name {
+                match last {
+                    Some(t) => state.sched.turns.insert(name, t),
+                    None => state.sched.turns.remove(name),
+                };
+            }
+            let what = if panel { "a read through a panel" } else { "an order by the input" };
+            state.sched.owed.entry(key).or_insert((now, what.to_string()));
+            trace_lanes(now, &format!("command {key} owed the input ({what})"));
+            continue;
+        }
+        state.sched.owed.remove(key);
+        state.sched.tick_turned.insert(key);
+        if let Some(line) = result {
+            state.sched.turns.insert(name, now);
+            state.round.lane_acted(now);
+            if key == name {
+                state.round.acted.push(name);
+            }
+            trace_lanes(now, &format!("command {key} acted"));
+            lines.push(line);
+        }
+        if key == name {
+            turn_counted(state, name, last, now);
+        } else {
+            add_day_turn(state, key, now);
         }
         if input {
             break;
@@ -18170,13 +18390,15 @@ pub fn lanes_without_turn(state: &State, now: GameHour) -> Vec<String> {
         .fair_seen
         .keys()
         .chain(state.sched.turns.keys())
+        .chain(state.sched.owed.keys())
         .filter(|n| {
-            let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).copied().unwrap_or(now);
+            let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).or(state.sched.owed.get(*n).map(|o| &o.0)).copied().unwrap_or(now);
             now.saturating_sub(last) >= DAY
         })
-        .map(|n| match state.sched.blocked.get(n) {
-            Some((code, at)) => format!("{n} (blocked: {code} at {})", hour_ymd(*at)),
-            None => n.to_string(),
+        .map(|n| match (state.sched.blocked.get(n), state.sched.owed.get(n)) {
+            (Some((code, at)), _) => format!("{n} (blocked: {code} at {})", hour_ymd(*at)),
+            (None, Some((at, what))) => format!("{n} (owed the input since {}: {what})", hour_ymd(*at)),
+            (None, None) => n.to_string(),
         })
         .collect();
     out.sort();
