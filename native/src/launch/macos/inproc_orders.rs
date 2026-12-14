@@ -890,6 +890,19 @@ pub(super) fn pieces_off_roots(pieces: Vec<Piece>, roots: &[RootRow]) -> Vec<Pie
         .collect()
 }
 
+/// The module's refusal of a new offensive whose parent front the game's line builder cannot draw from (the parent is
+/// divided into parts none of which is in the group's own plan: the game would take the order and create nothing):
+/// `group_front_divided`, with the module's facts of the parent (`line_source`), never a post that stays queued.
+pub(super) fn line_source_refusal(reply: &Value) -> Option<Error> {
+    let why = reply["reason"].as_str().or(reply["error"].as_str())?;
+    let at = why.find("group_front_divided")?;
+    let text = why[at..].trim_start_matches("group_front_divided:").trim();
+    Some(Error::new(
+        "group_front_divided",
+        format!("{text}; nothing was posted"),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -908,6 +921,18 @@ mod tests {
         assert_eq!(pick_new_root(Some(80), &[70, 71, 80], &known), None);
         // a root that stood before the call is never new
         assert_eq!(pick_new_root(Some(70), &[70, 71], &known), None);
+    }
+
+    #[test]
+    fn a_divided_parent_is_refused_typed_from_the_modules_reason() {
+        // the module's answer to a new front whose parent is divided into parts the group does not hold
+        let reply = json!({"ok": false, "op": "post2", "result": "refused", "stage": "none", "posted": 0,
+            "reason": "group_front_divided: the parent front is divided into 3 parts, none in this group's own plan; the game would take the order and create nothing: draw the group's own undivided front first"});
+        let e = line_source_refusal(&reply).unwrap();
+        assert_eq!(e.code, "group_front_divided");
+        assert!(e.message.starts_with("the parent front is divided into 3 parts") && e.message.ends_with("nothing was posted"));
+        assert!(line_source_refusal(&json!({"ok": false, "reason": "order 5 is not in this group's plan"})).is_none());
+        assert!(line_source_refusal(&json!({"ok": true, "posted": 1})).is_none());
     }
 
     use super::*;

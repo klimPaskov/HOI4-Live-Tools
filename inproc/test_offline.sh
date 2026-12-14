@@ -285,6 +285,13 @@ fi
 
 echo "== battle-plan order reader (engineer 73) on a structure laid out with each build's scanned facts"
 ./build/orders_test $NEW | grep -E "FAIL|ALL PASS" || fail=1
+echo "== NewFront's line builder and the parent fields it reads, pinned per build (offensives under an army group)"
+for X in "$NEW=0x100902bd0" "$V120=0x100903be0" "$V1201=0x100903be0" "$V1202=0x1009070b0" "$V1203=0x10090c940"; do
+  E=${X%%=*}; [ -n "$E" ] && [ -f "$E" ] || continue
+  got=$(./build/scan_file $E 2>/dev/null | grep -o '"line_builder":"[^}]*')
+  want="\"line_builder\":\"${X##*=}\",\"own_line\":616,\"parts\":617,\"parts_list\":624,\"part_of\":620"
+  [ "$got" = "$want" ] && echo "line builder ${X##*=}: ok" || { echo "FAIL line builder on $E: $got"; fail=1; }
+done
 echo "== no store into game memory but the one named exception (review 1210 S2-5, docs/dev/BRIDGE_WRITE_EXCEPTION.md)"
 python3 tools/no_game_writes.py macos core || fail=1
 python3 tools/hello_fields.py || fail=1

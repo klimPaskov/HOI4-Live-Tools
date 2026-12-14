@@ -688,7 +688,7 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
         for a in rest {
             // every group full and one army left over (6 armies at a limit of 5): it forms a new
             // group with the grouped army nearest to it (a shared state, else the smallest), so
-            // no army stands outside a group (live R39: 5 + 1 alone at the end)
+            // no army stands outside a group (a live 1939 declaration bed: 5 + 1 alone at the end)
             let ai = w.army_index[&a];
             let donor = alive
                 .iter()
