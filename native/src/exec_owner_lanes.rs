@@ -84,6 +84,41 @@ pub fn pool_writers(plan: &Value, core_lanes: &[&str], tick_lanes: &[&str]) -> (
 }
 
 /// Whether the game's own alert `name` stands in the picture's alerts section.
+/// Outcome codes that are not the game's word on an order: it never ran (dropped at a run
+/// call's end, no receipt, never posted), its route failed (no in-process route, input busy, a
+/// read-back that failed) or it was never seen. The order is simply due again at the next
+/// decision; only a refusal by the game's own check may hold a pick until its reads change
+/// (live 1936: training's one order ended never_ran:run_call_ended and the kind stayed held 31 of
+/// 32.6 days).
+const NOT_THE_GAMES_WORD: &[&str] = &[
+    "never_ran",
+    "no_receipt",
+    "never_seen",
+    "ui_route_only",
+    "inproc_route_unavailable",
+    "input_busy",
+    "input_readback_failed",
+    "run_call_ended",
+    "timeout",
+];
+
+/// The game's own refusal code of an outcome, None for an applied, pending or deferred order and
+/// for an outcome that is not the game's word ([`NOT_THE_GAMES_WORD`]).
+pub(crate) fn games_refusal(result: &Result_) -> Option<&str> {
+    match result {
+        Result_::Refused(why) | Result_::Diverged(why) if !NOT_THE_GAMES_WORD.iter().any(|c| why.contains(c)) => Some(why.as_str()),
+        _ => None,
+    }
+}
+
+/// An outcome that is not the game's word: the order is due again (its code, for the record).
+pub(crate) fn due_again(result: &Result_) -> Option<&str> {
+    match result {
+        Result_::Refused(why) | Result_::Diverged(why) if NOT_THE_GAMES_WORD.iter().any(|c| why.contains(c)) => Some(why.as_str()),
+        _ => None,
+    }
+}
+
 fn alert_up(pic: &Picture, name: &str) -> bool {
     pic.get("alerts").is_some_and(|b| {
         b["alerts"]
@@ -1909,6 +1944,17 @@ impl Lane for TrainingLane {
             ))
         };
         for o in outcomes {
+            if let (Some(why), Some(t)) = (due_again(&o.result), self.sent.get(&o.id).cloned()) {
+                if why != "ui_route_only" && !why.contains("inproc_route_unavailable") {
+                    // never ran, no receipt, a route that failed: not the game's word: due again
+                    d.records.push(json!({"kind": "retry", "by": "pool:training", "chose": {"id": t},
+                        "why": format!("the order did not reach the game ({why}): not the game's word, due again now")}));
+                    if o.id.starts_with("train:") {
+                        self.waiting = None;
+                    }
+                    continue;
+                }
+            }
             if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) = (&o.result, self.sent.get(&o.id).cloned()) {
                 if why == "ui_route_only" || why.contains("inproc_route_unavailable") {
                     // the in-process route is switched off (not live-passed): no input fallback;

@@ -840,6 +840,18 @@ fn training_waits_for_an_event_window_and_counts_every_queued_line() {
         }
         p
     };
+    // live 1936: the one order ended never_ran at a run call's end: not the game's word, so the
+    // same line goes again at the next decision (no hold of the kind)
+    for code in ["never_ran:run_call_ended", "no_receipt", "never_seen", "input_busy"] {
+        let mut lane = TrainingLane::default();
+        let d = lane.decide(&pic(h0, 0, None), &mem, &plan, &[], &[]);
+        let o = d.orders.iter().find(|o| o.tool == "hoi4_train").expect("a line");
+        let gone = Outcome { id: o.id.clone(), lane: "training", tool: "hoi4_train".into(), hour: h0 + 1, result: Result_::Diverged(code.into()) };
+        let d = lane.decide(&pic(h0 + 1, 0, None), &mem, &plan, &[gone], &[]);
+        assert!(d.orders.iter().any(|o| o.tool == "hoi4_train"), "{code}: due again within the hour: {:?}", d.records);
+        assert!(d.records.iter().any(|r| r["kind"] == "retry"), "{code}: {:?}", d.records);
+        assert!(lane.refused_block.is_none(), "{code}");
+    }
     let mut lane = TrainingLane::default();
     let d = lane.decide(&pic(h0, 0, None), &mem, &plan, &[], &[]);
     let o = d.orders.iter().find(|o| o.tool == "hoi4_train").expect("a line");
