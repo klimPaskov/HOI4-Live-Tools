@@ -2250,7 +2250,7 @@ impl MacClock {
             // province, fleet and naval tooltips in 3 of 12 c287a war samples
             // only after a call that moved the cursor or pressed a key itself: a call by command (a module clock
             // write) or one refused input_busy has none, and a park then is a cursor move during another tool's UI
-            // run that also cost each clock write 120 ms (q58: every try 125 ms, 9 refused tries 3.17 s)
+            // run that also cost each clock write 120 ms (measured live: every try 125 ms, 9 refused tries 3.17 s)
             if camera_on
                 && crate::pause_guard::sent_on_this_thread() != sent_before
                 && process.identity() == self.process.identity()
@@ -3439,7 +3439,7 @@ impl MacClock {
             return self.test_tool(process, name, args);
         }
         // the second Control: a clock write the module serves never waits on, and is never refused because of,
-        // an input tool holding `state` (q58: 4 speed writes refused input_busy after 3.2 s, the rest 0.5-1.8 s late)
+        // an input tool holding `state` (measured live: 4 speed writes refused input_busy after 3.2 s, the rest 0.5-1.8 s late)
         if name == "hoi4_time" && input_gate::applies(name, args) && !self.receipts.blocked() {
             self.daily.input_check()?;
             if let Some(answer) = self.lane.write(process, args) {

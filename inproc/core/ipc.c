@@ -637,7 +637,7 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                 else ok = b->intel ? b->intel(tg->num, frag, (size_t)IPC_FRAG_MAX) : 0;
             }
             /* ---- seat T */
-            else if (!strcmp(op->str, "raids")) ok = b->raids ? b->raids(frag, (size_t)IPC_FRAG_MAX) : 0; /* seat T: a pure read of the own raids */
+            else if (!strcmp(op->str, "raids")) ok = b->raids ? b->raids(frag, (size_t)IPC_FRAG_MAX) : 0; /* a pure read of the own raids */
             else if (!strcmp(op->str, "typed_read")) { /* seat T: a typed op's read-back on own objects */
                 const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
                 if (!c || c->is_num || !o || o->is_num) err = "typed_read: cmd (a typed op) and objs (hex addresses)";
