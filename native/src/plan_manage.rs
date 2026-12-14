@@ -2738,10 +2738,12 @@ fn templates_step(
             state.done.insert(key, now);
             continue;
         }
-        // never from scratch: a template the game lacks is made as a variant of the nearest
-        // existing one (the experience paid is the difference). One the plan uses itself, or
-        // one the game refuses to change because divisions or lines use it, needs a duplicate
-        // first, which no tool makes yet: the row waits and says so.
+        // a template the game lacks is made as a variant of the nearest existing one (the
+        // experience paid is the difference). One the plan uses itself, or one the game refuses
+        // to change because divisions or lines use it, would be duplicated first; no duplicate
+        // tool exists (the executor acts only with tools that journal receipts), so the row is
+        // created at the full price as before (a wait on a tool that does not exist would never
+        // make it) and says what a duplicate would save. The duplicate branch comes with the tool.
         let mut variant_cost: Option<f64> = None;
         if edit.is_none() {
             if let Some(r) = columns(&entry["regiments"]) {
@@ -2751,19 +2753,15 @@ fn templates_step(
                     Some((near, cost)) => {
                         let used = templates_in_use(plan).contains(&near) || state.done.contains_key(&format!("tplbusy:{near}"));
                         if used {
-                            waits.push(format!("{name}: a duplicate of the nearest template {near} is needed ({cost:.0} army experience of changes after it): hoi4_template_duplicate is not built"));
-                            state.skip(now, "tpl", &key, 30 * DAY);
-                            continue;
+                            let full = create_cost(&r, want_support.len());
+                            extra.push(format!("created at the full price ({full:.0} army experience): a duplicate of the nearest template {near}, which is in use, would have cost {cost:.0} (hoi4_template_duplicate is not built)"));
+                        } else {
+                            extra.push(format!("variant of the nearest template {near} ({cost:.0} army experience of changes)"));
+                            variant_cost = Some(cost);
+                            edit = Some(near);
                         }
-                        extra.push(format!("variant of the nearest template {near} ({cost:.0} army experience of changes)"));
-                        variant_cost = Some(cost);
-                        edit = Some(near);
                     }
-                    None => {
-                        waits.push(format!("{name}: no template read to make it from (never from scratch)"));
-                        state.skip(now, "tpl", &key, DAY);
-                        continue;
-                    }
+                    None => extra.push("no template read to make it from: created at the full price".into()),
                 }
             }
         }
@@ -16735,11 +16733,12 @@ mod tests {
         assert_eq!(actions(&tools).len(), 1, "{:?}", actions(&tools));
     }
 
-    /// The nearest template is the one whose changes cost least; one the plan uses itself (or
-    /// one the game refuses as in use) needs a duplicate first, which no tool makes yet: the row
-    /// waits and names the missing tool instead of building from scratch.
+    /// The nearest template is the one whose changes cost least. One the plan uses itself (or
+    /// one the game refuses as in use) would need a duplicate first; while no duplicate tool is
+    /// built the row is created at the full price as before (a wait on a missing tool would
+    /// never make it), and the note says what a duplicate would have cost.
     #[test]
-    fn a_template_is_a_variant_of_the_nearest_and_a_used_nearest_waits_for_a_duplicate() {
+    fn a_template_is_a_variant_of_the_nearest_and_a_used_nearest_is_created_without_a_duplicate_tool() {
         let have = json!([
             {"template": "Kav", "support": [], "columns": [["cavalry", "cavalry"]]},
             {"template": "Inf", "support": ["engineer"], "columns": [["infantry", "infantry", "infantry"], ["infantry", "infantry"]]}]);
@@ -16755,9 +16754,26 @@ mod tests {
         let plan = json!({"training": {"template": "Inf"},
             "templates": [{"id": "t_art", "name": "Inf-Art", "regiments": want, "support": ["engineer"]}]});
         let mut state = State::default();
-        assert_eq!(step(&mut state, &tools, &plan, "l", START).unwrap(), None);
-        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
-        assert!(state.manage.notes["templates"].contains("a duplicate of the nearest template Inf is needed"), "{}", state.manage.notes["templates"]);
+        let out = step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(out.as_deref(), Some("template create Inf-Art: true Verified"));
+        let sent = actions(&tools);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "hoi4_template_create");
+        let note = &state.manage.notes["templates"];
+        assert!(note.contains("a duplicate of the nearest template Inf, which is in use, would have cost 5"), "{note}");
+        // a nearest nobody uses is changed into the new template (the difference only)
+        let tools = fake(vec![
+            ("hoi4_division_templates", templates_read(&[("Inf", 0), ("Kav", 0)])),
+            ("hoi4_template_get", json!({"templates": have})),
+            ("hoi4_doctrines", json!({"experience": {"army": {"value": 100.0}}})),
+        ]);
+        let free = json!({"templates": [{"id": "t_art", "name": "Inf-Art", "regiments": want, "support": ["engineer"]}]});
+        let mut state = State::default();
+        step(&mut state, &tools, &free, "l", START).unwrap();
+        let sent = actions(&tools);
+        assert_eq!(sent[0].0, "hoi4_template_edit");
+        assert_eq!(sent[0].1["template"], "Inf");
+        assert_eq!(sent[0].1["new_name"], "Inf-Art");
     }
 
     #[test]
