@@ -103,6 +103,11 @@ pub struct UnitsMemory {
     /// each stretch's holding army, kept once chosen (until the stretch is reconnected or lost,
     /// or the army is gone), and the own states with a port (the graph's and the states read's)
     pub stretch_holders: super::stretch::Kept,
+    /// the plain war path's silenced rules: rule -> (orders it wanted, the hour of its last row)
+    pub silenced: BTreeMap<String, (u64, Option<GameHour>)>,
+    /// at war: rule -> (orders sent, of them the war path's, its last cause) since `attribution_day`
+    pub attribution: BTreeMap<String, (u64, u64, String)>,
+    pub attribution_day: Option<GameHour>,
     pub ports: super::stretch::Ports,
 }
 
@@ -117,6 +122,23 @@ pub struct HourReport {
     pub json: Value,
     /// rows for the core's memory: `units:coverage:<TAG>` (the declaration rule's input)
     pub writes: Vec<(String, Value)>,
+    /// the orders of the group's war path (the diagnostic `units.diagnostic_group_only` sends only
+    /// these): the group's own orders, the structure that forms it (only its group and joins at
+    /// war), the stretch's holder
+    pub war_path: BTreeSet<String>,
+    /// the player is at war this hour (the attribution rows count the orders sent at war)
+    pub at_war: bool,
+}
+
+/// The diagnostic plain war path (`units.diagnostic_group_only`, default off: the full lane).
+pub fn group_only(plan: &Value) -> bool {
+    plan["units"]["diagnostic_group_only"].as_bool() == Some(true)
+}
+
+/// The rule an order came from, for the silenced rows (its tool, and the head of its cause).
+pub fn rule_of(o: &Order) -> String {
+    let head: String = o.cause.split([':', ' ', '|']).next().unwrap_or("").chars().take(40).collect();
+    format!("{}:{head}", o.tool.trim_start_matches("hoi4_"))
 }
 
 pub struct UnitsLane {
@@ -369,9 +391,52 @@ impl UnitsLane {
     /// ([`super::emit_guard`]) here and nowhere else.
     pub fn decide(&mut self, pic: &Picture, plan: &Value, outcomes: &[Outcome]) -> HourReport {
         let mut rep = self.decide_rules(pic, plan, outcomes);
+        // THE PLAIN WAR PATH (the default): only the orders the war path marked go; every other
+        // rule's order is a silenced row (what it wanted) and leaves no trace in the ledger
+        if group_only(plan) {
+            let keep = rep.war_path.clone();
+            let (go, quiet): (Vec<Order>, Vec<Order>) = std::mem::take(&mut rep.orders).into_iter().partition(|o| keep.contains(&o.id));
+            for o in quiet {
+                self.mem.ledger.sent.retain(|_, s| s.order_id != o.id);
+                let rule = rule_of(&o);
+                let n = self.mem.silenced.entry(rule.clone()).or_default();
+                n.0 += 1;
+                // one row a rule a game day (it wants again every hour it is not answered)
+                if n.1.is_none_or(|d| pic.hour - d >= DAY) {
+                    n.1 = Some(pic.hour);
+                    rep.records.push(json!({"kind": "silenced", "hour": pic.hour, "rule": rule, "wanted": n.0, "tool": o.tool, "args": o.args, "cause": o.cause,
+                        "reason": "diagnostic_group_only: only the group's war path orders armies; this rule's orders are counted, not sent"}));
+                }
+            }
+            rep.orders = go;
+        }
         let facts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
         let orders = std::mem::take(&mut rep.orders);
         rep.orders = super::emit_guard::guard(orders, &facts, &mut self.mem.ledger, pic.hour, &mut rep.records);
+        // THE ATTRIBUTION ROWS: at war, every rule's orders sent are counted by rule (its tool and
+        // the head of its cause), whether the group's war path or another rule; once a game day a
+        // row gives the day's counts with a cause of each, so a bed shows which rules acted after
+        // the group's execute
+        if rep.at_war {
+            for o in &rep.orders {
+                let e = self.mem.attribution.entry(rule_of(o)).or_default();
+                e.0 += 1;
+                if rep.war_path.contains(&o.id) {
+                    e.1 += 1;
+                }
+                e.2.clone_from(&o.cause);
+            }
+            let since = *self.mem.attribution_day.get_or_insert(pic.hour);
+            if pic.hour - since >= DAY {
+                let rules: Vec<Value> = std::mem::take(&mut self.mem.attribution)
+                    .into_iter()
+                    .map(|(r, (n, path, cause))| json!({"rule": r, "orders": n, "war_path": path, "other": n - path, "cause": cause}))
+                    .collect();
+                rep.records.push(json!({"kind": "orders_by_rule", "hour": pic.hour, "since": since, "rules": rules,
+                    "reason": "the orders this lane sent at war in the last game day by rule (war_path: the group's own and the stretch holder's)"}));
+                self.mem.attribution_day = Some(pic.hour);
+            }
+        }
         rep
     }
 
@@ -783,6 +848,12 @@ impl UnitsLane {
         let c = control::control_with(&w, &m, &a, &intents, &out.armies_want, &cp, &mut self.mem.ledger, &mut hops, hour);
         let t_control = t0.elapsed().as_secs_f64() * 1e3;
         rep.orders = c.orders.clone();
+        // (the holder's sizing is the war path's before the war; at war a transfer is not)
+        let at_war_now = !w.enemies.is_empty();
+        rep.at_war = at_war_now;
+        if !at_war_now {
+            rep.war_path.extend(size_orders.iter().map(|o| o.id.clone()));
+        }
         rep.orders.extend(size_orders);
         // command structure once a game day
         let army_set: BTreeSet<String> = w.armies.iter().filter(|a| !a.divs.is_empty()).map(|a| a.name.clone()).collect();
@@ -941,6 +1012,11 @@ impl UnitsLane {
                 // the group goes before any other order on its armies in the hour (the core keeps
                 // the higher value when two orders name one army)
                 let value = if tool == "hoi4_army_group_create" { 5.0 } else { 1.0 };
+                // the structure that forms the group is the war path's; at war only its group
+                // and joins (never reshaped at war)
+                if !at_war_now || tool == "hoi4_army_group_create" {
+                    rep.war_path.insert(id.clone());
+                }
                 rep.orders.push(Order {
                     id,
                     lane: control::LANE,
@@ -983,6 +1059,7 @@ impl UnitsLane {
             self.mem.ungrouped_since = None;
         }
         let (go, gr) = super::lines::simple_war(&gp, &w, &mut self.mem.ledger, hour);
+        rep.war_path.extend(go.iter().map(|o| o.id.clone()));
         rep.orders.extend(go);
         rep.records.extend(gr);
         // the per-army form has the same daily attack read and faults (executing without battle,
@@ -1041,6 +1118,7 @@ impl UnitsLane {
             let against: Value = if st.enemies.len() == 1 { json!(st.enemies[0]) } else { json!(st.enemies) };
             let args = json!({"army": a, "against": against, "own_states": front});
             rep.records.push(json!({"kind": "battle_line", "operation": st.op, "hour": hour, "chosen": "hoi4_army_front", "args": args, "stretch": true, "reason": st.why}));
+            rep.war_path.insert(id.clone());
             rep.orders.push(Order { id, lane: control::LANE, tool: "hoi4_army_front".into(), args, objects: vec![format!("army:{a}")], cause, value: 3.0, expect: None, undoes: vec![] });
         }
         let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &skip, &gp);

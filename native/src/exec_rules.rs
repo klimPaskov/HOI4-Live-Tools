@@ -15,6 +15,46 @@ use crate::exec_core::{Order, Outcome, Picture, Result_};
 use crate::plan_run::GameHour;
 use std::collections::BTreeMap;
 
+/// THE REFUSALS THAT MEAN THE ORDER NEVER REACHED THE GAME: the shared input or the route was not
+/// free (a lock, a lease, an open event or window, a timeout of the call, no receipt), or the
+/// input's own read-back could not confirm it went. Such a refusal is no answer about the order:
+/// no layer remembers it for its cause (the core's same-cause rule, a lane's ledger); the order
+/// stays wanted and goes again as soon as the route is free. (A live bed: the war's group front
+/// refused input_busy once; the lane re-sent it the next hour, the core's same-cause rule refused
+/// it "refused input_busy ... for the same cause" for four months, no front was ever drawn, and
+/// the declaration waited for its border fronts past its window.)
+pub const NEVER_REACHED_GAME: &[&str] = &[
+    "input_busy",
+    "input_unavailable",
+    "input_not_queued",
+    "input_lease_required",
+    "input_point_occluded",
+    "input_target_not_frontmost",
+    "input_geometry_unverified",
+    "input_geometry_changed",
+    "input_source_changed",
+    "input_readback_failed",
+    "events_open",
+    "event_open",
+    "ui_blocked",
+    "busy",
+    "journal_busy",
+    "plan_busy",
+    "operative_busy",
+    "timeout",
+    "transport_timeout",
+    "wall_timeout",
+    "no_receipt",
+    "never_ran",
+];
+
+/// Whether a refusal code means the order never reached the game ([`NEVER_REACHED_GAME`]; a code
+/// may carry a detail after a colon).
+pub fn never_reached_game(code: &str) -> bool {
+    let head = code.split([':', ' ']).next().unwrap_or(code);
+    NEVER_REACHED_GAME.contains(&head)
+}
+
 /// How long an applied order stands before an order that undoes it may go (a game week).
 pub const SETTLE_HOURS: GameHour = 7 * 24;
 
@@ -34,6 +74,17 @@ fn kind_key(tool: &str, objects: &[String]) -> String {
 impl Ledger {
     /// Records an order's outcome (cause as sent).
     pub fn record(&mut self, order: &Order, out: &Outcome) {
+        // a refusal from before the game (the route was not free) is no answer: nothing is
+        // remembered for the cause, and an earlier answer of the game stands as it was
+        if let Result_::Refused(code) | Result_::Diverged(code) = &out.result {
+            if never_reached_game(code) {
+                let k = kind_key(&order.tool, &order.objects);
+                if self.last.get(&k).is_some_and(|(c, _, r)| *c == order.cause && *r == Result_::Pending) {
+                    self.last.remove(&k);
+                }
+                return;
+            }
+        }
         self.last.insert(
             kind_key(&order.tool, &order.objects),
             (order.cause.clone(), out.hour, out.result.clone()),
