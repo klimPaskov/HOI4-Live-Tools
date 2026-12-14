@@ -15,7 +15,10 @@ pub(super) fn start(ch: &mut Channel, template: u64, slot: usize, exclusive: boo
     let Ok(slot) = i64::try_from(slot) else {
         return Routed::Gui;
     };
-    match request("research.start", &[template], &[], &[slot], None).and_then(|r| ch.post_raw(r)) {
+    // a technology of an exclusive pair is posted now even in a batch: the game's refusal sends it to the mouse path
+    // (the pair switch) in this same call, which a batch's later answer could not
+    let post = |ch: &mut Channel, r| if exclusive { ch.post_now(r) } else { ch.post_raw(r) };
+    match request("research.start", &[template], &[], &[slot], None).and_then(|r| post(ch, r)) {
         Ok(reply) => refusal_route(routed(reply, "this technology in this slot now"), exclusive),
         Err(e) => super::inproc::after_error(&e),
     }

@@ -298,14 +298,58 @@ pub fn collected() -> usize {
     COLLECT.with(|c| c.borrow().as_ref().map_or(0, Vec::len))
 }
 /// Run `f` collecting the posts of the module routes that allow it; returns them with f's value.
+/// The reads kept for the batch (`batch_kept`) live exactly as long as the collection.
 pub fn with_collect<T>(f: impl FnOnce() -> T, on: bool) -> (T, Vec<Value>) {
     if !on {
         return (f(), Vec::new());
     }
     let was = COLLECT.with(|c| c.replace(Some(Vec::new())));
+    let kept = BATCH_KEEP.with(|c| c.replace(Some(std::collections::HashMap::new())));
     let out = f();
+    BATCH_KEEP.with(|c| c.replace(kept));
     let got = COLLECT.with(|c| c.replace(was)).unwrap_or_default();
     (out, got)
+}
+
+thread_local! {
+    static BATCH_KEEP: RefCell<Option<std::collections::HashMap<String, Box<dyn std::any::Any>>>> =
+        const { RefCell::new(None) };
+    static BATCH_KEEP_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+/// Inside a batch (while its posts are collected, so nothing of it has reached the game yet), a read's answer kept
+/// under `key` for the rest of the batch: the batch's orders share one membership and one name walk instead of each
+/// tool reading its own. Outside a batch it is the read. A post sent mid-batch drops every kept read.
+pub fn batch_kept<T: Clone + 'static>(key: &str, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    let hit = BATCH_KEEP.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|m| m.get(key))
+            .and_then(|b| b.downcast_ref::<T>())
+            .cloned()
+    });
+    if let Some(v) = hit {
+        BATCH_KEEP_HITS.with(|h| h.set(h.get() + 1));
+        return Ok(v);
+    }
+    let v = read()?;
+    BATCH_KEEP.with(|c| {
+        if let Some(m) = c.borrow_mut().as_mut() {
+            m.insert(key.to_string(), Box::new(v.clone()));
+        }
+    });
+    Ok(v)
+}
+/// Drop the batch's kept reads (a post went to the game mid-batch).
+pub fn batch_kept_drop() {
+    BATCH_KEEP.with(|c| {
+        if let Some(m) = c.borrow_mut().as_mut() {
+            m.clear();
+        }
+    });
+}
+/// Reads answered from the batch's kept reads on this thread so far (the batch reports its own difference).
+pub fn batch_kept_hits() -> u64 {
+    BATCH_KEEP_HITS.with(std::cell::Cell::get)
 }
 /// The platform's lockstep step (module op accel, TESTS ONLY): the op's arguments in, its reply out.
 pub type Stepper = fn(&Value) -> Result<Value>;
@@ -846,6 +890,37 @@ pub fn body_hash(body: &Value) -> u64 {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn a_read_is_kept_for_its_batch_only_and_a_mid_batch_post_drops_it() {
+        let reads = Cell::new(0);
+        let read = || -> Result<u32> {
+            reads.set(reads.get() + 1);
+            Ok(7)
+        };
+        // outside a batch: every call reads
+        assert_eq!(batch_kept("k", read).unwrap() + batch_kept("k", read).unwrap(), 14);
+        assert_eq!(reads.get(), 2);
+        let hits = batch_kept_hits();
+        let ((), _) = with_collect(
+            || {
+                for _ in 0..5 {
+                    assert_eq!(batch_kept("k", read).unwrap(), 7);
+                }
+                assert_eq!(reads.get(), 3, "one read for five orders");
+                batch_kept_drop();
+                batch_kept("k", read).unwrap();
+                assert_eq!(reads.get(), 4, "read again after a post went to the game");
+                // a failed read is not kept
+                assert!(batch_kept::<u32>("e", || Err(Error::new("x", "y"))).is_err());
+                assert_eq!(batch_kept("e", || Ok(1u32)).unwrap(), 1);
+            },
+            true,
+        );
+        assert_eq!(batch_kept_hits() - hits, 4);
+        batch_kept("k", read).unwrap();
+        assert_eq!(reads.get(), 5, "the batch's reads end with it");
+    }
 
     /// A fake game: a flat memory with a mutable date word at 0x10000 and a read counter.
     struct Game {

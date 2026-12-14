@@ -1166,6 +1166,7 @@ pub fn orders(
     let mut waits: Vec<Option<(Pending, std::ops::Range<usize>)>> = Vec::new();
     // c10 step 2: the module posts of single-shot ops are collected and sent in one request (one frame)
     let batching = !wait && image::flusher().is_some();
+    let kept_before = image::batch_kept_hits();
     let ((), collected) = image::with_collect(
         || {
             for (i, o) in list.iter().enumerate() {
@@ -1200,7 +1201,8 @@ pub fn orders(
                     }
                 };
                 a.insert("lease_token".into(), json!(lease));
-                a.insert("request_id".into(), json!(format!("{rid}:{id}")));
+                let joined = format!("{rid}:{id}");
+                a.insert("request_id".into(), json!(tool_request_id(&joined)));
                 if ["hoi4_air_mission", "hoi4_air_hold", "hoi4_air_attach"].contains(&tool) {
                     a.entry("no_mouse").or_insert(json!(true));
                 }
@@ -1223,6 +1225,8 @@ pub fn orders(
                             args,
                             generation: image::store().generation(),
                             hour: issued_hour,
+                            posted_ms: crate::stage_settle::now_ms(),
+                            joined_id: joined.clone(),
                         },
                         from..image::collected(),
                     )
@@ -1243,12 +1247,18 @@ pub fn orders(
         let answers = image::flusher().map(|f| f(&collected));
         Some((answers, ms(t)))
     };
+    // a collected post reached the game with the flush: its post time is the flush's end
+    let flushed_ms = crate::stage_settle::now_ms();
     let hour_now = live_hour();
     for (r, w) in results.iter_mut().zip(waits) {
-        let Some((p, range)) = w else {
+        let Some((mut p, range)) = w else {
             hand_over_at_send(r, rid, hour_now);
             continue;
         };
+        if !range.is_empty() && flushed.is_some() {
+            p.posted_ms = flushed_ms;
+        }
+        r["posted_ms"] = json!(p.posted_ms);
         if let (false, Some((answers, _))) = (range.is_empty(), &flushed) {
             match answers {
                 Some(Ok(a)) => {
@@ -1286,7 +1296,7 @@ pub fn orders(
     Ok(
         json!({"posted": posted, "verify": if wait { "wait" } else { "next_snapshot" },
         "generation": image::store().generation(), "module_batch": {"posts": collected.len(),
-            "ms": flushed.as_ref().map(|f| f.1)},
+            "ms": flushed.as_ref().map(|f| f.1), "reads_kept": image::batch_kept_hits() - kept_before},
         "ms": {"total": ms(began)}, "results": results}),
     )
 }
@@ -1327,6 +1337,11 @@ pub struct Pending {
     /// The image generation and game hour when it was posted.
     pub generation: u64,
     pub hour: Option<i32>,
+    /// When it reached the game (unix ms; a batch's collected post: the end of its flush).
+    pub posted_ms: u64,
+    /// The batch's request id joined with the order's id, as the sender reads it back in the verdict (the tool itself
+    /// may have run under its bounded form, `tool_request_id`).
+    pub joined_id: String,
 }
 
 /// The orders posted by hoi4_orders whose verdict is not in yet, and the verdicts not yet delivered.
@@ -1343,7 +1358,7 @@ impl PendingTable {
     }
     fn put(&self, p: Pending) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.0.retain(|q| q.id != p.id || q.args["request_id"] != p.args["request_id"]);
+        g.0.retain(|q| q.id != p.id || q.joined_id != p.joined_id);
         if g.0.len() < 4096 {
             g.0.push(p);
         }
@@ -1452,11 +1467,46 @@ pub fn judge_pending(
         if r["code"] == "action_unconfirmed" {
             r["result"] = json!("never_ran");
         }
-        r["request_id"] = p.args["request_id"].clone();
+        r["request_id"] = json!(p.joined_id);
         r["judged_at"] = json!({"generation": generation, "hour": hour});
+        stamp_verdict(&mut r, p.posted_ms, crate::stage_settle::now_ms(), p.hour.map(|h| hour - h));
         table.deliver(r);
     }
     json!({"verdicts": table.delivered(), "waiting": table.len(), "looks_skipped": skipped_looks()})
+}
+
+/// A verdict's post-to-verdict time (`posted_ms`, `post_to_verdict_ms`, game hours from the post) and its
+/// `[order_verdict]` row (one per verdict: the tool, the result and the wall time from the post to the look that
+/// judged it).
+fn stamp_verdict(r: &mut Value, posted_ms: u64, now_ms: u64, hours: Option<i32>) {
+    let took = now_ms.saturating_sub(posted_ms);
+    r["posted_ms"] = json!(posted_ms);
+    r["post_to_verdict_ms"] = json!(took);
+    r["post_to_verdict_hours"] = json!(hours);
+    eprintln!(
+        "[order_verdict] {}",
+        json!({"tool": r["tool"], "result": r["result"], "post_to_verdict_ms": took, "hours": hours})
+    );
+}
+
+/// The request id an order's tool runs under: the batch's id joined with the order's (`run:hour:id`) when it is a valid
+/// tool request id (at most 96 bytes of letters, digits and `-_.:`), else a bounded form that is the same for the same
+/// joined id (its valid head and a hash of the whole), so a long or unusual id never refuses the order. The verdicts
+/// and the handed-over results carry the joined id itself. Pure.
+pub fn tool_request_id(joined: &str) -> String {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || b"-_.:".contains(&b);
+    if !joined.is_empty() && joined.len() <= 96 && joined.bytes().all(valid) {
+        return joined.to_string();
+    }
+    // FNV-1a over the whole id, twice with different offsets: 128 bits, stable across runs and builds
+    let fnv = |offset: u64| {
+        joined
+            .bytes()
+            .fold(offset, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+    };
+    let head: String = joined.bytes().take_while(|b| valid(*b)).take(56).map(char::from).collect();
+    format!("{head}~{:016x}{:016x}", fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142))
+        .replace('~', "-h")
 }
 
 /// One order's result from its tool's receipt. Pure.
@@ -1619,6 +1669,55 @@ pub fn step(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_joined_request_id_runs_its_tool_under_a_bounded_one_and_keeps_its_own_in_the_verdict() {
+        use super::tool_request_id;
+        assert_eq!(tool_request_id("r:b"), "r:b", "a valid id is kept as it is");
+        let long = format!("{}:1939.9.3.14:{}", "run-".repeat(12), "air_mission_".repeat(5));
+        assert!(long.len() > 96);
+        let t = tool_request_id(&long);
+        assert!(t.len() <= 96 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)), "{t}");
+        assert_eq!(t, tool_request_id(&long), "the same id each time (idempotent retries)");
+        assert_ne!(t, tool_request_id(&format!("{long}x")), "two orders never share one");
+        let odd = tool_request_id("run:hour:a b/c");
+        assert!(odd.starts_with("run:hour:a-h") && odd.len() <= 96, "{odd}");
+        // through hoi4_orders: the tool sees the bounded id, the verdict and the at-send result the joined one
+        let _one = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        super::pending().clear();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let call = |_: &str, a: &serde_json::Value| -> crate::error::Result<serde_json::Value> {
+            seen.borrow_mut().push(a["request_id"].as_str().unwrap_or("").to_string());
+            Ok(serde_json::json!({"status": "Posted"}))
+        };
+        let rid = "q".repeat(60);
+        let oid = "o".repeat(50);
+        let args: serde_json::Map<String, serde_json::Value> = serde_json::from_value(
+            serde_json::json!({"lease_token": "l", "request_id": rid, "orders": [{"id": oid, "tool": "hoi4_research_start", "args": {}}]}),
+        )
+        .unwrap();
+        super::orders(&args, &call).unwrap();
+        let sent = seen.borrow()[0].clone();
+        assert!(sent.len() <= 96 && sent.contains("-h"), "{sent}");
+        let gen = crate::image::store().generation() + 1;
+        let v = super::judge_pending(gen, i32::MAX, &|_, _| Ok(serde_json::json!({"status": "Verified"})));
+        let mine: Vec<_> = v["verdicts"].as_array().unwrap().iter().filter(|x| x["id"] == oid.as_str()).collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0]["request_id"], format!("{rid}:{oid}"));
+        super::pending().clear();
+    }
+
+    #[test]
+    fn a_verdict_carries_its_post_time_and_the_wall_time_to_it() {
+        let mut r = serde_json::json!({"tool": "hoi4_army_detach", "result": "applied"});
+        super::stamp_verdict(&mut r, 1_000, 1_250, Some(2));
+        assert_eq!(r["posted_ms"], 1_000);
+        assert_eq!(r["post_to_verdict_ms"], 250);
+        assert_eq!(r["post_to_verdict_hours"], 2);
+        // a clock set back never gives a negative time
+        super::stamp_verdict(&mut r, 2_000, 1_000, None);
+        assert_eq!(r["post_to_verdict_ms"], 0);
+    }
+
     /// A war bed (1.20.2): the picture's armies and divisions reads were made again by tool calls of the same game hour.
     /// One read is shared in its hour while nothing is written; a new hour or a write reads again.
     #[test]

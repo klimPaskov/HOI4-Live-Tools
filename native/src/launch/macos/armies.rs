@@ -469,8 +469,11 @@ pub(super) fn army_changes(
         .collect()
 }
 
-/// division id -> army (orders group pointer or 0).
+/// division id -> army (orders group pointer or 0). Inside a batch, read once for the batch.
 fn membership(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, u64>> {
+    crate::image::batch_kept(&format!("armies.membership:{image:x}"), || membership_walk(r, image))
+}
+fn membership_walk(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, u64>> {
     let u = ui(r)?;
     let country = own_country(r, image)?;
     let mut out = BTreeMap::new();
@@ -3409,24 +3412,30 @@ pub(super) fn division_id_of(r: &Reader<'_>, division: u64) -> Result<String> {
 }
 
 fn group_named(r: &Reader<'_>, image: u64, army: &str) -> Result<u64> {
-    let mut groups: BTreeSet<u64> = membership(r, image)?
-        .into_values()
-        .filter(|g| *g != 0)
-        .collect();
-    groups.extend(army_groups(r, image)?);
-    let mut found = None;
-    for group in groups {
-        if army_name(r, group)? == army {
-            if found.is_some() {
-                return Err(Error::new(
-                    "invalid_target",
-                    "More than one own army has this name",
-                ));
-            }
-            found = Some(group);
-        }
+    match group_names(r, image)?.get(army).map(Vec::as_slice) {
+        Some([one]) => Ok(*one),
+        Some([_, _, ..]) => Err(Error::new(
+            "invalid_target",
+            "More than one own army has this name",
+        )),
+        _ => Err(Error::new("invalid_target", "No own army with this name")),
     }
-    found.ok_or_else(|| Error::new("invalid_target", "No own army with this name"))
+}
+/// name -> the own orders groups (armies and army groups) of that name. Inside a batch, walked once for the batch
+/// (every order of the batch naming an army used to walk all memberships and read every name again).
+fn group_names(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, Vec<u64>>> {
+    crate::image::batch_kept(&format!("armies.group_names:{image:x}"), || {
+        let mut groups: BTreeSet<u64> = membership(r, image)?
+            .into_values()
+            .filter(|g| *g != 0)
+            .collect();
+        groups.extend(army_groups(r, image)?);
+        let mut out: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        for group in groups {
+            out.entry(army_name(r, group)?).or_default().push(group);
+        }
+        Ok(out)
+    })
 }
 /// live F39 (w19a): when `name` is an own army group (not an army), the names of its armies, sorted; None for an
 /// army or an unknown name.
