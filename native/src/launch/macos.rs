@@ -14447,7 +14447,12 @@ impl MacClock {
             research_reply = module_in_process(&mut research_route, |ch| {
                 let template =
                     ui::read(process, |r, i| crate::research::template_address(r, i, key))?;
-                Ok(inproc_research::start(ch, template, slot))
+                let metas = process
+                    .identity()
+                    .and_then(|i| game_content(&i.exe).ok())
+                    .and_then(|found| crate::tech_tree::metas(&found.content).ok());
+                let exclusive = inproc_research::in_exclusive_pair(metas.as_ref(), key);
+                Ok(inproc_research::start(ch, template, slot, exclusive))
             })?;
             if research_reply.is_some() {
                 return Ok(());
