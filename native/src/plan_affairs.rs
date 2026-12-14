@@ -1971,7 +1971,7 @@ fn diplomacy_items(
     // with it though no operation names them together (DEN and NOR on 04.09, each its own
     // operation: DEN went 04.10.14, NOR never)
     let mut day_of_first: Option<GameHour> = None;
-    for item in items {
+    for item in dated_first(state, items, now) {
         let Some(action) = dip_action(text(&item["action"])) else {
             continue;
         };
@@ -2550,32 +2550,116 @@ fn latest_day(item: &Value) -> Option<GameHour> {
     item["latest"].as_str().and_then(super::date_hour)
 }
 
-/// Dated declaration rows past their latest date and not sent: one fault row a game day each
-/// (`plan_row_overdue`), with its dates and the game days past, in the feed and the digest.
-pub fn note_overdue_rows(state: &mut State, plan: &Value, now: GameHour) {
-    for item in list(plan, "diplomacy") {
-        let target = dip_target(item);
-        if dip_action(text(&item["action"])).as_deref() != Some("declare_war") {
-            continue;
+/// Any plan row's planned day: its `war_day`, a date atom in its `when`, else the route's
+/// `expect` (see [`planned_day`]).
+pub fn row_planned_day(row: &Value) -> Option<GameHour> {
+    planned_day(row)
+}
+
+/// Any plan row's latest date (`latest`).
+pub fn row_latest_day(row: &Value) -> Option<GameHour> {
+    latest_day(row)
+}
+
+/// Whether lane `lane`'s row is done, where the lane's memory says (a diplomacy row: its done
+/// key); None when the lane keeps no such record.
+pub fn row_done(state: &State, lane: &str, row: &Value) -> Option<bool> {
+    if lane != "diplomacy" {
+        return None;
+    }
+    let action = dip_action(text(&row["action"]))?;
+    let target = dip_target(row);
+    Some(state.done.contains_key(&dip_key(row, &action, &target)))
+}
+
+/// The diplomacy rows in the order the lane works them: the rows whose planned day has come and
+/// that are not done first, furthest past (or nearest to) their latest date first (a row with no
+/// latest after those with one, by its day), then the rest in the plan's order. q67 war bed (14
+/// Dec 2026): each diplomacy turn before the war worked a faction invite first and was blocked,
+/// while the declaration due since 08.14 waited behind it; pure.
+fn dated_first<'a>(state: &State, items: &'a [Value], now: GameHour) -> Vec<&'a Value> {
+    let mut dated: Vec<((u8, GameHour), usize, &'a Value)> = Vec::new();
+    let mut rest: Vec<&'a Value> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let due = planned_day(item).filter(|d| now >= *d);
+        match due {
+            Some(day) if row_done(state, "diplomacy", item) == Some(false) => {
+                let order = match latest_day(item) {
+                    Some(l) => (0, l - now),
+                    None => (1, day),
+                };
+                dated.push((order, i, item));
+            }
+            _ => rest.push(item),
         }
-        let key = dip_key(item, "declare_war", &target);
-        let Some(latest) = latest_day(item) else {
+    }
+    dated.sort_by_key(|(order, i, _)| (*order, *i));
+    dated.into_iter().map(|(_, _, item)| item).chain(rest).collect()
+}
+
+/// Dated plan rows past their latest date and not done: one fault row a game day each
+/// (`plan_row_overdue`), with its dates and the game days past, in the feed and the digest. Every
+/// diplomacy row with a `latest` (a declaration, a call to arms, an invite), and every operation
+/// with a `latest` not executing by then (an operation runs on its `execute_on` condition: nothing
+/// read its route dates, so a late operation raised no fault). A diplomacy row with only an
+/// `expect`, past it with its condition holding, is a `plan_row_late` row (no fault: it has no
+/// latest date).
+pub fn note_overdue_rows(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
+    for item in list(plan, "diplomacy") {
+        let Some(action) = dip_action(text(&item["action"])) else {
             continue;
         };
-        if state.done.contains_key(&key) || now <= latest {
+        let target = dip_target(item);
+        let key = dip_key(item, &action, &target);
+        if state.done.contains_key(&key) {
             continue;
         }
+        let latest = latest_day(item);
+        let expect = item["expect"].as_str().and_then(super::date_hour);
+        let (kind, past) = match (latest, expect) {
+            (Some(l), _) if now > l => ("plan_row_overdue", l),
+            (None, Some(e)) if now > e + DAY => ("plan_row_late", e),
+            _ => continue,
+        };
         let told = format!("overdue:{key}");
         if state.done.get(&told).is_some_and(|t| now.saturating_sub(*t) < DAY) {
             continue;
         }
+        // judged once a game day; a late row (no latest date) is told only while its condition
+        // holds
         state.done.insert(told, now);
+        if kind == "plan_row_late"
+            && !item["when"].is_null()
+            && super::judge(state, tools, &item["when"], now) != Truth::True
+        {
+            continue;
+        }
         let tries = state.failures.get(&key).map_or(0, Vec::len);
-        let row = json!({"fault": "plan_row_overdue", "row": item_id(item), "action": "declare_war", "target": target,
-            "expect": item["expect"], "latest": item["latest"], "days_past_latest": (now - latest) / DAY,
+        let which = if kind == "plan_row_overdue" { "latest" } else { "expected" };
+        let row = json!({"fault": kind, "row": item_id(item), "action": action, "target": target,
+            "expect": item["expect"], "latest": item["latest"], "days_past": (now - past) / DAY,
             "failed_tries": tries,
-            "why": format!("declare war on {target} is {} game days past its latest date {} and not sent ({tries} failed tries on its key)",
-                (now - latest) / DAY, text(&item["latest"]))});
+            "why": format!("{action} {target} is {} game days past its {which} date {} and not done ({tries} failed tries on its key)",
+                (now - past) / DAY, if kind == "plan_row_overdue" { text(&item["latest"]) } else { text(&item["expect"]) })});
+        crate::watch::feed().note(kind, kind == "plan_row_overdue", row.clone());
+        super::plan_manage::note(state, kind, row["why"].as_str().unwrap_or("").to_string());
+    }
+    for op in list(plan, "operations") {
+        let id = text(&op["id"]).to_string();
+        let Some(latest) = latest_day(op) else { continue };
+        if id.is_empty() || now <= latest || super::plan_operation::executed_or_ended(state, &id) {
+            continue;
+        }
+        let told = format!("overdue:op:{id}");
+        if state.done.get(&told).is_some_and(|t| now.saturating_sub(*t) < DAY) {
+            continue;
+        }
+        state.done.insert(told, now);
+        let phase = if super::plan_operation::started(state, &id) { "prepared, not executing" } else { "not started" };
+        let row = json!({"fault": "plan_row_overdue", "row": id, "action": "operation", "expect": op["expect"],
+            "latest": op["latest"], "days_past": (now - latest) / DAY, "phase": phase,
+            "why": format!("operation {id} is {} game days past its latest date {} and {phase} (it executes on {})",
+                (now - latest) / DAY, text(&op["latest"]), op["execute_on"])});
         crate::watch::feed().note("plan_row_overdue", true, row.clone());
         super::plan_manage::note(state, "plan_row_overdue", row["why"].as_str().unwrap_or("").to_string());
     }
@@ -9748,16 +9832,59 @@ mod tests {
         let (_, end, by) = declare_wait_window(&state, &plan, &item, "ZZB", expect);
         assert_eq!(end, latest, "{by}");
         assert!(by.contains("latest date"), "{by}");
-        note_overdue_rows(&mut state, &plan, latest);
+        let tools = fake(vec![]);
+        note_overdue_rows(&mut state, &tools, &plan, latest);
         assert!(!super::super::plan_manage::notes(&state).contains_key("plan_row_overdue"), "not past it on the day");
-        note_overdue_rows(&mut state, &plan, latest + 20 * DAY);
+        note_overdue_rows(&mut state, &tools, &plan, latest + 20 * DAY);
         let line = super::super::plan_manage::notes(&state)["plan_row_overdue"].clone();
         assert!(line.contains("20 game days past its latest date 1939.10.13"), "{line}");
         // sent: no fault
         let mut sent = State::default();
         sent.done.insert(dip_key(&item, "declare_war", "ZZB"), expect);
-        note_overdue_rows(&mut sent, &plan, latest + 20 * DAY);
+        note_overdue_rows(&mut sent, &tools, &plan, latest + 20 * DAY);
         assert!(!super::super::plan_manage::notes(&sent).contains_key("plan_row_overdue"));
+    }
+
+    /// The route's other dated rows (the battery plan's shapes): a call to arms with only an
+    /// `expect` is a late row (not a fault) while its condition holds, and an operation with
+    /// `expect`/`latest` that has not executed by its latest date is a fault row; the diplomacy
+    /// lane works its due dated rows first, the one nearest its latest date first.
+    #[test]
+    fn calls_to_arms_and_operations_past_their_dates_are_told_and_dated_rows_go_first() {
+        let call = json!({"id": "dip_call_x", "action": "call_to_arms", "target": "ZZC",
+            "when": {"all": ["date >= 1939.8.14"]}, "expect": "1939.08.14"});
+        let invite = json!({"id": "dip_invite_x", "action": "invite_to_faction", "target": "ZZC",
+            "when": "date >= 1939.4.16", "expect": "1939.04.16"});
+        let declare = json!({"id": "dip_declare_x", "action": "declare", "target": "ZZB",
+            "when": {"all": ["wargoal_against:ZZB"]}, "expect": "1939.08.14", "latest": "1939.10.13"});
+        let op = json!({"id": "op_x", "execute_on": "at_war_with:ZZB", "expect": "1939.09.01", "latest": "1939.10.31"});
+        let plan = json!({"diplomacy": [invite.clone(), call.clone(), declare.clone()], "operations": [op]});
+        let tools = fake(vec![]);
+        let now = date_hour("1939.11.10").unwrap();
+        let mut state = State::default();
+        note_overdue_rows(&mut state, &tools, &plan, now);
+        let notes = super::super::plan_manage::notes(&state);
+        assert!(notes["plan_row_late"].contains("call_to_arms ZZC") || notes["plan_row_late"].contains("invite_to_faction ZZC"), "{notes:?}");
+        assert!(notes["plan_row_overdue"].contains("operation op_x is 10 game days past its latest date 1939.10.31 and not started"), "{notes:?}");
+        // executed: no fault
+        let mut ran = State::default();
+        ran.done.insert("op:op_x:exec".into(), now - 30 * DAY);
+        for k in ["invite_to_faction", "call_to_arms", "declare_war"] {
+            let item = plan["diplomacy"].as_array().unwrap().iter().find(|i| dip_action(text(&i["action"])).as_deref() == Some(k)).unwrap();
+            ran.done.insert(dip_key(item, k, &dip_target(item)), now);
+        }
+        note_overdue_rows(&mut ran, &tools, &plan, now);
+        assert!(super::super::plan_manage::notes(&ran).is_empty(), "{:?}", super::super::plan_manage::notes(&ran));
+        // the lane's order: the declaration (latest 10.13) before the invite and the call (no
+        // latest, by their days), the plan's order last
+        let state = State::default();
+        let items = plan["diplomacy"].as_array().unwrap();
+        let order: Vec<&str> = dated_first(&state, items, date_hour("1939.8.20").unwrap())
+            .iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert_eq!(order, vec!["dip_declare_x", "dip_invite_x", "dip_call_x"]);
+        let order: Vec<&str> = dated_first(&state, items, date_hour("1939.5.1").unwrap())
+            .iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert_eq!(order, vec!["dip_invite_x", "dip_call_x", "dip_declare_x"]);
     }
 
 }

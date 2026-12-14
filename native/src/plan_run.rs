@@ -1069,7 +1069,7 @@ impl Tools for TickReads<'_> {
                 return Ok(v.clone());
             }
         }
-        if let Some(p) = self.from_picture(name, args, hour) {
+        if let Some(p) = self.picture_read(name, args, hour) {
             PICTURE_READS.with(|c| c.set(c.get() + 1));
             let body = p.body.as_ref().clone();
             self.seen.borrow_mut().insert(key, (Some(p.hour), body.clone()));
@@ -1099,7 +1099,7 @@ impl TickReads<'_> {
     /// clock is known, the picture is of an hour the tick shares its own reads at
     /// ([`read_shared`]), and it was built after the tick's last order that makes the read stale.
     /// Pure but for the published store.
-    fn from_picture(
+    fn picture_read(
         &self,
         name: &str,
         args: &Value,
@@ -1619,6 +1619,15 @@ struct Sched {
     /// builder 286c: lanes whose rows have just fallen due (none due at the last judgement, some
     /// now), with the hour; served first (`due_turns`), cleared by the lane's next turn
     due_fresh: HashMap<&'static str, GameHour>,
+    /// Lanes whose last offered turn ended blocked (input_busy, events_open, a failed read-back):
+    /// the block's code and hour. Such a turn does not count as the lane's turn ([`turn_counted`]).
+    blocked: HashMap<&'static str, (String, GameHour)>,
+    /// Dated rows (`lane:row`) whose urgent turn was quiet: the hour, so the row is offered
+    /// urgently again on the next game day, not every tick ([`dated_turn`]).
+    dated_quiet: HashMap<String, GameHour>,
+    /// A turn of this tick ended events_open: no further lane is offered in it (each would meet
+    /// the same event); the next tick answers the events first (its step 1).
+    events_blocked: bool,
     /// builder 286c: input turns in a row that found nothing to do, per lane (`quiet_rests`)
     quiet_in_row: HashMap<&'static str, u32>,
     /// builder 286b: the lanes the sweep found held in this tick (offered, as the pass's `held`)
@@ -1954,6 +1963,7 @@ impl Sched {
         self.sweep_by_command = false;
         self.pass_ended = false;
         self.tick_held.clear();
+        self.events_blocked = false;
         self.ticks += 1;
         self.first_hour.get_or_insert(now);
     }
@@ -2023,6 +2033,48 @@ fn close_turn(
     }
     state.sched.deferred = false;
     (result, input)
+}
+
+/// Codes that mean an order never reached the game's own check: the input was taken, an event
+/// covered the screen, or the read-back of a mouse order failed. A turn ending on one of them is
+/// blocked, not done.
+const BLOCK_CODES: [&str; 4] = ["input_busy", "events_open", "event_open", "input_readback_failed"];
+
+/// The block a lane's turn ended on (the last order's answer code), None when it was not blocked.
+fn turn_block(state: &State) -> Option<String> {
+    if state.last_ok != Some(false) {
+        return None;
+    }
+    let code = state.last_answer["code"].as_str()?;
+    BLOCK_CODES.contains(&code).then(|| code.to_string())
+}
+
+/// After a lane's turn opened at `now` (its turn written at `now`, `last` the turn before): a
+/// blocked turn does not count as the lane's turn (its last turn goes back), and the block is
+/// kept with its hour, so the lane stays owed and the rows naming lanes without a turn name the
+/// block. q67 war bed (14 Dec 2026): the diplomacy lane's four turns before the war each worked a
+/// faction invite first and ended input_busy, read-back failed or events_open, and each counted
+/// as its turn. Returns the block.
+fn turn_counted(
+    state: &mut State,
+    name: &'static str,
+    last: Option<GameHour>,
+    now: GameHour,
+) -> Option<String> {
+    let Some(code) = turn_block(state) else {
+        state.sched.blocked.remove(name);
+        return None;
+    };
+    match last {
+        Some(at) => state.sched.turns.insert(name, at),
+        None => state.sched.turns.remove(name),
+    };
+    state.sched.blocked.insert(name, (code.clone(), now));
+    if code.starts_with("event") {
+        state.sched.events_blocked = true;
+    }
+    trace_lanes(now, &format!("{name} blocked: {code}; the turn does not count"));
+    Some(code)
 }
 
 /// A lane's stated reason: its last line that said something (an order, a refusal, a note it
@@ -5483,6 +5535,16 @@ fn lanes_turns(
     if picked_input {
         longest_input = picks_at.elapsed();
     }
+    if many && !picked_input && plan["scheduler"]["dated_first"] != json!(false) {
+        let round = Wall::now();
+        let before = input_calls();
+        if let Some(line) = dated_turn(state, tools, plan, lease, now)? {
+            lines.push(line);
+        }
+        if input_calls() != before {
+            longest_input = round.elapsed();
+        }
+    }
     if many && !picked_input && plan["scheduler"]["due_first"] != json!(false) {
         due_eval(state, tools, plan, now);
         let round = Wall::now();
@@ -5666,7 +5728,7 @@ fn sweep(
         .map(|&(name, step)| (name, fast_key(name), step));
     let rest = pass.iter().map(|&(name, step)| (name, name, step));
     for (name, key, step) in fast.chain(rest) {
-        if started.elapsed() >= TICK_BUDGET {
+        if started.elapsed() >= TICK_BUDGET || state.sched.events_blocked {
             break;
         }
         // builder 286c: THE PROBE. A pass lane that never turned has its first turn here by
@@ -5738,11 +5800,183 @@ fn sweep(
             trace_lanes(now, &format!("sweep {name} acted"));
             lines.push(line);
         }
+        if key == name {
+            turn_counted(state, name, last, now);
+        }
         if input {
             break;
         }
     }
     Ok(())
+}
+
+/// The plan rows of a lane that carry a route date (`expect`, `latest`) or a planned day: the
+/// sections [`lane_whens`] reads, keys starting with `_` left out; pure.
+fn lane_dated_rows<'a>(plan: &'a Value, lane: &str) -> Vec<&'a Value> {
+    fn walk<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
+        match v {
+            Value::Object(o) => {
+                if o.contains_key("expect") || o.contains_key("latest") || o.contains_key("war_day") {
+                    out.push(v);
+                    return;
+                }
+                if o.contains_key("when") {
+                    return;
+                }
+                for (k, x) in o {
+                    if !k.starts_with('_') {
+                        walk(x, out);
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let stem = lane.trim_end_matches('s');
+    let mut out = Vec::new();
+    let Some(sections) = plan.as_object() else {
+        return out;
+    };
+    for (key, v) in sections {
+        let rest = key.strip_prefix(stem);
+        if key.starts_with('_') || !rest.is_some_and(|r| r.is_empty() || r.starts_with(['s', '_']))
+        {
+            continue;
+        }
+        walk(v, &mut out);
+    }
+    out
+}
+
+/// A due dated row's urgency (smaller first): furthest past (or nearest to) its latest date
+/// first; a row with no latest date after every row with one, by its planned day; pure.
+fn dated_urgency(day: GameHour, latest: Option<GameHour>, now: GameHour) -> (u8, GameHour) {
+    match latest {
+        Some(l) => (0, l - now),
+        None => (1, day),
+    }
+}
+
+/// THE DATED ROW GOES FIRST: a lane holding a plan row whose planned day (its `when` date, its
+/// `war_day`, else the route's `expect`) has come, whose condition holds and that is not done
+/// (where its lane's memory says) takes the tick's first lane turn, input allowed, ahead of the
+/// lanes with nothing dated; among several, the row furthest past (or nearest to) its `latest`
+/// first. A quiet urgent turn leaves the row to the lane's own turns until the next game day; a
+/// blocked one does not count and is offered again in the next tick. One `[dated]` reason row
+/// per offer: the row, its dates, what the turn did or what held it. q67 war bed (14 Dec 2026):
+/// dip_declare_pol (expect 08.14, latest 10.13) went out on 11.02, its lane given four turns
+/// before the war by the rotation.
+fn dated_turn(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    if state.sched.events_blocked {
+        return Ok(None);
+    }
+    let all = lanes(plan, war_first);
+    let mut due: Vec<((u8, GameHour), &'static str, String, Value)> = Vec::new();
+    for &(name, _) in &all {
+        if state.sched.tick_turned.contains(name) {
+            continue;
+        }
+        for row in lane_dated_rows(plan, name) {
+            let Some(day) = plan_affairs::row_planned_day(row) else { continue };
+            if now < day {
+                continue;
+            }
+            let id = text(&row["id"]).to_string();
+            let key = format!("{name}:{id}");
+            if plan_affairs::row_done(state, name, row) == Some(true) {
+                continue;
+            }
+            if state.sched.dated_quiet.get(&key).is_some_and(|at| at.div_euclid(DAY) == now.div_euclid(DAY)) {
+                continue;
+            }
+            if !row["when"].is_null() && judge(state, tools, &row["when"], now) == Truth::False {
+                continue;
+            }
+            let latest = plan_affairs::row_latest_day(row);
+            let row_dates = json!({"lane": name, "row": id, "expect": row["expect"], "latest": row["latest"],
+                "planned": hour_ymd(day), "days_past_planned": (now - day) / DAY,
+                "days_to_latest": latest.map(|l| (l - now) / DAY)});
+            due.push((dated_urgency(day, latest, now), name, key, row_dates));
+        }
+    }
+    due.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    for (_, name, key, mut row) in due {
+        if !seen.insert(name) {
+            continue;
+        }
+        let Some(&(_, step)) = all.iter().find(|(n, _)| *n == name) else { continue };
+        let held = if war_holds_lane(state, name, now) {
+            Some("the running war holds this lane")
+        } else if opening_holds(state, tools, plan, name, now) {
+            Some("the opening holds this lane")
+        } else if name.starts_with("air") && air_waits_for_war(state, tools, plan, now) {
+            Some("the air waits for the declaration")
+        } else {
+            None
+        };
+        if let Some(why) = held {
+            row["outcome"] = json!("held");
+            row["why"] = json!(why);
+            dated_row(now, row);
+            continue;
+        }
+        let last = state.sched.turns.insert(name, now);
+        state.last_ok = None;
+        let before = all_notes(state);
+        let at = Wall::now();
+        let opened = open_turn(state, name, now);
+        let result = step(state, tools, plan, lease, now)?;
+        let (result, input) = close_turn(state, name, opened, result);
+        if input {
+            state.round.lanes_turn(now);
+        }
+        state.round.timed(name, result.is_some(), at);
+        record_turn(state, name, result.as_ref(), &before, now);
+        let block = turn_counted(state, name, last, now);
+        match (&result, &block) {
+            (_, Some(code)) => {
+                row["outcome"] = json!("blocked");
+                row["why"] = json!(format!("{code}: the turn does not count; offered again next tick"));
+            }
+            (Some(line), None) => {
+                state.round.lane_acted(now);
+                state.round.acted.push(name);
+                row["outcome"] = json!(if state.last_ok == Some(false) { "refused" } else { "sent" });
+                row["why"] = json!(line.chars().take(300).collect::<String>());
+            }
+            (None, None) => {
+                state.sched.dated_quiet.insert(key, now);
+                row["outcome"] = json!("quiet");
+                row["why"] = json!(format!(
+                    "the lane sent nothing for it now ({}); its own turns serve it until the next game day",
+                    state.sched.said.get(name).map_or("no reason given", |s| s.line.as_str())
+                ));
+            }
+        }
+        dated_row(now, row);
+        trace_lanes(now, &format!("dated {name}"));
+        return Ok(result);
+    }
+    Ok(None)
+}
+
+/// One reason row of a dated row's offer (stderr `[dated]`, the feed).
+fn dated_row(now: GameHour, mut row: Value) {
+    row["hour"] = json!(now);
+    row["kind"] = json!("dated_turn");
+    eprintln!("[dated] {row}");
+    crate::watch::feed().note("dated_turn", false, row);
 }
 
 /// How often a row-driven lane's rows are judged for `due_eval` (game hours).
@@ -5860,6 +6094,7 @@ fn due_turn(
     now: GameHour,
 ) -> Result<Option<String>> {
     if state.sched.due_fresh.is_empty()
+        || state.sched.events_blocked
         || state.round.war_waits
         || state.sched.war_watch.overdue(now)
     {
@@ -5894,13 +6129,14 @@ fn due_turn(
         {
             continue;
         }
-        state.sched.turns.insert(name, now);
+        let last = state.sched.turns.insert(name, now);
         state.last_ok = None;
         let before = all_notes(state);
         let at = Wall::now();
         let opened = open_turn(state, name, now);
         let result = step(state, tools, plan, lease, now)?;
         let (result, input) = close_turn(state, name, opened, result);
+        turn_counted(state, name, last, now);
         // an input turn pays the lanes' share: the war is not owed to them again (c11p)
         if input {
             state.round.lanes_turn(now);
@@ -6227,7 +6463,7 @@ fn lanes_tick_inner(
     state.sched.war_ran = war_first;
     let lanes = lanes(plan, war_first);
     state.sched.pass_names = lanes.iter().map(|(n, _)| *n).collect();
-    plan_affairs::note_overdue_rows(state, plan, now);
+    plan_affairs::note_overdue_rows(state, tools, plan, now);
     state.sched.fence = war_first
         .then(|| plan_affairs::next_dated_day(state, plan, now))
         .flatten();
@@ -6556,6 +6792,10 @@ fn lanes_tick_inner(
         if state.round.cursor == 0 {
             state.round.began = now;
         }
+        if state.sched.events_blocked {
+            trace_lanes(now, "pass ends: an event is open (answered first next tick)");
+            break;
+        }
         let (name, step) = lanes[state.round.cursor];
         state.round.cursor += 1;
         // a lane the sweep or an earlier round of this tick already offered
@@ -6583,7 +6823,7 @@ fn lanes_tick_inner(
             trace_lanes(now, &format!("pass {name} air waits"));
             continue;
         }
-        state.sched.turns.insert(name, now);
+        let last = state.sched.turns.insert(name, now);
         state.last_ok = None;
         let before = all_notes(state);
         let started = Wall::now();
@@ -6592,6 +6832,7 @@ fn lanes_tick_inner(
         let (result, _) = close_turn(state, name, opened, result);
         state.round.timed(name, result.is_some(), started);
         record_turn(state, name, result.as_ref(), &before, now);
+        turn_counted(state, name, last, now);
         if let Some(line) = result {
             state.round.acted.push(name);
             state.round.lane_acted(now);
@@ -6768,6 +7009,9 @@ fn overdue_turns(
             break;
         }
         let (name, step) = lanes[i];
+        if state.sched.events_blocked {
+            break;
+        }
         if state.sched.tick_turned.contains(name)
             || quiet_rests(state, plan, name, now)
             || war_holds_lane(state, name, now)
@@ -6776,7 +7020,7 @@ fn overdue_turns(
         {
             continue;
         }
-        state.sched.turns.insert(name, now);
+        let last = state.sched.turns.insert(name, now);
         state.last_ok = None;
         let before = all_notes(state);
         let at = Wall::now();
@@ -6785,6 +7029,7 @@ fn overdue_turns(
         let (result, _) = close_turn(state, name, opened, result);
         state.round.timed(name, result.is_some(), at);
         record_turn(state, name, result.as_ref(), &before, now);
+        turn_counted(state, name, last, now);
         if let Some(line) = result {
             state.round.lane_acted(now);
             state.sched.fair_tick = Some((state.sched.tick_no, now));
@@ -17845,7 +18090,10 @@ pub fn lanes_without_turn(state: &State, now: GameHour) -> Vec<String> {
             let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).copied().unwrap_or(now);
             now.saturating_sub(last) >= DAY
         })
-        .map(|n| n.to_string())
+        .map(|n| match state.sched.blocked.get(n) {
+            Some((code, at)) => format!("{n} (blocked: {code} at {})", hour_ymd(*at)),
+            None => n.to_string(),
+        })
         .collect();
     out.sort();
     out.dedup();

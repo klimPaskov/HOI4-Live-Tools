@@ -1950,6 +1950,7 @@
           "description": "true gives the war-first block every tick while it has an order (the lanes act only when it has none); default false: war, lane, war, lane, so no lane waits behind the war"
         },
         "input_rounds": {"type": "boolean", "default": true, "description": "false keeps one input order a tick (plan_run.rs input_rounds_off)"},
+        "dated_first": {"type": "boolean", "default": true, "description": "false: a lane holding a due dated plan row (planned day or expect reached, condition holding) gets no first lane turn of the tick (plan_run.rs dated_turn)"},
         "due_first": {"type": "boolean", "default": true, "description": "false skips evaluating which lanes' plan rows fell due before the tick's rounds (plan_run.rs due_eval)"},
         "sweep_probe": {"type": "boolean", "default": true, "description": "false stops a lane that never turned from joining the sweep by command at once"},
         "quiet_rest": {"type": "boolean", "default": true, "description": "false: a lane whose last input turns found nothing does not rest (plan_run.rs quiet_rests)"},

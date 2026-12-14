@@ -249,6 +249,13 @@ pub(super) fn group_formed_by(state: &State, plan: &Value, group: &str) -> Optio
         .find(|id| started(state, id))
 }
 
+/// Whether operation `id` has executed (its execute order went out) or ended (an abort included).
+pub(super) fn executed_or_ended(state: &State, id: &str) -> bool {
+    state.done.contains_key(&key(id, "exec"))
+        || state.done.contains_key(&key(id, "end"))
+        || state.done.contains_key(&abort_key(id))
+}
+
 pub(super) fn started(state: &State, id: &str) -> bool {
     state.done.contains_key(&key(id, "prep")) && !state.done.contains_key(&key(id, "end"))
 }

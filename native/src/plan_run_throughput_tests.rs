@@ -2346,3 +2346,78 @@ fn the_tick_reads_armies_wars_and_events_from_the_cores_picture_of_the_hour() {
     assert_eq!(game.count("hoi4_wars"), 4);
     TICK_HOUR.with(|c| c.set(None));
 }
+
+/// Reads answer `{}`; every order is refused with `code` (None: Verified). Records every call.
+struct Busy {
+    calls: RefCell<Vec<(String, Value)>>,
+    code: Cell<Option<&'static str>>,
+}
+impl Tools for Busy {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls.borrow_mut().push((name.to_string(), args.clone()));
+        if args.get("request_id").is_some() {
+            return match self.code.get() {
+                Some(code) => Err(Error::new(code, "the input is taken")),
+                None => Ok(json!({"receipt": {"status": "Verified"}, "in_process": {"backend": "inprocess"}})),
+            };
+        }
+        Ok(json!({}))
+    }
+}
+
+#[test]
+fn a_due_dated_row_takes_the_first_lane_turn_and_a_blocked_turn_does_not_count() {
+    // q67 war bed (14 Dec 2026): the declaration due since 08.14 (latest 10.13) waited for the
+    // diplomacy lane's rotation; its four turns before the war ended input_busy, read-back failed
+    // or events_open and each counted as the lane's turn
+    let plan = json!({"diplomacy": [
+        {"id": "dip_later", "action": "call_to_arms", "target": "ZZC", "when": "date >= 1939.8.14", "expect": "1939.08.14"},
+        {"id": "dip_undated", "action": "invite_to_faction", "target": "ZZD", "when": "date >= 1939.4.16"}]});
+    let now = date_hour("1939.8.20").unwrap();
+    let rows = lane_dated_rows(&plan, "diplomacy");
+    assert_eq!(rows.len(), 1, "only the row with a route date is dated: {rows:?}");
+    assert_eq!(lane_dated_rows(&plan, "production").len(), 0);
+    assert!(dated_urgency(0, Some(now - DAY), now) < dated_urgency(0, Some(now + DAY), now), "furthest past its latest first");
+    assert!(dated_urgency(now, Some(now + 30 * DAY), now) < dated_urgency(now - 30 * DAY, None, now), "a latest date before none");
+
+    let tools = Busy { calls: RefCell::new(Vec::new()), code: Cell::new(None) };
+    let mut state = State::default();
+    state.sched.turns.insert("diplomacy", now - 5 * DAY);
+    let out = dated_turn(&mut state, &tools, &plan, "l", now).unwrap();
+    assert!(state.sched.tick_turned.contains("diplomacy"), "the dated row's lane had the turn: {out:?}");
+    // whatever the turn did, it was reasoned once; quiet: not offered again this game day
+    if out.is_none() {
+        assert_eq!(state.sched.turns.get("diplomacy"), Some(&now));
+        state.sched.tick_turned.clear();
+        assert!(dated_turn(&mut state, &tools, &plan, "l", now + 1).unwrap().is_none());
+        assert!(!state.sched.tick_turned.contains("diplomacy"), "a quiet dated row waits for the next game day");
+    }
+
+    // a blocked turn: the lane's last turn goes back and the block is named
+    let mut state = State::default();
+    state.sched.turns.insert("diplomacy", now - 5 * DAY);
+    state.sched.turns.insert("diplomacy", now);
+    state.last_ok = Some(false);
+    state.last_answer = json!({"code": "input_busy"});
+    assert_eq!(turn_counted(&mut state, "diplomacy", Some(now - 5 * DAY), now).as_deref(), Some("input_busy"));
+    assert_eq!(state.sched.turns.get("diplomacy"), Some(&(now - 5 * DAY)));
+    let starved = lanes_without_turn(&state, now);
+    assert!(starved.iter().any(|l| l.starts_with("diplomacy (blocked: input_busy at 1939.8.20")), "{starved:?}");
+    // the game's own refusal is a turn
+    state.last_answer = json!({"code": "invalid_target"});
+    state.sched.turns.insert("diplomacy", now);
+    assert_eq!(turn_counted(&mut state, "diplomacy", Some(now - 5 * DAY), now), None);
+    assert_eq!(state.sched.turns.get("diplomacy"), Some(&now));
+    assert!(!lanes_without_turn(&state, now).iter().any(|l| l.contains("blocked")));
+    // an event covering the screen: no further lane is offered in this tick (the next tick
+    // answers the events first)
+    state.last_answer = json!({"code": "events_open"});
+    turn_counted(&mut state, "diplomacy", Some(now - 5 * DAY), now);
+    assert!(state.sched.events_blocked);
+    state.sched.tick_turned.clear();
+    assert!(dated_turn(&mut state, &tools, &plan, "l", now + DAY).unwrap().is_none());
+    assert!(!state.sched.tick_turned.contains("diplomacy"));
+    state.sched.begin_tick(now + DAY);
+    assert!(!state.sched.events_blocked);
+}
+
