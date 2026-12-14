@@ -38,6 +38,9 @@ pub(crate) struct Item {
     pub once: BTreeMap<String, f64>,
     /// Scripted effects this reader does not value.
     pub unread: Vec<String>,
+    /// Events the pick fires: each one's options, of which the player takes one (the best by
+    /// value, judged with the country's numbers).
+    pub choices: Vec<Vec<Item>>,
 }
 
 /// The country the value is judged for (read from the game: hoi4_economy, hoi4_research).
@@ -214,6 +217,10 @@ const NOT_EFFECTS: &[&str] = &[
     // `effect_tooltip` lists effects without running them)
     "custom_effect_tooltip",
     "effect_tooltip",
+    // an event option's name and the AI's weight; the AI's own strategy
+    "name",
+    "ai_chance",
+    "add_ai_strategy",
     "set_country_flag",
     "clr_country_flag",
     "set_global_flag",
@@ -305,6 +312,8 @@ pub(crate) struct Lookup<'a> {
     pub ideas: &'a HashMap<String, BTreeMap<String, f64>>,
     pub scripted: HashMap<&'a str, &'a [Entry]>,
     pub vars: HashMap<String, String>,
+    /// event id -> its options' effect blocks
+    pub events: HashMap<String, Vec<&'a [Entry]>>,
 }
 
 /// How deep scripted effects are followed (they call each other).
@@ -416,10 +425,41 @@ fn effects_at(block: &[Entry], lk: &Lookup, item: &mut Item, depth: usize) {
                 effects_at(lk.scripted[k], lk, item, depth + 1)
             }
             // a variable a dynamic modifier reads: the modifier moves while it is held
-            ("add_to_variable", Val::Block(b)) if b.iter().any(|v| lk.vars.contains_key(&v.key)) => {
+            ("add_to_variable" | "subtract_from_variable", Val::Block(b)) if b.iter().any(|v| lk.vars.contains_key(&v.key)) => {
+                let sign = if key == "subtract_from_variable" { -1.0 } else { 1.0 };
                 for v in b {
                     if let (Some(m), Some(x)) = (lk.vars.get(&v.key), v.val.scalar().and_then(|s| s.trim().parse::<f64>().ok())) {
-                        item.parts.push(Part { modifiers: BTreeMap::from([(m.clone(), x)]), days: None });
+                        item.parts.push(Part { modifiers: BTreeMap::from([(m.clone(), sign * x)]), days: None });
+                    }
+                }
+            }
+            // an event the pick fires: its options' own effects (the player takes the best by
+            // value; the AI's weights are no guide)
+            ("country_event" | "news_event", v) if depth < SCRIPTED_DEPTH => {
+                let id = match v {
+                    Val::Scalar(s) => Some(s.trim().to_string()),
+                    Val::Block(b) => b.text("id").map(str::to_string),
+                    _ => None,
+                };
+                match id.as_ref().and_then(|i| lk.events.get(i)) {
+                    Some(options) if !options.is_empty() => {
+                        let alts: Vec<Item> = options
+                            .iter()
+                            .map(|o| {
+                                let mut sub = Item::default();
+                                effects_at(o, lk, &mut sub, depth + 1);
+                                sub
+                            })
+                            .collect();
+                        // an event with one option whose effects are nothing is no effect
+                        if alts.iter().any(|a| *a != Item::default()) {
+                            item.choices.push(alts);
+                        }
+                    }
+                    _ => {
+                        if !item.unread.iter().any(|u| u == key) {
+                            item.unread.push(key.to_string());
+                        }
                     }
                 }
             }
@@ -511,6 +551,7 @@ pub(crate) fn catalog_of(
     traits: &[Entry],
     dynamic: &[Entry],
     scripted: &[Entry],
+    events: &[Entry],
 ) -> Catalog {
     let (idea_mods, idea_costs) = ideas_of(ideas);
     let mut effect_mods = idea_mods.clone();
@@ -527,7 +568,15 @@ pub(crate) fn catalog_of(
             }
         }
     }
+    let mut ev: HashMap<String, Vec<&[Entry]>> = HashMap::new();
+    for e in events.iter().filter(|e| e.key.ends_with("_event")) {
+        let b = e.val.block();
+        if let Some(id) = b.text("id") {
+            ev.insert(id.to_string(), b.iter().filter(|o| o.key == "option").map(|o| o.val.block()).collect());
+        }
+    }
     let lk = Lookup {
+        events: ev,
         ideas: &effect_mods,
         scripted: scripted.iter().filter(|e| !e.val.block().is_empty()).map(|e| (e.key.as_str(), e.val.block())).collect(),
         vars,
@@ -577,6 +626,7 @@ pub(crate) fn catalog_of(
                     }],
                     once: BTreeMap::new(),
                     unread,
+                    choices: Vec::new(),
                 };
                 if let Some(token) = b.text("idea_token") {
                     items.insert(token.to_string(), item.clone());
@@ -624,16 +674,21 @@ pub(crate) fn load(dir: &Path) -> Catalog {
         &p("common/country_leader"),
         &p("common/dynamic_modifiers"),
         &p("common/scripted_effects"),
+        &p("events"),
     )
 }
 
 /// An item as the read tools list it (`effects` of a decision or an option).
 pub(crate) fn item_json(item: &Item) -> Value {
-    json!({
+    let mut v = json!({
         "parts": item.parts.iter().map(|p| json!({"modifiers": p.modifiers, "days": p.days})).collect::<Vec<_>>(),
         "once": item.once,
         "unread": item.unread,
-    })
+    });
+    if !item.choices.is_empty() {
+        v["choices"] = json!(item.choices.iter().map(|alts| alts.iter().map(item_json).collect::<Vec<_>>()).collect::<Vec<_>>());
+    }
+    v
 }
 
 fn base(ctx: &Ctx, b: Base) -> f64 {
@@ -783,6 +838,22 @@ pub(crate) fn value(
             None => unvalued.push(format!("{k} {x:+}")),
         }
     }
+    // an event the pick fires: the best of its options by value (an option with nothing priced
+    // counts as zero, its effects named)
+    for alts in effects["choices"].as_array().into_iter().flatten() {
+        let valued: Vec<(f64, Vec<String>, Vec<String>)> = alts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| value(a, ctx, plan).unwrap_or_else(|| (0.0, Vec::new(), named(a))))
+            .collect();
+        if let Some((v, ts, un)) = valued.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)) {
+            total += v;
+            any = true;
+            terms.push((v, format!("its event's best option ({})", ts.join(", "))));
+            unvalued.extend(un);
+        }
+    }
     if !any {
         return None;
     }
@@ -842,7 +913,7 @@ mod tests {
 
     fn cat() -> Catalog {
         let p = crate::script::parse;
-        catalog_of(&p(DECISIONS), &p(IDEAS), &p(CHARS), &p(TRAITS), &[], &[])
+        catalog_of(&p(DECISIONS), &p(IDEAS), &p(CHARS), &p(TRAITS), &[], &[], &[])
     }
 
     #[test]
@@ -900,7 +971,7 @@ mod tests {
             remove_trigger = { always = no }
             state_production_speed_buildings_factor = 0.1
         }"#);
-        let c = catalog_of(&dec, &[], &[], &[], &dynamic, &[]);
+        let c = catalog_of(&dec, &[], &[], &[], &dynamic, &[], &[]);
         let item = &c.items["dev_north"];
         let json = item_json(item);
         // the states the limit names: two slots, the speed in each of the two states
@@ -959,6 +1030,30 @@ mod tests {
         }
     }
 
+    /// A decision whose worth is in the event it fires: the event's options are followed to their
+    /// own effects and the best by value counts (the AI's weights are no guide).
+    #[test]
+    fn an_events_options_are_followed_and_the_best_by_value_counts() {
+        let dec = crate::script::parse(r#"
+        cat = { d_ev = { cost = 25 complete_effect = { country_event = { id = ns.7 days = 3 } subtract_from_variable = { cg_var = 0.05 } } } }"#);
+        let dynamic = crate::script::parse(r#"m = { enable = { always = yes } consumer_goods_factor = cg_var }"#);
+        let events = crate::script::parse(r#"
+        add_namespace = ns
+        country_event = {
+            id = ns.7
+            option = { name = a ai_chance = { factor = 100 } add_political_power = 50 }
+            option = { name = b add_building_construction = { type = arms_factory level = 2 instant_build = yes } }
+        }"#);
+        let c = catalog_of(&dec, &[], &[], &[], &dynamic, &[], &events);
+        let item = &c.items["d_ev"];
+        assert!(item.unread.is_empty(), "{item:?}");
+        assert_eq!(item.choices.len(), 1);
+        let (v, terms, _) = value(&item_json(item), &ctx(), &json!({})).unwrap();
+        // the factories option (2 x 185/365), not the AI's favourite; and -0.05 consumer goods
+        let want = 2.0 * 185.0 / 365.0 + 63.0 * 0.05;
+        assert!((v - want).abs() < 1e-9, "{v} {want} {terms:?}");
+    }
+
     /// A decision whose worth is in a scripted effect that moves the variables a dynamic modifier
     /// reads: the scripted body is followed, the variable is the modifier's, tooltips and flags
     /// are no effects.
@@ -984,7 +1079,7 @@ mod tests {
             add_to_variable = { econ_arms_speed = 0.1 tooltip = arms_tt }
             add_to_variable = { econ_cg = -0.05 }
         }"#);
-        let c = catalog_of(&dec, &[], &[], &[], &dynamic, &scripted);
+        let c = catalog_of(&dec, &[], &[], &[], &dynamic, &scripted, &[]);
         let item = &c.items["plan_b"];
         assert!(item.unread.is_empty(), "{item:?}");
         let (v, terms, unvalued) = value(&item_json(item), &ctx(), &json!({})).unwrap();
