@@ -18228,11 +18228,12 @@ const CAMERA_AFTER_TICK: Duration = Duration::from_secs(5);
 /// builder 287: the spectator camera's step after every tick (launch/macos/camera.rs owns the
 /// view: back to the subject at unit zoom after the tick's actions, calm otherwise). One call;
 /// a calm tick costs the tool a clock check, a reselection (at most every 40 s) a battles and an
-/// armies memory read. Off with the plan's "camera": false or HOI4_SPECTATOR_CAMERA=off; a
+/// armies memory read. Only in a filmed run (`camera_on`); a
 /// backend without the tool is not asked again.
 fn spectator_step(tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) {
+    // (see `camera_on`: filmed runs only)
     static MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if plan["camera"] == json!(false) || MISSING.load(std::sync::atomic::Ordering::Relaxed) {
+    if !camera_on(plan) || MISSING.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let args = json!({"auto": true, "hour": now, "lease_token": lease});
@@ -18243,6 +18244,17 @@ fn spectator_step(tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) {
         ) {
             MISSING.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+/// THE CAMERA ONLY IN A FILMED RUN: the spectator camera decides nothing and held the shared
+/// input longest of all (a recorded 150-day war bed: 282 s in 406 calls, ahead of the diplomacy
+/// panel's 145 s), so it runs only when the plan asks for it (`"camera": true`) or the process is
+/// told to film (HOI4_SPECTATOR_CAMERA=on); default off. Pure but for the environment.
+fn camera_on(plan: &Value) -> bool {
+    match plan["camera"].as_bool() {
+        Some(on) => on,
+        None => std::env::var("HOI4_SPECTATOR_CAMERA").is_ok_and(|v| v == "on"),
     }
 }
 
