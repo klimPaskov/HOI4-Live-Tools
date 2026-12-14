@@ -255,6 +255,8 @@ fn the_snapshot_is_shared_and_an_order_forgets_only_what_its_family_moves() {
         made: Default::default(),
         stop_at: None,
         clock_at: Default::default(),
+        picture: None,
+        stale_at: Default::default(),
     };
     for _ in 0..3 {
         reads.call("hoi4_armies", &json!({})).unwrap();
@@ -2007,6 +2009,8 @@ fn j2g_replayed_a_tick_ends_at_its_budget_and_the_declarations_day_begins_a_tick
             made: Default::default(),
             stop_at: Some(tick_stop_at(Some(day), now, DAY)),
             clock_at: Default::default(),
+            picture: None,
+            stale_at: Default::default(),
         };
         TICK_CUT.with(|c| c.set(false));
         let mut cut = false;
@@ -2080,6 +2084,8 @@ fn j2h_the_dated_block_is_not_cut_by_the_tick_budget() {
         made: Default::default(),
         stop_at: Some(day + 24),
         clock_at: Default::default(),
+        picture: None,
+        stale_at: Default::default(),
     };
     TICK_CUT.with(|c| c.set(false));
     TICK_EXEMPT.with(|c| c.set(true));
@@ -2130,6 +2136,8 @@ fn r_q12_an_order_is_never_answered_tick_budget() {
         made: Default::default(),
         stop_at: Some(10),
         clock_at: Default::default(),
+        picture: None,
+        stale_at: Default::default(),
     };
     TICK_CUT.with(|c| c.set(false));
     assert!(reads.call("hoi4_states", &json!({})).is_err());
@@ -2244,4 +2252,97 @@ fn j2o_a_role_of_a_far_operation_is_no_open_role() {
     state.layout.insert("Armee Rhein".into(), "Army 3".into());
     state.done.insert("op:op_sov:prep".into(), now);
     assert!(owner_roles_missing(&mut state, &NoReads, &plan, now));
+}
+
+/// The core's picture of the hour as the core publishes it: armies and wars sections, the open
+/// events as a lane's extra read.
+fn publish_picture(run: &str, hour: GameHour) {
+    use crate::exec_core::{Picture, Section};
+    let mut pic = Picture { hour, ..Default::default() };
+    let section = |body: Value| Section { counter: 1, body: std::sync::Arc::new(body), hour, error: None };
+    pic.sections.insert("armies".into(), section(json!({"armies": [{"army": "from the picture"}]})));
+    pic.sections.insert("wars".into(), section(json!({"wars": [], "from": "picture"})));
+    // a section the read failed: never served
+    pic.sections.insert(
+        "battles".into(),
+        Section { error: Some("torn_read".into()), ..section(Value::Null) },
+    );
+    pic.extra.insert(
+        crate::exec_core::extra_key("hoi4_events", &json!({})),
+        std::sync::Arc::new(json!({"open": [], "from": "picture"})),
+    );
+    crate::exec_core::publish(run, &pic);
+}
+
+fn tick_reads<'a>(game: &'a Game, picture: Option<&str>) -> TickReads<'a> {
+    TickReads {
+        inner: game,
+        seen: Default::default(),
+        forgotten: Default::default(),
+        dirty: Default::default(),
+        made: Default::default(),
+        stop_at: None,
+        clock_at: Default::default(),
+        picture: picture.map(str::to_string),
+        stale_at: Default::default(),
+    }
+}
+
+#[test]
+fn the_tick_reads_armies_wars_and_events_from_the_cores_picture_of_the_hour() {
+    // q67 war bed (14 Dec 2026): the core read armies and wars every game hour in its picture and
+    // the old tick read them again from the game (about 935 armies and 400 wars reads, 43 s of a
+    // 277 s bed); the open events the core's lanes read too
+    let run = "tick-reads-picture-test";
+    publish_picture(run, START);
+    TICK_HOUR.with(|c| c.set(Some(START + 2)));
+    let game = Game::new(true);
+    let reads = tick_reads(&game, Some(run));
+    let before = tick_read_counts()["from_picture"].as_u64().unwrap();
+    let armies = reads.call("hoi4_armies", &json!({"threat": false})).unwrap();
+    assert_eq!(armies["armies"][0]["army"], "from the picture");
+    assert_eq!(reads.call("hoi4_wars", &json!({})).unwrap()["from"], "picture");
+    assert_eq!(reads.call("hoi4_events", &json!({})).unwrap()["from"], "picture");
+    assert_eq!(game.calls.borrow().len(), 0, "{:?}", game.calls.borrow());
+    assert_eq!(tick_read_counts()["from_picture"].as_u64().unwrap(), before + 3);
+    // other arguments are another read (threat), a read the picture lacks comes from the game
+    reads.call("hoi4_armies", &json!({})).unwrap();
+    reads.call("hoi4_decisions_state", &json!({})).unwrap();
+    reads.call("hoi4_battles", &json!({"limit": 40})).unwrap();
+    assert_eq!(game.count("hoi4_armies"), 1);
+    assert_eq!(game.count("hoi4_decisions_state"), 1);
+    assert_eq!(game.count("hoi4_battles"), 1);
+
+    // the tick's own order that may move them: a picture built before it answers nothing; the
+    // next picture does
+    let game = Game::new(true);
+    let reads = tick_reads(&game, Some(run));
+    reads.call("hoi4_decision_take", &json!({"request_id": "d"})).unwrap();
+    reads.call("hoi4_wars", &json!({})).unwrap();
+    assert_eq!(game.count("hoi4_wars"), 1, "the picture predates the order");
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    publish_picture(run, START + 2);
+    let reads2 = tick_reads(&game, Some(run));
+    *reads2.stale_at.borrow_mut() = reads.stale_at.borrow().clone();
+    assert_eq!(reads2.call("hoi4_wars", &json!({})).unwrap()["from"], "picture");
+    assert_eq!(game.count("hoi4_wars"), 1);
+    // an order that leaves them (research) keeps the picture
+    let game = Game::new(true);
+    let reads = tick_reads(&game, Some(run));
+    reads.call("hoi4_research_start", &json!({"request_id": "r"})).unwrap();
+    reads.call("hoi4_armies", &json!({"threat": false})).unwrap();
+    assert_eq!(game.count("hoi4_armies"), 0);
+
+    // a picture older than the hours the tick shares its own reads at, an unknown clock, or no
+    // core: from the game
+    TICK_HOUR.with(|c| c.set(Some(START + 2 + READ_SHARE_HOURS)));
+    let game = Game::new(true);
+    tick_reads(&game, Some(run)).call("hoi4_wars", &json!({})).unwrap();
+    TICK_HOUR.with(|c| c.set(None));
+    tick_reads(&game, Some(run)).call("hoi4_wars", &json!({})).unwrap();
+    TICK_HOUR.with(|c| c.set(Some(START + 2)));
+    tick_reads(&game, None).call("hoi4_wars", &json!({})).unwrap();
+    tick_reads(&game, Some("another-run")).call("hoi4_wars", &json!({})).unwrap();
+    assert_eq!(game.count("hoi4_wars"), 4);
+    TICK_HOUR.with(|c| c.set(None));
 }

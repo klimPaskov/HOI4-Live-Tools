@@ -1042,6 +1042,8 @@ impl Core {
             *e = json!(e.as_f64().unwrap_or(0.0) + ms);
         }
         rep.picture_ms = began.elapsed().as_secs_f64() * 1000.0;
+        // the old tick reads from it instead of the game (read-only for it)
+        crate::exec_core::publish(&self.run, &pic);
         rep.picture_parts = json!({"snapshot": snapshot_ms, "server": pic.server_ms, "extra": extra_ms});
         let (judged, unanswered) = self.judge(&pic, true);
         rep.judged = judged + std::mem::take(&mut self.judged_between);

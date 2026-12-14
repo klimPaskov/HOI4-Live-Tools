@@ -199,6 +199,7 @@ impl Cadence {
         json!({"runs_started": self.started, "runs_finished": self.finished, "runs_failed": self.failed,
             "runs_acted": self.acted, "yielded_to_core_order": self.yielded,
             "hours_a_run_outlasted": self.outlasted_hours, "left_to_plan_run_call": self.aside_player,
+            "tick_reads": crate::plan_run::tick_read_counts(),
             "carried": self.carried.len(), "carried_last": self.carried.iter().rev().take(8).collect::<Vec<_>>(),
             "input_waits_behind_tick": {"count": w.0, "total_ms": (w.1 * 10.0).round() / 10.0, "max_ms": (w.2 * 10.0).round() / 10.0}})
     }

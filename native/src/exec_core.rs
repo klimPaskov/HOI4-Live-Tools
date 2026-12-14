@@ -64,6 +64,67 @@ impl Picture {
     }
 }
 
+/// The reads another reader of this process (the old tick) may take from the core's picture
+/// instead of the game: the sections and extra reads it asks most, each by exactly its tool and
+/// arguments (a body is that call's answer).
+pub const PICTURE_SERVED: [&str; 4] = [
+    "hoi4_armies",
+    "hoi4_wars",
+    "hoi4_decisions_state",
+    "hoi4_events",
+];
+
+/// One read of a published picture: its game hour, when the picture was built (wall), the body.
+#[derive(Clone, Debug)]
+pub struct PublishedRead {
+    pub hour: GameHour,
+    pub built: std::time::Instant,
+    pub body: Arc<Value>,
+}
+
+struct Published {
+    hour: GameHour,
+    built: std::time::Instant,
+    reads: BTreeMap<String, Arc<Value>>,
+}
+
+fn published() -> &'static std::sync::Mutex<BTreeMap<String, Published>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, Published>>> =
+        std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+/// The core of run `run` publishes its picture's [`PICTURE_SERVED`] reads (sections read without
+/// error, and extra reads), keyed as `extra_key(tool, args)`. Bodies are shared, not copied.
+pub fn publish(run: &str, pic: &Picture) {
+    let mut reads = BTreeMap::new();
+    for (name, s) in &pic.sections {
+        let Some((tool, args)) = section_tool(name) else { continue };
+        if s.error.is_none() && s.hour == pic.hour && PICTURE_SERVED.contains(&tool) {
+            reads.insert(extra_key(tool, &args), s.body.clone());
+        }
+    }
+    for (key, body) in &pic.extra {
+        let tool = key.split_once(' ').map_or(key.as_str(), |(t, _)| t);
+        if PICTURE_SERVED.contains(&tool) {
+            reads.insert(key.clone(), body.clone());
+        }
+    }
+    let p = Published { hour: pic.hour, built: std::time::Instant::now(), reads };
+    published()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(run.to_string(), p);
+}
+
+/// The read `tool args` of run `run`'s last published picture, if it holds it.
+pub fn published_read(run: &str, tool: &str, args: &Value) -> Option<PublishedRead> {
+    let map = published().lock().unwrap_or_else(|e| e.into_inner());
+    let p = map.get(run)?;
+    let body = p.reads.get(&extra_key(tool, args))?.clone();
+    Some(PublishedRead { hour: p.hour, built: p.built, body })
+}
+
 /// A request id the server takes (ASCII letters, digits and `-_.:`, at most 96 bytes) for an
 /// order id that names a game object by its shown name (a template "Leichte Division", a
 /// "Fallschirmjäger" one): other characters become `_`, and an id changed or cut that way ends in

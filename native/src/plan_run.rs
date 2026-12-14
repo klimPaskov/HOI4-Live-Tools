@@ -789,6 +789,14 @@ struct TickReads<'a> {
     stop_at: Option<GameHour>,
     /// The last clock read of the budget check (they are throttled to TICK_CLOCK_EVERY).
     clock_at: std::cell::Cell<Option<Wall>>,
+    /// The executor core's run whose published picture answers the reads it holds
+    /// ([`crate::exec_core::PICTURE_SERVED`]) instead of the game: the core reads armies and wars
+    /// every game hour, and the tick read them again (a live 1939 war bed: about 935 armies and
+    /// 400 wars reads of the tick, 43 s of a 277 s bed).
+    picture: Option<String>,
+    /// Read tool -> when (wall) the tick's last order that makes it stale returned: a picture
+    /// built before that answers nothing for it.
+    stale_at: std::cell::RefCell<HashMap<&'static str, std::time::Instant>>,
 }
 
 /// F2 (coordinator 10, 13 Dec 2026, FUNDAMENTALS.md: "each fact read once per tick, shared by
@@ -1039,7 +1047,15 @@ impl Tools for TickReads<'_> {
                 }
                 true
             });
-            return self.inner.call(name, args);
+            let out = self.inner.call(name, args);
+            let now = std::time::Instant::now();
+            let mut stale = self.stale_at.borrow_mut();
+            for read in crate::exec_core::PICTURE_SERVED {
+                if !read_survives(name, read) || !read_outlasts(name, read) {
+                    stale.insert(read, now);
+                }
+            }
+            return out;
         }
         // a read through the interface (it takes the lease: a panel, a click) is never shared
         if args.get("lease_token").is_some() || TICK_UNSHARED_READS.contains(&name) {
@@ -1052,6 +1068,12 @@ impl Tools for TickReads<'_> {
                 TICK_READS.with(|c| c.set((c.get().0 + 1, c.get().1)));
                 return Ok(v.clone());
             }
+        }
+        if let Some(p) = self.from_picture(name, args, hour) {
+            PICTURE_READS.with(|c| c.set(c.get() + 1));
+            let body = p.body.as_ref().clone();
+            self.seen.borrow_mut().insert(key, (Some(p.hour), body.clone()));
+            return Ok(body);
         }
         // made again in this tick: this tick read it from the game already (a read carried from
         // an earlier tick and grown old is that tick's, not a repeat)
@@ -1070,6 +1092,40 @@ impl Tools for TickReads<'_> {
         self.seen.borrow_mut().insert(key, (hour, out.clone()));
         Ok(out)
     }
+}
+
+impl TickReads<'_> {
+    /// The core's published read of `name args` when the tick may take it as its own: the tick's
+    /// clock is known, the picture is of an hour the tick shares its own reads at
+    /// ([`read_shared`]), and it was built after the tick's last order that makes the read stale.
+    /// Pure but for the published store.
+    fn from_picture(
+        &self,
+        name: &str,
+        args: &Value,
+        hour: Option<GameHour>,
+    ) -> Option<crate::exec_core::PublishedRead> {
+        let run = self.picture.as_deref()?;
+        if !crate::exec_core::PICTURE_SERVED.contains(&name) {
+            return None;
+        }
+        hour?;
+        let p = crate::exec_core::published_read(run, name, args)?;
+        if !read_shared(Some(p.hour), hour) {
+            return None;
+        }
+        if self.stale_at.borrow().get(name).is_some_and(|t| p.built <= *t) {
+            return None;
+        }
+        Some(p)
+    }
+}
+
+/// The tick's reads on this thread so far: answered from the core's picture, shared inside the
+/// tick, made from the game (the cadence's day row).
+pub(crate) fn tick_read_counts() -> Value {
+    let (shared, made) = TICK_READS.with(|c| c.get());
+    json!({"from_picture": PICTURE_READS.with(|c| c.get()), "shared": shared, "from_game": made})
 }
 
 /// Orders that move the view or the speed only.
@@ -1121,6 +1177,8 @@ thread_local! {
     static READ_TOOLS: std::cell::RefCell<BTreeMap<String, u64>> = const { std::cell::RefCell::new(BTreeMap::new()) };
     /// builder 286c: the tick snapshot's reads on this thread so far: (shared, read from the game)
     static TICK_READS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    /// The tick's reads answered from the core's published picture on this thread so far.
+    static PICTURE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The executor's tool calls that needed the game's input (see [`Metered`]).
     static INPUT_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The executor's orders that the tool answered as sent in process (see [`reply_in_process`]).
@@ -17647,12 +17705,18 @@ pub(crate) fn cores() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, c
     C.get_or_init(Default::default)
 }
 
+/// The core's run name for a plan file: its folder's name (the request ids' prefix, and the key
+/// its picture is published under).
+pub(crate) fn core_run_name(plan_path: &Path) -> String {
+    plan_path
+        .parent()
+        .and_then(|d| d.file_name())
+        .map_or_else(|| "run".to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 pub(crate) fn new_core(plan_path: &Path) -> crate::exec_loop::Core {
     let dir = plan_path.parent().map(Path::to_path_buf);
-    let run = dir
-        .as_ref()
-        .and_then(|d| d.file_name())
-        .map_or_else(|| "run".to_string(), |n| n.to_string_lossy().into_owned());
+    let run = core_run_name(plan_path);
     let mut core = crate::exec_loop::Core::new(run, dir.as_ref().map(|d| d.join("decision_record.jsonl")));
     // the unit layer: every division every hour, operations, the border guard intents (the
     // core's stop-gap stands down once it is registered)
@@ -18019,6 +18083,7 @@ pub fn run(
     let tools: &dyn Tools = &timed;
     let start = Wall::now();
     let reads_at = (TICK_READS.with(|c| c.get()), TICK_REREADS.with(|c| c.get()));
+    let picture_at = PICTURE_READS.with(|c| c.get());
     let deadline = start + Duration::from_secs(seconds);
     let mut actions: Vec<String> = Vec::new();
     let mut construction: Option<String> = None;
@@ -18078,6 +18143,8 @@ pub fn run(
             made: Default::default(),
             stop_at: Some(stop_at),
             clock_at: Default::default(),
+            picture: (plan["executor"]["core"] == json!(true)).then(|| core_run_name(plan_path)),
+            stale_at: Default::default(),
         };
         let core_on = plan["executor"]["core"] == json!(true);
         if core_on {
@@ -18300,7 +18367,8 @@ pub fn run(
     // and made again inside a tick
     let (now_reads, now_rereads) = (TICK_READS.with(|c| c.get()), TICK_REREADS.with(|c| c.get()));
     result["reads"] = json!({"shared": now_reads.0 - reads_at.0.0,
-        "made": now_reads.1 - reads_at.0.1, "made_again": now_rereads - reads_at.1});
+        "made": now_reads.1 - reads_at.0.1, "made_again": now_rereads - reads_at.1,
+        "from_picture": PICTURE_READS.with(|c| c.get()) - picture_at});
     result["timing_ms"] = json!(timing
         .iter()
         .take(8)
@@ -22512,6 +22580,8 @@ mod tests {
             made: Default::default(),
             stop_at: Some(0),
             clock_at: Default::default(),
+            picture: None,
+            stale_at: Default::default(),
         };
         let plan = json!({"research_priority": ["construction1", "radio", "support_weapons"]});
         let mut state = State::default();
@@ -22550,6 +22620,8 @@ mod tests {
             made: Default::default(),
             stop_at: Some(0),
             clock_at: Default::default(),
+            picture: None,
+            stale_at: Default::default(),
         };
         let plan = json!({"research_priority": ["radio"]});
         let mut state = State::default();
