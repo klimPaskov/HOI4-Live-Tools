@@ -52,7 +52,7 @@ def read_lines(session, img=None):
         if m and l.box[0] < 40:
             heads.append((l, int(m.group(1)), m.group(2).strip()))
     lines = []
-    fonts = [(glyphs.font(session.cfg.game_dir, n), t) for n, t in (("hoi_18b", 0.6), ("hoi_16mbs", 0.55))]
+    fonts = (("hoi_18b", 0.6), ("hoi_16mbs", 0.55))   # the game fonts, asked for per line (they raise on a build without them)
     for l, num, name in heads:
         top = l.box[1] - 7
         if top > h - 60:                         # a line cut by the bottom of the list
@@ -64,7 +64,8 @@ def read_lines(session, img=None):
         # the header row because `top` follows the OCR'd head line by up to +-6 px: a crop that cuts the bottom
         # bar of a "2" reads "7"
         text = ""
-        for fnt, thr in fonts:
+        for fname, thr in fonts:
+            fnt = glyphs.font(session.cfg.game_dir, fname) if not re.search(r"\d", text) else None
             if fnt is not None and not re.search(r"\d", text):
                 text = glyphs.read(img[max(0, top - 4):top + 30, 415:463], fnt, threshold=thr)
         if "/" in (text or "") or not re.search(r"\d", text or ""):

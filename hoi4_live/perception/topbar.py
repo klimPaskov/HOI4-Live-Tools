@@ -410,7 +410,7 @@ def read_bar(img, ocr, scale=1.0, game_dir=None, cells=None):
     h, w = img.shape[:2]
     boxes = cell_boxes(w, h, scale)
     kinds = {k: v[4] for k, v in list(LEFT_CELLS.items()) + list(RIGHT_CELLS.items())}
-    fnt = glyphs.font(game_dir) if game_dir else None
+    fnt = False   # the game font, asked for only when a cell needs the glyph fallback (it raises on a build without one)
     out = {}
     for name, (x, y, cw, ch) in boxes.items():
         if cells and name not in cells:
@@ -420,6 +420,8 @@ def read_bar(img, ocr, scale=1.0, game_dir=None, cells=None):
         text, via = None, None
         for mode in ("prefix", "repeat", "glyphs"):
             if mode == "glyphs":
+                if fnt is False:
+                    fnt = glyphs.font(game_dir) if game_dir else None
                 raw = glyphs.read(crop, fnt, charset=GLYPH_SETS[kind]) if fnt else None
             else:
                 raw = _ocr_cell(crop, ocr, mode)

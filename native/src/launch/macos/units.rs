@@ -1001,9 +1001,15 @@ fn read_pool(r: &Reader<'_>, image: u64, division: u64) -> Result<Pool> {
     }
     Ok((held, variants))
 }
-/// The macOS builds on which the division experience fields below were proven by value against a live game
-/// (H2, 11 Dec 2026: 1.20.2, the stream game read-only). Every other build refuses the read (`unsupported_build`).
-pub(super) const EXPERIENCE_PROVEN: &[&str] = &["AA9181B3-50A3-3503-86DE-218522A08B7A"];
+/// The macOS builds whose division experience fields below are proven. 1.20.2 by value against a live game (the
+/// stream game, read-only). 1.20.3.0 (A7252CC4) by its binary: the experience tooltip's twin (0x10008c680, aligned
+/// with 1.20.2's 0x10008d660 at ratio 1.00, scripts/macos_disp_match.py --fuzzy) reads +0x428 and +0x3c8 unchanged and
+/// calls the battalion sum (0x10009bba0, the same body as 1.20.2's 0x10009cb80, 27 callers through +0x3c8 in each
+/// build); its live value check is on the 1.20.3 live list. Every other build refuses the read (`unsupported_build`).
+pub(super) const EXPERIENCE_PROVEN: &[&str] = &[
+    "AA9181B3-50A3-3503-86DE-218522A08B7A",
+    "A7252CC4-F9B2-3529-9F4A-48228933AE29",
+];
 /// CArmy (a division): its battalion list (count per sub-unit type, 8-byte entries, the count at +4; the list's
 /// data pointer at +0x10, its length at +0x1c) and its summed experience (fixed point). 1.20.2 binary-read: the
 /// division experience tooltip (FUN_10008d660, the one user of "UNIT_LEVEL_%d" with "EXP_TOOLTIP_ARMY") divides
@@ -1055,7 +1061,7 @@ pub(super) fn experience_build(build: &str) -> Result<()> {
     } else {
         Err(Error::new(
             "unsupported_build",
-            format!("division experience is value-proven on macOS 1.20.2 (AA9181B3) only; this reader reads {build}"),
+            format!("division experience is proven on macOS 1.20.2 and 1.20.3.0 only; this reader reads {build}"),
         ))
     }
 }
@@ -1354,6 +1360,7 @@ mod tests {
         assert_eq!(super::experience_of(7 * 5_432, 7), 0.05432);
         assert_eq!(super::experience_of(12_345, 0), 0.0);
         assert!(super::experience_build("AA9181B3-50A3-3503-86DE-218522A08B7A").is_ok());
+        assert!(super::experience_build("A7252CC4-F9B2-3529-9F4A-48228933AE29").is_ok());
         for other in [
             "DFA875A5-25BA-35E0-9736-627F8A5C4396",
             "B8BF4554-DC8D-3381-B277-9F4E6230CBA5",

@@ -47,7 +47,27 @@ class Font:
 _FONTS = {}
 
 
+def bitmap_fonts_absent(game_dir):
+    """True when the game folder has a gfx/fonts folder without any BMFont table (*.fnt): the build draws its text
+    with TrueType fonts (the 1.20.3 open beta onward) and nothing here can be matched as glyph templates."""
+    d = os.path.join(game_dir or "", "gfx", "fonts")
+    if not game_dir or not os.path.isdir(d):
+        return False
+    return not any(f.endswith(".fnt") for f in os.listdir(d))
+
+
 def font(game_dir, name="hoi_18mbs"):
+    """The bitmap font `name` of the game in game_dir, or None when no game folder is known or this font is absent.
+    Raises CapabilityUnavailable on a build without bitmap fonts: the reader that needs the game's glyphs fails
+    by name instead of silently reading nothing."""
+    if bitmap_fonts_absent(game_dir):
+        import sys
+        from ..errors import CapabilityUnavailable
+        raise CapabilityUnavailable(
+            "game font glyphs (%s)" % name, sys.platform,
+            "this game build ships no bitmap fonts (gfx/fonts/*.fnt): its text is drawn with TrueType fonts, so the "
+            "glyph templates this reader matches do not exist",
+            "read the value through OCR or the memory tools on this build")
     key = (game_dir, name)
     if key not in _FONTS:
         p = os.path.join(game_dir or "", "gfx", "fonts", name + ".fnt")
