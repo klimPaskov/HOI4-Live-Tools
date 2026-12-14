@@ -254,6 +254,20 @@ pub fn with_verdict_mode<T>(m: VerdictMode, f: impl FnOnce() -> T) -> T {
     VERDICT.with(|c| c.set(was));
     out
 }
+thread_local! {
+    static LOOK_MAY_SKIP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Whether a look at a posted order may answer `look_skipped` instead of waiting for the input controller an input
+/// order holds (the picture's looks, until the order is a day old: crate::image_route::judge_pending).
+pub fn look_may_skip() -> bool {
+    LOOK_MAY_SKIP.with(|c| c.get())
+}
+pub fn with_look_may_skip<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let was = LOOK_MAY_SKIP.with(|c| c.replace(on));
+    let out = f();
+    LOOK_MAY_SKIP.with(|c| c.set(was));
+    out
+}
 /// A deferred order's own judge input, noted by the tool while it posts (what it sent and what it
 /// saw before), kept in its `Posted` receipt so a later look needs no baseline of its own.
 pub fn note_expect(v: Value) {
@@ -284,14 +298,58 @@ pub fn collected() -> usize {
     COLLECT.with(|c| c.borrow().as_ref().map_or(0, Vec::len))
 }
 /// Run `f` collecting the posts of the module routes that allow it; returns them with f's value.
+/// The reads kept for the batch (`batch_kept`) live exactly as long as the collection.
 pub fn with_collect<T>(f: impl FnOnce() -> T, on: bool) -> (T, Vec<Value>) {
     if !on {
         return (f(), Vec::new());
     }
     let was = COLLECT.with(|c| c.replace(Some(Vec::new())));
+    let kept = BATCH_KEEP.with(|c| c.replace(Some(std::collections::HashMap::new())));
     let out = f();
+    BATCH_KEEP.with(|c| c.replace(kept));
     let got = COLLECT.with(|c| c.replace(was)).unwrap_or_default();
     (out, got)
+}
+
+thread_local! {
+    static BATCH_KEEP: RefCell<Option<std::collections::HashMap<String, Box<dyn std::any::Any>>>> =
+        const { RefCell::new(None) };
+    static BATCH_KEEP_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+/// Inside a batch (while its posts are collected, so nothing of it has reached the game yet), a read's answer kept
+/// under `key` for the rest of the batch: the batch's orders share one membership and one name walk instead of each
+/// tool reading its own. Outside a batch it is the read. A post sent mid-batch drops every kept read.
+pub fn batch_kept<T: Clone + 'static>(key: &str, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    let hit = BATCH_KEEP.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|m| m.get(key))
+            .and_then(|b| b.downcast_ref::<T>())
+            .cloned()
+    });
+    if let Some(v) = hit {
+        BATCH_KEEP_HITS.with(|h| h.set(h.get() + 1));
+        return Ok(v);
+    }
+    let v = read()?;
+    BATCH_KEEP.with(|c| {
+        if let Some(m) = c.borrow_mut().as_mut() {
+            m.insert(key.to_string(), Box::new(v.clone()));
+        }
+    });
+    Ok(v)
+}
+/// Drop the batch's kept reads (a post went to the game mid-batch).
+pub fn batch_kept_drop() {
+    BATCH_KEEP.with(|c| {
+        if let Some(m) = c.borrow_mut().as_mut() {
+            m.clear();
+        }
+    });
+}
+/// Reads answered from the batch's kept reads on this thread so far (the batch reports its own difference).
+pub fn batch_kept_hits() -> u64 {
+    BATCH_KEEP_HITS.with(std::cell::Cell::get)
 }
 /// The platform's lockstep step (module op accel, TESTS ONLY): the op's arguments in, its reply out.
 pub type Stepper = fn(&Value) -> Result<Value>;
@@ -598,11 +656,83 @@ pub struct SectionKept {
 /// Writes (orders, posts, any adapter call that may change the game) since start: a read shared within one game hour
 /// is shared only while this count is unchanged.
 static WRITE_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// The writes that may change the own armies (their divisions, groups, commanders, plans, positions): the armies
+/// section's keep is broken by these only (an order of research or production leaves the armies as they were).
+static ARMY_WRITE_EPOCH: AtomicU64 = AtomicU64::new(0);
 pub fn note_write() {
+    note_write_scoped(true);
+}
+/// A write; `army`: it may change the own armies.
+pub fn note_write_scoped(army: bool) {
     WRITE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    if army {
+        ARMY_WRITE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
 }
 pub fn write_epoch() -> u64 {
     WRITE_EPOCH.load(Ordering::Acquire)
+}
+pub fn army_write_epoch() -> u64 {
+    ARMY_WRITE_EPOCH.load(Ordering::Acquire)
+}
+/// Whether a stage-2 module command leaves the own armies as they were (its family is of another domain). Unknown
+/// families count as army writes. Pure.
+pub fn army_neutral_cmd(cmd: &str) -> bool {
+    let family = cmd.split('.').next().unwrap_or("");
+    matches!(
+        family,
+        "set_game_speed"
+            | "production"
+            | "production2"
+            | "construction"
+            | "research"
+            | "picks"
+            | "cfocus"
+            | "decisions"
+            | "politics"
+            | "mio"
+            | "projects"
+            | "railway"
+            | "navy"
+            | "navyhq"
+            | "doctrine"
+            | "events"
+            | "raids"
+            | "decrypt"
+            | "faction"
+            | "faction2"
+            | "occupation"
+            | "air"
+            | "airwing"
+            | "typed_navair"
+    )
+}
+/// Whether a tool's call leaves the own armies as they were (a tool of another domain). Unknown tools count as army
+/// writes. Pure.
+pub fn army_neutral_tool(tool: &str) -> bool {
+    [
+        "hoi4_research_",
+        "hoi4_production_",
+        "hoi4_construction_",
+        "hoi4_focus_",
+        "hoi4_politics_",
+        "hoi4_decision_",
+        "hoi4_mio_",
+        "hoi4_special_project",
+        "hoi4_railway_",
+        "hoi4_fleet_",
+        "hoi4_air_mission",
+        "hoi4_air_hold",
+        "hoi4_air_rebase",
+        "hoi4_doctrine_",
+        "hoi4_event_",
+        "hoi4_operative_",
+        "hoi4_agency_",
+        "hoi4_time",
+        "hoi4_trade",
+    ]
+    .iter()
+    .any(|p| tool.starts_with(p))
 }
 
 /// The process-wide image store: the current image, the chunk list, the read memo and the sections.
@@ -832,6 +962,54 @@ pub fn body_hash(body: &Value) -> u64 {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn only_writes_that_may_change_the_armies_move_the_armies_write_count() {
+        assert!(army_neutral_cmd("research.start") && army_neutral_cmd("mio.queue_trait") && army_neutral_cmd("air.set_mission"));
+        assert!(!army_neutral_cmd("units.transfer") && !army_neutral_cmd("orders2.assign") && !army_neutral_cmd("move.division"));
+        assert!(!army_neutral_cmd("diplomacy.send_volunteers"), "volunteers take divisions away");
+        assert!(!army_neutral_cmd("leader.learn_trait") && !army_neutral_cmd("somefamily.new"), "unknown: an army write");
+        assert!(army_neutral_tool("hoi4_research_start") && army_neutral_tool("hoi4_fleet_mission"));
+        assert!(!army_neutral_tool("hoi4_army_detach") && !army_neutral_tool("hoi4_air_attach") && !army_neutral_tool("hoi4_new_tool"));
+        let (a, w) = (army_write_epoch(), write_epoch());
+        note_write_scoped(false);
+        assert!(write_epoch() > w);
+        // other tests may write concurrently: the neutral write alone never moves it, an army write always does
+        let a2 = army_write_epoch();
+        note_write_scoped(true);
+        assert!(army_write_epoch() > a2 && a2 >= a);
+    }
+
+    #[test]
+    fn a_read_is_kept_for_its_batch_only_and_a_mid_batch_post_drops_it() {
+        let reads = Cell::new(0);
+        let read = || -> Result<u32> {
+            reads.set(reads.get() + 1);
+            Ok(7)
+        };
+        // outside a batch: every call reads
+        assert_eq!(batch_kept("k", read).unwrap() + batch_kept("k", read).unwrap(), 14);
+        assert_eq!(reads.get(), 2);
+        let hits = batch_kept_hits();
+        let ((), _) = with_collect(
+            || {
+                for _ in 0..5 {
+                    assert_eq!(batch_kept("k", read).unwrap(), 7);
+                }
+                assert_eq!(reads.get(), 3, "one read for five orders");
+                batch_kept_drop();
+                batch_kept("k", read).unwrap();
+                assert_eq!(reads.get(), 4, "read again after a post went to the game");
+                // a failed read is not kept
+                assert!(batch_kept::<u32>("e", || Err(Error::new("x", "y"))).is_err());
+                assert_eq!(batch_kept("e", || Ok(1u32)).unwrap(), 1);
+            },
+            true,
+        );
+        assert_eq!(batch_kept_hits() - hits, 4);
+        batch_kept("k", read).unwrap();
+        assert_eq!(reads.get(), 5, "the batch's reads end with it");
+    }
 
     /// A fake game: a flat memory with a mutable date word at 0x10000 and a read counter.
     struct Game {

@@ -1127,7 +1127,7 @@ fn an_order_older_than_its_kinds_tolerance_is_cut_at_the_post() {
     assert!(cut_stale(&mut b, 0).0.is_empty(), "the hour unknown: nothing cut");
 }
 
-/// The input queue's order decided too long ago is not run: its lane gets Diverged and a
+/// The input queue's order decided too long ago is not run: its lane gets Deferred and a
 /// stale_at_post row names both hours; a fresh one runs with its lag counted; the lag by kind is
 /// one row a game day.
 #[test]
@@ -1141,7 +1141,7 @@ fn a_stale_input_order_is_dropped_and_its_lane_decides_again() {
     assert!(!c.post_check(&o, 120), "20 game hours old: stale");
     let row = c.judge_records.iter().find(|r| r["kind"] == "stale_at_post").expect("the row").clone();
     assert_eq!((row["decided_hour"].clone(), row["post_hour"].clone()), (json!(100), json!(120)));
-    assert!(c.outcomes.get("units").is_some_and(|v| v.iter().any(|x| matches!(&x.result, Result_::Diverged(w) if w.starts_with("stale_at_post")))));
+    assert!(c.outcomes.get("units").is_some_and(|v| v.iter().any(|x| matches!(&x.result, Result_::Deferred(w) if w.starts_with("stale_at_post")))));
     let r = Order::new("research", "r1", "hoi4_research_start", json!({}));
     c.decided.insert("r1".into(), 100);
     assert!(c.post_check(&r, 120), "an economy order 20 hours old runs");
@@ -1203,4 +1203,235 @@ fn an_order_of_a_family_another_owns_is_refused_and_a_delegates_passes() {
     assert_eq!(rep.refused, 1);
     assert!(s.sent("hoi4_research_start").is_empty(), "never sent");
     assert!(core.outcomes.get("probe").is_some_and(|v| v.iter().any(|o| matches!(&o.result, Result_::Refused(n) if n == "ownership_violation"))));
+}
+
+/// A lane that sends what the test scripted for each hour and keeps what came back.
+struct Script {
+    name: &'static str,
+    at: BTreeMap<GameHour, Vec<Order>>,
+    every: Option<fn(GameHour) -> Order>,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<Outcome>>>,
+}
+
+impl Lane for Script {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn sections(&self) -> &[&'static str] {
+        &["research"]
+    }
+    fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
+        true
+    }
+    fn decide(&mut self, p: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+        self.seen.lock().unwrap().extend(out.iter().cloned());
+        let mut orders = self.at.remove(&p.hour).unwrap_or_default();
+        if let Some(f) = self.every {
+            orders.push(f(p.hour));
+        }
+        Decision { orders, ..Default::default() }
+    }
+}
+
+/// The war bed's group order: Army 20 and Army 14 join Army Group 1, decided again every hour by
+/// the units lane under a new id and the same cause.
+fn bed_group(hour: GameHour) -> Order {
+    let mut o = Order::new("units", format!("u:{hour}:1cdffe32a45d0f53"), "hoi4_army_group_create",
+        json!({"armies": ["Army 20", "Army 14"], "group": "Army Group 1"}));
+    o.objects = vec!["army:Army 20".into(), "army:Army 14".into()];
+    o.cause = "Army 20, Army 14 without a field marshal joins Army Group 1 (room under its limit)".into();
+    o
+}
+
+/// A core with a poster the test answers by hand: (core, batches posted, the answer sender).
+fn posted_core(lane: Script) -> (Core, std::sync::mpsc::Receiver<PostBatch>, std::sync::mpsc::Sender<PostAnswer>) {
+    let (tx, batches) = std::sync::mpsc::channel::<PostBatch>();
+    let (answer, rx) = std::sync::mpsc::channel::<PostAnswer>();
+    let mut core = Core::new("run-1828p99406-1", None);
+    core.beside = true;
+    core.post = Some(tx);
+    core.answers = Some(rx);
+    core.add_lane(Box::new(lane));
+    (core, batches, answer)
+}
+
+fn batch_ids(b: &PostBatch) -> Vec<String> {
+    b.args["orders"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap().to_string()).collect()
+}
+
+/// THE SEND PATH OF A LIVE 1939 WAR BED: one post of 14.8 s held the poster from 60791052 to
+/// 60791212; the units lane's group order decided at 60791113 sat behind it, its copies of every
+/// later hour were refused unchanged_cause "pending since 60791113", it was cut stale at the post
+/// and its lane never decided it again. Now: while the poster holds a batch the decision waits in
+/// the outbox, not pending (no rule refuses the next hour's copy, which replaces it), and goes in
+/// the batch of the hour the poster is free.
+#[test]
+fn war_bed_a_unit_order_decided_behind_a_slow_post_waits_in_the_outbox_and_goes_when_the_poster_is_free() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut first = bed_group(60791052);
+    first.id = "u:60791052:7551fb1cb7755f7b".into();
+    first.objects = vec!["army:Army 1".into()];
+    first.cause = "3 armies without a field marshal".into();
+    let lane = Script { name: "units", at: BTreeMap::from([(60791052, vec![first])]), every: None, seen: seen.clone() };
+    let (mut core, batches, answer) = posted_core(lane);
+    let plan = json!({"speed": {"max": 5}, "executor": {"core": true}});
+    let s = server(vec![]);
+    s.at(60791052, 4, json!({"research": {}}));
+    let rep = core.hour(&s, &plan, "L").unwrap().unwrap();
+    assert_eq!((rep.posted, rep.in_flight), (1, 1));
+    assert_eq!(batch_ids(&batches.try_recv().unwrap()), ["u:60791052:7551fb1cb7755f7b"]);
+    // from 60791113 the lane decides the group order every hour; the poster still holds the post
+    let core_lane = |core: &mut Core| {
+        let i = core.lanes.iter().position(|l| l.name() == "units").unwrap();
+        core.lanes.remove(i);
+        core.add_lane(Box::new(Script { name: "units", at: BTreeMap::new(), every: Some(bed_group), seen: seen.clone() }));
+    };
+    core_lane(&mut core);
+    for (n, h) in [60791113, 60791114, 60791116].into_iter().enumerate() {
+        s.at(h, 4, json!({"research": {}}));
+        let rep = core.hour(&s, &plan, "L").unwrap().unwrap();
+        assert_eq!(rep.refused, 0, "no rule holds a decision that never left the core");
+        assert_eq!((rep.posted, rep.outbox, rep.superseded), (0, 1, usize::from(n > 0)));
+        assert!(batches.try_recv().is_err(), "nothing posted while the poster holds a batch");
+    }
+    assert!(seen.lock().unwrap().iter().any(|o| o.id == "u:60791113:1cdffe32a45d0f53"
+        && matches!(&o.result, Result_::Deferred(w) if w.starts_with("superseded by u:60791114"))));
+    // the post of 14.8 s ends: the next hour's decision goes at once
+    answer.send(PostAnswer { ids: vec!["u:60791052:7551fb1cb7755f7b".into()], hour: 60791052,
+        answer: Ok(json!({"results": [{"id": "u:60791052:7551fb1cb7755f7b", "result": "pending"}]})), ms: 14_810.0, stale: vec![], lags: vec![] }).unwrap();
+    s.at(60791117, 4, json!({"research": {}}));
+    let rep = core.hour(&s, &plan, "L").unwrap().unwrap();
+    assert_eq!((rep.posted, rep.outbox, rep.refused), (1, 0, 0));
+    assert_eq!(batch_ids(&batches.try_recv().unwrap()), ["u:60791117:1cdffe32a45d0f53"]);
+}
+
+/// An order waiting in the outbox longer than its kind's tolerance (a unit order: 6 game hours)
+/// is cut there, every hour, the poster busy or not: Deferred to its lane with a stale_at_post row,
+/// and no pending mark is left, so the lane's next decision of the same cause is not refused.
+#[test]
+fn an_outbox_order_older_than_its_tolerance_is_cut_and_its_cause_is_free() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let busy = Order::new("units", "x", "hoi4_army_group_create", json!({}));
+    let lane = Script { name: "units", at: BTreeMap::from([(100, vec![busy]), (101, vec![bed_group(101)]), (109, vec![bed_group(109)])]),
+        every: None, seen: seen.clone() };
+    let (mut core, batches, _answer) = posted_core(lane);
+    let plan = json!({"speed": {"max": 5}, "executor": {"core": true}});
+    let s = server(vec![]);
+    let mut cut = 0;
+    for h in 100..=109 {
+        s.at(h, 4, json!({"research": {}}));
+        let rep = core.hour(&s, &plan, "L").unwrap().unwrap();
+        cut += rep.stale_cut;
+        assert_eq!(rep.refused, 0, "hour {h}");
+        if h == 108 {
+            assert_eq!((rep.stale_cut, rep.outbox), (1, 0), "7 game hours old at 108: cut");
+        }
+    }
+    assert_eq!(cut, 1);
+    assert_eq!(batch_ids(&batches.try_recv().unwrap()), ["x"]);
+    assert!(seen.lock().unwrap().iter().any(|o| o.id == "u:101:1cdffe32a45d0f53"
+        && matches!(&o.result, Result_::Deferred(w) if w == "stale_at_post:101:108")));
+    assert_eq!(core.outbox.len(), 1, "the new decision waits");
+}
+
+/// THE BATCH'S ORDER: value first, but a lane that has waited STARVE_HOURS goes before any value
+/// (a live 1939 war bed: 4 air orders a row went out while the units lane's waited); the cap holds the rest.
+#[test]
+fn a_starved_lane_goes_before_a_flooding_lane_of_higher_value() {
+    let mk = |lane: &'static str, id: &str, value: f64| {
+        let mut o = Order::new(lane, id, "hoi4_probe_order", json!({}));
+        o.value = value;
+        o
+    };
+    let mut q: Vec<(Order, GameHour)> = (0..8).map(|i| (mk("air", &format!("a{i}"), 5.0), 100)).collect();
+    q.push((mk("units", "u1", 1.0), 99));
+    q.push((mk("research", "r1", 9.0), 100));
+    let fresh = BTreeMap::from([("air", 100), ("units", 99)]);
+    let (b, rest) = pick_batch(q.clone(), 100, &fresh, Some(4));
+    assert_eq!(b.iter().map(|(o, _)| o.id.as_str()).collect::<Vec<_>>(), ["r1", "a0", "a1", "a2"]);
+    assert_eq!(rest.len(), 6);
+    let starved = BTreeMap::from([("air", 100), ("units", 100 - STARVE_HOURS)]);
+    let (b, _) = pick_batch(q, 100, &starved, Some(4));
+    assert_eq!(b.iter().map(|(o, _)| o.id.as_str()).collect::<Vec<_>>(), ["u1", "r1", "a0", "a1"]);
+    // the cap: what the poster runs in POST_SPAN_HOURS of wall, never under POST_CAP_MIN
+    assert_eq!(post_cap(Some(83.0), 60.0), Some(8));
+    assert_eq!(post_cap(Some(10.0), 60.0), Some(POST_CAP_MIN));
+    assert_eq!(post_cap(None, 60.0), None);
+    assert_eq!(post_cap(Some(83.0), 0.0), None);
+}
+
+/// THE WIRE ID: a live war bed's air ids (up to 96 bytes) made run:hour:id over the journal's 96 and
+/// were refused "Invalid request_id" 344 times. On the wire an id is at most WIRE_ID_MAX bytes,
+/// stable and distinct; the answer's row maps back to the order.
+#[test]
+fn a_long_order_id_goes_on_the_wire_short_and_its_answer_maps_back() {
+    let long = crate::exec_core::request_id("air:hoi4_air_rebase::763:EJG 2 EKD 'Edelweiß',JG 1 'Oesau',JG 2 'Richthofen',JG 3 'Udet'");
+    assert!(long.len() > WIRE_ID_MAX);
+    let w = wire_id(&long);
+    assert!(w.len() <= WIRE_ID_MAX && w == wire_id(&long) && w != wire_id(&format!("{long}x")));
+    assert!(format!("run-1828p99406-1:60791055:{w}").len() <= 96);
+    assert_eq!(wire_id("u:60791052:7551fb1cb7755f7b"), "u:60791052:7551fb1cb7755f7b");
+    let mut c = Core::new("t", None);
+    let mut o = Order::new("air", long.clone(), "hoi4_air_rebase", json!({}));
+    o.objects = vec!["wing:JG 1 'Oesau'".into()];
+    let mut rep = SendReport::default();
+    let ans = json!({"results": [{"id": w, "result": "applied"}]});
+    assert!(c.take_batch(vec![o], 100, &ans, &mut rep).is_empty());
+    assert_eq!((rep.receipts, rep.missing.len()), (1, 0));
+    assert!(c.outcomes["air"].iter().any(|x| x.id == long && x.result == Result_::Applied));
+}
+
+/// SPEED BY WHAT THE CORE KEEPS UP WITH, replayed on a live war bed's rows (hour, game hours the row
+/// covered, the row's ms) while one post held the poster from 60791052 to 60791212: at the top
+/// speed (83 ms a game hour) the rows covered 3-18 game hours. The held speed steps down one after
+/// three rows behind, a row says why, never a pause; and it steps back up after the slack hours
+/// once the next speed's predicted hours a row fit.
+#[test]
+fn war_bed_the_speed_held_steps_down_while_the_core_falls_behind_and_back_up_with_slack() {
+    let rows: [(GameHour, GameHour, f64); 22] = [(60791180,1,573.),(60791186,6,1070.),(60791204,18,499.),(60791209,5,267.),(60791212,3,704.),(60791223,11,626.),(60791228,5,468.),(60791231,3,545.),(60791237,6,367.),(60791244,7,249.),(60791249,5,257.),(60791254,5,260.),(60791256,2,153.),(60791257,1,344.),(60791262,5,247.),(60791266,4,277.),(60791271,5,363.),(60791277,6,211.),(60791279,2,676.),(60791285,6,344.),(60791289,4,508.),(60791298,9,671.)];
+    let mut p = SpeedPolicy::default();
+    let t0 = Instant::now();
+    // the bed's top speed: 2.0 s a game day
+    p.observe(60791100, Some(4), false, t0);
+    p.observe(60791124, Some(4), false, t0 + std::time::Duration::from_millis(2_000));
+    let mut avg = 1.0;
+    let mut choices = Vec::new();
+    for (h, adv, ms) in rows {
+        avg = 0.7 * avg + 0.3 * adv as f64;
+        p.cycle(ms);
+        let k = KeepUp { cycle_ms: p.cycle_ms, hours_a_row: avg, queue_age: 0, queue_tolerance: 6, stale_cut: 0,
+            post_age: if h < 60791212 { h - 60791052 } else { 0 } };
+        if let Some(c) = p.keep_up(h, Some(4), false, &k) {
+            choices.push((h, c));
+        }
+    }
+    assert!(!choices.is_empty());
+    let (h, first) = &choices[0];
+    assert_eq!((first["from"].clone(), first["to"].clone()), (json!(5), json!(4)), "{first}");
+    assert!(*h <= 60791209, "three rows behind: {h}");
+    assert!(first["why"].as_str().unwrap().contains("behind"));
+    assert!(p.held.unwrap() < 4, "{:?}", p.held);
+    // the writer asks the held speed, not the plan's top
+    let w = p.want(60791300, Some(4), false).expect("a write down");
+    assert_eq!(w["speed"], json!(p.held.unwrap()));
+    // slack: every hour seen, a light core; the next speed measured at 83 ms: back to the top
+    let held = p.held.unwrap();
+    p.observe(60791400, Some(held), false, t0);
+    p.observe(60791424, Some(held), false, t0 + std::time::Duration::from_millis(4_000));
+    for _ in 0..30 {
+        p.cycle(40.0);
+    }
+    let mut up = None;
+    for h in 60791430..60791500 {
+        let k = KeepUp { cycle_ms: p.cycle_ms, hours_a_row: 1.0, queue_tolerance: 6, ..Default::default() };
+        if let Some(c) = p.keep_up(h, Some(p.held.unwrap()), false, &k) {
+            up = Some((h, c));
+            break;
+        }
+    }
+    let (h, c) = up.expect("a step up");
+    assert_eq!(c["to"].as_u64(), Some(u64::from(held) + 2), "{c}");
+    assert!(h - 60791430 >= SLACK_HOURS);
+    // paused: no judgement at all
+    assert!(p.keep_up(60791600, Some(4), true, &KeepUp::default()).is_none());
 }

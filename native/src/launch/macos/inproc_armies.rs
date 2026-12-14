@@ -346,8 +346,26 @@ pub(super) fn token(hour: Option<i32>) -> Option<u64> {
     Some(t)
 }
 
-/// Pure: the hash of the rows an armies body is built on (see `token`).
+/// province -> state of the running install (its history/states files, mods' included), noted by the armies reader.
+static PROVINCE_STATES: std::sync::OnceLock<std::collections::HashMap<i32, i32>> = std::sync::OnceLock::new();
+/// Note the install's province -> state map once (the armies reader's first run; unreadable files leave it unset).
+pub(super) fn note_install(dir: &std::path::Path) {
+    if PROVINCE_STATES.get().is_none() {
+        if let Ok(m) = super::wars::province_states(dir) {
+            let _ = PROVINCE_STATES.set(m);
+        }
+    }
+}
+
+/// The hash of the rows an armies body is built on (see `token`), with the install's states when noted.
 pub(super) fn rows_key(s: &Snapshot) -> u64 {
+    rows_key_with(s, PROVINCE_STATES.get())
+}
+
+/// Pure: the hash of the rows an armies body is built on. A division's place counts by its STATE when the map is
+/// known: the body shows each army's states, main state and the unassigned divisions by state, never a province, so a
+/// division stepping to the next province of the same state (every war hour, along every front) keeps the body.
+pub(super) fn rows_key_with(s: &Snapshot, states: Option<&std::collections::HashMap<i32, i32>>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.player.hash(&mut h);
@@ -357,8 +375,16 @@ pub(super) fn rows_key(s: &Snapshot) -> u64 {
     }
     for (id, d) in &s.divisions {
         id.hash(&mut h);
-        for f in ["army", "province", "template", "order"] {
+        for f in ["army", "template", "order"] {
             d[f].to_string().hash(&mut h);
+        }
+        let state = states.and_then(|m| {
+            let p = i32::try_from(d["province"].as_i64()?).ok()?;
+            m.get(&p).copied()
+        });
+        match state {
+            Some(st) => ("state", st).hash(&mut h),
+            None => d["province"].to_string().hash(&mut h),
         }
     }
     h.finish()
@@ -450,7 +476,12 @@ mod tests {
         };
         let base = rows_key(&snap(6521, 60));
         assert_eq!(rows_key(&snap(6521, 12)), base, "organisation is not in the armies body");
-        assert_ne!(rows_key(&snap(6522, 60)), base, "a division that moved changes the body");
+        assert_ne!(rows_key_with(&snap(6522, 60), None), rows_key_with(&snap(6521, 60), None), "without the map a move counts");
+        let states: std::collections::HashMap<i32, i32> = [(6521, 64), (6522, 64), (6523, 65)].into_iter().collect();
+        let at = |p| rows_key_with(&snap(p, 60), Some(&states));
+        assert_eq!(at(6522), at(6521), "a step inside the same state keeps the body");
+        assert_ne!(at(6523), at(6521), "a division that changed state changes the body");
+        let _ = base;
     }
 
     #[test]

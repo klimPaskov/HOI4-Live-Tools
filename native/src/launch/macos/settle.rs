@@ -184,6 +184,14 @@ fn text(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_string)
 }
 impl Roster {
+    /// Army name -> its army group's name (None: in no group).
+    pub(super) fn parents(&self) -> &BTreeMap<String, Option<String>> {
+        &self.parent
+    }
+    /// The own army groups' names.
+    pub(super) fn group_names(&self) -> &BTreeSet<String> {
+        &self.groups
+    }
     pub(super) fn from_view(view: &Value) -> Self {
         let mut out = Self::default();
         for army in view["armies"].as_array().into_iter().flatten() {

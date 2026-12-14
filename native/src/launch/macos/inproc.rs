@@ -232,7 +232,7 @@ impl Channel {
 
     fn call(&mut self, req: Value) -> Result<Value> {
         if !is_read_op(req["op"].as_str().unwrap_or("")) {
-            note_write();
+            note_write_of(&req);
         } else if let Some(kept) = super::inproc_bundle::serve(&req) {
             // the picture's bundle read it in its one main-thread job (inproc_bundle.rs)
             return Ok(kept);
@@ -258,6 +258,10 @@ impl Channel {
         flag: Option<i64>,
     ) -> Result<Value> {
         // bridge c9: the request id is chosen once, so the rate-limit retry and a resend after a re-hello carry the same
+        if crate::image::collecting() {
+            // a post sent mid-batch may change what the batch's kept reads answer
+            crate::image::batch_kept_drop();
+        }
         let req = rb_once(super::inproc_session::with_rid(post_request(op, objs, vals, obj2, flag)?));
         // a module-wide spacing refusal (another connection posted just before) is retried after the
         // gap, up to RATE_RETRIES times: a refused spacing never sends the order to the mouse path
@@ -285,14 +289,17 @@ impl Channel {
         // c10: inside a batch (hoi4_orders) the posts of single-shot ops are collected and sent together
         // in one module request (post_many: one main-thread job, one frame); the tool sees "queued"
         if crate::image::collecting() && batched_op(req["cmd"].as_str().unwrap_or("")) {
-            let objects = req["objs"]
-                .as_str()
-                .map_or(0, |o| o.split(',').filter(|x| !x.is_empty()).count());
-            let index = crate::image::collect_post(req.clone());
-            return Ok(
-                json!({"ok": true, "posted": objects, "objects": objects, "refused": 0,
-                "stage": "queued", "result": "batched", "batch_index": index}),
-            );
+            return Ok(collect(req));
+        }
+        self.post_now(req)
+    }
+
+    /// A stage-2 post sent now even inside a batch: for a post whose refusal the tool answers by another route in the
+    /// same call (a technology of an exclusive pair goes to the mouse path on the game's refusal).
+    pub(super) fn post_now(&mut self, req: Value) -> Result<Value> {
+        if crate::image::collecting() {
+            // a post sent mid-batch may change what the batch's kept reads answer
+            crate::image::batch_kept_drop();
         }
         let req = rb_once(super::inproc_session::with_rid(req));
         // a module-wide spacing refusal (another connection posted just before) is retried after the
@@ -308,6 +315,16 @@ impl Channel {
         }
         unreachable!()
     }
+}
+
+/// A batch's post collected for its one post_many; the tool sees "queued" (its verdict comes from a later look).
+fn collect(req: Value) -> Value {
+    let objects = req["objs"]
+        .as_str()
+        .map_or(0, |o| o.split(',').filter(|x| !x.is_empty()).count());
+    let index = crate::image::collect_post(req);
+    json!({"ok": true, "posted": objects, "objects": objects, "refused": 0,
+        "stage": "queued", "result": "batched", "batch_index": index})
 }
 
 /// A post whose verdict a later picture gives (every mode but the tool's own settle window) asks the module for its
@@ -328,9 +345,36 @@ fn rb_once_in(mode: crate::image::VerdictMode, mut req: Value) -> Value {
 /// The module ops whose post is final on its own (no later post of the same tool reads its reply):
 /// these may be collected into one post_many inside a batch. A battle plan's execute or stop
 /// (hoi4_army_plan execute) is one command on the army's plan; its verdict is the executing state
-/// read in a later picture, so several armies' executes go to the game in one frame.
+/// read in a later picture, so several armies' executes go to the game in one frame. The army-structure commands
+/// (divisions into an army, a new army of divisions, a new army group, armies into a group, a commander) are final on
+/// their own too: their verdict is the membership read on a later look (membership_judge.rs), so a batch's structure
+/// orders go to the game in one main-thread job instead of one job (and one frame) each.
 pub(super) fn batched_op(op: &str) -> bool {
-    matches!(op, "move.division" | "orders.execute")
+    matches!(
+        op,
+        "move.division"
+            | "orders.execute"
+            | "units.transfer"
+            | "units.new_army"
+            | "units.army_group_new"
+            | "units.to_army_group"
+            | "units.leader"
+            // single posts whose tool answers from the game's check and judges the effect on a later look (routed):
+            // a technology into a slot, a decision, a focus, a building, a law, an organisation's trait or policy, a
+            // task force's mission, a railway path, a facility to a special project
+            | "research.start"
+            | "decisions.take"
+            | "picks.focus"
+            | "construction.add"
+            | "politics.add"
+            | "politics.replace"
+            | "mio.unlock_trait"
+            | "mio.queue_trait"
+            | "mio.policy"
+            | "navy.mission"
+            | "railway.build"
+            | "projects.attach"
+    )
 }
 
 /// c10: the collected posts of a batch in module requests of up to 1024 orders each (post_many):
@@ -343,7 +387,13 @@ pub(crate) fn post_many(reqs: &[Value]) -> Result<Vec<Value>> {
         let seg = ManySegment::create(&lines)?;
         let mut ch = Channel::connect_checked()?;
         space_posts();
-        let reply = ch.call_raw(json!({"op": "post_many", "segment": seg.name}))?;
+        let neutral = part
+            .iter()
+            .all(|r| r["cmd"].as_str().is_some_and(crate::image::army_neutral_cmd));
+        MANY_ARMY_NEUTRAL.with(|c| c.set(neutral));
+        let reply = ch.call_raw(json!({"op": "post_many", "segment": seg.name}));
+        MANY_ARMY_NEUTRAL.with(|c| c.set(false));
+        let reply = reply?;
         let answers = seg.answers();
         if answers.len() != part.len() {
             let why = reply["error"].as_str().unwrap_or("no answers").to_string();
@@ -512,9 +562,20 @@ pub(super) fn writes() -> u64 {
     WRITES.load(std::sync::atomic::Ordering::Acquire)
 }
 
-pub(super) fn note_write() {
+thread_local! {
+    /// The next post_many request carries only commands that leave the own armies as they were.
+    static MANY_ARMY_NEUTRAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// A write request: an army write unless its command (a post's `cmd`, or every order of a post_many) is of a
+/// domain that leaves the own armies as they were.
+fn note_write_of(req: &Value) {
+    let neutral = match req["op"].as_str() {
+        Some("post") => req["cmd"].as_str().is_some_and(crate::image::army_neutral_cmd),
+        Some("post_many") => MANY_ARMY_NEUTRAL.with(|c| c.replace(false)),
+        _ => false,
+    };
     WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    crate::image::note_write();
+    crate::image::note_write_scoped(!neutral);
 }
 
 static LAST_POST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -1362,8 +1423,18 @@ mod tests {
     #[test]
     fn a_batch_collects_moves_and_plan_executes_only() {
         assert!(batched_op("move.division") && batched_op("orders.execute"));
+        assert!(["units.transfer", "units.new_army", "units.army_group_new", "units.to_army_group", "units.leader"]
+            .iter()
+            .all(|op| batched_op(op)));
+        assert!(!batched_op("units.rename"), "a name travels as text, never in a post_many line");
         // a new front or an assign reads its own reply (ids, counts) before the next post
         assert!(!batched_op("orders.new_front") && !batched_op("orders2.assign") && !batched_op("set_game_speed"));
+        // single posts judged on a later look go together too; a post read back in the same call (a production line
+        // polled for its address, a training line created then filled, an air mission's bit) does not
+        assert!(["research.start", "decisions.take", "picks.focus", "construction.add", "mio.queue_trait", "navy.mission"]
+            .iter()
+            .all(|op| batched_op(op)));
+        assert!(!batched_op("production2.add_line") && !batched_op("training.create") && !batched_op("air.set_mission"));
     }
 
     #[test]

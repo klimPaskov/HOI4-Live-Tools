@@ -13,6 +13,7 @@
 
 use crate::exec_core::{Order, Outcome, Picture, Result_};
 use crate::plan_run::GameHour;
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// THE REFUSALS THAT MEAN THE ORDER NEVER REACHED THE GAME: the route refused before anything was
@@ -76,6 +77,9 @@ pub struct Ledger {
     last: BTreeMap<String, (String, GameHour, Result_)>,
     /// objects -> (tool, hour) of the last applied order
     applied: BTreeMap<String, (String, GameHour)>,
+    /// (tool, objects) -> (arguments, hour) of the last applied order of that kind: what stands in
+    /// the game, read back ([`AlreadyStands`])
+    stood: BTreeMap<String, (Value, GameHour)>,
 }
 
 fn kind_key(tool: &str, objects: &[String]) -> String {
@@ -101,11 +105,59 @@ impl Ledger {
             (order.cause.clone(), out.hour, out.result.clone()),
         );
         if out.result == Result_::Applied {
+            self.stood.insert(kind_key(&order.tool, &order.objects), (order.args.clone(), out.hour));
             for o in &order.objects {
                 self.applied
                     .insert(o.clone(), (order.tool.clone(), out.hour));
             }
         }
+    }
+}
+
+impl Ledger {
+    /// An order that left the core's hands without reaching the game (cut stale at its post,
+    /// superseded, the run ended): its pending mark goes, so the same cause is never held by it.
+    pub fn release(&mut self, order: &Order) {
+        let k = kind_key(&order.tool, &order.objects);
+        if self.last.get(&k).is_some_and(|(c, _, r)| *c == order.cause && *r == Result_::Pending) {
+            self.last.remove(&k);
+        }
+    }
+
+    /// The hour an order equal to this one (tool, objects, arguments) was read back applied, while
+    /// no other order was applied on any of its objects since.
+    pub fn stands(&self, order: &Order) -> Option<GameHour> {
+        let (args, hour) = self.stood.get(&kind_key(&order.tool, &order.objects))?;
+        if *args != order.args {
+            return None;
+        }
+        let untouched = order.objects.iter().all(|o| self.applied.get(o).is_none_or(|(t, h)| *t == order.tool && h == hour));
+        untouched.then_some(*hour)
+    }
+}
+
+/// How long an applied order is taken to stand in the game when nothing else touched its objects:
+/// a game day. A lane that sends it again inside it is refused (a live war bed: the same close air
+/// support mission over the same state verified at five different hours).
+pub const STANDS_HOURS: GameHour = 24;
+
+/// An order equal to one read back applied within [`STANDS_HOURS`] (same tool, objects and
+/// arguments, no other order applied on its objects since) is not sent again, unless the picture
+/// shows its expected effect gone. Generic: no lane may flood the post with what already stands.
+pub struct AlreadyStands;
+impl Rule for AlreadyStands {
+    fn name(&self) -> &'static str {
+        "already_stands"
+    }
+    fn check(&self, order: &Order, pic: &Picture, ledger: &Ledger) -> Result<(), String> {
+        let Some(hour) = ledger.stands(order) else { return Ok(()) };
+        if pic.hour - hour >= STANDS_HOURS {
+            return Ok(());
+        }
+        if order.expect.as_ref().and_then(|e| e.holds(pic)) == Some(false) {
+            return Ok(());
+        }
+        Err(format!("the same {} on {} was read back applied at {hour}, nothing changed it since", order.tool, order.objects.join(",")))
     }
 }
 
@@ -206,6 +258,7 @@ pub fn rules() -> Vec<Box<dyn Rule>> {
         Box::new(StaleFact),
         Box::new(AlreadySo),
         Box::new(UnchangedCause),
+        Box::new(AlreadyStands),
         Box::new(UndoPair),
     ]
 }
@@ -347,6 +400,42 @@ mod tests {
             },
         );
         p
+    }
+
+    /// A LIVE WAR BED'S AIR SEQUENCE: KG 3 'Blitz' close support over state 87 verified at 60791334,
+    /// then sent again and verified at 60791343, 60791353, 60791359, 60791369 and 60791406: the
+    /// copies inside the game day after are refused.
+    #[test]
+    fn an_order_read_back_applied_is_not_sent_again_while_it_stands() {
+        let cas = |state: i64| {
+            let mut o = Order::new("air", "air:hoi4_air_mission:cas:87:KG_3__Blitz_", "hoi4_air_mission",
+                json!({"wing": "KG 3 'Blitz'", "mission": "cas", "state_id": state}));
+            o.objects = vec!["wing:KG 3 'Blitz'".into()];
+            o.cause = "air:hoi4_air_mission:cas:87:KG 3 'Blitz':Some(-87)".into();
+            o
+        };
+        let mut l = Ledger::default();
+        let applied = |o: &Order, hour| Outcome { id: o.id.clone(), lane: "air", tool: o.tool.clone(), hour, result: Result_::Applied };
+        l.record(&cas(87), &applied(&cas(87), 60791334));
+        let rules: Vec<Box<dyn Rule>> = vec![Box::new(AlreadyStands)];
+        for h in [60791343, 60791353, 60791357] {
+            let (ok, no) = check_all(vec![cas(87)], &pic(h, h), &l, &rules);
+            assert!(ok.is_empty() && no[0].1.starts_with("already_stands"), "{h}: {no:?}");
+        }
+        // a day on, another state, or another order applied on the wing since: it goes
+        assert_eq!(check_all(vec![cas(87)], &pic(60791334 + STANDS_HOURS, 0), &l, &rules).0.len(), 1);
+        assert_eq!(check_all(vec![cas(98)], &pic(60791343, 0), &l, &rules).0.len(), 1);
+        let mut rebase = Order::new("air", "rb", "hoi4_air_rebase", json!({"wing": "KG 3 'Blitz'", "state_id": 63}));
+        rebase.objects = cas(87).objects;
+        l.record(&rebase, &applied(&rebase, 60791350));
+        assert_eq!(check_all(vec![cas(87)], &pic(60791353, 0), &l, &rules).0.len(), 1);
+        // the stood order released when pending is not touched; a pending mark of the cause is
+        let mut p = cas(98);
+        p.id = "p".into();
+        l.record(&p, &Outcome { id: "p".into(), lane: "air", tool: p.tool.clone(), hour: 60791360, result: Result_::Pending });
+        assert!(UnchangedCause.check(&p, &pic(60791361, 0), &l).is_err());
+        l.release(&p);
+        assert!(UnchangedCause.check(&p, &pic(60791361, 0), &l).is_ok());
     }
 
     fn order(tool: &str, cause: &str) -> Order {

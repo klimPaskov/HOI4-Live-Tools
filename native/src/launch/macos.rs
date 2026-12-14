@@ -42,6 +42,7 @@ mod inproc_holds;
 mod inproc_intel;
 mod inproc_mio;
 mod inproc_moves;
+mod membership_judge;
 mod inproc_navy;
 mod inproc_orders;
 mod inproc_picks;
@@ -1709,6 +1710,35 @@ impl MacClock {
         }
         let id = arguments.get("request_id").and_then(Value::as_str)?;
         let expect = self.receipts.posted(id)?.detail.get("expect").cloned()?;
+        if expect["kind"] == membership_judge::EXPECT_KIND {
+            // a units order: each division's army from the module's membership (or one walk), never the tool
+            let pre = inproc_armies::prefetch(crate::game::date_raw(process).ok());
+            let outcome = match ui::read(process, |r, i| armies::membership_names(r, i, pre.as_ref())) {
+                Ok((now, sizes)) => membership_judge::judge(&expect, &now, &sizes, mode != VerdictMode::Early),
+                Err(_) => journal::Outcome::Unknown,
+            };
+            return Some(
+                self.receipts
+                    .judge_posted(id, outcome, mode == VerdictMode::Final)
+                    .map(|r| json!({"receipt": r})),
+            );
+        }
+        if expect["kind"] == membership_judge::GROUP_KIND {
+            // an army-group order: the armies' groups from one armies read, never the tool (whose look would take
+            // its baseline from the state after the order)
+            let outcome = match armies::armies(process) {
+                Ok(view) => {
+                    let now = settle::Roster::from_view(&view);
+                    membership_judge::judge_group(&expect, now.parents(), now.group_names(), mode != VerdictMode::Early)
+                }
+                Err(_) => journal::Outcome::Unknown,
+            };
+            return Some(
+                self.receipts
+                    .judge_posted(id, outcome, mode == VerdictMode::Final)
+                    .map(|r| json!({"receipt": r})),
+            );
+        }
         if expect["kind"] != inproc_moves::EXPECT_KIND {
             return None;
         }
@@ -3666,6 +3696,17 @@ impl MacClock {
         };
         if let Some(answer) = lane_answer {
             return answer;
+        }
+        // a picture's look at a posted order never waits for an input order's UI run: it is looked at again on the
+        // next picture (crate::image_route::judge_pending)
+        if crate::image::look_may_skip()
+            && args
+                .get("request_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| self.receipts.posted(id).is_some())
+            && matches!(self.state.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+        {
+            return Ok(json!({"status": "Posted", "look_skipped": "the input controller is held by an input order"}));
         }
         let mut state = self.hold()?;
         if input_gate::applies(name, args) {
@@ -8651,7 +8692,13 @@ impl MacClock {
             let action = json!({"kind":"army_detach","army":army,"divisions":ids,"into":into});
             let keys = &self.keys;
             let moved_to = std::cell::RefCell::new(into.map(str::to_string));
+            // posted in process with a deferred verdict: the command runs on a later frame, so the post's own look
+            // reads nothing (a later look judges the noted membership, membership_judge.rs)
+            let noted = std::cell::Cell::new(false);
             let mut settle = || {
+                if noted.get() {
+                    return Ok(journal::Outcome::Unknown);
+                }
                 let view = armies::armies(process)?;
                 let army_of = |d: &str| -> Option<String> {
                     view["armies"]
@@ -8730,6 +8777,10 @@ impl MacClock {
                     })
                 })?;
                 if units_reply.is_some() {
+                    if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
+                        crate::image::note_expect(membership_judge::expect(army, &ids, into, loose));
+                        noted.set(true);
+                    }
                     return Ok(());
                 }
                 if had_route {
@@ -8886,7 +8937,11 @@ impl MacClock {
             if !actions.receipt_exists(id) && !had_route {
                 self.keys.preflight()?;
             }
+            let merge_noted = std::cell::Cell::new(false);
             let mut settle = || {
+                if merge_noted.get() {
+                    return Ok(journal::Outcome::Unknown);
+                }
                 let now = armies::armies(process)?;
                 Ok(
                     settle::army_merge(&before, &settle::Roster::from_view(&now), source, target)
@@ -8908,6 +8963,22 @@ impl MacClock {
                     Ok(inproc_units::transfer(ch, t, &divs))
                 })?;
                 if units_reply.is_some() {
+                    if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
+                        let moving: Vec<String> = view["armies"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|a| a["army"].as_str() == Some(source))
+                            .and_then(|a| a["divisions"].as_array())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|d| d.as_str().map(str::to_string))
+                            .collect();
+                        if !moving.is_empty() {
+                            crate::image::note_expect(membership_judge::expect(source, &moving, Some(target), false));
+                            merge_noted.set(true);
+                        }
+                    }
                     return Ok(());
                 }
                 if had_route {
@@ -9093,6 +9164,9 @@ impl MacClock {
                     match inproc_units::to_army_group(&mut ch, &armies_at, group_at) {
                         inproc::Routed::Done(v) => {
                             reply = Some(v);
+                            if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
+                                crate::image::note_expect(membership_judge::expect_group(&before, &names, Some(&group)));
+                            }
                             Ok(())
                         }
                         inproc::Routed::Refused(what) => Err(inproc::refused_error(&what)),
@@ -9136,6 +9210,9 @@ impl MacClock {
                     Ok(inproc_units::army_group_new(ch, &groups))
                 })?;
                 if units_reply.is_some() {
+                    if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
+                        crate::image::note_expect(membership_judge::expect_group(&before, &names, None));
+                    }
                     return Ok(());
                 }
                 if had_route {

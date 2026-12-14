@@ -469,8 +469,11 @@ pub(super) fn army_changes(
         .collect()
 }
 
-/// division id -> army (orders group pointer or 0).
+/// division id -> army (orders group pointer or 0). Inside a batch, read once for the batch.
 fn membership(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, u64>> {
+    crate::image::batch_kept(&format!("armies.membership:{image:x}"), || membership_walk(r, image))
+}
+fn membership_walk(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, u64>> {
     let u = ui(r)?;
     let country = own_country(r, image)?;
     let mut out = BTreeMap::new();
@@ -1095,6 +1098,38 @@ fn counter_select_with(
 pub(super) fn army_name(r: &Reader<'_>, group: u64) -> Result<String> {
     r.string_bounded(group + ui(r)?.group_name, 128)
 }
+/// Each own division's army name (None: in no army) and each army's division count: the module's membership answer
+/// when given (`pre`), else the memory walk; one name read per army. What a units order's later look needs
+/// (membership_judge.rs), without the armies body.
+pub(super) type MembershipNames = (BTreeMap<String, Option<String>>, BTreeMap<String, u64>);
+pub(super) fn membership_names(
+    r: &Reader<'_>,
+    image: u64,
+    pre: Option<&super::inproc_armies::Snapshot>,
+) -> Result<MembershipNames> {
+    let members = match pre {
+        Some(p) => p.membership(),
+        None => membership(r, image)?,
+    };
+    let mut names: BTreeMap<u64, String> = BTreeMap::new();
+    let mut now = BTreeMap::new();
+    let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
+    for (id, group) in members {
+        let name = if group == 0 {
+            None
+        } else {
+            if let std::collections::btree_map::Entry::Vacant(e) = names.entry(group) {
+                e.insert(army_name(r, group)?);
+            }
+            names.get(&group).cloned()
+        };
+        if let Some(n) = &name {
+            *sizes.entry(n.clone()).or_insert(0) += 1;
+        }
+        now.insert(id, name);
+    }
+    Ok((now, sizes))
+}
 /// Own armies with their division ids, plus unassigned division ids.
 pub(super) fn armies(process: &dyn Process) -> Result<Value> {
     armies_with(process, None)
@@ -1106,6 +1141,10 @@ pub(super) fn armies_with(
     pre: Option<&super::inproc_armies::Snapshot>,
 ) -> Result<Value> {
     let limits = super::command_limit::limits(process);
+    // the armies token keys a division's place by its state (inproc_armies::rows_key)
+    if let Ok(dir) = super::mgmt::game_dir(process) {
+        super::inproc_armies::note_install(&dir);
+    }
     // H2 (11 Dec): the experience levels from the install's defines (cached per install)
     let levels = super::mgmt::game_dir(process).ok().and_then(|dir| {
         (*crate::script::cached(&dir, "division_xp_levels", super::division_xp::levels)).clone()
@@ -3377,24 +3416,30 @@ pub(super) fn division_id_of(r: &Reader<'_>, division: u64) -> Result<String> {
 }
 
 fn group_named(r: &Reader<'_>, image: u64, army: &str) -> Result<u64> {
-    let mut groups: BTreeSet<u64> = membership(r, image)?
-        .into_values()
-        .filter(|g| *g != 0)
-        .collect();
-    groups.extend(army_groups(r, image)?);
-    let mut found = None;
-    for group in groups {
-        if army_name(r, group)? == army {
-            if found.is_some() {
-                return Err(Error::new(
-                    "invalid_target",
-                    "More than one own army has this name",
-                ));
-            }
-            found = Some(group);
-        }
+    match group_names(r, image)?.get(army).map(Vec::as_slice) {
+        Some([one]) => Ok(*one),
+        Some([_, _, ..]) => Err(Error::new(
+            "invalid_target",
+            "More than one own army has this name",
+        )),
+        _ => Err(Error::new("invalid_target", "No own army with this name")),
     }
-    found.ok_or_else(|| Error::new("invalid_target", "No own army with this name"))
+}
+/// name -> the own orders groups (armies and army groups) of that name. Inside a batch, walked once for the batch
+/// (every order of the batch naming an army used to walk all memberships and read every name again).
+fn group_names(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, Vec<u64>>> {
+    crate::image::batch_kept(&format!("armies.group_names:{image:x}"), || {
+        let mut groups: BTreeSet<u64> = membership(r, image)?
+            .into_values()
+            .filter(|g| *g != 0)
+            .collect();
+        groups.extend(army_groups(r, image)?);
+        let mut out: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        for group in groups {
+            out.entry(army_name(r, group)?).or_default().push(group);
+        }
+        Ok(out)
+    })
 }
 /// live F39 (w19a): when `name` is an own army group (not an army), the names of its armies, sorted; None for an
 /// army or an unknown name.
