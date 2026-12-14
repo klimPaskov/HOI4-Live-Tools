@@ -1240,17 +1240,30 @@ pub(super) fn province_controllers_read(
         }
     }
     let ask: Vec<i32> = ask.into_iter().collect();
-    let ctl: BTreeMap<i32, String> = read(process, |r, i| {
-        super::states::province_controllers(r, i, &ask)
-    })?
-    .into_iter()
-    .collect();
-    Ok(province_controllers_json(
-        provinces,
-        &ctl,
-        neighbours.as_deref(),
-        started,
-    ))
+    let read_back = read(process, |r, i| {
+        super::states::province_controllers_or_none(r, i, &ask)
+    })?;
+    let uncontrolled: Vec<i32> = read_back
+        .iter()
+        .filter(|(_, t)| t.is_none())
+        .map(|(p, _)| *p)
+        .collect();
+    let ctl: BTreeMap<i32, String> = read_back
+        .into_iter()
+        .filter_map(|(p, t)| t.map(|t| (p, t)))
+        .collect();
+    let mut out = province_controllers_json(provinces, &ctl, neighbours.as_deref(), started);
+    with_uncontrolled(&mut out, &uncontrolled);
+    Ok(out)
+}
+
+/// (pure) provinces read with no controller (seas, lakes, wasteland) are listed apart and never
+/// counted unread.
+fn with_uncontrolled(out: &mut Value, uncontrolled: &[i32]) {
+    if let Some(unread) = out["unread"].as_array_mut() {
+        unread.retain(|p| p.as_i64().is_none_or(|p| !uncontrolled.contains(&(p as i32))));
+    }
+    out["no_controller"] = json!(uncontrolled);
 }
 
 /// (pure) the answer: {controllers: {province: tag}, neighbours: {province: [neighbour ids]}, unread: [ids]}.
@@ -1344,6 +1357,17 @@ mod tests {
         assert_eq!(v["controllers"]["2"], "POL");
         assert_eq!(v["neighbours"]["1"], json!([2, 3]));
         assert_eq!(v["unread"], json!([3]));
+    }
+
+    #[test]
+    fn a_neighbour_no_country_controls_is_listed_apart_not_unread() {
+        // a coastal province's sea zone reads controller index 0: answered, never a refusal
+        let ctl: BTreeMap<i32, String> = [(1, "GER".to_string())].into_iter().collect();
+        let n: HashMap<i32, Vec<i32>> = [(1, vec![2, 3])].into_iter().collect();
+        let mut v = province_controllers_json(&[1], &ctl, Some(&n), Instant::now());
+        with_uncontrolled(&mut v, &[2]);
+        assert_eq!(v["unread"], json!([3]));
+        assert_eq!(v["no_controller"], json!([2]));
     }
 
     #[test]

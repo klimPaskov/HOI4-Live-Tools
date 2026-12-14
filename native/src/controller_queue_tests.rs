@@ -12,15 +12,19 @@ fn an_order_waits_for_the_holder_instead_of_being_refused() {
     let held = gate.hold(&state, "holder", Priority::Economy, far()).unwrap();
     let (g, s) = (gate.clone(), state.clone());
     let waiter = std::thread::spawn(move || {
+        assert_eq!(take_waited(), None, "a thread that never asked waited nothing (a read)");
         let started = Instant::now();
         let mut c = g.hold(&s, "waiter", Priority::Urgent, far()).unwrap();
         *c += 1;
-        started.elapsed()
+        (started.elapsed(), take_waited(), take_waited())
     });
     std::thread::sleep(Duration::from_millis(60));
     drop(held);
-    let waited = waiter.join().unwrap();
+    let (waited, noted, again) = waiter.join().unwrap();
     assert!(waited >= Duration::from_millis(50), "{waited:?}");
+    // the wait the call's [action] row reports, taken once
+    assert!(noted.is_some_and(|n| n >= Duration::from_millis(50) && n <= waited), "{noted:?}");
+    assert_eq!(again, None);
     assert_eq!(*state.lock().unwrap(), 1);
 }
 
