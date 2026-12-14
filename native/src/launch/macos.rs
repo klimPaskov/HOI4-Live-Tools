@@ -3042,18 +3042,11 @@ impl MacClock {
                     "below_50": count("below_50"), "shortages": count("shortages"),
                     "overdrawn_provinces": count("overdrawn_provinces"), "provinces": count("provinces")});
                 if let Some(o) = full.as_object_mut() {
-                    for key in ["divisions", "provinces", "states", "supply_nodes"] {
-                        o.remove(key);
-                    }
-                    for key in ["below_70", "below_50", "shortages", "overdrawn_provinces"] {
-                        if let Some(list) = o.get_mut(key).and_then(Value::as_array_mut) {
-                            list.truncate(10);
-                        }
-                    }
+                    supply_summary_trim(o);
                     o.insert("counts".into(), counts);
                     o.insert(
                         "summary_note".into(),
-                        json!("short lists cut to 10; call without summary (or with army) for every division"),
+                        json!("short lists cut to 10, overdrawn provinces to the 40 worst; call without summary (or with army) for every division"),
                     );
                 }
             }
@@ -13485,6 +13478,26 @@ fn an_offensive_across_states_goes_by_command_when_orders_serves() {
     assert!(!across_by_command(false, false, true, true), "a new path keeps set_path");
 }
 
+/// hoi4_supply summary:true (pure): no division, province or state rows; the supply nodes kept (node, kind, province,
+/// railway level: where supply comes from as the line advances); the overdrawn provinces worst first (40 at most), the
+/// other short lists cut to 10.
+fn supply_summary_trim(o: &mut serde_json::Map<String, Value>) {
+    for key in ["divisions", "provinces", "states"] {
+        o.remove(key);
+    }
+    for key in ["below_70", "below_50", "shortages"] {
+        if let Some(list) = o.get_mut(key).and_then(Value::as_array_mut) {
+            list.truncate(10);
+        }
+    }
+    if let Some(list) = o.get_mut("overdrawn_provinces").and_then(Value::as_array_mut) {
+        list.sort_by(|a, b| {
+            b["shortfall"].as_f64().unwrap_or(0.0).total_cmp(&a["shortfall"].as_f64().unwrap_or(0.0))
+        });
+        list.truncate(40);
+    }
+}
+
 /// The provinces of `provinces` our country controls now (None when the controllers or the player cannot be read).
 fn held_by_player(process: &dyn Process, provinces: &[i32]) -> Option<std::collections::BTreeSet<i32>> {
     if provinces.is_empty() {
@@ -15832,6 +15845,20 @@ mod bridge_slice3_tests {
         );
         let plan = json!([{"line":{"ids":[6402,11245]}}]);
         assert_eq!(plan_line_ids(&plan), vec![6402, 11245]);
+    }
+
+    #[test]
+    fn the_supply_summary_keeps_the_nodes_and_the_worst_overdrawn_provinces() {
+        let mut o = json!({"divisions": [1], "provinces": [1], "states": [1],
+            "supply_nodes": [{"node": 3, "kind": "hub", "province_id": 9}],
+            "below_50": (0..20).collect::<Vec<i32>>(),
+            "overdrawn_provinces": (0..50).map(|i| json!({"province_id": i, "shortfall": f64::from(i)})).collect::<Vec<_>>()});
+        supply_summary_trim(o.as_object_mut().unwrap());
+        assert!(o.get("divisions").is_none() && o.get("provinces").is_none() && o.get("states").is_none());
+        assert_eq!(o["supply_nodes"][0]["node"], 3);
+        assert_eq!(o["below_50"].as_array().unwrap().len(), 10);
+        let od = o["overdrawn_provinces"].as_array().unwrap();
+        assert_eq!((od.len(), od[0]["province_id"].clone()), (40, json!(49)), "the worst first");
     }
 
     #[test]
