@@ -1576,6 +1576,7 @@ static const char *focus_pre(job2_t *j, uint64_t focus) {
 
 /* "can start" taken apart, in its own order, when the game's check said no (or a check-only request asks): the first
  * part that fails is the reason. Fills j->fwhy (unless the button's own rule already did) */
+static int dec_take_gate(uint64_t d, int32_t tag, char *why, size_t n); /* decisions.inc */
 static void focus_parts(job2_t *j, uint64_t focus, int valid) {
     const focus_facts *ff = &g_t.st2.focus;
     const uint64_t sl = (uint64_t)g_slide;
@@ -2205,6 +2206,12 @@ static void run_job2(void *ctx) {
         if (!ok) { j->res[i] = R_UNEXPECTED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the factory's defaults differ from the scan"); break; }
         void **vt = *(void ***)cmd;
         unsigned char valid = ((valid_fn2)vt[c->valid_slot / 8])(cmd, 0); /* the game's own "can do" check, as the UI */
+        if (valid && !strcmp(op, "decisions.take")) { /* the panel's filter the command's own check lacks (decisions.inc) */
+            char dwhy[160];
+            if (!dec_take_gate(j->obj[i], *(int32_t *)(cmd + ct->spec->f[0].off), dwhy, sizeof dwhy)) {
+                valid = 0; if (!j->reason[0]) snprintf(j->reason, sizeof j->reason, "%s", dwhy);
+            }
+        }
         int first = ct->spec->one_cmd ? 0 : i, last = ct->spec->one_cmd ? j->n - 1 : i;
         if (!strcmp(op, "picks.focus")) { /* bridge c9 slice 2: the reason the game gives; a check posts nothing */
             focus_parts(j, j->obj[i], valid);

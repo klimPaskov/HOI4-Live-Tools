@@ -488,17 +488,30 @@ pub fn run_beside(
                 Err(e) => eprintln!("[core] {}", json!({"error": e.code, "message": e.message})),
             }
         }
-        // the poster ends when the core lets go of its sender; the orders still unanswered are
-        // reported as dropped at the stop (the rows' posted = answered + dropped)
-        let mut guard = cores.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = guard.get_mut(key) {
+        // the poster ends when the core lets go of its sender (it finishes the post in hand)
+        if let Some(c) = cores.lock().unwrap_or_else(|e| e.into_inner()).get_mut(key) {
             c.post = None;
-            c.answers = None;
-            let dropped: Vec<&str> = c.in_flight.values().map(|(o, _)| o.tool.as_str()).collect();
-            eprintln!("[core] {}", json!({"stop": true, "in_flight_dropped_at_stop": dropped.len(), "tools": dropped}));
         }
         drop(post_tx);
     });
+    // live (war start, 5.4 game days): the answers that came after the call's stop were thrown
+    // away with the channel and the orders stayed in flight for good, so every pool's lane waited
+    // for a verdict that never came (the same 51 orders "dropped" at each of 15 stops). Now the
+    // poster has ended: its last answers are taken, and what it never posted ends as never_ran,
+    // so the lanes decide again on the next call.
+    let mut guard = cores.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = guard.get_mut(key) {
+        let now = c.in_flight.values().map(|(_, h)| *h).max().unwrap_or(0);
+        let late = c.take_answers(now);
+        c.answers = None;
+        let dropped: Vec<(String, Order, GameHour)> =
+            std::mem::take(&mut c.in_flight).into_iter().map(|(id, (o, h))| (id, o, h)).collect();
+        let tools: Vec<&str> = dropped.iter().map(|(_, o, _)| o.tool.as_str()).collect();
+        eprintln!("[core] {}", json!({"stop": true, "answered_at_stop": late.answered_orders, "in_flight_dropped_at_stop": tools.len(), "tools": tools}));
+        for (_, o, h) in dropped {
+            c.outcome(&o, h, Result_::Diverged("never_ran:run_call_ended".into()));
+        }
+    }
     hours
 }
 
@@ -1292,7 +1305,10 @@ impl Core {
                 // an order with an in-process route never falls back to the input on its own (live
                 // q52: offensives, training and diplomacy acts went by the input for 3-15 s each,
                 // 40-200 game hours at the top speed): it did not run, and goes again by its lane
-                Some(r) if r["code"] == "ui_route_only" && NO_INPUT_FALLBACK.contains(&o.tool.as_str()) => {
+                Some(r) if r["code"] == "ui_route_only"
+                    && (NO_INPUT_FALLBACK.contains(&o.tool.as_str())
+                        // every pool owner's kind with an in-process route
+                        || crate::exec_owner_lanes::no_input_fallback(o.lane, &o.tool)) => {
                     rep.refused += 1;
                     self.refusals.push(json!({"tool": o.tool, "code": "inproc_route_unavailable", "hour": hour}));
                     self.outcome(&o, hour, Result_::Diverged("never_ran:inproc_route_unavailable".into()));

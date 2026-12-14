@@ -544,3 +544,94 @@ fn the_cycle_is_the_cores_work_not_the_game_hour() {
     }
     assert!(core.speed.cycle_ms < 100.0, "the sleeps between hours are the game's, not the core's: {}", core.speed.cycle_ms);
 }
+
+/// Live war start: the run call ended while the poster still held a slow post; its answer went to
+/// a dropped channel and the orders stayed in flight for good, so every pool's lane waited for a
+/// verdict that never came (the same 51 orders at each of 15 stops). The answer that comes after
+/// the stop is taken, the rest end never_ran, and nothing stays in flight across calls.
+#[test]
+fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    struct Slow {
+        hour: AtomicUsize,
+        posted: AtomicUsize,
+    }
+    impl Tools for Slow {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            let h = self.hour.fetch_add(1, Ordering::Relaxed) as GameHour / 4 + 1_000;
+            match name {
+                "hoi4_snapshot" => Ok(json!({"date_raw": h, "image": {"generation": h}, "sections": {
+                    "clock": {"counter": h, "changed": true, "body": {"speed": 5, "paused": false}},
+                    "research": {"counter": h, "changed": true, "body": {"slots": []}}}})),
+                "hoi4_orders" => {
+                    // the old tick holds the game: the post answers only after the call's stop
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    self.posted.fetch_add(1, Ordering::Relaxed);
+                    let rows: Vec<Value> = args["orders"].as_array().unwrap().iter()
+                        .map(|o| json!({"id": o["id"], "result": "refused", "code": "action_not_applied"})).collect();
+                    Ok(json!({"results": rows}))
+                }
+                _ => Err(Error::new("unknown_tool", name)),
+            }
+        }
+    }
+    struct Once {
+        sent: bool,
+        seen: std::sync::Arc<Mutex<Vec<Outcome>>>,
+    }
+    impl Lane for Once {
+        fn name(&self) -> &'static str {
+            "research"
+        }
+        fn sections(&self) -> &[&'static str] {
+            &["research"]
+        }
+        fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
+            true
+        }
+        fn decide(&mut self, p: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+            self.seen.lock().unwrap().extend(out.iter().cloned());
+            if self.sent {
+                return Decision::default();
+            }
+            self.sent = true;
+            let mut o = Order::new("research", format!("r{}", p.hour), "hoi4_research_start", json!({"slot": 0}));
+            o.objects = vec!["slot:research:0".into()];
+            o.cause = "c".into();
+            Decision { orders: vec![o], ..Default::default() }
+        }
+    }
+    let game = Slow { hour: AtomicUsize::new(0), posted: AtomicUsize::new(0) };
+    let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let key = std::path::PathBuf::from("/beside/stop.json");
+    let cores = Mutex::new(std::collections::HashMap::new());
+    let mut core = Core::new("t", None);
+    core.add_lane(Box::new(Once { sent: false, seen: seen.clone() }));
+    cores.lock().unwrap().insert(key.clone(), core);
+    let stop = AtomicBool::new(false);
+    let plan = || Some(json!({}));
+    let poll = PollSignal { every: std::time::Duration::from_millis(20) };
+    std::thread::scope(|sc| {
+        let t = sc.spawn(|| run_beside(&cores, &key, &game, &plan, "L", &poll, &stop));
+        // the call ends while the post is in the poster's hands
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+    });
+    assert_eq!(game.posted.load(Ordering::Relaxed), 1, "the post in hand finished");
+    let mut guard = cores.lock().unwrap();
+    let c = guard.get_mut(&key).unwrap();
+    assert!(c.in_flight.is_empty(), "nothing stays in flight across calls");
+    // the next call's first hour hands the lane the post's answer
+    drop(guard);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|sc| {
+        let t = sc.spawn(|| run_beside(&cores, &key, &game, &plan, "L", &poll, &stop));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+    });
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|o| o.tool == "hoi4_research_start" && matches!(o.result, Result_::Refused(_) | Result_::Diverged(_))), "{seen:?}");
+}

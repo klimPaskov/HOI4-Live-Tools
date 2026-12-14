@@ -21,7 +21,15 @@ The player's decisions are one read (`{"op":"decisions"}`, core/decisions.c): th
 the array its FindInArray reads, the availability function the select-decision command's "can do" calls first (it
 opens the "is_available" scope), the country's decision status by that check's getter, and the status lists by the
 status writer; list entries are told apart by their exact class (CDecisionInstance running, CDecisionCooldown with its
-days). Each available decision gets the command's own "can do" on a factory-built command that is never posted. Note
+days). Each available decision gets the command's own "can do" on a factory-built command that is never posted.
+The rows are exactly the player's panel: the read walks the country's own allowed list (status +0x10 on 1.20.2: the
+decisions whose `allowed` passed for it, the list the command's authorisation slot and the panel walk), never the
+database, and keeps a decision when its category's and its own `visible` pass in the country's scope (the "should_show"
+test through its tag wrapper) or it is in effect, running or cooling down. The function the command's "can do" calls
+first ("is_available") is the decision's `available` trigger, NOT `allowed`: walking the database with it listed every
+country's decisions. More rows than the cap is an explicit error, never a cut list, and decisions.take refuses a decision
+outside the allowed list or not visible (the command's own "can do" checks neither). Builds without the authorisation
+check (before 1.20.2) refuse the read; the panel route serves them. Note
 that a one-off connection still waits for the module: the module accepts one client at a time and yields only between
 requests, so a look queued behind a long post waits for that post.
 

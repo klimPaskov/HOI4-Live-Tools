@@ -123,9 +123,62 @@ int scan_decisions(const scan_image *im, uint64_t select_vtable, uint32_t valid_
         snprintf(f->evidence, sizeof f->evidence, "cooldown writer 0x%llx: key %u, decision %u, days %u", (unsigned long long)cw,
                  f->key_off, f->item_dec_off, f->cd_days_off); return 0;
     }
+    /* the allowed list: the command's authorisation slot gets the country's status (the getter above) and then the list
+     * by a plain address getter (push rbp; mov rbp,rsp; lea rax,[rdi+X8]; pop rbp; ret); exactly one slot does */
+    unsigned n_al = 0;
+    for (uint32_t slot = 0x58; slot <= 0xe8; slot += 8) {
+        uint64_t fn = 0;
+        if (slot == valid_slot || !scan_q(im, select_vtable + slot, &fn) || !d_in_text(im, fn)) continue;
+        const uint8_t *fb = scan_ptr(im, fn, 0x180);
+        int got_status = 0;
+        for (uint64_t i = 0; fb && i + 5 <= 0x180; i++) {
+            if (fb[i] != 0xe8) continue;
+            uint64_t t = d_call(fn + i, fb + i);
+            const uint8_t *tb = d_in_text(im, t) ? scan_ptr(im, t, 0x10) : NULL;
+            if (!tb || tb[0] != 0x55 || tb[1] != 0x48 || tb[2] != 0x89 || tb[3] != 0xe5) continue;
+            if (tb[4] == 0x48 && tb[5] == 0x8b && tb[6] == 0x87 && tb[11] == 0x5d && tb[12] == 0xc3 && d_rd32(tb + 7) == f->status_off) {
+                got_status = 1; continue;
+            }
+            if (got_status && tb[4] == 0x48 && tb[5] == 0x8d && tb[6] == 0x47 && tb[8] == 0x5d && tb[9] == 0xc3) {
+                if (!n_al || f->allowed_off != tb[7]) n_al++;
+                f->allowed_off = tb[7]; f->allowed_slot = slot; break;
+            }
+        }
+    }
+    if (n_al != 1 || f->allowed_off == f->taken_off) {
+        snprintf(f->evidence, sizeof f->evidence, "the allowed list: %u authorisation slots read one (1 wanted)", n_al); return 0;
+    }
+
+    /* the visible test: in the availability function's code unit, the one small function whose only four calls are the
+     * scope's constructor, its country setter (both as the availability function calls them), the "should_show" test and
+     * the scope's destructor (also the availability function's) */
+    uint64_t av_calls[16]; unsigned n_avc = 0;
+    { const uint8_t *ab = scan_ptr(im, f->is_available, 0xf0);
+      for (uint64_t i = 0; ab && i + 5 <= 0xf0 && n_avc < 16; i++)
+          if (ab[i] == 0xe8) { uint64_t t = d_call(f->is_available + i, ab + i); if (d_in_text(im, t)) av_calls[n_avc++] = t; } }
+    unsigned n_vis = 0;
+    for (uint64_t a = (f->is_available - 0x8000) & ~0xfull; a < f->is_available + 0x8000; a += 0x10) {
+        const uint8_t *b = scan_ptr(im, a, 0x70);
+        if (!b || b[0] != 0x55 || b[1] != 0x48 || b[2] != 0x89 || b[3] != 0xe5) continue;
+        uint64_t cl[5]; unsigned nc = 0; int end = 0;
+        for (uint64_t i = 4; i + 5 <= 0x70 && !end; i++) {
+            if (b[i] == 0xe8) { if (nc < 5) cl[nc] = d_call(a + i, b + i); nc++; i += 4; }
+            else if (b[i] == 0xc3 && b[i - 1] == 0x5d) end = 1;
+        }
+        if (!end || nc != 4) continue;
+        int in_av[4] = {0, 0, 0, 0};
+        for (unsigned q = 0; q < 4; q++) for (unsigned r = 0; r < n_avc; r++) if (av_calls[r] == cl[q]) in_av[q] = 1;
+        if (!in_av[0] || !in_av[1] || in_av[2] || !in_av[3]) continue;
+        const uint8_t *sb2 = d_in_text(im, cl[2]) ? scan_ptr(im, cl[2], 0x40) : NULL;
+        int shows = 0;
+        for (int k = 0; sb2 && k + 7 <= 0x40; k++) { uint64_t s = d_lea(sb2 + k, cl[2] + k); if (s && d_str_eq(im, s, "should_show")) shows = 1; }
+        if (shows) { n_vis++; f->visible_fn = a; }
+    }
+    if (n_vis != 1) { snprintf(f->evidence, sizeof f->evidence, "the visible test: %u candidates near 0x%llx (1 wanted)", n_vis,
+                               (unsigned long long)f->is_available); return 0; }
     f->ok = 1;
-    snprintf(f->evidence, sizeof f->evidence, "db 0x%llx +0x%x, available 0x%llx, status +0x%x (taken +0x%x, lists +0x%x +0x%x), key +0x%x, cooldown +0x%x",
-             (unsigned long long)f->db_inst, f->arr_off, (unsigned long long)f->is_available, f->status_off, f->taken_off,
-             f->list_off[0], f->list_off[1], f->key_off, f->cd_days_off);
+    snprintf(f->evidence, sizeof f->evidence, "db 0x%llx +0x%x, available 0x%llx, visible 0x%llx, status +0x%x (allowed +0x%x by slot +0x%x, taken +0x%x, lists +0x%x +0x%x), key +0x%x, cooldown +0x%x",
+             (unsigned long long)f->db_inst, f->arr_off, (unsigned long long)f->is_available, (unsigned long long)f->visible_fn,
+             f->status_off, f->allowed_off, f->allowed_slot, f->taken_off, f->list_off[0], f->list_off[1], f->key_off, f->cd_days_off);
     return 1;
 }
