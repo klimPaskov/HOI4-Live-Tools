@@ -6,4 +6,5 @@ ok
 post.enabled
 families
 armies_read
+bundle
 stage2.common.handle_off

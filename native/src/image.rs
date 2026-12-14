@@ -506,6 +506,22 @@ pub fn capture(
 pub type Capturer = fn(&dyn Process, &[(u64, u64)], u64) -> Option<Result<Image>>;
 static CAPTURER: std::sync::OnceLock<Capturer> = std::sync::OnceLock::new();
 
+/// What the platform does at the start of every picture (`hoi4_snapshot`), given the picture's game hour: the macOS
+/// module reads the hour's main-thread reads in one job (launch/macos/inproc_bundle.rs). Installed once.
+pub type PictureHook = fn(Option<i32>);
+static PICTURE_HOOK: std::sync::OnceLock<PictureHook> = std::sync::OnceLock::new();
+
+pub fn set_picture_hook(f: PictureHook) {
+    let _ = PICTURE_HOOK.set(f);
+}
+
+/// The start of a picture: the platform's hook, if any (it never fails the picture).
+pub fn picture_started(hour: Option<i32>) {
+    if let Some(f) = PICTURE_HOOK.get() {
+        f(hour);
+    }
+}
+
 /// Install the platform's capturer once (the first call wins).
 pub fn set_capturer(f: Capturer) {
     let _ = CAPTURER.set(f);

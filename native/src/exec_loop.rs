@@ -133,7 +133,8 @@ pub struct SpeedPolicy {
     loop_ms: VecDeque<f64>,
     lagged: VecDeque<bool>,
     last_change: Option<GameHour>,
-    last_seen: Option<(GameHour, Instant)>,
+    /// the last running picture: its hour, wall time and the speed it showed
+    last_seen: Option<(GameHour, Instant, u8)>,
     /// the speed the policy last asked for and why (for the decision record)
     pub last_reason: String,
     /// work the core cannot fit (the reason), until nothing waits
@@ -148,13 +149,14 @@ pub struct SpeedPolicy {
     pub hours_at: BTreeMap<String, GameHour>,
     /// the clock as the last read showed it: the hours up to the next read went at it
     counted: Option<(Option<u8>, bool)>,
-    /// the core's work per game hour over the last game day (the war speed fits its peak)
-    cycles: VecDeque<f64>,
     /// the operation running (set by the core from the units lane each hour): while one runs
     /// the war speed is held
     pub operation: Option<String>,
-    /// the war speed held while the operation runs: (internal speed, the hour it was set)
-    war: Option<(u8, GameHour)>,
+    /// the war speed while the operation runs: (internal speed, the start of its current game
+    /// day of judging, the hours of that day in which waiting work went unseen)
+    war: Option<(u8, GameHour, u32)>,
+    /// set by the core each hour: at war, game hours went by unseen while unit orders waited
+    pub war_miss: bool,
 }
 
 impl Default for SpeedPolicy {
@@ -177,9 +179,9 @@ impl Default for SpeedPolicy {
             resume_tried: None,
             hours_at: BTreeMap::new(),
             counted: None,
-            cycles: VecDeque::new(),
             operation: None,
             war: None,
+            war_miss: false,
         }
     }
 }
@@ -200,8 +202,11 @@ impl SpeedPolicy {
         loop_ms: f64,
         now: Instant,
     ) {
-        if let (Some((h0, t0)), Some(s), false) = (self.last_seen, speed, paused) {
-            if hour > h0 {
+        // an hour's length is measured only from an interval that ran wholly at one speed: both
+        // pictures show it (a live war bed booked intervals that changed speed inside them to the
+        // new speed: the second speed's entry was polluted and the policy skipped it)
+        if let (Some((h0, t0, s0)), Some(s), false) = (self.last_seen, speed, paused) {
+            if hour > h0 && s0 == s {
                 let per = now.duration_since(t0).as_secs_f64() * 1000.0 / (hour - h0) as f64;
                 let e = self.hour_ms.entry(s).or_insert(per);
                 *e = 0.8 * *e + 0.2 * per;
@@ -215,21 +220,15 @@ impl SpeedPolicy {
                 }
             }
         }
-        if paused {
-            self.last_seen = None;
-        } else {
-            self.last_seen = Some((hour, now));
+        match (paused, speed) {
+            (false, Some(s)) => self.last_seen = Some((hour, now, s)),
+            _ => self.last_seen = None,
         }
     }
 
-    /// One game hour's core work (ms): the smoothed cycle and the day's window the war speed
-    /// fits.
+    /// One game hour's core work (ms), smoothed (the peace rule's fit under pressure).
     pub fn cycle(&mut self, c: f64) {
         self.cycle_ms = if self.cycle_ms > 0.0 { 0.7 * self.cycle_ms + 0.3 * c } else { c };
-        self.cycles.push_back(c);
-        while self.cycles.len() > Self::WINDOW {
-            self.cycles.pop_front();
-        }
     }
 
     /// The fastest speed (at most `top`) whose game hour, measured or derived, holds `cycle` ms.
@@ -276,34 +275,39 @@ impl SpeedPolicy {
         if let Some(why) = pressure {
             self.pressure = Some(why);
         }
-        // WHILE AN OPERATION RUNS: ONE WAR SPEED, HELD. The fastest speed whose game hour
-        // holds the core's slowest hour of the last game day (a live war bed: the writer went
-        // between the top and the slowest every 5 to 50 game hours as orders waited and drained;
-        // 19 writes, the cycle 211-282 ms against a game hour at the top of 81-232 ms). It is
-        // decided again once a game day has passed (up or down, by that day's measurements), and
-        // at once only DOWN, when unit orders waited across an unseen hour at a speed the day's
-        // slowest hour does not fit. Input orders never move it: the input worker sets the speed
-        // its own order needs and the writer restores this one after it.
+        // WHILE AN OPERATION RUNS THE SPEED IS JUDGED BY WHAT DELAY COSTS, ONE STEP AT A TIME
+        // (a live war bed: the speed held to the day's slowest core hour sat at the slowest
+        // speed for 579 of 1,118 hours, 26.4 s of wall per game day, the core idle 92% of it).
+        // The measure is the game hours in which unit orders waited and went unseen: a single
+        // such hour in a game day passes; a second steps the speed DOWN one; a whole game day
+        // without one steps it UP one. Hours missed while nothing waited cost nothing: a group
+        // plan executing by itself runs at the top speed, the core judging what it can. Input
+        // orders never move it (the input worker sets the speed its own order needs).
         if let Some(op) = self.operation.clone() {
-            let peak = self.cycles.iter().cloned().fold(self.cycle_ms, f64::max);
-            let measured = peak > 0.0 && !self.hour_ms.is_empty();
-            let fit = if measured { self.fits(top, peak).unwrap_or(0) } else { top };
-            let decide = match self.war {
-                None => true,
-                Some((_, set)) if hour - set >= DAY => true,
-                Some((v, _)) => self.pressure.is_some() && fit < v,
-            };
-            if decide {
-                let why = if measured {
-                    format!("operation {op}: the war speed {} holds the core's slowest hour of the last day ({peak:.0} ms) in its game hour ({:.0} ms); held while the operation runs, decided again each game day",
-                        u32::from(fit) + 1, self.hour_ms_at(fit).unwrap_or(0.0))
-                } else {
-                    format!("operation {op}: the top speed until a game hour and the core's cycle are measured")
-                };
-                self.war = Some((fit, hour));
-                self.last_reason = why;
+            let (mut v, mut start, mut misses) = self.war.unwrap_or((s.min(top), hour, 0));
+            if self.war_miss {
+                misses += 1;
             }
-            let (v, _) = self.war.unwrap_or((top, hour));
+            let mut why = None;
+            if misses >= 2 && v > 0 {
+                why = Some(format!("operation {op}: {misses} game hours today with unit orders waiting went unseen at the game's speed {}: one step down", u32::from(v) + 1));
+                v -= 1;
+                start = hour;
+                misses = 0;
+            } else if hour - start >= DAY {
+                if misses == 0 && v < top {
+                    why = Some(format!("operation {op}: a game day at the game's speed {} with no hour of waiting work unseen: one step up", u32::from(v) + 1));
+                    v += 1;
+                }
+                start = hour;
+                misses = 0;
+            }
+            self.war = Some((v.min(top), start, misses));
+            if let Some(w) = why {
+                self.last_reason = w;
+            } else if self.last_reason.is_empty() || !self.last_reason.starts_with("operation") {
+                self.last_reason = format!("operation {op}: the speed it ran at, judged by unseen hours of waiting work");
+            }
             let v = v.min(top);
             if s == v || self.asked.is_some_and(|(a, h)| a == v && hour - h < 6) {
                 return None;
@@ -1187,6 +1191,8 @@ impl Core {
         // the plan's ceiling (speed.max, the game's 1..5; a test bed's or a host's wish): the
         // writer never asks above it
         self.speed.max = plan["speed"]["max"].as_u64().map_or(4, |m| (m.clamp(1, 5) - 1) as u8);
+        // the war speed's measure: at war, hours went by unseen while unit orders waited
+        self.speed.war_miss = missed && at_war && units_waiting > 0;
         // the operation the units lane runs (its last word within a game day)
         self.speed.operation = self.mem.get("units:operation").filter(|v| {
             v["hour"].as_i64().is_some_and(|h| pic.hour - h <= DAY) && v["ops"].as_array().is_some_and(|a| !a.is_empty())

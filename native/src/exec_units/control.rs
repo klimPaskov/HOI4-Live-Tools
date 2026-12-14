@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use super::alloc::{Allocation, Task};
 use super::core_draft::{GameHour, Order, Outcome, OutcomeResult};
 use super::front::FrontModel;
-use super::world::{ProvId, World};
+use super::world::{ProvId, StateId, World};
 
 pub const LANE: &str = "units";
 
@@ -186,6 +186,27 @@ pub struct Ledger {
     pub root_divs: BTreeMap<String, (u32, GameHour)>,
     /// group army -> the hour it was first seen executing a front with no offensive
     pub bare_since: BTreeMap<String, GameHour>,
+    /// "<group>|<root id>" -> (enemy states the game refused as that root's objective, redraws
+    /// spent after a read-back that showed no offensive on the root)
+    pub root_off: BTreeMap<String, (BTreeSet<StateId>, u32)>,
+    /// group -> the execute gate's last sample (hour, divisions on the line, own border states)
+    pub gate: BTreeMap<String, (GameHour, u32, usize)>,
+    /// group -> the attack's day (start hour, attacking battles seen, hours executing, hours
+    /// with an attacking battle, the enemy's surrender progress at the day's start)
+    pub attack_day: BTreeMap<String, AttackDay>,
+    /// army -> enemy states the game refused as its offensive's objective
+    pub refused_objectives: BTreeMap<String, BTreeSet<StateId>>,
+}
+
+/// One game day of a group's attack, as the reads showed it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AttackDay {
+    pub start: GameHour,
+    pub battles: BTreeSet<i64>,
+    pub executing_hours: u32,
+    pub battle_hours: u32,
+    pub read_hours: u32,
+    pub surrender: Option<f64>,
 }
 
 impl Ledger {

@@ -105,7 +105,7 @@ static int be_decisions(char *out, size_t n) {
     if (!j) return 0;
     j->refs = 2; j->done = dispatch_semaphore_create(0);
     long long t0 = mono_us();
-    dispatch_async_f(dispatch_get_main_queue(), j, run_decisions);
+    mj_async(j, run_decisions);
     if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
         snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
         decj_release(j); return 0;

@@ -410,10 +410,18 @@ pub fn snapshot(
         }
     })?;
     let capture_ms = ms(t);
+    // the hour's main-thread module reads in one job, before the sections ask them (macOS module); only for a
+    // picture with the sections that ask them (a clock-only snapshot leaves the hour's bundle alone)
+    let t = Instant::now();
+    if wanted.iter().any(|s| matches!(*s, "armies" | "wars" | "divisions")) {
+        image::picture_started(Some(img.date_raw));
+    }
+    let bundle_ms = ms(t);
     let clock_body = clock()?;
     let mut sections = Map::new();
     let mut sec_ms = Map::new();
     let mut how = Map::new();
+    sec_ms.insert("bundle".into(), json!(bundle_ms));
     for &name in &wanted {
         if name == "orders" || name == "signals" {
             continue; // after every other section (below)

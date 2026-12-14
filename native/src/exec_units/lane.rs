@@ -81,6 +81,8 @@ pub struct UnitsMemory {
     /// the armies the last structure pass saw: a changed set (armies created, merged, lost) is
     /// structured again at once, not a day later
     pub structure_armies: BTreeSet<String>,
+    /// the hour an active land operation was first seen at war with no army group to fight it
+    pub ungrouped_since: Option<GameHour>,
     pub last_divs: usize,
     /// hoi4_front_plan's routes and second lines, and the enemy set it was read for
     pub front_plan: theatre::FrontPlanRead,
@@ -629,6 +631,32 @@ impl UnitsLane {
                     keep
                 });
             }
+            // a group names the armies as they will stand: never an army this same pass merges
+            // away (a live bed: the group of Army 1, 14 and 20 went in the hour Army 1 was merged
+            // into another; refused army_unknown); it goes on the next pass, on the read after
+            // (a live bed: Army 1 took two merges and gave a detach in the pass that grouped it;
+            // the group was refused army_unknown, the game's names already changed)
+            // (only a reshaping that goes now counts: one the ledger holds was sent before and
+            // the guards above wait for the read to show it)
+            let ledger = &self.mem.ledger;
+            let gone: BTreeSet<String> = sp.orders.iter().flat_map(|(o, why)| match o {
+                StructOrder::Merge { from, into } if ledger.may_send(&format!("army:{from}|merge|{into}"), why, hour, 7 * DAY) => vec![from.clone(), into.clone()],
+                StructOrder::Detach { from, into, .. } if ledger.may_send(&format!("army:{from}|spill|{into}"), why, hour, 7 * DAY) => vec![from.clone(), into.clone()],
+                _ => vec![],
+            }).collect();
+            let mut held_group = false;
+            sp.orders.retain(|(o, why)| match o {
+                StructOrder::Group { armies } | StructOrder::Join { armies, .. } if armies.iter().any(|a| gone.contains(a)) => {
+                    self.mem.held_structure.push(format!("group of {} held to the next pass: an army of it is reshaped this pass ({why})", armies.join(", ")));
+                    held_group = true;
+                    false
+                }
+                _ => true,
+            });
+            // the next pass comes as soon as the read shows the reshaping settled, not a day later
+            if held_group {
+                self.mem.structure_day = None;
+            }
             for h in std::mem::take(&mut self.mem.held_structure) {
                 rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": "hold", "reason": h}));
             }
@@ -694,6 +722,24 @@ impl UnitsLane {
             .flat_map(|o| ["army", "source", "target", "into"].map(|k| o.args[k].as_str().map(str::to_string)))
             .flatten()
             .collect();
+        // THE GROUP IS PART OF THE OPERATION: at war in an active land operation with no army
+        // group to fight it, a game day is a fault row naming what the structure waits for
+        let at_war_op = self.mem.ops.iter().any(|o| o.owns() && o.kind == super::ops::Kind::Land && o.enemies.iter().any(|e| w.enemies.contains(e)));
+        if at_war_op && gp.is_empty() {
+            let since = *self.mem.ungrouped_since.get_or_insert(hour);
+            if hour - since >= DAY && (hour - since) % DAY == 0 {
+                let waits: Vec<String> = self.mem.ledger.sent.iter()
+                    .filter(|(k, _)| k.ends_with("|group") || k.contains("|join|") || k.contains("|merge|") || k.contains("|spill|"))
+                    .map(|(k, sv)| format!("{k}: {:?} at {}", sv.state, sv.hour))
+                    .collect();
+                rep.records.push(json!({"kind": "fault", "fault": "structure_not_formed", "code": "structure_not_formed", "hour": hour, "since": since,
+                    "groups": w.groups.iter().map(|g| (g.name.clone(), g.armies.len())).collect::<Vec<_>>(),
+                    "structure_orders": waits, "unsettled": unsettled,
+                    "reason": "at war in a land operation with no army group on its border for a game day: the structure orders and what they wait for"}));
+            }
+        } else {
+            self.mem.ungrouped_since = None;
+        }
         let (go, gr) = super::lines::simple_war(&gp, &w, &mut self.mem.ledger, hour);
         rep.orders.extend(go);
         rep.records.extend(gr);

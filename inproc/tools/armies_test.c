@@ -102,6 +102,25 @@ int main(void) {
           strstr(out, "\"name\":\"1. Armee\",\"parent\":\"00000010:00000001\",\"commander\":null,\"orders\":[77]}") != NULL);
     check("the army group's theatre parent is dropped",
           strstr(out, "\"name\":\"Heeresgruppe Nord\",\"parent\":null,\"commander\":\"von Bock\",\"orders\":[]}") != NULL);
+    /* an army group is a class of its own in the game (10CArmyGroup): read with the army class only, every army's
+     * parent was dropped and no army group listed (a live group of 7 armies: parent null on every army, 48 skipped) */
+    {
+        static army_read r2; static armies_track t2; static char o2[65536];
+        w64(ag, 0x10351b600);
+        armies_read(&f, &of, rd, vt, country, TAG, &r2);
+        armies_track_reset(&t2, 0xabd, TAG); armies_track_update(&t2, &r2);
+        armies_json(&f, &t2, &r2, 0, -1, o2, sizeof o2);
+        check("without the army-group class the army's parent is lost (the live fault)",
+              r2.ng == 1 && strstr(o2, "\"name\":\"1. Armee\",\"parent\":null") != NULL);
+        army_vts vt2 = vt; vt2.army_group = 0x10351b600;
+        armies_read(&f, &of, rd, vt2, country, TAG, &r2);
+        armies_track_reset(&t2, 0xabe, TAG); armies_track_update(&t2, &r2);
+        armies_json(&f, &t2, &r2, 0, -1, o2, sizeof o2);
+        check("with the army-group class: army -> army group, and the group listed",
+              r2.ng == 2 && strstr(o2, "\"name\":\"1. Armee\",\"parent\":\"00000010:00000001\"") &&
+                  strstr(o2, "\"name\":\"Heeresgruppe Nord\",\"parent\":null"));
+        w64(ag, VT_GROUP);
+    }
 
     armies_read(&f, &of, rd, vt, country, TAG, &r);
     check("an unchanged read keeps the generation", armies_track_update(&t, &r) == g1);
