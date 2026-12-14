@@ -16,6 +16,7 @@ pub mod exec_enemy;
 pub mod exec_loop;
 pub mod exec_monitor;
 pub mod exec_pool;
+pub mod exec_value;
 pub mod exec_rules;
 // unit control and operations (seat U, c10): pure lanes over one picture per game hour
 pub mod exec_units;
