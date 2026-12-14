@@ -587,6 +587,30 @@ impl WarGame {
     }
     fn apply(&self, tool: &str, args: &Value) -> bool {
         let mut armies = self.armies.borrow_mut();
+        // an army group's lines go into the group's plan; its execute runs every army of it
+        let group = args["army"].as_str().unwrap_or("").to_string();
+        if let Some(gi) = armies["army_groups"].as_array().and_then(|g| g.iter().position(|x| x["army_group"] == group.as_str())) {
+            let mut n = self.next_order.borrow_mut();
+            *n += 1;
+            let plan = &mut armies["army_groups"][gi]["plan"];
+            match tool {
+                "hoi4_army_front" => plan.as_array_mut().unwrap().push(json!({"id": *n, "kind": "front", "line": {"states": args["own_states"]}, "offensives": []})),
+                "hoi4_army_offensive" => {
+                    let Some(front) = plan.as_array_mut().unwrap().iter_mut().find(|o| o["kind"] == "front") else { return false };
+                    front["offensives"].as_array_mut().unwrap().push(json!({"id": *n, "kind": "offensive", "target": {"states": [args["state_id"]]}}));
+                }
+                "hoi4_army_plan" => {
+                    if plan.as_array().unwrap().is_empty() {
+                        return false;
+                    }
+                    for a in armies["armies"].as_array_mut().unwrap().iter_mut().filter(|a| a["army_group"] == group.as_str()) {
+                        a["plan_executing"] = args["execute"].clone();
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
         let Some(a) = armies["armies"].as_array_mut().unwrap().iter_mut().find(|a| a["army"] == args["army"]) else { return false };
         let mut n = self.next_order.borrow_mut();
         *n += 1;
@@ -676,18 +700,23 @@ fn at_war_every_border_army_gets_a_front_an_offensive_and_executes_within_two_da
     assert!(first("hoi4_army_front").is_some_and(|h| h <= 1), "fronts in the war's first hours");
     assert!(first("hoi4_army_offensive").is_some_and(|h| h <= 2), "offensives once the fronts stand");
     assert!(first("hoi4_army_plan").is_some_and(|h| h <= 26), "the plan executes within the first day's wait");
+    // the simple plan: the army group on the border has ONE front and ONE offensive, and every
+    // army of it attacks; an army outside the group holds its piece with a front of its own
     let armies = game.armies.borrow();
+    let g = &armies["army_groups"][0];
+    let gplan = g["plan"].as_array().unwrap();
+    assert_eq!(gplan.iter().filter(|o| o["kind"] == "front").count(), 1, "one group front: {gplan:?}");
+    assert_eq!(gplan.iter().map(|o| o["offensives"].as_array().unwrap().len()).sum::<usize>(), 1, "one group offensive: {gplan:?}");
     for a in armies["armies"].as_array().unwrap() {
-        let plan = a["plan"].as_array().unwrap();
-        assert!(plan.iter().any(|o| o["kind"] == "front"), "{} has a front", a["army"]);
-        assert!(plan.iter().any(|o| !o["offensives"].as_array().unwrap().is_empty()), "{} has an offensive", a["army"]);
-        assert_eq!(a["plan_executing"], json!(true), "{} attacks", a["army"]);
         assert!(a["divisions"].as_array().unwrap().len() <= a["division_limit"].as_u64().unwrap() as usize);
+        if a["army_group"] == g["army_group"] && !a["divisions"].as_array().unwrap().is_empty() {
+            assert_eq!(a["plan_executing"], json!(true), "{} attacks", a["army"]);
+        }
     }
     // nothing sent twice
     let fronts: Vec<&Value> = sent.iter().filter(|s| s.1 == "hoi4_army_front").map(|s| &s.2["army"]).collect();
     let uniq: BTreeSet<String> = fronts.iter().map(|v| v.to_string()).collect();
-    assert_eq!(uniq.len(), fronts.len(), "one front per army");
+    assert_eq!(uniq.len(), fronts.len(), "one front per army or group");
     assert!(judged > 0);
     assert_eq!(core.pending(), 0);
 }

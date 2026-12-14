@@ -72,6 +72,9 @@ pub struct UnitsMemory {
     pub states_bodies: Vec<std::sync::Arc<Value>>,
     /// structure orders held at war because they would strip a border (reported, then cleared)
     pub held_structure: Vec<String>,
+    /// the armies of the operations' groups in the last hour: an operation ended this hour (by
+    /// its assessment) is fought again the next by a new one; no division leaves its group between
+    pub group_armies: BTreeSet<String>,
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
@@ -413,6 +416,13 @@ impl UnitsLane {
                     }
                     op.source = format!("{}; objectives: hoi4_front_plan routes", op.source);
                 }
+                // an operation ended by its own assessment (Done, kept for the record) never blocks
+                // a war that still exists: the new one takes its place at once
+                if let Some(i) = self.mem.ops.iter().position(|o| o.id == op.id && !o.owns()) {
+                    rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "restart",
+                        "reason": "the war still exists after the operation ended: fought again by a new one at once"}));
+                    self.mem.ops.remove(i);
+                }
                 if !self.mem.ops.iter().any(|o| o.id == op.id) {
                     rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "start",
                         "reason": op.source, "value": {"axes": op.axes.len(), "armies": op.armies()}}));
@@ -515,7 +525,22 @@ impl UnitsLane {
             intents.extend(theatre::port_guards(&w, &m, &reserve, plan));
         }
         intents.extend(out.intents.clone());
-        let cp = ControlParams::from_plan(plan);
+        // the active operations' group plans (one group front, one group offensive, executed);
+        // their armies are never stood down on odds alone: a stop is the operation's, recorded
+        let gp = super::lines::group_plans(&self.mem.ops, &w, &m);
+        // an order pending past its settle is judged from the armies read, never left for ever
+        rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
+        let mut cp = ControlParams::from_plan(plan);
+        let now_grouped: BTreeSet<String> = gp.iter().flat_map(|p| p.armies.iter().cloned()).collect();
+        cp.never_stop = now_grouped.union(&self.mem.group_armies).cloned().collect();
+        self.mem.group_armies = now_grouped;
+        for p in &gp {
+            for a in &p.armies {
+                if let Some((false, why)) = out.armies_want.get(a) {
+                    rep.records.push(json!({"kind": "operation_stop", "operation": p.op, "army": a, "hour": hour, "reason": why}));
+                }
+            }
+        }
         let mut hops = Hops::new(&w);
         let c = control::control_with(&w, &m, &a, &intents, &out.armies_want, &cp, &mut self.mem.ledger, &mut hops, hour);
         let t_control = t0.elapsed().as_secs_f64() * 1e3;
@@ -539,6 +564,15 @@ impl UnitsLane {
             // armies behind the line move freely (live q52: East Prussia uncovered while armies
             // re-formed, Poland walked into an empty German state)
             let border = super::lines::hostile_border(&m);
+            // no division leaves an operation's group for an army outside it while it runs
+            let grouped: BTreeSet<String> = cp.never_stop.clone();
+            sp.orders.retain(|(o, why)| match o {
+                StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } if grouped.contains(from) && !grouped.contains(into) => {
+                    self.mem.held_structure.push(format!("{from} -> {into} held: {from} is in a running operation's group: {why}"));
+                    false
+                }
+                _ => true,
+            });
             if !border.is_empty() {
                 let stands = |n: &str| w.army_index.get(n).map(|i| w.armies[*i].states.keys().copied().collect::<BTreeSet<u32>>()).unwrap_or_default();
                 sp.orders.retain(|(o, why)| {
@@ -619,7 +653,10 @@ impl UnitsLane {
             .flat_map(|o| ["army", "source", "target", "into"].map(|k| o.args[k].as_str().map(str::to_string)))
             .flatten()
             .collect();
-        let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &reshaped);
+        let (go, gr) = super::lines::simple_war(&gp, &w, &mut self.mem.ledger, hour);
+        rep.orders.extend(go);
+        rep.records.extend(gr);
+        let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &reshaped, &gp);
         rep.orders.extend(lo);
         rep.records.extend(lr);
         // sea operations: draw in Prepare, launch at the attack, then build up
