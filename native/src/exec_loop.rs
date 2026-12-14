@@ -12,8 +12,9 @@
 //!    place orders are checked), then ONE batch out (`hoi4_orders`, or one call an order where the
 //!    server has none);
 //! 6. a decision record for every choice, refusal and hold (`RUN/decisions.jsonl`);
-//! 7. the speed policy: the fastest speed at which every game hour is captured, decided and
-//!    ordered, lowered on measured lag ([`SpeedPolicy`]).
+//! 7. the clock: the plan's top speed, written only when the clock is the core's
+//!    ([`clock_ours`], [`SpeedPolicy`]); an hour's work that does not fit before the next is shed
+//!    by priority ([`shed_plan`]), never paid for with a slower game.
 //!
 //! Orders return at once; their effect is judged from the next picture.
 
@@ -25,7 +26,7 @@ use crate::exec_core::{
 use crate::exec_rules::{check_all, rules, Ledger, Rule};
 use crate::plan_run::{GameHour, Tools};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -100,8 +101,13 @@ pub struct HourReport {
     pub speed: Option<u8>,
     pub speed_reason: Option<String>,
     pub speed_verdict: Option<Value>,
-    /// which term decided the speed this hour (input_route, units_at_war, owner_orders_only, nothing waits)
+    /// the clock's term this hour: top (the clock is ours: the plan's top speed) or clock_not_ours
     pub speed_term: Option<String>,
+    /// why the old tick's work waits (telemetry; it sets no speed)
+    pub tick_wait: Option<String>,
+    /// the lanes skipped this hour because the hour's work did not fit before the next (load
+    /// shedding, lowest urgency first), each with the game hours it has been skipped running
+    pub shed: Vec<Value>,
     pub speed_hours: BTreeMap<String, GameHour>,
     pub faults: Vec<String>,
 }
@@ -113,59 +119,34 @@ impl HourReport {
             "ms": {"picture": self.picture_ms, "picture_parts": self.picture_parts, "decide": self.decide_ms, "lanes": self.lanes_ms, "records": self.records_ms, "send": self.send_ms, "total": self.total_ms, "between": self.between},
             "lanes": self.lanes_run, "sent": self.sent, "alone": self.alone, "unreceipted": self.unreceipted,
             "refused": self.refused, "deferred": self.deferred,
-            "judged": self.judged, "settled_at_send": self.settled_at_send, "speed_order": self.speed_order, "missed_with_work": self.missed_with_work, "speed": self.speed, "speed_reason": self.speed_reason, "speed_verdict": self.speed_verdict, "speed_term": self.speed_term, "speed_hours": self.speed_hours, "faults": self.faults})
+            "judged": self.judged, "settled_at_send": self.settled_at_send, "speed_order": self.speed_order, "missed_with_work": self.missed_with_work, "speed": self.speed, "speed_reason": self.speed_reason, "speed_verdict": self.speed_verdict, "speed_term": self.speed_term, "tick_wait": self.tick_wait, "shed": self.shed, "speed_hours": self.speed_hours, "faults": self.faults})
     }
 }
 
-/// The speed policy ("as fast as possible always"): the highest speed at which
-/// every game hour is fully captured, decided and ordered; lower only on measured lag.
+/// THE SPEED WRITER (the owner: "as fast as possible always"; and the clock is the agent's only
+/// when it owns it: see [`clock_ours`]). When the core owns the clock it asks for the plan's top
+/// speed (`max`) and keeps it. Nothing lowers it: work that does not fit before the next game hour
+/// is shed by priority (the hour's load shedding, [`shed_plan`]), never paid for with a slower
+/// game. A paused game gets no speed write (a pause is [`PauseWatch`]'s).
 ///
-/// Measured: the wall milliseconds a game hour lasts at each speed seen, and the loop's own
-/// milliseconds an hour. Lag = an hour that went by unseen (the picture advanced by more than one
-/// hour). One lagged hour in the window steps the speed down at once; a full window (one game day)
-/// with no lag and the loop's slowest hour fitting inside the next speed's hour steps it up. A speed
-/// never measured is assumed to halve the hour of the one below it (stated, replaced by the
-/// measurement as soon as it runs there).
+/// Measured, for the shedding budget and the rows: the wall milliseconds a game hour lasts at each
+/// speed seen (a speed never measured is assumed to halve the hour of the one below it, replaced
+/// by the measurement as soon as it runs there).
 #[derive(Clone, Debug)]
 pub struct SpeedPolicy {
     pub max: u8,
     hour_ms: BTreeMap<u8, f64>,
-    loop_ms: VecDeque<f64>,
-    lagged: VecDeque<bool>,
-    last_change: Option<GameHour>,
     /// the last running picture: its hour, wall time and the speed it showed
     last_seen: Option<(GameHour, Instant, u8)>,
-    /// the speed the policy last asked for and why (for the decision record)
+    /// the speed the writer last asked for and why (for the decision record)
     pub last_reason: String,
-    /// work the core cannot fit (the reason), until nothing waits
-    pressure: Option<String>,
-    /// the measured wall ms of one core cycle (row to row), smoothed
+    /// the measured wall ms of one core cycle (its own work per game hour), smoothed
     pub cycle_ms: f64,
     asked: Option<(u8, GameHour)>,
-    paused_since: Option<Instant>,
-    /// game hours spent at each speed (0: paused)
-    /// ("paused", or "speed N" on the game's own 1..5 scale)
+    /// game hours spent at each speed ("paused", or "speed N" on the game's own 1..5 scale)
     pub hours_at: BTreeMap<String, GameHour>,
     /// the clock as the last read showed it: the hours up to the next read went at it
     counted: Option<(Option<u8>, bool)>,
-    /// the operation running (set by the core from the units lane each hour): while one runs
-    /// the war speed is held
-    pub operation: Option<String>,
-    /// the war speed while the operation runs: (internal speed, the start of its current game
-    /// day of judging, the hours of that day in which waiting work went unseen)
-    war: Option<(u8, GameHour, u32)>,
-    /// set by the core each hour: at war, game hours went by unseen while unit orders waited
-    pub war_miss: bool,
-    /// set by the core each hour: the player is at war
-    pub at_war: bool,
-    /// set by the core each hour from the old tick's waiting fact (`tick:waiting`): why tick
-    /// work waits (its steps with an order due, or lanes a game day without a turn); None when
-    /// nothing of the tick's is due
-    pub tick_wait: Option<String>,
-    /// the ceiling the tick's waiting work sets: (internal speed, the hour it last moved)
-    tick_cap: Option<(u8, GameHour)>,
-    /// the ceiling's last reason
-    pub tick_last: String,
 }
 
 impl Default for SpeedPolicy {
@@ -176,33 +157,23 @@ impl Default for SpeedPolicy {
             // the read's own `paused` flag (a live 1939 war bed: 0 read as paused, the bed crawled at speed 1)
             max: 4,
             hour_ms: BTreeMap::new(),
-            loop_ms: VecDeque::new(),
-            lagged: VecDeque::new(),
-            last_change: None,
             last_seen: None,
             last_reason: String::new(),
-            pressure: None,
             cycle_ms: 0.0,
             asked: None,
-            paused_since: None,
             hours_at: BTreeMap::new(),
             counted: None,
-            operation: None,
-            war: None,
-            war_miss: false,
-            at_war: false,
-            tick_wait: None,
-            tick_cap: None,
-            tick_last: String::new(),
         }
     }
 }
 
 /// Why the old tick's work waits, from its waiting fact (`tick:waiting`, written when a tick run
 /// ends): its steps with an order due (`order_due`), or the lanes a game day without a turn (the
-/// fact's `lanes_without_turn` when it carries them; else a fact a game day old: no tick run
-/// ended in a game day, so no lane had a turn). No fact: the tick is not hosted, nothing waits.
-pub fn tick_wait(fact: Option<&Value>, hour: GameHour) -> Option<String> {
+/// fact's `lanes_without_turn` when it carries them; else a fact a game day old while NO tick run
+/// is in progress: no lane had a turn). A run in progress (`running`: started, not ended; a live
+/// war bed's runs lasted 24-56 game hours) is work going on, never starvation. Telemetry only: it
+/// sets no speed. No fact: the tick is not hosted, nothing waits.
+pub fn tick_wait(fact: Option<&Value>, hour: GameHour, running: bool) -> Option<String> {
     let f = fact?;
     let at = f["hour"].as_i64()?;
     let steps = f["steps"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
@@ -213,43 +184,44 @@ pub fn tick_wait(fact: Option<&Value>, hour: GameHour) -> Option<String> {
     if !starved.is_empty() {
         return Some(format!("{} tick lanes a game day without a turn: {}", starved.len(), starved.iter().take(6).copied().collect::<Vec<_>>().join(", ")));
     }
-    (hour - at >= DAY).then(|| format!("no tick run ended for {} game hours: no tick lane had a turn", hour - at))
+    (!running && hour - at >= DAY).then(|| format!("no tick run ended for {} game hours and none is in progress: no tick lane had a turn", hour - at))
 }
 
+/// WHETHER THE CORE OWNS THE GAME CLOCK (the owner: multiplayer compatibility is fundamental; the
+/// agent operates while the game advances independently). Only when the plan's `speed.owner` is
+/// "agent" (the default; the same key the plan's own speed rule reads) AND the session is single
+/// player: a host's or a client's clock, or a session not yet known, is someone else's. Err: why
+/// not, for the telemetry row that takes the place of every clock write.
+pub fn clock_ours(plan: &Value, session: &str) -> std::result::Result<(), String> {
+    if plan["speed"]["owner"] == json!("none") {
+        return Err("the plan's speed.owner is none".into());
+    }
+    if session != "single_player" {
+        let s = if session.is_empty() { "unknown" } else { session };
+        return Err(format!("the session is {s}, not single player: the clock runs as its owner sets it"));
+    }
+    Ok(())
+}
 
 impl SpeedPolicy {
-    /// The window: one game day of hours.
-    pub const WINDOW: usize = DAY as usize;
     /// Wall seconds an unexplained pause stands in an unattended run before the core undoes it
     /// (the default of the plan's `speed.pause_grace_s`).
     pub const PAUSE_GRACE_S: u64 = 45;
+    /// The same speed is asked again only after this many game hours without it (no order churn
+    /// while a write is on its way).
+    pub const ASK_AGAIN_HOURS: GameHour = 6;
 
-    /// Feeds one picture: its hour, the game speed and pause, the loop's milliseconds for the
-    /// previous hour. `now` is the wall clock of the picture.
-    pub fn observe(
-        &mut self,
-        hour: GameHour,
-        speed: Option<u8>,
-        paused: bool,
-        loop_ms: f64,
-        now: Instant,
-    ) {
+    /// Feeds one picture: its hour, the game speed and pause. `now` is the wall clock of the
+    /// picture.
+    pub fn observe(&mut self, hour: GameHour, speed: Option<u8>, paused: bool, now: Instant) {
         // an hour's length is measured only from an interval that ran wholly at one speed: both
         // pictures show it (a live war bed booked intervals that changed speed inside them to the
-        // new speed: the second speed's entry was polluted and the policy skipped it)
+        // new speed: the second speed's entry was polluted)
         if let (Some((h0, t0, s0)), Some(s), false) = (self.last_seen, speed, paused) {
             if hour > h0 && s0 == s {
                 let per = now.duration_since(t0).as_secs_f64() * 1000.0 / (hour - h0) as f64;
                 let e = self.hour_ms.entry(s).or_insert(per);
                 *e = 0.8 * *e + 0.2 * per;
-                self.lagged.push_back(hour - h0 > 1);
-                self.loop_ms.push_back(loop_ms);
-                while self.lagged.len() > Self::WINDOW {
-                    self.lagged.pop_front();
-                }
-                while self.loop_ms.len() > Self::WINDOW {
-                    self.loop_ms.pop_front();
-                }
             }
         }
         match (paused, speed) {
@@ -258,14 +230,9 @@ impl SpeedPolicy {
         }
     }
 
-    /// One game hour's core work (ms), smoothed (the peace rule's fit under pressure).
+    /// One game hour's core work (ms), smoothed.
     pub fn cycle(&mut self, c: f64) {
         self.cycle_ms = if self.cycle_ms > 0.0 { 0.7 * self.cycle_ms + 0.3 * c } else { c };
-    }
-
-    /// The fastest speed (at most `top`) whose game hour, measured or derived, holds `cycle` ms.
-    fn fits(&self, top: u8, cycle: f64) -> Option<u8> {
-        (0..=top).rev().find(|v| self.hour_ms_at(*v).is_some_and(|h| h >= cycle))
     }
 
     /// The wall milliseconds of one game hour at `speed`: measured, or half the measured speed
@@ -282,164 +249,23 @@ impl SpeedPolicy {
         Some(v * f64::from(1u32 << (s - speed).min(8)))
     }
 
-    /// THE SPEED POLICY (one place, one writer; the owner, 13 Dec: "as fast as possible
-    /// always"). The target is the game's top speed (`max`). The core lowers it by ONE step only
-    /// while a lane has work it cannot fit (`pressure`: at war, an hour went by unseen while
-    /// orders waited for their judgement), and raises it back to the top as soon as nothing
-    /// waits. Hours missed with nothing due never count. A paused game gets no order here: the
-    /// core's PauseWatch undoes a pause our own order made and leaves anyone else's. Returns the
-    /// order's args and records the reason.
-    pub fn want(&mut self, hour: GameHour, speed: Option<u8>, paused: bool, pressure: Option<String>, hold: bool, now: Instant) -> Option<Value> {
+    /// The writer's intent this hour: the plan's top speed when the game runs below it (asked
+    /// again only after [`Self::ASK_AGAIN_HOURS`]); None at the top, paused, or unread. The caller
+    /// writes it only when the clock is ours ([`clock_ours`]); otherwise it becomes a row.
+    pub fn want(&mut self, hour: GameHour, speed: Option<u8>, paused: bool) -> Option<Value> {
         let s = speed?;
-        // THE OLD TICK'S WAITING WORK SETS A CEILING, ONE STEP AT A TIME (q67 beds: the tick ran
-        // 4 times in 5 peace days and once a game day at war, every lane a game day without a
-        // turn each day, while the speed stood at the top 775 of 777 and 2,173 of 2,789 hours):
-        // down one when tick work with an order due waits or a lane went a game day without a
-        // turn, and down one more each further game day it still does; up one after a game day
-        // with none; the ceiling goes when it is back at the top (then nothing of the tick's is
-        // due and the top is the speed)
-        if !paused {
-            let top = self.max;
-            let cap = match (self.tick_cap, &self.tick_wait) {
-                (None, Some(why)) => {
-                    let v = s.min(top).saturating_sub(1);
-                    self.tick_reason(format!("the old tick's work waits ({why}): one step down"), hour);
-                    Some((v, hour))
-                }
-                (Some((v, at)), Some(why)) if hour - at >= DAY => {
-                    self.tick_reason(format!("the old tick's work still waits a game day on ({why}): one step down"), hour);
-                    Some((v.saturating_sub(1), hour))
-                }
-                (Some((v, at)), None) if hour - at >= DAY => {
-                    if v + 1 >= top {
-                        self.tick_reason("a game day with none of the old tick's work waiting: the ceiling goes".into(), hour);
-                        None
-                    } else {
-                        self.tick_reason("a game day with none of the old tick's work waiting: one step up".into(), hour);
-                        Some((v + 1, hour))
-                    }
-                }
-                (c, _) => c,
-            };
-            self.tick_cap = cap;
-        }
-        let want = self.want_below_cap(hour, s, paused, pressure, hold, now);
-        // (a paused game gets no speed write: a pause is the pause watch's)
-        if paused {
-            return want;
-        }
-        let Some((cap, _)) = self.tick_cap else { return want };
-        // the ceiling applies to what the rules want and to the speed the game runs at
-        let target = want.as_ref().and_then(|w| w["speed"].as_u64()).map_or(s, |v| v as u8);
-        if target <= cap {
-            return want;
-        }
-        if s == cap || self.asked.is_some_and(|(a, h)| a == cap && hour - h < 6) {
-            return None;
-        }
-        self.asked = Some((cap, hour));
-        self.last_change = Some(hour);
-        self.last_reason = format!("{} (ceiling: the game's speed {})", self.tick_last, u32::from(cap) + 1);
-        Some(json!({"speed": cap}))
-    }
-
-    fn tick_reason(&mut self, why: String, hour: GameHour) {
-        self.tick_last = format!("hour {hour}: {why}");
-    }
-
-    fn want_below_cap(&mut self, hour: GameHour, s: u8, paused: bool, pressure: Option<String>, hold: bool, now: Instant) -> Option<Value> {
-        if paused {
-            // a pause is undone only when an order of ours began it (PauseWatch); one nobody of
-            // ours made is left alone: the speed writer neither resumes it nor writes over it
-            let _ = (hold, now);
-            self.paused_since.get_or_insert(now);
-            return None;
-        }
-        self.paused_since = None;
         let top = self.max;
-        // pressure holds while it lasts; it clears only when nothing waits
-        if let Some(why) = pressure {
-            self.pressure = Some(why);
-        }
-        // WHILE AN OPERATION RUNS THE SPEED IS JUDGED BY WHAT DELAY COSTS, ONE STEP AT A TIME
-        // (a live war bed: the speed held to the day's slowest core hour sat at the slowest
-        // speed for 579 of 1,118 hours, 26.4 s of wall per game day, the core idle 92% of it).
-        // The measure is the game hours in which unit orders waited and went unseen: a single
-        // such hour in a game day passes; a second steps the speed DOWN one; a whole game day
-        // without one steps it UP one. Hours missed while nothing waited cost nothing: a group
-        // plan executing by itself runs at the top speed, the core judging what it can. Input
-        // orders never move it (the input worker sets the speed its own order needs).
-        // at war with or without an operation the lane names (a live bed with no army group
-        // published none: the peace rule ran and jumped to the top on one quiet hour)
-        if let Some(op) = self.operation.clone().or_else(|| self.at_war.then(|| "war".to_string())) {
-            let (mut v, mut start, mut misses) = self.war.unwrap_or((s.min(top), hour, 0));
-            if self.war_miss {
-                misses += 1;
-            }
-            let mut why = None;
-            if misses >= 2 && v > 0 {
-                why = Some(format!("operation {op}: {misses} game hours today with unit orders waiting went unseen at the game's speed {}: one step down", u32::from(v) + 1));
-                v -= 1;
-                start = hour;
-                misses = 0;
-            } else if hour - start >= DAY {
-                if misses == 0 && v < top {
-                    why = Some(format!("operation {op}: a game day at the game's speed {} with no hour of waiting work unseen: one step up", u32::from(v) + 1));
-                    v += 1;
-                }
-                start = hour;
-                misses = 0;
-            }
-            self.war = Some((v.min(top), start, misses));
-            if let Some(w) = why {
-                self.last_reason = w;
-            } else if self.last_reason.is_empty() || !self.last_reason.starts_with("operation") {
-                self.last_reason = format!("operation {op}: the speed it ran at, judged by unseen hours of waiting work");
-            }
-            let v = v.min(top);
-            if s == v || self.asked.is_some_and(|(a, h)| a == v && hour - h < 6) {
-                return None;
-            }
-            self.asked = Some((v, hour));
-            self.last_change = Some(hour);
-            return Some(json!({"speed": v}));
-        }
-        self.war = None;
-        // under pressure: the fastest speed whose measured game hour is no shorter than the
-        // core's measured cycle (every hour with work seen); a speed never measured is assumed
-        // to halve the hour of the one below it (hour_ms_at); with nothing measured, one step
-        let (target, why) = match &self.pressure {
-            Some(w) => {
-                let fits = self.fits(top, self.cycle_ms);
-                match (fits, self.cycle_ms > 0.0) {
-                    (Some(v), true) => (v, format!("{w}: the core's cycle {:.0} ms fits a game hour at speed {} ({:.0} ms)",
-                        self.cycle_ms, u32::from(v) + 1, self.hour_ms_at(v).unwrap_or(0.0))),
-                    (None, true) if self.hour_ms_at(0).is_some() => (0, format!("{w}: the core's cycle {:.0} ms is longer than a game hour at every speed (slowest {:.0} ms)",
-                        self.cycle_ms, self.hour_ms_at(0).unwrap_or(0.0))),
-                    _ => (top.saturating_sub(1), format!("one step below the top: {w} (no game hour measured yet)")),
-                }
-            }
-            None => (top, format!("nothing waits: the top speed (core cycle {:.0} ms, game hour at the top {})",
-                self.cycle_ms, self.hour_ms_at(top).map_or("unmeasured".to_string(), |h| format!("{h:.0} ms")))),
-        };
-        // the same speed is asked again only after six game hours without it (no order churn)
-        if s == target || self.asked.is_some_and(|(v, h)| v == target && hour - h < 6) {
+        if paused || s == top || self.asked.is_some_and(|(v, h)| v == top && hour - h < Self::ASK_AGAIN_HOURS) {
             return None;
         }
-        self.asked = Some((target, hour));
-        self.last_change = Some(hour);
-        self.last_reason = why;
-        Some(json!({"speed": target}))
+        self.asked = Some((top, hour));
+        self.last_reason = format!("as fast as possible: the plan's top speed {} (the game ran at {})", u32::from(top) + 1, u32::from(s) + 1);
+        Some(json!({"speed": top}))
     }
 
     /// The last ask was not taken: the next hour may ask again.
     pub fn forget_ask(&mut self) {
         self.asked = None;
-    }
-
-    /// Nothing waits any more: the pressure clears (the next `want` raises to the top).
-    pub fn clear(&mut self) {
-        self.pressure = None;
     }
 
     /// Game hours at each speed, for the row totals: the hours since the last read went at the
@@ -530,11 +356,28 @@ impl PauseWatch {
     /// `window`: an event or menu the picture shows open (the game's own pause: answered by the
     /// events lane, unpaused by the core). `grace`: in an unattended run (the plan's
     /// `speed.alone`), the wall seconds after which an unexplained pause is undone; None in an
-    /// attended run (a human's pause is never fought).
+    /// attended run (a human's pause is never fought). `not_ours`: why the clock is not the
+    /// core's ([`clock_ours`]): then no pause is ever undone; a pause that begins is one row
+    /// (what the core would have asked, and why it does not), its cause still a fault when it was
+    /// an order of ours.
     #[allow(clippy::too_many_arguments)]
-    pub fn look(&mut self, hour: GameHour, paused: bool, orders: &[String], window: Option<&str>, grace: Option<u64>, now: Instant,
-        rows: &mut Vec<Value>, faults: &mut Vec<String>) -> PauseAct {
-        self.running = Some(!paused);
+    pub fn look(&mut self, hour: GameHour, paused: bool, orders: &[String], window: Option<&str>, grace: Option<u64>, not_ours: Option<&str>,
+        now: Instant, rows: &mut Vec<Value>, faults: &mut Vec<String>) -> PauseAct {
+        let was = self.running.replace(!paused);
+        if let (Some(why), true) = (not_ours, paused) {
+            self.ours = None;
+            if was != Some(false) {
+                let cause = if !orders.is_empty() { Some(orders.join(",")) } else { window.map(|w| format!("window:{w}")) };
+                if !orders.is_empty() {
+                    faults.push(format!("pause_by_our_order:{}", orders.join(",")));
+                }
+                self.theirs = true;
+                rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "clock_not_ours", "cause": cause,
+                    "would_ask": cause.as_ref().map(|_| json!({"paused": false})),
+                    "why": format!("the game paused; {why}: no unpause is written, the core keeps judging")}));
+            }
+            return PauseAct::Nothing;
+        }
         if !paused {
             if let Some((cause, tries)) = self.ours.take() {
                 rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_undone", "cause": cause, "tries": tries,
@@ -571,7 +414,8 @@ impl PauseWatch {
         }
         // the game's own pause: a window open at it (an event, a menu): the events lane answers
         // it, the core unpauses
-        if let Some(win) = window {
+        // (an attended run leaves it to the human: the gate of every unexplained pause)
+        if let (Some(win), Some(_)) = (window, grace) {
             self.theirs = false;
             rows.push(json!({"v": 1, "hour": hour, "by": "core:pause", "kind": "pause_by_open_window", "window": win,
                 "why": "the game paused with a window open: the events lane answers it and the core unpauses"}));
@@ -599,6 +443,61 @@ impl PauseWatch {
                 else { "the game was paused with no order of ours around it: left alone (an attended run); the core keeps judging" }}));
         PauseAct::Nothing
     }
+}
+
+/// Lanes never shed, with why: their orders lose ground by the hour.
+pub const NEVER_SHED: &[(&str, &str)] = &[
+    ("units", "unit orders lose ground by the game hour: a division without its current order"),
+    ("events", "an open event holds its answer and, with the game's pause on events, the clock"),
+];
+
+/// One due lane's load for the hour's shedding.
+#[derive(Clone, Debug)]
+pub struct LaneLoad {
+    pub name: &'static str,
+    /// its registration place (a lower place is more urgent: the owners' order is their declared
+    /// urgency, see exec_owner_lanes::lanes)
+    pub index: usize,
+    /// its decide's measured wall ms (0 until measured: it runs)
+    pub cost_ms: f64,
+    /// game hours it has been skipped running: it rises one place an hour
+    pub skipped: GameHour,
+    /// due at most once a game day (measured): shed last, a skip costs it a whole day
+    pub daily: bool,
+}
+
+/// THE HOUR'S LOAD SHEDDING. `spent_ms` of the hour is gone (the picture); `budget_ms` is the wall
+/// of a game hour at the speed the game runs (None: paused or unmeasured, everything runs). The
+/// never-shed lanes run first; the rest by urgency (daily lanes first, then by place less hours
+/// skipped) while their measured cost fits the budget; from the first that does not, every lane
+/// of lower urgency is skipped. Shedding is only for the lanes' own work: when the picture and the
+/// never-shed lanes alone overrun the hour, skipping lanes would not make it fit, and all run.
+/// The most urgent sheddable lane always runs, so with the rise of a skipped lane every lane gets
+/// a turn within as many hours as there are lanes. Returns (indices into `loads` to run, in that
+/// order; indices shed). Pure.
+pub fn shed_plan(loads: &[LaneLoad], spent_ms: f64, budget_ms: Option<f64>) -> (Vec<usize>, Vec<usize>) {
+    let never = |n: &str| NEVER_SHED.iter().any(|(x, _)| *x == n);
+    let mut order: Vec<usize> = (0..loads.len()).collect();
+    order.sort_by_key(|&k| {
+        let l = &loads[k];
+        (!never(l.name), !l.daily, l.index as GameHour - l.skipped, l.index)
+    });
+    let (mut run, mut shed) = (Vec::new(), Vec::new());
+    let fixed = spent_ms + loads.iter().filter(|l| never(l.name)).map(|l| l.cost_ms).sum::<f64>();
+    let budget_ms = budget_ms.filter(|b| fixed <= *b);
+    let mut total = spent_ms;
+    for k in order {
+        let l = &loads[k];
+        let fits = budget_ms.is_none_or(|b| total + l.cost_ms <= b);
+        let first = run.iter().all(|r: &usize| never(loads[*r].name));
+        if never(l.name) || first || (shed.is_empty() && fits) {
+            total += l.cost_ms;
+            run.push(k);
+        } else {
+            shed.push(k);
+        }
+    }
+    (run, shed)
 }
 
 pub fn speed_args(target: &Value, run: &str, hour: GameHour, lease: &str) -> Value {
@@ -960,25 +859,17 @@ fn input_loop(
                 let Some(c) = guard.get_mut(key) else { break };
                 let Some((o, h)) = c.take_ui_first() else { break };
                 let a = c.ui_args(&o, h, &lease);
-                let slow = c.input_speed(&o.tool);
                 c.input_running = Some(o.tool.clone());
-                (o, h, a, slow)
+                (o, h, a)
             };
-            let (o, h, args, slow) = next;
+            let (o, h, args) = next;
             let t = Instant::now();
-            let out = with_input(|| {
-                // the speed that keeps this order inside a game day, set before it (its own key)
-                if let Some((v, why)) = &slow {
-                    let r = write_clock(tools, &json!({"speed": v, "lease_token": lease, "request_id": format!("input-speed:{h}:{}", o.id)}));
-                    eprintln!("[core] {}", json!({"input_speed": v, "for": o.tool, "why": why, "ok": r.is_ok()}));
-                }
-                call_waiting_route(tools, &o.tool, &args, input_rank(&o))
-            });
+            // (the clock is never lowered for an input order: the game runs as fast as it can)
+            let out = with_input(|| call_waiting_route(tools, &o.tool, &args, input_rank(&o)));
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             eprintln!("[core] {}", json!({"input_order": o.tool, "ms": ms, "ok": out.is_ok()}));
             let mut guard = cores.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(c) = guard.get_mut(key) {
-                c.input_ran_ms(&o.tool, ms);
                 c.input_running = None;
                 c.ui_ran(o, h, out);
             }
@@ -1133,7 +1024,16 @@ pub struct Core {
     speed_unwritten: Option<(Value, u32)>,
     /// the input order the worker runs now, and each input tool's measured wall ms (smoothed)
     pub input_running: Option<String>,
-    input_ms: BTreeMap<String, f64>,
+    /// the session type of the newest picture (single_player, host, client, unknown): the clock
+    /// is the core's only in single player ([`clock_ours`])
+    pub session: String,
+    /// the last clock intent turned into a row because the clock is not ours: (intent, hour)
+    clock_row: Option<(String, GameHour)>,
+    /// load shedding: per lane, its decide's smoothed wall ms, the game hours it has been skipped
+    /// running, and its last two due hours (the gap tells a daily lane)
+    lane_cost: BTreeMap<&'static str, f64>,
+    shed_hours: BTreeMap<&'static str, GameHour>,
+    lane_due: BTreeMap<&'static str, (GameHour, GameHour)>,
     /// the game's refusals at the post (tool, code, hour)
     refusals: Vec<Value>,
     /// verdict records of the judging (written with the hour's records)
@@ -1177,7 +1077,11 @@ impl Core {
             last_speed_write_ms: 0.0,
             speed_unwritten: None,
             input_running: None,
-            input_ms: BTreeMap::new(),
+            session: String::new(),
+            clock_row: None,
+            lane_cost: BTreeMap::new(),
+            shed_hours: BTreeMap::new(),
+            lane_due: BTreeMap::new(),
             refusals: Vec::new(),
             judge_records: Vec::new(),
             pause: PauseWatch::default(),
@@ -1199,7 +1103,8 @@ impl Core {
         let grace = (plan["speed"]["alone"] == json!(true))
             .then(|| plan["speed"]["pause_grace_s"].as_u64().unwrap_or(SpeedPolicy::PAUSE_GRACE_S));
         let window = self.open_window.clone();
-        if let PauseAct::Unpause(n) = self.pause.look(hour, paused, &orders, window.as_deref(), grace, Instant::now(), &mut rows, &mut self.pause_faults) {
+        let not_ours = clock_ours(plan, &self.session).err();
+        if let PauseAct::Unpause(n) = self.pause.look(hour, paused, &orders, window.as_deref(), grace, not_ours.as_deref(), Instant::now(), &mut rows, &mut self.pause_faults) {
             let mut args = json!({"paused": false});
             args["request_id"] = json!(format!("{}:unpause:{hour}:{n}", self.run));
             args["lease_token"] = json!(lease);
@@ -1216,6 +1121,18 @@ impl Core {
             eprintln!("[pause] {r}");
         }
         self.judge_records.extend(rows);
+    }
+
+    /// A clock intent the core may not write (the clock is not ours): one row for each new
+    /// intent or reason, again a game day later while it stands.
+    fn clock_intent_row(&mut self, hour: GameHour, intent: &Value, why: &str) -> Option<Value> {
+        let key = format!("{intent}|{why}");
+        if self.clock_row.as_ref().is_some_and(|(k, h)| *k == key && hour - h < DAY) {
+            return None;
+        }
+        self.clock_row = Some((key, hour));
+        Some(json!({"v": 1, "hour": hour, "by": "core:speed", "kind": "clock_not_ours", "would_ask": intent,
+            "intent_why": self.speed.last_reason, "why": why}))
     }
 
     pub fn add_lane(&mut self, lane: Box<dyn Lane>) {
@@ -1277,6 +1194,7 @@ impl Core {
             let n = self.judge(&pic, false).0;
             self.judged_between += n;
             if pic.hour != 0 {
+                self.session = pic.session.clone();
                 self.open_window = open_window(&pic);
                 self.pause_look(tools, plan, pic.hour, clock_speed(&pic).1, lease);
             }
@@ -1290,7 +1208,8 @@ impl Core {
         rep.hours_missed = (rep.advanced - 1).max(0);
         let (speed, paused) = clock_speed(&pic);
         self.speed
-            .observe(pic.hour, speed, paused, self.last_loop_ms, began);
+            .observe(pic.hour, speed, paused, began);
+        self.session = pic.session.clone();
         self.open_window = open_window(&pic);
         self.pause_look(tools, plan, pic.hour, paused, lease);
         rep.faults.append(&mut self.pause_faults);
@@ -1343,10 +1262,43 @@ impl Core {
         let mut orders: Vec<Order> = Vec::new();
         let mut records: Vec<Value> = std::mem::take(&mut self.judge_records);
         let mem_view = self.mem.clone();
-        for l in self.lanes.iter_mut() {
-            if !l.due(&pic, &mem_view) {
-                continue;
+        // LOAD SHEDDING: the hour's work must fit before the next game hour comes (its wall ms at
+        // the speed the game runs, measured); what does not is skipped lowest urgency first
+        // (shed_plan), never paid for with a slower game. A skipped lane is due next hour.
+        let mut loads = Vec::new();
+        for (i, l) in self.lanes.iter().enumerate() {
+            let name = l.name();
+            let skipped = self.shed_hours.get(name).copied().unwrap_or(0);
+            let due = l.due(&pic, &mem_view);
+            if due {
+                let e = self.lane_due.entry(name).or_insert((pic.hour, 0));
+                *e = (pic.hour, pic.hour - e.0);
             }
+            if due || skipped > 0 {
+                let daily = self.lane_due.get(name).is_some_and(|(_, gap)| *gap >= DAY);
+                loads.push(LaneLoad { name, index: i, cost_ms: self.lane_cost.get(name).copied().unwrap_or(0.0), skipped, daily });
+            }
+        }
+        // (only while the game outruns the core: game hours went by unseen since the last picture;
+        // a core that sees every hour has nothing to shed)
+        let budget = if paused || rep.hours_missed == 0 { None } else { speed.and_then(|v| self.speed.hour_ms_at(v)) };
+        let spent = began.elapsed().as_secs_f64() * 1000.0;
+        let (run, shed) = shed_plan(&loads, spent, budget);
+        for &k in &shed {
+            let ld = &loads[k];
+            let h = self.shed_hours.entry(ld.name).or_insert(0);
+            *h += rep.advanced.max(1);
+            rep.shed.push(json!({"lane": ld.name, "skipped_hours": *h, "cost_ms": ld.cost_ms, "daily": ld.daily}));
+        }
+        if !shed.is_empty() {
+            records.push(json!({"v": 1, "hour": pic.hour, "by": "core:shed", "kind": "shed", "lanes": rep.shed, "budget_ms": budget,
+                "spent_ms": spent, "why": "the hour's work did not fit before the next game hour: the lowest-urgency lanes wait (each rises an hour's place a game hour skipped)"}));
+        }
+        let mut by_lane: Vec<Vec<Order>> = vec![Vec::new(); self.lanes.len()];
+        for &k in &run {
+            let i = loads[k].index;
+            let l = &mut self.lanes[i];
+            self.shed_hours.remove(l.name());
             let lane_t = Instant::now();
             let outcomes = self.outcomes.remove(l.name()).unwrap_or_default();
             let broken: Vec<Assumption> = Vec::new();
@@ -1356,7 +1308,10 @@ impl Core {
                 requests,
                 records: lane_records,
             } = l.decide(&pic, &mem_view, plan, &outcomes, &broken);
-            rep.lanes_ms.insert(l.name().to_string(), lane_t.elapsed().as_secs_f64() * 1000.0);
+            let lane_ms = lane_t.elapsed().as_secs_f64() * 1000.0;
+            rep.lanes_ms.insert(l.name().to_string(), lane_ms);
+            let c = self.lane_cost.entry(l.name()).or_insert(lane_ms);
+            *c = 0.7 * *c + 0.3 * lane_ms;
             let unix_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
@@ -1371,7 +1326,7 @@ impl Core {
                 records.push(r);
             }
             rep.lanes_run.push(l.name());
-            orders.extend(o);
+            by_lane[i].extend(o);
             for w in writes {
                 self.mem.insert(w.key, w.value);
             }
@@ -1388,6 +1343,9 @@ impl Core {
                 }
             }
         }
+        // gathered in registration order whatever order they ran in (ties and the batch's
+        // first-come pools keep their order)
+        orders.extend(by_lane.into_iter().flatten());
         orders.extend(self.due_defaults(&pic));
         if guarding {
             let (o, faults) = self.guard_orders(&pic);
@@ -1421,93 +1379,41 @@ impl Core {
         rep.deferred = deferred.len();
         rep.refused = refused.len();
 
-        // speed: an order like any other, from the core (the one writer; see SpeedPolicy::want)
-        // the pressure reads the same counter the row prints (missed_with_work): hours missed
-        // while orders waited (a live 1939 declaration bed: 2,147 such hours and the writer said "nothing waits",
-        // its war test read a section shape the picture does not have)
-        let missed = self.last_hour.is_some_and(|h| pic.hour - h > 1);
+        // THE CLOCK (one writer, SpeedPolicy::want): the plan's top speed, written only when the
+        // clock is ours (clock_ours); otherwise every intent is a row. Work that waits never
+        // lowers it (a live war bed: 6.5 s of a 9.95 s game day was the writer holding speed 2-3):
+        // what does not fit an hour is shed by priority in the decide step above.
         let waiting = self.in_flight.len() + self.pending.len() + deferred.len();
-        if waiting == 0 && self.input_running.is_none() && self.ui_queue.iter().all(|(o, _)| o.tool == "hoi4_time") {
-            self.speed.clear();
-        }
         // THE CORE'S OWN WORK PER GAME HOUR, smoothed: the last hour's row less its clock write,
-        // plus the same-hour pictures and probes since. Never the wall between rows: at a slow
-        // speed that is the game's own hour (a live war bed at speed 1: a 2 s game hour read as
-        // a 2-3 s cycle, no speed "fitted" it, and the writer kept speed 1 for the whole bed)
+        // plus the same-hour pictures and probes since (never the wall between rows: at a slow
+        // speed that is the game's own hour)
         if self.last_hour.is_some() {
             let c = (self.last_loop_ms - self.last_speed_write_ms).max(0.0) + self.same_hour.1 + self.probes.1;
             self.speed.cycle(c);
         }
         self.last_speed_write_ms = 0.0;
-        // an order with ONLY an input route is work that does not fit the top speed: the writer
-        // steps down while it waits for the slow path and back once it ran
-        let mut input_only: Vec<&str> = self.ui_queue.iter().map(|(o, _)| o.tool.as_str()).filter(|t| *t != "hoi4_time").collect();
-        if let Some(t) = &self.input_running {
-            input_only.push(t.as_str());
-        }
-        // WHAT AN HOUR OF DELAY COSTS, by the orders themselves: at war, unit orders and verdicts
-        // lose ground by the hour (each waiting unit order is a division or army without its
-        // current order); an owner lane's order (research, construction, production, politics)
-        // a few hours late costs those hours of one slot, a few hundredths of the slot's day,
-        // never more than the wall time a slower speed costs the whole run. So the writer steps
-        // down only for unit orders waiting at war across an unseen hour, or for an input-route
-        // order (always, for its duration); the row names the term that decided.
-        let at_war = pic
-            .get("wars")
-            .is_some_and(|w| w["wars"]["enemies"].as_array().or(w["enemies"].as_array()).is_some_and(|e| !e.is_empty()));
-        let units_waiting = self.in_flight.values().filter(|(o, _)| o.lane == "units").count()
-            + self.pending.iter().filter(|p| p.order.lane == "units").count()
-            + deferred.iter().filter(|(o, _)| o.lane == "units").count();
-        let owners_waiting = waiting.saturating_sub(units_waiting);
-        let unseen = pic.hour - self.last_hour.unwrap_or(pic.hour);
-        let (pressure, term) = if !input_only.is_empty() {
-            (Some(format!("input-route order running or queued: {}", input_only.join(", "))), "input_route")
-        } else if missed && at_war && units_waiting > 0 {
-            (Some(format!("at war {unseen} game hours went by unseen while {units_waiting} unit orders waited")), "units_at_war")
-        } else if missed && owners_waiting > 0 {
-            (None, "owner_orders_only: an hour late costs an hour of a slot, not worth a slower game")
-        } else {
-            (None, "nothing waits")
-        };
-        if pressure.is_none() && units_waiting == 0 && input_only.is_empty() {
-            self.speed.clear();
-        }
-        rep.speed_term = Some(term.to_string());
-        let hold = plan["speed"]["hold_pause"] == json!(true)
-            || self.record.as_ref().and_then(|r| r.parent()).is_some_and(|d| d.join("HOLD").exists());
         if let Some(h) = self.last_hour {
             self.speed.count(speed, paused, pic.hour - h);
         }
         // the plan's ceiling (speed.max, the game's 1..5; a test bed's or a host's wish): the
         // writer never asks above it
         self.speed.max = plan["speed"]["max"].as_u64().map_or(4, |m| (m.clamp(1, 5) - 1) as u8);
-        // the war speed's measure: at war, hours went by unseen while work waited: unit orders in
-        // flight, or what the units lane says is open (a fault row of its own, an execute gate
-        // waiting, an own state the enemy holds): the unseen hours are not free when the core
-        // cannot know what it would have done in them (a live bed: 267 hours missed while unit
-        // orders waited, one own state lost, 544 open fault rows, the speed at the top 97%)
-        let lane_open = self.mem.get("units:operation").filter(|v| v["hour"].as_i64().is_some_and(|h| pic.hour - h <= DAY))
-            .map(|v| v["open"].as_u64().unwrap_or(0)).unwrap_or(0);
-        self.speed.tick_wait = tick_wait(self.mem.get(crate::tick_cadence::WAITING_ROW), pic.hour);
-        self.speed.at_war = at_war;
-        self.speed.war_miss = missed && at_war && (units_waiting > 0 || lane_open > 0);
-        // the operation the units lane runs (its last word within a game day)
-        self.speed.operation = self.mem.get("units:operation").filter(|v| {
-            v["hour"].as_i64().is_some_and(|h| pic.hour - h <= DAY) && v["ops"].as_array().is_some_and(|a| !a.is_empty())
-        }).map(|v| v["ops"].as_array().into_iter().flatten().filter_map(|o| o["op"].as_str()).collect::<Vec<_>>().join(","));
-        // while the input worker runs an order the clock is its own (it set the speed the order
-        // needs): the writer neither writes nor counts a fault, and restores its speed after
-        let worker_owns_clock = self.input_running.is_some();
-        let wanted = if worker_owns_clock { None } else { self.speed.want(pic.hour, speed, paused, pressure, hold, Instant::now()) };
+        rep.tick_wait = tick_wait(self.mem.get(crate::tick_cadence::WAITING_ROW), pic.hour, crate::tick_cadence::other_than_tick());
+        let clock = clock_ours(plan, &pic.session);
+        let wanted = self.speed.want(pic.hour, speed, paused);
         // a write not read back is asked again every hour until the game shows it
-        let retry = self.speed_unwritten.as_ref().map(|(a, _)| a.clone()).filter(|a| !worker_owns_clock && !paused && match a["speed"].as_u64() {
-            Some(w) => speed.map(u64::from) != Some(w) || paused,
-            None => paused,
-        });
-        if wanted.is_none() && retry.is_none() && !worker_owns_clock {
+        let retry = self.speed_unwritten.as_ref().map(|(a, _)| a.clone()).filter(|a| clock.is_ok() && !paused
+            && a["speed"].as_u64().is_some_and(|w| speed.map(u64::from) != Some(w)));
+        if wanted.is_none() && retry.is_none() {
             self.speed_unwritten = None;
         }
-        if let Some(target) = wanted.or(retry) {
+        rep.speed_term = Some(if clock.is_ok() { "top" } else { "clock_not_ours" }.to_string());
+        if let (Err(why), Some(w)) = (&clock, &wanted) {
+            self.speed_unwritten = None;
+            if let Some(r) = self.clock_intent_row(pic.hour, w, why) {
+                records.push(r);
+            }
+        } else if let Some(target) = wanted.or(retry) {
             let want = target["speed"].as_u64().map(|v| v as u8);
             // the clock is written now, by the core itself, under the run's lease like every other
             // core order, and read back from the tool's receipt
@@ -1994,25 +1900,6 @@ impl Core {
     /// Orders still waiting for the picture to show them.
     pub fn pending(&self) -> usize {
         self.pending.len()
-    }
-
-    /// The orders queued for the slow path (taken out: the caller runs them without the lock).
-    /// An input tool's measured duration (smoothed).
-    pub fn input_ran_ms(&mut self, tool: &str, ms: f64) {
-        let e = self.input_ms.entry(tool.to_string()).or_insert(ms);
-        *e = 0.7 * *e + 0.3 * ms;
-    }
-
-    /// The speed to set before an input order: the fastest under the ceiling whose game day
-    /// (24 measured game hours) holds the order's measured duration; None when the current speed
-    /// already does, or nothing is measured.
-    pub fn input_speed(&self, tool: &str) -> Option<(u8, String)> {
-        let d = *self.input_ms.get(tool)?;
-        let v = (0..=self.speed.max).rev().find(|v| self.speed.hour_ms_at(*v).is_some_and(|h| 24.0 * h >= d))?;
-        if v >= self.speed.max {
-            return None;
-        }
-        Some((v, format!("{tool} takes {d:.0} ms: a game day at speed {} holds it", u32::from(v) + 1)))
     }
 
     /// The first queued input-route order, taken off the queue.
