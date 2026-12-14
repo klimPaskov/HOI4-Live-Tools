@@ -519,18 +519,6 @@ impl UnitsLane {
             }
             m.signature = h;
         }
-        // the declaration rule's input: per neighbour, the divisions missing at its war need
-        let mut tags: BTreeSet<&str> = BTreeSet::new();
-        for s in &m.segments {
-            tags.insert(s.tag.as_str());
-        }
-        for t in tags {
-            let rows = m.coverage(&[t]);
-            let missing: usize = rows.iter().map(|r| r.3.saturating_sub(r.2)).sum();
-            rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing,
-                "held": missing == 0,
-                "segments": rows.iter().map(|r| json!([r.0, r.1.name(), r.2, r.3])).collect::<Vec<_>>()})));
-        }
         let t_front = t0.elapsed().as_secs_f64() * 1e3;
         // operations: plan rows, then a computed one for an uncovered war front
         ops::from_plan(plan, &mut self.mem.ops, hour);
@@ -785,6 +773,71 @@ impl UnitsLane {
         for p in gp.iter_mut() {
             for (_, states) in apart.iter().filter(|(op, _)| *op == p.op) {
                 p.border.retain(|s| !states.contains(s));
+            }
+        }
+        // THE DECLARATION RULE'S INPUT: per neighbour, the divisions missing at its war need. The
+        // operation's target is ready once every group of the prepared operation stands fronted
+        // on its border with its offensive (missing 0, "prepared"); any other border counts the
+        // divisions standing and those the allocation sends there that arrive before the plan's
+        // next dated declaration ("en_route"): a border filled by orders already given does not
+        // hold the declaration (a live bed declared days late on divisions marching in)
+        let targets: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
+        let next_declaration: Option<GameHour> = plan["diplomacy"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["action"].as_str() == Some("declare"))
+            .filter_map(|r| crate::plan_predicate::date_hour(r["expect"].as_str()?))
+            .filter(|at| *at >= hour)
+            .min();
+        {
+            let ready = |p: &super::lines::GroupPlan| -> bool {
+                let led = |k: &str| self.mem.ledger.sent.get(&format!("group:{}|{k}", p.group)).is_some_and(|x| x.state == control::SentState::Applied);
+                if p.covers.is_empty() {
+                    return (super::lines::group_front(&w, p) || led("front")) && (super::lines::group_offensive(&w, p).is_some() || led("offensive"));
+                }
+                // a group held for its cover: each attacking army fronted with an offensive of its own
+                p.armies.iter().filter(|a| !p.covers.contains(a)).filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.divs.is_empty()).all(|a| {
+                    let led = |k: &str| self.mem.ledger.sent.get(&format!("army:{}|{k}", a.name)).is_some_and(|x| x.state == control::SentState::Applied);
+                    (a.orders.iter().any(|o| o.kind == "front") || led("front"))
+                        && (a.orders.iter().any(|o| o.kind == "front" && o.children.iter().any(|c| c.kind == "offensive")) || led("offensive"))
+                })
+            };
+            let mut tags: BTreeSet<&str> = BTreeSet::new();
+            for sg in &m.segments {
+                tags.insert(sg.tag.as_str());
+            }
+            for t in tags {
+                let rows = m.coverage(&[t]);
+                let segments: Vec<Value> = rows.iter().map(|r| json!([r.0, r.1.name(), r.2, r.3])).collect();
+                if targets.contains(t) {
+                    let theirs: Vec<&super::lines::GroupPlan> = gp.iter().filter(|p| p.enemies.iter().any(|e| e == t)).collect();
+                    let prepared = !theirs.is_empty() && theirs.iter().all(|p| ready(p));
+                    let short: usize = rows.iter().map(|r| r.3.saturating_sub(r.2)).sum();
+                    let missing = if prepared { 0 } else { short };
+                    rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing, "held": missing == 0,
+                        "prepared": prepared, "groups": theirs.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), "segments": segments})));
+                    continue;
+                }
+                // divisions the allocation holds on each segment of this border, not there yet, that
+                // arrive before the next dated declaration (none when no declaration is dated: no
+                // time bounds their march)
+                let mut en_route: BTreeMap<&str, usize> = BTreeMap::new();
+                for sg in m.segments.iter().filter(|sg| sg.tag == t) {
+                    let there: BTreeSet<&str> = sg.own.iter().map(|i| w.divs[*i].id.as_str()).collect();
+                    let n = a.task.iter().filter(|(d, k)| matches!(k, Task::Hold(x) if *x == sg.key) && !there.contains(d.as_str())).filter(|(d, _)| {
+                        let Some(from) = w.div_index.get(d.as_str()).and_then(|i| w.divs[*i].state) else { return false };
+                        let Some(at) = next_declaration else { return false };
+                        let eta = if from == sg.own_state { Some(0.0) } else {
+                            w.reserve_hours(from, sg.own_state).or_else(|| super::march::straight_hours(&w, &w.march, &w.mover, from, sg.own_state))
+                        };
+                        eta.is_some_and(|h| hour as f64 + h <= at as f64)
+                    }).count();
+                    en_route.insert(sg.key.as_str(), n);
+                }
+                let missing: usize = rows.iter().map(|r| r.3.saturating_sub(r.2 + en_route.get(r.0.as_str()).copied().unwrap_or(0))).sum();
+                rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing, "held": missing == 0,
+                    "prepared": false, "en_route": en_route.values().sum::<usize>(), "by": next_declaration, "segments": segments})));
             }
         }
         // the operations running, for the core's speed writer: a war speed is held while one runs

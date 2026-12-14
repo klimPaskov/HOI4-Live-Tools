@@ -1776,6 +1776,63 @@ fn the_declared_war_is_prepared_ahead_of_its_date_on_two_beds_of_reads() {
     }
 }
 
+/// THE DECLARATION'S COVER REPORT, on both war beds' war armies read under the peace wars (the
+/// operation prepared ahead, our orders answered): the target's border reports missing 0 and
+/// "prepared" once the prepared operation's groups stand fronted with their offensive, before the
+/// war (a live bed declared four days late on the target's count); every other border reports
+/// its divisions on the way ("en_route") and its missing net of them.
+#[test]
+fn the_cover_report_counts_the_prepared_target_and_the_divisions_on_the_way() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    for (n, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
+        let plan = &bed["plan"];
+        let first = super::ops::declared_enemies(plan).first().cloned().unwrap();
+        let reads = bed["reads"].as_array().unwrap();
+        let at_war = |r: &Value| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["enemies"].as_array()
+            .is_some_and(|e| e.iter().any(|x| x.as_str() == Some(first.as_str()) || x["tag"].as_str() == Some(first.as_str())));
+        let war_read = reads.iter().find(|r| at_war(r)).unwrap();
+        let war_hour = war_read["hour"].as_i64().unwrap();
+        let peace_wars = &bed["wars"][reads[0]["wars"].as_u64().unwrap() as usize];
+        let mut armies = war_read["armies"].clone();
+        for g in armies["army_groups"].as_array_mut().unwrap() {
+            g["plan"] = json!([]);
+        }
+        for a in armies["armies"].as_array_mut().unwrap() {
+            a["plan"] = json!([]);
+            a["plan_executing"] = json!(false);
+        }
+        let mut lane = UnitsLane::default();
+        let mut outcomes: Vec<super::core_draft::Outcome> = Vec::new();
+        let mut prepared_at: Option<i64> = None;
+        let mut short_before = 0;
+        let mut screens: Vec<Value> = Vec::new();
+        for hour in war_hour - 3 * 24..war_hour {
+            let pic = read_picture(hour, &armies, peace_wars, Some(&bed["states"]));
+            let r = lane.decide(&pic, plan, &outcomes);
+            outcomes = r.orders.iter().map(|o| super::core_draft::Outcome { id: o.id.clone(), result: super::core_draft::OutcomeResult::Applied }).collect();
+            for (k, v) in &r.writes {
+                if k == &format!("units:coverage:{first}") {
+                    if v["prepared"] == true && v["missing"] == 0 {
+                        prepared_at.get_or_insert(hour);
+                    } else if prepared_at.is_none() {
+                        short_before = short_before.max(v["missing"].as_u64().unwrap());
+                    }
+                } else if k.starts_with("units:coverage:") {
+                    // every other border: missing net of the divisions on the way, never below 0
+                    let need: u64 = v["segments"].as_array().unwrap().iter().map(|s| s[3].as_u64().unwrap().saturating_sub(s[2].as_u64().unwrap())).sum();
+                    assert!(v["en_route"].is_u64() && v["missing"].as_u64().unwrap() <= need, "{k}: {v}");
+                    if v["en_route"].as_u64().unwrap() > 0 {
+                        screens.push(json!({"tag": k, "missing": v["missing"], "en_route": v["en_route"], "short_standing": need}));
+                    }
+                }
+            }
+        }
+        eprintln!("[cover bed {n}] war {war_hour}; {first} prepared at {prepared_at:?} (short {short_before} before); screens with divisions on the way {}",
+            screens.iter().take(3).map(|v| v.to_string()).collect::<Vec<_>>().join(" "));
+        assert!(prepared_at.is_some_and(|h| h < war_hour), "bed {n}: the target reads prepared before the war");
+    }
+}
+
 /// A REAR ROOT TAKES NO OFFENSIVE, NO FAULT AND HOLDS NOTHING UP, on a live probe's read (four
 /// roots of one group executing; roots of 6 and 5 divisions bare, the two large ones carrying the
 /// group's offensive). As read, every root's line touches the enemy: no rear row, and the small
