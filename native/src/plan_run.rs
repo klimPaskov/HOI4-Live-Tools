@@ -398,6 +398,8 @@ mod plan_formations;
 /// Continuous management (alerts, templates, occupation, peace, resources, air plan, `manage`).
 #[path = "plan_manage.rs"]
 mod plan_manage;
+/// The dockyard decision the core's dockyards lane shares with the tick's dockyard rule.
+pub(crate) use plan_manage::{dockyard_decide, family as equipment_family, role_families, DockAct, DockWant, Offered};
 /// Military domains (army groups, navy, naval invasions, casualty ratio, air superiority).
 #[path = "plan_military.rs"]
 mod plan_military;

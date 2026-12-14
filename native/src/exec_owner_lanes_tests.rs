@@ -840,6 +840,18 @@ fn training_waits_for_an_event_window_and_counts_every_queued_line() {
         }
         p
     };
+    // live 1936: the one order ended never_ran at a run call's end: not the game's word, so the
+    // same line goes again at the next decision (no hold of the kind)
+    for code in ["never_ran:run_call_ended", "no_receipt", "never_seen", "input_busy"] {
+        let mut lane = TrainingLane::default();
+        let d = lane.decide(&pic(h0, 0, None), &mem, &plan, &[], &[]);
+        let o = d.orders.iter().find(|o| o.tool == "hoi4_train").expect("a line");
+        let gone = Outcome { id: o.id.clone(), lane: "training", tool: "hoi4_train".into(), hour: h0 + 1, result: Result_::Diverged(code.into()) };
+        let d = lane.decide(&pic(h0 + 1, 0, None), &mem, &plan, &[gone], &[]);
+        assert!(d.orders.iter().any(|o| o.tool == "hoi4_train"), "{code}: due again within the hour: {:?}", d.records);
+        assert!(d.records.iter().any(|r| r["kind"] == "retry"), "{code}: {:?}", d.records);
+        assert!(lane.refused_block.is_none(), "{code}");
+    }
     let mut lane = TrainingLane::default();
     let d = lane.decide(&pic(h0, 0, None), &mem, &plan, &[], &[]);
     let o = d.orders.iter().find(|o| o.tool == "hoi4_train").expect("a line");
@@ -1047,4 +1059,110 @@ fn a_standing_alert_fault_needs_the_pools_own_read_and_unbroken_sightings() {
     let mut w = IdleWatch::default();
     let rows: Vec<Value> = (0..=24).filter_map(|h| w.see(&up(h), "free_military_factories", "decisions", true, None)).collect();
     assert!(rows[0]["why"].as_str().unwrap().contains("only read"), "{}", rows[0]);
+}
+
+/// Live 1939 (33 days): free dockyards idle 28.4 days on a plan without production rows. The core
+/// owns the pool: the plan's naval programme first, convoys when short, and convoys so that no
+/// dockyard stays free; a refused family rests until the lines change.
+#[test]
+fn idle_dockyards_go_to_the_programme_then_convoys_and_none_stays_free() {
+    let plan = json!({"executor": {"core": true}, "navy": {"programme": [{"role": "raid", "equipment": "ship_hull_submarine_2", "dockyards": 6}]}});
+    assert!(owned_by_core(&plan, "dockyards"));
+    assert!(!owned_by_core(&json!({"executor": {"core": true}, "production": [{"equipment": "x"}]}), "dockyards"));
+    let h = 1000;
+    let econ = json!({"player": "GER", "factory_trigger_count": {"naval": 10}});
+    let opts = json!({"designs": [{"equipment": "convoy_1", "design_id": 1, "name": "Convoy"},
+        {"equipment": "ship_hull_submarine_2", "design_id": 7, "name": "Sub"}]});
+    let convoys = json!({"convoys": {"total": 100.0, "free": 40.0, "needed": 50.0}});
+    let pic = |h, lines: Value| {
+        let mut p = pic_of(h, &["free_dockyards"], &[("hoi4_economy", econ.clone()), ("hoi4_naval_production_options", opts.clone()), ("hoi4_convoys", convoys.clone())]);
+        p.sections.insert("production".into(), crate::exec_core::Section { counter: h as u64, body: std::sync::Arc::new(json!({"lines": lines})), hour: h, error: None });
+        p
+    };
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let mut lane = DockyardsLane::default();
+    let d = lane.decide(&pic(h, json!([])), &mem, &plan, &[], &[]);
+    let o = d.orders.first().expect("an order");
+    assert_eq!((o.tool.as_str(), &o.args["equipment"], &o.args["factories"]), ("hoi4_production_add", &json!("ship_hull_submarine_2"), &json!(10)), "{:?}", d.records);
+    // the programme's line holds its 6: the 4 left go to a convoy line
+    let lines = json!([{"line_kind": "naval", "entry_index": 0, "equipment_id": "ship_hull_submarine_2", "factory_counters": {"requested_factories_raw_signed": 6}}]);
+    let mut lane = DockyardsLane::default();
+    let d = lane.decide(&pic(h, lines.clone()), &mem, &plan, &[], &[]);
+    let o = d.orders.first().expect("an order");
+    assert_eq!((&o.args["equipment"], &o.args["factories"]), (&json!("convoy_1"), &json!(4)), "{:?}", d.records);
+    let why = d.records.iter().find(|r| r["kind"] == "choose").unwrap()["why"].as_str().unwrap().to_string();
+    assert!(why.contains("no dockyard stays free"), "{why}");
+    // refused: convoys rest until the lines change, and the lane says what is left
+    let id = o.id.clone();
+    let out = Outcome { id, lane: "dockyards", tool: "hoi4_production_add".into(), hour: h + 1, result: Result_::Refused("x".into()) };
+    let d = lane.decide(&pic(h, lines), &mem, &plan, &[out], &[]);
+    assert!(d.orders.iter().all(|o| o.args["equipment"] != json!("convoy_1")), "{:?}", d.orders);
+    assert!(d.records.iter().any(|r| r["kind"] == "hold"), "{:?}", d.records);
+}
+
+/// Live: 20 political power left in a batch with a take whose script costs 0 (cause unfound).
+/// The read cost is the price; the power before and after each applied take is recorded, and a
+/// spend beyond the read cost is a fault row.
+#[test]
+fn the_power_across_a_take_is_recorded_and_a_spend_beyond_its_cost_is_a_fault() {
+    let plan = json!({"executor": {"core": true}});
+    let econ = json!({"player": "ZZA", "political_power": {"raw_signed": 76.69 * 100_000.0}, "factory_trigger_count": {"civilian": 30, "military": 20}});
+    let row = json!({"decision": "d_mill", "enabled": true, "blocked": null, "cost": 0.0, "active_timer": false,
+        "effects": {"once": {"building:arms_factory": 2.0}}});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let a = ["decisions_available"];
+    let h0 = crate::plan_predicate::date_hour("1937.3.1").unwrap();
+    let read = |pp: f64| json!({"political_power": pp, "player_only": true, "decisions": [row.clone()]});
+    let mut lane = DecisionsLane::default();
+    let _ = lane.decide(&pic_of(h0, &a, &[("hoi4_economy", econ.clone())]), &mem, &plan, &[], &[]);
+    // a cost of 0 is the script's: taken by value
+    let d = lane.decide(&pic_of(h0 + 1, &a, &[("hoi4_economy", econ.clone()), ("hoi4_decisions_state", read(76.69))]), &mem, &plan, &[], &[]);
+    let o = d.orders.iter().find(|o| o.tool == "hoi4_decision_take").unwrap_or_else(|| panic!("{:?}", d.records));
+    assert_eq!(lane.sent_pp.get(&o.id), Some(&(76.69, 0.0)));
+    let applied = Outcome { id: o.id.clone(), lane: "decisions", tool: "hoi4_decision_take".into(), hour: h0 + 2, result: Result_::Applied };
+    let _ = lane.decide(&pic_of(h0 + 2, &a, &[("hoi4_economy", econ.clone())]), &mem, &plan, &[applied], &[]);
+    let d = lane.decide(&pic_of(h0 + 3, &a, &[("hoi4_economy", econ.clone()), ("hoi4_decisions_state", read(56.69))]), &mem, &plan, &[], &[]);
+    let f = d.records.iter().find(|r| r["kind"] == "fault" && r["by"] == "pool:decisions").unwrap_or_else(|| panic!("{:?}", d.records));
+    assert!(f["why"].as_str().unwrap().contains("76.69 -> 56.69"), "{f}");
+}
+
+/// Every pool lane: an order that never reached the game (dropped at a run call's end, no
+/// receipt, a failed route) holds nothing and is due again; the game's own refusal of the same
+/// order holds it (so the check below runs the lane's outcome path).
+#[test]
+fn every_lane_treats_never_ran_as_due_again_and_only_the_games_refusal_as_a_hold() {
+    let plan = json!({"executor": {"core": true}});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h = 5000;
+    let mut p = pic_of(h, &["research_slot_available", "decisions_available", "modify_officer_corps"], &[]);
+    p.sections.insert("research".into(), crate::exec_core::Section { counter: 1, body: std::sync::Arc::new(json!({"slots": []})), hour: h, error: None });
+    let out = |id: &str, lane: &'static str, r: Result_| Outcome { id: id.into(), lane, tool: "t".into(), hour: h, result: r };
+    let gone = || Result_::Diverged("never_ran:run_call_ended".into());
+    let refused = || Result_::Refused("refused_by_game_check".into());
+    for (r, held) in [(gone(), false), (refused(), true)] {
+        let mut l = ResearchLane::default();
+        l.sent.insert("research:0:x".into(), "x".into());
+        l.decide(&p, &mem, &plan, &[out("research:0:x", "research", r.clone())], &[]);
+        assert_eq!(l.held.contains_key("x"), held, "research {r:?}");
+        let mut l = ConstructionLane::default();
+        l.sent.insert("c:1".into(), "k".into());
+        l.decide(&p, &mem, &plan, &[out("c:1", "construction", r.clone())], &[]);
+        assert_eq!(l.held.contains_key("k"), held, "construction {r:?}");
+        let mut l = FactoriesLane::default();
+        l.sent.insert("f:1".into(), 3);
+        l.decide(&p, &mem, &plan, &[out("f:1", "factories", r.clone())], &[]);
+        assert_eq!(l.held.contains_key(&3), held, "factories {r:?}");
+        let mut l = DockyardsLane::default();
+        l.sent.insert("d:1".into(), "convoy".into());
+        l.decide(&p, &mem, &plan, &[out("d:1", "dockyards", r.clone())], &[]);
+        assert_eq!(l.resting.contains_key("convoy"), held, "dockyards {r:?}");
+        let mut l = DecisionsLane::default();
+        l.sent.insert("take:k".into(), ("k".into(), None));
+        l.decide(&p, &mem, &plan, &[out("take:k", "decisions", r.clone())], &[]);
+        assert_eq!(l.held.contains_key("k"), held, "decisions {r:?}");
+        let mut l = OfficerCorpsLane::default();
+        l.sent.insert("o:1".into(), ("s".into(), "army".into(), 0.0));
+        l.decide(&p, &mem, &plan, &[out("o:1", "officer_corps", r.clone())], &[]);
+        assert_eq!(l.held.contains_key("s"), held, "officer corps {r:?}");
+    }
 }
