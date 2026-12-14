@@ -297,13 +297,14 @@ fn the_speed_is_the_top_unless_war_work_waits_then_one_step_down_and_back() {
     // the orders judged: back to the top at once
     p.clear();
     assert_eq!(p.want(2004, Some(3), false, None, false, now), Some(json!({"speed": 4})));
-    // the live paused answer: resumed after the grace; a marked pause stands; never a speed order
+    // the live paused answer: the speed writer never orders over a pause (the core's pause
+    // watch undoes only a pause our own order made)
     let (s1, paused1) = clock(LIVE_TIME_PAUSED);
     let mut q = SpeedPolicy::default();
     assert_eq!(q.want(10, s1, paused1, None, false, now), None);
-    let later = now + std::time::Duration::from_secs(SpeedPolicy::PAUSE_GRACE_S + 1);
+    let later = now + std::time::Duration::from_secs(3600);
     assert_eq!(q.want(10, s1, paused1, None, true, later), None, "marked: stands");
-    assert_eq!(q.want(10, s1, paused1, None, false, later), Some(json!({"paused": false})));
+    assert_eq!(q.want(10, s1, paused1, None, false, later), None, "unmarked: stands too");
 }
 
 #[test]
@@ -917,4 +918,49 @@ fn an_already_attached_answer_is_applied() {
     assert!(!core.take_result(o, 1, &row, true), "final, not pending");
     assert!(core.pending.is_empty());
     assert!(core.outcomes["units"].iter().any(|x| matches!(x.result, Result_::Applied)));
+}
+
+/// THE PAUSE AN ORDER OF OURS LEFT IS UNDONE AT ONCE; ANOTHER'S IS LEFT ALONE, on one game's
+/// recorded action rows (a save order answered running before, paused after, and the game stood
+/// paused 50 minutes: the core looked only at new game hours). Each row is one look at the clock
+/// as that call left it. The save: the next look unpauses (try 1), with a fault row naming the
+/// save; while the record still reads paused every look asks again, and after the loud count a
+/// louder fault. Earlier in the same game a read saw the game paused under it with no order of
+/// ours: one row, no unpause. (Before the save the host had paused the game itself: left alone;
+/// the save read the clock running and left it paused: ours.)
+#[test]
+fn a_pause_our_order_left_is_undone_and_another_is_left_alone_on_recorded_rows() {
+    use crate::exec_loop::{left_paused, PauseAct, PauseWatch};
+    let f: Value = serde_json::from_str(include_str!("testdata/pause_after_save.json")).unwrap();
+    let run = |rows: &Value| {
+        let mut w = PauseWatch::default();
+        let (mut recs, mut faults, mut acts) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, r) in rows.as_array().unwrap().iter().enumerate() {
+            let (before, after) = (r[2].as_bool(), r[3].as_bool());
+            let orders: Vec<String> = left_paused(r[0].as_str().unwrap(), r[1].as_bool().unwrap(), before, after).into_iter().collect();
+            acts.push((i, r[0].as_str().unwrap().to_string(), w.look(0, after == Some(true), &orders, &mut recs, &mut faults)));
+        }
+        (recs, faults, acts)
+    };
+    let (recs, faults, acts) = run(&f["save"]);
+    let save = acts.iter().position(|(_, t, _)| t == "hoi4_save").expect("the save row");
+    assert_eq!(acts[save].2, PauseAct::Unpause(1), "the save's own look unpauses");
+    assert!(acts[..save].iter().all(|a| a.2 == PauseAct::Nothing), "nothing before it");
+    assert_eq!(acts[save + 1].2, PauseAct::Unpause(2), "asked again at the next look while it reads paused");
+    assert!(recs.iter().any(|r| r["kind"] == "pause_ours" && r["cause"] == "hoi4_save"));
+    assert!(faults.iter().any(|f| f == "pause_by_our_order:hoi4_save"), "{faults:?}");
+    assert!(faults.iter().any(|f| f.starts_with("pause_not_undone:hoi4_save")), "{faults:?}");
+    // (the host's own pause before the save, with no order of ours: left alone, one row)
+    assert!(recs.iter().filter(|r| r["kind"] == "paused_by_someone_else").count() <= 1);
+    let (recs, faults, acts) = run(&f["someone_else"]);
+    assert!(acts.iter().all(|a| a.2 == PauseAct::Nothing), "never unpaused");
+    assert_eq!(recs.iter().filter(|r| r["kind"] == "paused_by_someone_else").count(), 1, "{recs:?}");
+    assert!(faults.is_empty());
+    // the clock running again ends either kind with a row
+    let mut w = PauseWatch::default();
+    let (mut r, mut fl) = (Vec::new(), Vec::new());
+    w.look(0, false, &[], &mut r, &mut fl);
+    assert_eq!(w.look(1, true, &["hoi4_save".into()], &mut r, &mut fl), PauseAct::Unpause(1));
+    assert_eq!(w.look(2, false, &[], &mut r, &mut fl), PauseAct::Nothing);
+    assert!(r.iter().any(|x| x["kind"] == "pause_undone" && x["tries"] == 1));
 }
