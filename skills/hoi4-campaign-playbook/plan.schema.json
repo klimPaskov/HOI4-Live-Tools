@@ -2225,6 +2225,7 @@
       "properties": {
         "diagnostic_group_only": {"type": "boolean", "default": false, "description": "DIAGNOSTIC, off by default (the full lane is the war path): when true the units lane sends only the group's war path (the structure that forms the one army group, its group front, whole-group offensive and execute, the disconnected stretch's holder) and every other rule's order becomes a silenced row counting what it wanted; for running one bed both ways from one build and attributing the difference"},
         "planning_cap": {"type": "number", "description": "the planning bonus cap the declared war is prepared ahead for (default the game define PLANNING_MAX 0.3; the lead is the cap over PLANNING_GAIN a day)"},
+        "assess": {"type": "object", "description": "the units lane's assessment of an operation", "properties": {"deadline_days": {"type": "number", "exclusiveMinimum": 0, "description": "the game days within which an operation is expected to reach its objective, used by the units lane's assessment and by the air lane's fuel planning for training"}}, "additionalProperties": false},
         "front": {"type": "object", "description": "FrontParams: hold_confidence, per_province, frontage_default, enemy_class, attack_confidence, terrain_attack"},
         "templates": {"type": "object", "additionalProperties": {"type": "object"}},
         "air_share": {},
