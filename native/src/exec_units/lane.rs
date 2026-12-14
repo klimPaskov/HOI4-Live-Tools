@@ -94,6 +94,12 @@ pub struct UnitsMemory {
     /// the hour they were last asked for while unanswered
     pub planning: Option<ops::PlanningFigure>,
     pub defines_asked: Option<GameHour>,
+    /// the province graph as read (kept: the map does not change) and every own state the own
+    /// states read listed: the land links of our territory (the disconnected stretch)
+    pub graph: super::stretch::Graph,
+    pub own_read: BTreeSet<u32>,
+    /// stretches split off already reported (operation and states)
+    pub stretch_rows: BTreeSet<String>,
 }
 
 /// One hour's report (one `[units]` row in native.stderr and the live feed's groups).
@@ -220,6 +226,9 @@ impl UnitsLane {
                     }
                 }
             }
+            // and every own state (the land links of our territory: a border stretch with no link
+            // to the rest is held apart)
+            states.extend(self.mem.own_read.iter().copied());
             let new: Vec<u32> = states.difference(&self.mem.graph_states).copied().collect();
             if !new.is_empty() {
                 out.push(("hoi4_province_graph".into(), json!({"states": new})));
@@ -311,6 +320,19 @@ impl UnitsLane {
                 if let Some(s) = p["state_id"].as_u64() {
                     self.mem.graph_states.insert(s as u32);
                 }
+            }
+            super::stretch::keep(&mut self.mem.graph, g);
+            // a state asked and answered with no province is read too (never asked again)
+            if let Some(a) = g["states"].as_array() {
+                self.mem.graph_states.extend(a.iter().filter_map(|x| x.as_u64().map(|v| v as u32)));
+            }
+        }
+        for (k, b) in pic.extra.iter().filter(|(k, _)| k.starts_with("hoi4_states ") && k.contains("owned_only")) {
+            let _ = k;
+            let ids: BTreeSet<u32> = b["states"].as_array().or_else(|| b["rows"].as_array()).into_iter().flatten()
+                .filter_map(|r| r["state_id"].as_u64().or_else(|| r["id"].as_u64()).map(|v| v as u32)).collect();
+            if !ids.is_empty() {
+                self.mem.own_read = ids;
             }
         }
         let bodies: Vec<std::sync::Arc<Value>> =
@@ -551,6 +573,35 @@ impl UnitsLane {
         // a done operation is kept 30 days for the record, then dropped
         self.mem.ops.retain(|o| o.phase != Phase::Done || hour - o.phase_since < 30 * DAY);
         let mut out = ops::outputs(&self.mem.ops, &w, &m);
+        // THE DISCONNECTED STRETCH (before the group forms): each running land operation's border
+        // stretch with no land link through our territory to the rest is held by one army outside
+        // any group, kept apart from the structure (never grouped), out of the group's front
+        let mut stretches: Vec<super::stretch::Stretch> = Vec::new();
+        for op in self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
+            match super::stretch::split(&w, &m, &self.mem.graph, &self.mem.own_read, &op.id, &op.enemies) {
+                Ok(v) => {
+                    for st in v {
+                        let key = format!("{}|{:?}|{:?}", op.id, st.states, st.army);
+                        if self.mem.stretch_rows.insert(key) {
+                            let on = st.army.as_ref().and_then(|a| w.army_index.get(a)).map_or(0, |i| {
+                                w.armies[*i].states.iter().filter(|(s, _)| st.states.contains(s)).map(|(_, n)| *n).sum::<u32>()
+                            });
+                            rep.records.push(super::stretch::row(&st, hour, on));
+                        }
+                        if let Some(a) = &st.army {
+                            out.task_armies.insert(a.clone());
+                            stretches.push(st);
+                        }
+                    }
+                }
+                Err(why) => {
+                    if self.mem.stretch_rows.insert(format!("{}|unjudged|{}", op.id, hour.div_euclid(DAY))) {
+                        rep.records.push(json!({"kind": "stretch_unjudged", "operation": op.id, "hour": hour, "reason": why}));
+                    }
+                }
+            }
+        }
+        let holders: BTreeSet<String> = stretches.iter().filter_map(|s| s.army.clone()).collect();
         for op in self.mem.ops.iter().filter(|o| o.owns()) {
             for (a, wish) in theatre::axis_wishes(op, &m, &w, &tp) {
                 let supply = wish.1.split(":supply ").nth(1).and_then(|x| x.split(' ').next()).and_then(|x| x.parse::<f64>().ok());
@@ -629,7 +680,13 @@ impl UnitsLane {
         intents.extend(out.intents.clone());
         // the active operations' group plans (one group front, one group offensive, executed);
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
-        let gp = super::lines::group_plans(&self.mem.ops, &w, &m);
+        let mut gp = super::lines::group_plans(&self.mem.ops, &w, &m);
+        // the stretches held apart are out of their operation's group front
+        for p in gp.iter_mut() {
+            for st in stretches.iter().filter(|s| s.op == p.op) {
+                p.border.retain(|s| !st.states.contains(s));
+            }
+        }
         // the operations running, for the core's speed writer: a war speed is held while one runs
         let ops_now: Vec<Value> = gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective})).collect();
         // an order pending past its settle is judged from the armies read, never left for ever
@@ -643,6 +700,7 @@ impl UnitsLane {
         let gfacts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
         let planned_armies: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
         cp.never_stop.extend(planned_armies.iter().cloned());
+        cp.never_stop.extend(holders.iter().cloned());
         rep.writes.push(("units:group_plans".to_string(), gfacts.json()));
         self.mem.group_armies = now_grouped;
         for p in &gp {
@@ -892,7 +950,27 @@ impl UnitsLane {
         // (taken again after the group orders of this hour: a group front sent this hour stands)
         let gfacts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
         let planned_now: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
-        let skip: BTreeSet<String> = reshaped.union(&planned_now).cloned().collect();
+        let mut skip: BTreeSet<String> = reshaped.union(&planned_now).cloned().collect();
+        skip.extend(holders.iter().cloned());
+        // each stretch's holding army: its own front there, once (read back by its front order)
+        for st in &stretches {
+            let Some(a) = &st.army else { continue };
+            let Some(army) = w.army_index.get(a).map(|i| &w.armies[*i]) else { continue };
+            if army.orders.iter().any(|o| o.kind == "front" && o.states.iter().any(|s| st.states.contains(s))) {
+                continue;
+            }
+            let key = format!("army:{a}|stretch_front");
+            let cause = format!("{}:stretch:{:?}", st.op, st.states);
+            if !self.mem.ledger.may_send_after(&key, &cause, hour, DAY) {
+                continue;
+            }
+            let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
+            self.mem.ledger.sent.insert(key, control::Sent { hour, cause: cause.clone(), state: control::SentState::Pending, order_id: id.clone() });
+            let against: Value = if st.enemies.len() == 1 { json!(st.enemies[0]) } else { json!(st.enemies) };
+            let args = json!({"army": a, "against": against, "own_states": st.states});
+            rep.records.push(json!({"kind": "battle_line", "operation": st.op, "hour": hour, "chosen": "hoi4_army_front", "args": args, "stretch": true, "reason": st.why}));
+            rep.orders.push(Order { id, lane: control::LANE, tool: "hoi4_army_front".into(), args, objects: vec![format!("army:{a}")], cause, value: 3.0, expect: None, undoes: vec![] });
+        }
         let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &skip, &gp);
         rep.orders.extend(lo);
         rep.records.extend(lr);

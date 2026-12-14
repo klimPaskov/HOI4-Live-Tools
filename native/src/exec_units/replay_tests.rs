@@ -1318,7 +1318,17 @@ fn run_war_bed(bed: &Value) -> (Vec<Value>, Vec<(i64, String, Value, String)>, V
         let to = reads.get(i + 1).and_then(|r| r["hour"].as_i64()).unwrap_or(from + 24).max(from + 1);
         let wars = &bed["wars"][read["wars"].as_u64().unwrap() as usize];
         for hour in from..to {
-            let pic = read_picture(hour, &read["armies"], wars, Some(&bed["states"]));
+            let mut pic = read_picture(hour, &read["armies"], wars, Some(&bed["states"]));
+            // a bed may carry the province graph and the own states read (the land links of our
+            // territory): given as the reads of the bed's first hour
+            if i == 0 && hour == from {
+                if let Some(g) = bed.get("graph") {
+                    pic.extra.insert(super::core_draft::extra_key("hoi4_province_graph", &json!({"states": []})), std::sync::Arc::new(g.clone()));
+                }
+                if let Some(o) = bed.get("own_states") {
+                    pic.extra.insert(super::core_draft::extra_key("hoi4_states", &json!({"query": "GER", "owned_only": true})), std::sync::Arc::new(o.clone()));
+                }
+            }
             let r = lane.decide(&pic, plan, &outcomes);
             outcomes.clear();
             blocked.extend(r.records.iter().filter(|x| x["fault"] == "blocked_beside_group_plan").cloned());
@@ -1644,4 +1654,62 @@ fn the_planning_lead_is_read_from_the_defines_and_adds_the_march() {
         let (march, farthest) = super::ops::march_to_border(&w, &m, &first);
         eprintln!("[defines bed {n}] missing on the {first} border {}, march {march} h, farthest {farthest:?}", m.missing(&[first.as_str()]));
     }
+}
+
+/// A STRETCH OF THE BORDER WITH NO LAND LINK TO THE REST IS HELD APART, on a war bed's full read
+/// sequence with a synthetic province graph (one province a state; our states linked in one
+/// star, the two border states of the exclave linked only to each other): one row names the
+/// stretch split off and its holding army (the army standing there, outside any group); that army
+/// takes its own front there and is never grouped; the group's front leaves the stretch out; the
+/// guard replay stays at 0 refused and 0 passed. Without the graph nothing is split. (From the
+/// war's read on, the recorded reads show the exclave's army in the recorded run's group: later
+/// rows name the next army standing there, or none.)
+#[test]
+fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    let mut bed = f["beds"][0].clone();
+    let exclave: BTreeSet<u64> = [5, 763].into();
+    let mut own: BTreeSet<u64> = BTreeSet::new();
+    for r in bed["reads"].as_array().unwrap() {
+        for a in r["armies"]["armies"].as_array().unwrap() {
+            own.extend(a["states"].as_object().unwrap().keys().filter_map(|k| k.parse::<u64>().ok()));
+        }
+    }
+    for w in bed["wars"].as_array().unwrap() {
+        for b in w["borders"].as_array().unwrap() {
+            own.extend(b["own_border_states"].as_array().unwrap().iter().filter_map(Value::as_u64));
+        }
+    }
+    let main: Vec<u64> = own.iter().copied().filter(|s| !exclave.contains(s)).collect();
+    let mut provinces = Vec::new();
+    // (a star around one border state of ours: a chain through a state another holds would break)
+    let hub = 63u64;
+    for s in &main {
+        let n: Vec<u64> = if *s == hub { main.iter().filter(|t| **t != hub).map(|t| t * 10 + 1).collect() } else { vec![hub * 10 + 1] };
+        provinces.push(json!({"province": s * 10 + 1, "state_id": s, "neighbours": n}));
+    }
+    provinces.push(json!({"province": 51, "state_id": 5, "neighbours": [7631]}));
+    provinces.push(json!({"province": 7631, "state_id": 763, "neighbours": [51]}));
+    bed["graph"] = json!({"provinces": provinces});
+    bed["own_states"] = json!({"states": own.iter().map(|s| json!({"state_id": s, "controller": "GER", "owner": "GER"})).collect::<Vec<_>>()});
+    let (blocked, passed, all, records) = run_war_bed(&bed);
+    let rows: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_split").collect();
+    eprintln!("[stretch] {:?}", rows.iter().map(|r| (r["hour"].clone(), r["states"].clone(), r["army"].clone(), r["need"].clone())).collect::<Vec<_>>());
+    // (the recorded reads do not answer our orders: from the war's read on they show the armies as
+    // the recorded run grouped them, the exclave's army among them; the first row is ours)
+    assert!(!rows.is_empty(), "a row names the stretch");
+    assert_eq!(rows[0]["states"], json!([5, 763]));
+    let holder = rows[0]["army"].as_str().expect("an army holds it").to_string();
+    assert!(blocked.is_empty() && passed.is_empty(), "{blocked:?} {passed:?}");
+    assert!(all.iter().any(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == holder.as_str() && o.args["own_states"] == json!([5, 763])), "its own front there");
+    assert!(all.iter().all(|(_, o)| o.tool != "hoi4_army_group_create" || !o.args["armies"].as_array().unwrap().iter().any(|a| a == holder.as_str())), "never grouped");
+    let groups: BTreeSet<String> = bed["reads"].as_array().unwrap().iter()
+        .flat_map(|r| r["armies"]["army_groups"].as_array().cloned().unwrap_or_default())
+        .filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
+    let group_fronts: Vec<&Value> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| groups.contains(a))).map(|(_, o)| &o.args).collect();
+    assert!(!group_fronts.is_empty());
+    assert!(group_fronts.iter().all(|a| a["own_states"].as_array().unwrap().iter().all(|s| !exclave.contains(&s.as_u64().unwrap()))), "{group_fronts:?}");
+    // without the graph: nothing split
+    let (_, _, _, plain) = run_war_bed(&f["beds"][0]);
+    assert!(plain.iter().all(|r| r["kind"] != "stretch_split"));
 }

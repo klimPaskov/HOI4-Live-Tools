@@ -35,6 +35,7 @@ pub mod lines;
 pub mod march;
 pub mod odds;
 pub mod ops;
+pub mod stretch;
 pub mod synth;
 pub mod theatre;
 pub mod world;
