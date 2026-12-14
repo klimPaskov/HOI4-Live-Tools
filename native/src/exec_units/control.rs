@@ -110,6 +110,9 @@ pub struct ControlParams {
     pub rail_hops: u32,
     /// the game hours an applied order settles before its cause may order the same object again
     pub settle_hours: GameHour,
+    /// armies of an operation's group whose plan runs: never stood down on odds or supply alone
+    /// (a stop is the operation's decision, with its reason)
+    pub never_stop: BTreeSet<String>,
 }
 
 impl Default for ControlParams {
@@ -123,6 +126,7 @@ impl Default for ControlParams {
             stop_supply: 0.35,
             rail_hops: 6,
             settle_hours: 24,
+            never_stop: BTreeSet::new(),
         }
     }
 }
@@ -141,6 +145,7 @@ impl ControlParams {
             stop_supply: f("stop_supply", d.stop_supply),
             rail_hops: c["rail_hops"].as_u64().map(|x| x as u32).unwrap_or(d.rail_hops),
             settle_hours: c["settle_hours"].as_i64().unwrap_or(d.settle_hours),
+            never_stop: BTreeSet::new(),
         }
     }
 }
@@ -170,6 +175,10 @@ pub struct Ledger {
     pub executing: BTreeMap<String, bool>,
     /// counts for the hour's report
     pub suppressed: u64,
+    /// army group -> the hour its plan was first seen not executing (the lapse's cause)
+    pub idle_since: BTreeMap<String, GameHour>,
+    /// army -> the hour its plan was first seen executing (the stall clock's start)
+    pub executing_since: BTreeMap<String, GameHour>,
 }
 
 impl Ledger {
@@ -198,6 +207,71 @@ impl Ledger {
             Some(s) if s.state == SentState::Pending => hour - s.hour >= settle.max(24),
             _ => self.may_send(key, cause, hour, settle),
         }
+    }
+
+    /// As `may_send_judged_by_world` with an explicit settle for a pending order (an execute is
+    /// read back within hours, not a day).
+    pub fn may_send_after(&self, key: &str, cause: &str, hour: GameHour, settle: GameHour) -> bool {
+        match self.sent.get(key) {
+            Some(s) if s.state == SentState::Pending => hour - s.hour >= settle,
+            _ => self.may_send(key, cause, hour, settle),
+        }
+    }
+
+    /// AN ORDER IS NEVER LEFT PENDING FOR EVER (a live war bed: execute orders posted, their
+    /// answers lost, Pending for 30 days while the game's execution lapsed and nothing re-executed
+    /// it): one pending past `settle` is judged from the armies read. An execute or stop reads the
+    /// army's (or group's) executing flag, a front or offensive the line present: shown = applied,
+    /// not shown = the row is dropped (decided again). Any other order unanswered past the settle
+    /// is closed as never ran (it may go again after a day). Returns the records.
+    pub fn judge_stale(&mut self, w: &World, hour: GameHour, settle: GameHour) -> Vec<Value> {
+        let mut records = Vec::new();
+        let mut drop: Vec<String> = Vec::new();
+        for (k, s) in self.sent.iter_mut() {
+            if s.state != SentState::Pending || hour - s.hour < settle {
+                continue;
+            }
+            let mut parts = k.split('|');
+            let obj = parts.next().unwrap_or("");
+            let kind = parts.next().unwrap_or("");
+            let armies: Vec<&super::world::Army> = match obj.split_once(':') {
+                Some(("army", a)) => w.army_index.get(a).map(|i| vec![&w.armies[*i]]).unwrap_or_default(),
+                Some(("group", g)) => w.armies.iter().filter(|a| a.group.as_deref() == Some(g) && !a.divs.is_empty()).collect(),
+                _ => Vec::new(),
+            };
+            let group_orders: Vec<&super::world::PlanOrder> = match obj.split_once(':') {
+                Some(("group", g)) => w.groups.iter().filter(|x| x.name == g).flat_map(|x| x.orders.iter()).collect(),
+                _ => armies.iter().flat_map(|a| a.orders.iter()).collect(),
+            };
+            let shown = match kind {
+                "execute" => {
+                    let want = parts.next().map_or(true, |x| x != "false");
+                    (!armies.is_empty()).then(|| armies.iter().all(|a| a.executing == want))
+                }
+                "front" => Some(group_orders.iter().any(|o| o.kind == "front")),
+                "offensive" => Some(group_orders.iter().any(|o| o.kind == "offensive" || o.children.iter().any(|c| c.kind == "offensive"))),
+                _ => None,
+            };
+            let verdict = match shown {
+                Some(true) => {
+                    s.state = SentState::Applied;
+                    "applied: the armies read shows it"
+                }
+                Some(false) => {
+                    drop.push(k.clone());
+                    "not shown in the armies read: decided again"
+                }
+                None => {
+                    s.state = SentState::Refused(NEVER_RAN.into());
+                    "unanswered: closed as never ran"
+                }
+            };
+            records.push(json!({"kind": "pending_judged", "key": k, "order_id": s.order_id, "sent_hour": s.hour, "hour": hour, "verdict": verdict}));
+        }
+        for k in drop {
+            self.sent.remove(&k);
+        }
+        records
     }
 
     /// Fold this lane's outcomes in.
@@ -522,6 +596,13 @@ pub fn control_with(
             continue;
         }
         if let Some(army) = &d.army {
+            // no division leaves a running operation's group for an army outside it
+            if let Intent::Transfer { into } = &it {
+                if p.never_stop.contains(army) && !p.never_stop.contains(into) {
+                    out.held.push((id.clone(), format!("{army} is in a running operation's group: no transfer to {into}")));
+                    continue;
+                }
+            }
             groups.entry((army.clone(), it.clone())).or_default().push(id.clone());
         }
     }
@@ -655,6 +736,9 @@ pub fn control_with(
                     ledger.suppressed += 1;
                 }
             }
+            continue;
+        }
+        if p.never_stop.contains(&army.name) {
             continue;
         }
         let segs: BTreeSet<usize> = army.divs.iter().filter_map(|i| m.div_segment.get(i).copied()).collect();

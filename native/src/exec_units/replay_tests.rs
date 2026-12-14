@@ -163,20 +163,32 @@ fn poland_lines(hour: i64) -> Picture {
 }
 
 /// The second live Poland bed (28.8 days at war, no state taken): every offensive line went to
-/// one province of state 72; Army 21 held a one-province front and Army 19 two fronts, both with
-/// no offensive; Army 20 was a remnant of 2 divisions. From its last reads: the armies with a
-/// front and no offensive get one each, aimed at different states (a deep line where several
-/// states stand across); the remnant is merged; no line order outranks an execute.
+/// one province of state 72, per army; Army 21 held a one-province front and Army 19 two fronts,
+/// both with no offensive. From its last reads, by the simple plan: the army group on the border
+/// gets ONE offensive at a single objective (no per-army lines, no `states` form for a group);
+/// no line order outranks an execute.
 #[test]
-fn every_axis_gets_its_own_objective_and_the_remnant_gets_weight() {
+fn the_war_goes_by_one_group_offensive_not_per_army_lines() {
     let mut lane = UnitsLane::default();
     let mut sent: Vec<(String, Value)> = Vec::new();
+    let mut group_front: Option<(String, Value)> = None;
     for h in 0..20 {
-        let r = lane.decide(&poland_lines(60_791_800 + h), &json!({}), &[]);
-        for x in r.records.iter().filter(|x| x["kind"] == "battle_line") {
-            eprintln!("[replay poland lines] {x}");
+        let mut p = poland_lines(60_791_800 + h);
+        // the group front the lane drew stands in the next read
+        if let Some((g, front)) = &group_front {
+            let mut a = p.body("armies").cloned().unwrap();
+            for x in a["army_groups"].as_array_mut().unwrap() {
+                if x["army_group"] == g.as_str() {
+                    x["plan"] = json!([front]);
+                }
+            }
+            p = Picture::from_bodies(60_791_800 + h, &[("clock", json!({"player": "GER"})), ("armies", a), ("wars", p.body("wars").cloned().unwrap()), ("divisions", p.body("divisions").cloned().unwrap())], &[]);
         }
+        let r = lane.decide(&p, &json!({}), &[]);
         for o in &r.orders {
+            if o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|n| n.starts_with("Army Group")) {
+                group_front = Some((o.args["army"].as_str().unwrap().to_string(), json!({"id": 9, "kind": "front", "line": {"states": o.args["own_states"]}, "offensives": []})));
+            }
             sent.push((o.tool.clone(), o.args.clone()));
             if o.tool.starts_with("hoi4_army_front") || o.tool == "hoi4_army_offensive" {
                 assert!(o.value < 4.0, "a line never outranks the execute");
@@ -185,24 +197,9 @@ fn every_axis_gets_its_own_objective_and_the_remnant_gets_weight() {
     }
     let offs: Vec<&Value> = sent.iter().filter(|s| s.0 == "hoi4_army_offensive").map(|s| &s.1).collect();
     eprintln!("[replay poland lines] offensives {offs:?}");
-    eprintln!("[replay poland lines] tools {:?}", sent.iter().map(|s| s.0.as_str()).collect::<Vec<_>>());
-    for army in ["Army 21", "Army 19"] {
-        assert!(offs.iter().any(|a| a["army"] == army), "{army} gets an offensive");
-    }
-    let targets: Vec<String> = offs.iter().map(|a| a["state_id"].to_string()).collect();
-    let uniq: BTreeSet<&String> = targets.iter().collect();
-    assert_eq!(uniq.len(), targets.len(), "each axis its own objective: {targets:?}");
-    // each line across the enemy states that touch the army's own piece of the border
-    let a21 = offs.iter().find(|a| a["army"] == "Army 21").unwrap();
-    assert_eq!(a21["state_id"], 97, "East Prussia's piece faces Bialystok");
-    // every other army is at its limit: the remnant is filled to the even share instead
-    let filled: usize = sent
-        .iter()
-        .filter(|s| s.0 == "hoi4_army_detach" && s.1["into"] == "Army 20")
-        .map(|s| s.1["divisions"].as_array().map_or(0, Vec::len))
-        .sum();
-    // at war only from an army on the same piece (no border is stripped to fill it)
-    assert!(filled >= 1, "the remnant gets weight: {filled}");
+    assert!(!offs.is_empty(), "an offensive");
+    assert!(offs.iter().all(|a| a["army"].as_str().is_some_and(|n| n.starts_with("Army Group"))), "only the group draws: {offs:?}");
+    assert!(offs.iter().all(|a| a.get("states").is_none()), "a single objective for a group: {offs:?}");
 }
 
 /// A war on a fake that hands over states when the odds say so, from the Poland war bed's last
@@ -245,7 +242,8 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
         // hand over the states whose time has come
         let mut fell_now: Vec<String> = Vec::new();
         for (army, (st, at)) in drawn_at.clone() {
-            let executing = armies["armies"].as_array().unwrap().iter().any(|a| a["army"] == army.as_str() && a["plan_executing"] == true);
+            // an army, or an army group (its armies executing)
+            let executing = armies["armies"].as_array().unwrap().iter().any(|a| (a["army"] == army.as_str() || a["army_group"] == army.as_str()) && a["plan_executing"] == true);
             if executing && hour - at >= 48 && !taken.contains(&st) {
                 taken.insert(st);
                 fell += 1;
@@ -254,8 +252,11 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                 for d in f["divisions"]["divisions"].as_array().unwrap() {
                     let _ = d;
                 }
+                // the army (a group's first army) advances into it
+                let lead = armies["armies"].as_array().unwrap().iter().find(|a| a["army"] == army.as_str() || a["army_group"] == army.as_str())
+                    .and_then(|a| a["army"].as_str().map(str::to_string)).unwrap_or_default();
                 for a in armies["armies"].as_array_mut().unwrap() {
-                    if a["army"] == army.as_str() {
+                    if a["army"] == lead.as_str() {
                         let n = a["division_count"].clone();
                         a["states"] = json!({st.to_string(): n});
                     }
@@ -329,6 +330,30 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                     repeats.push(format!("h{h} {sig}"));
                 }
             }
+            // an army group's lines go into the group's plan; its execute runs every army of it
+            if let Some(gi) = armies["army_groups"].as_array().and_then(|g| g.iter().position(|x| x["army_group"] == army.as_str())) {
+                match o.tool.as_str() {
+                    "hoi4_army_front" => armies["army_groups"][gi]["plan"] = json!([{"id": h * 10 + 1, "kind": "front", "line": {"states": o.args["own_states"]}, "offensives": []}]),
+                    "hoi4_army_offensive" => {
+                        let st = o.args["state_id"].as_u64().unwrap() as u32;
+                        if fell_now.contains(&army) {
+                            next_drawn_same_hour += 1;
+                        }
+                        objectives.push((army.clone(), st));
+                        drawn_at.insert(army.clone(), (st, hour));
+                        if let Some(front) = armies["army_groups"][gi]["plan"].as_array_mut().and_then(|p| p.first_mut()) {
+                            front["offensives"] = json!([{"id": h * 10 + 2, "kind": "offensive", "target": {"states": [st]}}]);
+                        }
+                    }
+                    "hoi4_army_plan" => {
+                        for a in armies["armies"].as_array_mut().unwrap().iter_mut().filter(|a| a["army_group"] == army.as_str()) {
+                            a["plan_executing"] = o.args["execute"].clone();
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             let Some(a) = armies["armies"].as_array_mut().unwrap().iter_mut().find(|a| a["army"] == army.as_str()) else { continue };
             match o.tool.as_str() {
                 "hoi4_army_front" => {
@@ -362,8 +387,10 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
     assert!(end.is_some(), "Poland capitulates (Warsaw falls)");
     assert!(repeats.is_empty(), "no line order twice: {repeats:?}");
     assert!(idle_after_fall.is_empty(), "the next objective in the hour the last fell: {idle_after_fall:?}");
-    let distinct: BTreeSet<u32> = objectives.iter().map(|o| o.1).collect();
-    assert!(distinct.len() >= 5, "a sequence of objectives: {objectives:?}");
+    // one group offensive at a time, at the objective that ends the war, the next as each falls
+    assert_eq!(objectives.last().map(|o| o.1), Some(10), "the last objective is Warsaw: {objectives:?}");
+    let drawers: BTreeSet<&String> = objectives.iter().map(|o| &o.0).collect();
+    assert_eq!(drawers.len(), 1, "one group draws the war's offensives: {objectives:?}");
 }
 
 /// The live q52 war bed went backwards: Poland ended holding Ermland-Masuren (5, walked into
@@ -419,4 +446,160 @@ fn the_border_is_held_whole_and_lost_states_are_retaken_first() {
     for s in sent.iter().filter(|s| s.0 == "hoi4_army_merge" || s.0 == "hoi4_army_detach") {
         eprintln!("[replay backwards] structure {} {}", s.0, s.1);
     }
+}
+
+/// THE SIMPLE WAR PLAN on the 30 days of a live declaration bed (game 1.20.2.0), from the
+/// game's own answers of each day (hoi4_armies, hoi4_wars, hoi4_states POL; fixture
+/// war_30_days_1939.json). That bed took no Polish province in 30 days: per-army lines, three
+/// offensives, no plan executing after the sixteenth day. Here the lane's group orders are laid
+/// onto each day's real read (the group's front and offensive in its plan, its armies executing
+/// once the execute went), and each new day the game's own reading of the armies decides
+/// whether the execution lapsed (any group army the real read shows not executing). Asserted for
+/// every war day: the operation's group has its front, its offensive at the single objective
+/// (Warsaw, the capital), and executes; a lapse is re-executed within the day; no offensive aims
+/// at a country we are not at war with; no division leaves the group for an army outside it.
+#[test]
+fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    use std::collections::BTreeMap;
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_30_days_1939.json")).unwrap();
+    let days = f["days"].as_array().unwrap();
+    let t0 = 60_791_112i64;
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    // the overlay: our group orders as the game would hold them
+    let mut group_plan: BTreeMap<String, Value> = BTreeMap::new();
+    let mut executing: BTreeMap<String, bool> = BTreeMap::new();
+    let mut lapses = 0;
+    let mut reexecuted_within_day = 0;
+    let mut failures: Vec<String> = Vec::new();
+    let mut objective: Option<u64> = None;
+    let mut group_name: Option<String> = None;
+    for (d, day) in days.iter().enumerate().skip(1) {
+        let mut lapsed_at: Option<i64> = None;
+        for h in 0..24 {
+            let hour = t0 + (d as i64 - 1) * 24 + h;
+            let mut armies = day["armies"].clone();
+            // a new day: the game's own read decides whether the group's execution lapsed
+            if h == 0 {
+                for (g, on) in executing.iter_mut() {
+                    let real_off = armies["armies"].as_array().unwrap().iter().any(|a| a["army_group"] == g.as_str() && a["plan_executing"] != true);
+                    if *on && real_off {
+                        *on = false;
+                        lapses += 1;
+                        lapsed_at = Some(hour);
+                    }
+                }
+            }
+            for g in armies["army_groups"].as_array_mut().unwrap() {
+                let name = g["army_group"].as_str().unwrap().to_string();
+                if let Some(p) = group_plan.get(&name) {
+                    g["plan"] = json!([p.clone()]);
+                }
+            }
+            for a in armies["armies"].as_array_mut().unwrap() {
+                let g = a["army_group"].as_str().unwrap_or("").to_string();
+                if group_plan.contains_key(&g) {
+                    a["plan_executing"] = json!(executing.get(&g).copied().unwrap_or(false));
+                }
+            }
+            let mut rows = Vec::new();
+            for a in armies["armies"].as_array().unwrap() {
+                let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
+                for (st, n) in a["states"].as_object().into_iter().flatten() {
+                    for _ in 0..n.as_u64().unwrap_or(0) {
+                        if let Some(id) = ids.next() {
+                            rows.push(json!({"id": id, "army": a["army"], "state": st.parse::<u64>().unwrap_or(0), "strength": 1.0,
+                                "organisation_ratio": 1.0, "supply_percent": 100.0}));
+                        }
+                    }
+                }
+            }
+            let pic = Picture::from_bodies(
+                hour,
+                &[
+                    ("clock", json!({"player": "GER"})),
+                    ("armies", armies.clone()),
+                    ("wars", day["wars"].clone()),
+                    ("divisions", json!({"divisions": rows})),
+                ],
+                &[("hoi4_states", json!({"query": "POL"}), day["states"].clone())],
+            );
+            let r = lane.decide(&pic, &json!({}), &outcomes);
+            for x in r.records.iter().filter(|x| x["kind"] == "operation_phase" || x["kind"] == "operation" || x["kind"] == "operation_end") {
+                eprintln!("[war 30 days] day {d} h{h} {}", x.to_string().chars().take(260).collect::<String>());
+            }
+            outcomes.clear();
+            let enemies: Vec<String> = day["wars"]["wars"]["enemies"].as_array().unwrap().iter().filter_map(|e| e.as_str().map(str::to_string)).collect();
+            for o in &r.orders {
+                outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+                let who = o.args["army"].as_str().unwrap_or("").to_string();
+                let is_group = armies["army_groups"].as_array().unwrap().iter().any(|g| g["army_group"] == who.as_str());
+                match o.tool.as_str() {
+                    "hoi4_army_front" if is_group => {
+                        group_name.get_or_insert(who.clone());
+                        group_plan.insert(who.clone(), json!({"id": hour * 10 + 1, "kind": "front", "line": {"states": o.args["own_states"]}, "offensives": []}));
+                    }
+                    "hoi4_army_offensive" => {
+                        let st = o.args["state_id"].as_u64().unwrap();
+                        let owner = day["states"]["states"].as_array().unwrap().iter().find(|s| s["state_id"] == st).and_then(|s| s["owner"].as_str());
+                        if let Some(t) = owner {
+                            if !enemies.iter().any(|e| e == t) {
+                                failures.push(format!("day {d} h{h}: an offensive at {t}, not at war"));
+                            }
+                        }
+                        if is_group {
+                            objective = Some(st);
+                            if let Some(p) = group_plan.get_mut(&who) {
+                                p["offensives"] = json!([{"id": hour * 10 + 2, "kind": "offensive", "target": {"states": [st]}}]);
+                            }
+                        }
+                    }
+                    "hoi4_army_plan" if is_group && o.args["execute"] == true => {
+                        executing.insert(who.clone(), true);
+                        if let Some(at) = lapsed_at.take() {
+                            if hour - at < 24 {
+                                reexecuted_within_day += 1;
+                            }
+                        }
+                    }
+                    "hoi4_army_plan" if is_group && o.args["execute"] == false => failures.push(format!("day {d} h{h}: the group stood down")),
+                    "hoi4_army_merge" | "hoi4_army_detach" => {
+                        let from = o.args["source"].as_str().or(o.args["army"].as_str()).unwrap_or("");
+                        let into = o.args["target"].as_str().or(o.args["into"].as_str()).unwrap_or("");
+                        let grp = |n: &str| armies["armies"].as_array().unwrap().iter().find(|a| a["army"] == n).and_then(|a| a["army_group"].as_str().map(str::to_string));
+                        if group_name.is_some() && grp(from) == group_name && grp(into) != group_name {
+                            failures.push(format!("day {d} h{h}: {from} -> {into} leaves the operation's group ({})", o.cause));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // from the first war day's end, every hour: front, offensive at the objective, executing
+            if d >= 2 || h == 23 {
+                let Some(g) = group_name.clone() else {
+                    failures.push(format!("day {d} h{h}: no group front"));
+                    continue;
+                };
+                let p = group_plan.get(&g);
+                if p.is_none() {
+                    failures.push(format!("day {d} h{h}: {g} has no front"));
+                } else if p.unwrap()["offensives"].as_array().is_none_or(|o| o.is_empty()) {
+                    failures.push(format!("day {d} h{h}: {g} has no offensive"));
+                }
+                if lapsed_at.is_none() && !executing.get(&g).copied().unwrap_or(false) {
+                    failures.push(format!("day {d} h{h}: {g} not executing"));
+                }
+            }
+        }
+        if lapsed_at.is_some() {
+            failures.push(format!("day {d}: a lapse not re-executed within the day"));
+        }
+    }
+    eprintln!("[war 30 days] group {group_name:?} objective {objective:?} lapses {lapses} re-executed within the day {reexecuted_within_day}");
+    eprintln!("[war 30 days] failures {}: {:?}", failures.len(), failures.iter().take(20).collect::<Vec<_>>());
+    assert_eq!(objective, Some(10), "the single objective: Warsaw (state 10), the capital");
+    assert!(lapses > 0, "the real reads show lapses to answer");
+    assert_eq!(reexecuted_within_day, lapses, "every lapse re-executed within the day");
+    assert!(failures.is_empty(), "{failures:?}");
 }
