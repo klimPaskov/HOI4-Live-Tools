@@ -180,22 +180,24 @@ pub fn extra_key(tool: &str, args: &Value) -> String {
     format!("{tool} {args}")
 }
 
-/// The sections of CONTRACT §1: section -> (read tool, default arguments). A section's body is
-/// exactly that tool's answer, so the fallback reads the tool.
+/// The sections of CONTRACT §1: section -> (read tool, arguments). A section's body is exactly
+/// that tool's answer, so the fallback reads the tool. Sized to the game, not to a language
+/// model: each list at its read's maximum (the snapshot, asked `sized: "game"`, also reads every
+/// page and marks a section still cut short `truncated`).
 pub fn section_tool(section: &str) -> Option<(&'static str, Value)> {
     Some(match section {
         "clock" => ("hoi4_overview", json!({})),
         "country" => ("hoi4_country_status", json!({})),
         "wars" => ("hoi4_wars", json!({})),
         "armies" => ("hoi4_armies", json!({"threat": false})),
-        "battles" => ("hoi4_battles", json!({"limit": 40})),
+        "battles" => ("hoi4_battles", json!({"limit": 200})),
         "supply" => ("hoi4_supply", json!({"summary": true})),
         "production" => ("hoi4_production_lines", json!({"limit": 128})),
         "shortages" => ("hoi4_production_shortages", json!({})),
         "stockpile" => ("hoi4_stockpile", json!({})),
         "construction" => ("hoi4_construction_queue", json!({"limit": 128})),
         "research" => ("hoi4_research", json!({})),
-        "focus" => ("hoi4_focus_completed", json!({"limit": 1})),
+        "focus" => ("hoi4_focus_completed", json!({"limit": 100})),
         "politics" => ("hoi4_politics_options", json!({})),
         "events" => ("hoi4_events", json!({})),
         "alerts" => ("hoi4_alerts", json!({})),
@@ -278,7 +280,7 @@ impl PictureBuilder {
                 .collect();
             match tools.call(
                 "hoi4_snapshot",
-                &json!({"sections": want.iter().collect::<Vec<_>>(), "since": since}),
+                &json!({"sections": want.iter().collect::<Vec<_>>(), "since": since, "sized": "game"}),
             ) {
                 Ok(ans) => {
                     self.snapshot = Some(true);

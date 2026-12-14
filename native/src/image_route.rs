@@ -383,6 +383,91 @@ const HOURLY_SECTIONS: &[&str] = &["alerts"];
 /// median and up to ~240 ms on a busy war hour (a 30-day war bed's reads between pictures): read every 3 game hours.
 const CADENCED_SECTIONS: &[(&str, i32)] = &[("supply", 3)];
 
+/// The sections the executor's lanes ask sized to the game (`sized: "game"`): (section, arguments, read every
+/// page). Battles: every own battle up to the read's maximum; production and construction lines and completed
+/// focuses: every page of the collection (a page holds at most the read's maximum).
+const GAME_SIZED: &[(&str, &str, bool)] = &[
+    ("battles", r#"{"limit":200}"#, false),
+    ("production", r#"{"limit":128}"#, true),
+    ("construction", r#"{"limit":128}"#, true),
+    ("focus", r#"{"limit":100}"#, true),
+];
+
+/// Pages read at most for one section (production's offset bound is 2048 lines).
+const MAX_PAGES: usize = 17;
+
+fn game_size(name: &str) -> Option<(&'static str, bool)> {
+    GAME_SIZED.iter().find(|g| g.0 == name).map(|g| (g.1, g.2))
+}
+
+/// The image store's key of a section (pure): a body sized to the game is kept apart from the model-sized one.
+fn store_key(name: &str, game: bool) -> String {
+    if game {
+        format!("{name}@game")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Every page of a paged read (`next_offset` until none, at most [`MAX_PAGES`]): the first page's answer with each
+/// list the pages share extended by the later pages, `next_offset` of the last page read, and the pages read.
+fn all_pages(
+    call: &dyn Fn(&str, &Value) -> Result<Value>,
+    tool: &str,
+    args: &Value,
+) -> Result<(Value, usize)> {
+    let mut body = call(tool, args)?;
+    let mut pages = 1;
+    while let Some(next) = body.get("next_offset").and_then(Value::as_u64) {
+        if pages >= MAX_PAGES {
+            break;
+        }
+        let mut a = args.clone();
+        a["offset"] = json!(next);
+        let page = call(tool, &a)?;
+        merge_page(&mut body, &page);
+        pages += 1;
+    }
+    Ok((body, pages))
+}
+
+/// Appends a later page to the answer so far (pure): every top-level list both hold is extended, a numeric
+/// `page_count` is summed, and `next_offset` is the later page's.
+fn merge_page(acc: &mut Value, page: &Value) {
+    let (Some(a), Some(p)) = (acc.as_object_mut(), page.as_object()) else {
+        return;
+    };
+    for (k, v) in p {
+        match (a.get_mut(k), v) {
+            (Some(Value::Array(x)), Value::Array(y)) => x.extend(y.iter().cloned()),
+            (Some(n), Value::Number(m)) if k == "page_count" => {
+                *n = json!(n.as_u64().unwrap_or(0) + m.as_u64().unwrap_or(0));
+            }
+            _ => {}
+        }
+    }
+    a.insert("next_offset".into(), p.get("next_offset").cloned().unwrap_or(Value::Null));
+}
+
+/// How a body is still cut short (pure): a paged read with a `next_offset` left, or a read showing fewer items than
+/// it counts (`shown` below `battles`). None when it is whole.
+fn truncation(body: &Value) -> Option<Value> {
+    if let Some(next) = body.get("next_offset").and_then(Value::as_u64) {
+        return Some(json!({"next_offset": next, "total": body.get("total_count").cloned().unwrap_or(Value::Null)}));
+    }
+    let shown = body.get("shown").and_then(Value::as_u64)?;
+    let total = body.get("battles").and_then(Value::as_u64)?;
+    (shown < total).then(|| json!({"shown": shown, "total": total}))
+}
+
+/// Whether a `[truncated]` row for `section` is due (once a game day per section).
+fn truncated_today(section: &str, hour: i32) -> bool {
+    static LAST: std::sync::Mutex<BTreeMap<String, i32>> = std::sync::Mutex::new(BTreeMap::new());
+    let day = hour.div_euclid(24);
+    let mut m = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    m.insert(section.to_string(), day) != Some(day)
+}
+
 /// Whether a kept body of a cadenced section is still young enough for game hour `hour` (pure).
 fn cadence_keeps(name: &str, kept_hour: i32, hour: i32) -> bool {
     CADENCED_SECTIONS
@@ -420,13 +505,14 @@ pub fn snapshot(
             "args",
             "same_hour",
             "view",
+            "sized",
         ]
         .contains(&k.as_str())
         {
             return Err(Error::new(
                 "invalid_arguments",
                 format!(
-                    "hoi4_snapshot takes sections, since, max_age_ms, args, same_hour, view; not {k}"
+                    "hoi4_snapshot takes sections, since, max_age_ms, args, same_hour, view, sized; not {k}"
                 ),
             ));
         }
@@ -453,6 +539,12 @@ pub fn snapshot(
         Some(_) => return Err(Error::new("invalid_arguments", "sections must be an array")),
     };
     let since = args.get("since").and_then(Value::as_object);
+    // the executor's lanes ask sections sized to the game, not pages capped for a language model
+    let sized = match args.get("sized") {
+        None => false,
+        Some(v) if v == "game" => true,
+        Some(_) => return Err(Error::new("invalid_arguments", "sized must be \"game\"")),
+    };
     let max_age = Duration::from_millis(
         args.get("max_age_ms")
             .and_then(Value::as_u64)
@@ -571,13 +663,23 @@ pub fn snapshot(
         }
         let (_, tool, raw) = SECTIONS.iter().find(|s| s.0 == name).copied().unwrap();
         let mut a: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({}));
+        // sized to the game: the lanes' arguments, kept apart from the model-sized body of the same section
+        let game = if sized { game_size(name) } else { None };
+        if let Some((g, _)) = game {
+            if let Ok(Value::Object(g)) = serde_json::from_str::<Value>(g) {
+                for (k, v) in g {
+                    a[k] = v;
+                }
+            }
+        }
+        let key = store_key(name, game.is_some());
         if let Some(Value::Object(extra)) = args.get("args").and_then(|x| x.get(name)) {
             for (k, v) in extra {
                 a[k] = v.clone();
             }
         }
         let st = Instant::now();
-        let kept = image::store().section(name).filter(|k| k.body_hash != 0);
+        let kept = image::store().section(&key).filter(|k| k.body_hash != 0);
         let own_args = args.get("args").and_then(|x| x.get(name)).is_some();
         // kept on its cadence: the body is of the hour its reader last ran
         let cadenced = !own_args
@@ -609,9 +711,16 @@ pub fn snapshot(
         SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
         TRACE.with(|c| *c.borrow_mut() = None);
         SHARED_HITS.with(|c| c.set(0));
-        let got = call(tool, &a);
+        let (got, pages) = match game {
+            Some((_, true)) => match all_pages(call, tool, &a) {
+                Ok((b, n)) => (Ok(b), n),
+                Err(e) => (Err(e), 1),
+            },
+            _ => (call(tool, &a), 1),
+        };
         SNAP.with(|s| *s.borrow_mut() = None);
-        let trace = TRACE.with(|c| c.borrow_mut().take());
+        // a body read in several pages is never kept on a trace (the trace holds the last page's reads only)
+        let trace = TRACE.with(|c| c.borrow_mut().take()).filter(|_| pages == 1);
         if SHARED_HITS.with(|c| c.replace(0)) > 0 {
             how.insert(name.into(), json!("shared"));
         }
@@ -637,7 +746,7 @@ pub fn snapshot(
                     .and_then(image::Trace::into_reads)
                     .and_then(|reads| image::fingerprint(&img, &reads).map(|fp| (reads, fp)));
                 image::store().put_section(
-                    name,
+                    &key,
                     SectionKept {
                         counter,
                         body_hash: h,
@@ -647,10 +756,17 @@ pub fn snapshot(
                         hour: img.date_raw,
                     },
                 );
-                sections.insert(
-                    name.into(),
-                    section_value(counter, since, name, &body, hour),
-                );
+                let mut v = section_value(counter, since, name, &body, hour);
+                if let Some(t) = truncation(&body) {
+                    if game.is_some() && truncated_today(name, img.date_raw) {
+                        eprintln!(
+                            "[truncated] {}",
+                            json!({"hour": img.date_raw, "section": name, "pages": pages, "cut": t})
+                        );
+                    }
+                    v["truncated"] = t;
+                }
+                sections.insert(name.into(), v);
             }
             Err(e) => {
                 how.insert(name.into(), json!("error"));
@@ -707,7 +823,10 @@ pub fn snapshot(
             .collect();
         let ran_at: BTreeMap<String, i32> = answered
             .keys()
-            .filter_map(|k| image::store().section(k).map(|s| (k.clone(), s.hour)))
+            .filter_map(|k| {
+                let kept = |key: &str| image::store().section(key).map(|s| (k.clone(), s.hour));
+                if sized { kept(&store_key(k, true)).or_else(|| kept(k)) } else { kept(k) }
+            })
             .collect();
         eprintln!(
             "[sections] {}",
@@ -1582,6 +1701,39 @@ mod tests {
         assert!(day_turned(24 * 9_000));
         assert!(!day_turned(24 * 9_000 + 5), "one row a game day");
         assert!(day_turned(24 * 9_001));
+    }
+
+    #[test]
+    fn a_section_sized_to_the_game_reads_every_page_and_says_when_it_is_still_cut() {
+        // three pages of two lines; the reader answers by offset
+        let call = |_: &str, a: &Value| -> Result<Value> {
+            let off = a["offset"].as_u64().unwrap_or(0);
+            let next = if off + 2 < 6 { json!(off + 2) } else { Value::Null };
+            Ok(json!({"total_count": 6, "page_count": 2, "next_offset": next,
+                "lines": [off, off + 1], "unsupported": []}))
+        };
+        let (body, pages) = all_pages(&call, "hoi4_production_lines", &json!({"limit": 2})).unwrap();
+        assert_eq!(pages, 3);
+        assert_eq!(body["lines"], json!([0, 1, 2, 3, 4, 5]));
+        assert_eq!(body["page_count"], json!(6));
+        assert!(body["next_offset"].is_null());
+        assert_eq!(truncation(&body), None);
+        // a collection longer than the page bound stays marked
+        let endless = |_: &str, a: &Value| -> Result<Value> {
+            Ok(json!({"total_count": 9999, "next_offset": a["offset"].as_u64().unwrap_or(0) + 1, "lines": [1]}))
+        };
+        let (body, pages) = all_pages(&endless, "hoi4_production_lines", &json!({})).unwrap();
+        assert_eq!(pages, MAX_PAGES);
+        assert_eq!(truncation(&body).unwrap()["total"], json!(9999));
+        // battles: fewer shown than fought
+        assert_eq!(truncation(&json!({"battles": 230, "shown": 200})), Some(json!({"shown": 200, "total": 230})));
+        assert_eq!(truncation(&json!({"battles": 12, "shown": 12})), None);
+        assert_eq!(game_size("battles"), Some((r#"{"limit":200}"#, false)));
+        assert_eq!(game_size("armies"), None);
+        assert_eq!(store_key("battles", true), "battles@game");
+        assert_eq!(store_key("battles", false), "battles");
+        assert!(truncated_today("production", 24 * 500));
+        assert!(!truncated_today("production", 24 * 500 + 3));
     }
 
     #[test]
