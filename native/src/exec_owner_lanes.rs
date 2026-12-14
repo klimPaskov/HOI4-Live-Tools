@@ -292,6 +292,8 @@ pub fn lanes() -> Vec<Box<dyn Lane>> {
         Box::new(Routed(TrainingLane::default())),
         Box::new(Routed(DecisionsLane::default())),
         Box::new(Routed(OfficerCorpsLane::default())),
+        // the wings' bases and missions over the units lane's operations (exec_air)
+        Box::new(Routed(crate::exec_air::AirLane::default())),
     ]
 }
 

@@ -19262,7 +19262,7 @@ fn empty_line_of(tools: &dyn Tools, args: &Value) -> Option<String> {
 /// Air mission for a wing's aircraft type in war: fighters (legacy `fighter_equipment_*`,
 /// By Blood Alone small airframes and heavy fighters) fly air superiority, CAS flies close air
 /// support; other types (bombers, naval bombers, transports) are left to the player.
-fn war_mission(kind: &str) -> Option<&'static str> {
+pub(crate) fn war_mission(kind: &str) -> Option<&'static str> {
     let k = kind.to_lowercase();
     if k.contains("cas") {
         Some("cas")

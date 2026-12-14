@@ -1,0 +1,728 @@
+//! The air lane of the executor core: every wing's base and mission, decided from the picture
+//! each time the air, the wars or the units lane's operations change.
+//!
+//! - The operations come from the units lane (its memory row `units:operation`: each operation's
+//!   objective, and when given its enemies and border). This lane never picks an axis of its
+//!   own: the axis is the enemy states in contact with the operation's border, the nearest to
+//!   its objective first, grouped by strategic air region (the game flies missions over regions).
+//! - Before the declaration (an operation prepared ahead) and at war, wings move to own air bases
+//!   in range of the axis, fighters take air superiority and close support its regions, spread
+//!   over them by the contact each region has. Bombers take the mission of their type over the
+//!   main axis region.
+//! - Missions follow the front: a wing already flying its mission over a region of the axis is
+//!   left alone. Only a wing standing by, training, or over a region the axis left gets an order,
+//!   so nothing is re-ordered hour by hour.
+//! - Where the region read shows the enemy holding more air power than we do over an axis region,
+//!   the fighters go there first. Close support leaves it for a region we hold, or holds when no
+//!   axis region is held.
+//! - In peace with no operation, wings train while the fuel covers an operation's deadline.
+//! - A wing with a role left standing by is a fault row that says why.
+//!
+//! Pure over the picture, its memory and its outcomes: no tool call, no pause, no speed.
+use crate::exec_core::{Decision, Lane, Memory, Order, Outcome, Picture, Result_};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+type GameHour = i64;
+const DAY: GameHour = 24;
+
+/// The units lane's memory row of the operations it runs (see exec_units::lane).
+pub const OPERATION_ROW: &str = "units:operation";
+const STATES: &str = "hoi4_states";
+const REGIONS: &str = "hoi4_air_regions";
+const MISSION: &str = "hoi4_air_mission";
+const REBASE: &str = "hoi4_air_rebase";
+const HOLD: &str = "hoi4_air_hold";
+/// The most wings one order names (the air tools' bound).
+const BATCH: usize = 24;
+
+/// A state's map facts (hoi4_states rows).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Geo {
+    pub x: f64,
+    pub z: f64,
+    pub region: Option<i64>,
+    pub owner: String,
+    pub controller: String,
+}
+
+/// One own wing as the air section reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wing {
+    pub name: String,
+    pub role: Option<&'static str>,
+    pub planes: i64,
+    pub base_id: i64,
+    pub base_state: i64,
+    pub range_km: f64,
+    /// the region it flies over (None: standing by or training)
+    pub region: Option<i64>,
+    pub missions: Vec<String>,
+    pub standing_by: bool,
+    pub attached: bool,
+    pub transferring: bool,
+}
+
+impl Wing {
+    fn training(&self) -> bool {
+        self.missions.iter().any(|m| m == "training")
+    }
+}
+
+/// An own air base.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Base {
+    pub state: i64,
+    pub free: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// no operation and no war: wings train
+    Peace,
+    /// an operation prepared ahead of its declaration: wings base and take its regions now
+    Prepare,
+    War,
+}
+
+/// One region of the axis, main first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisRegion {
+    /// the strategic region (the state's id negated when its region is not known)
+    pub region: i64,
+    /// the state the mission names: the contact state of this region nearest the objective
+    pub target: i64,
+    /// the contact states in it (its weight)
+    pub contact: usize,
+    /// our share of the air power over it, as the region read shows it (None: not shown)
+    pub our_pct: Option<f64>,
+}
+
+impl AxisRegion {
+    /// The enemy holds more air power over it than we do.
+    fn lost(&self) -> bool {
+        self.our_pct.is_some_and(|p| p < 50.0)
+    }
+}
+
+/// An operation as the units lane publishes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Operation {
+    pub id: String,
+    pub objective: Option<i64>,
+    pub enemies: Vec<String>,
+    pub border: Vec<i64>,
+    pub deadline: Option<GameHour>,
+}
+
+/// The operations in the units lane's row.
+pub fn operations(mem: &dyn Memory) -> Vec<Operation> {
+    let Some(row) = mem.get(OPERATION_ROW) else {
+        return Vec::new();
+    };
+    row["ops"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|o| Operation {
+            id: o["op"].as_str().unwrap_or("").to_string(),
+            objective: o["objective"].as_i64(),
+            enemies: strs(&o["enemies"]),
+            border: ints(&o["border"]),
+            deadline: o["deadline"].as_i64(),
+        })
+        .collect()
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()
+}
+
+fn ints(v: &Value) -> Vec<i64> {
+    v.as_array().into_iter().flatten().filter_map(Value::as_i64).collect()
+}
+
+/// The wings and own bases of an air body (`own`: the own states; empty = every base listed).
+pub fn wings_of(air: &Value) -> Vec<Wing> {
+    air["wings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| {
+            let kind = w["aircraft_type"].as_str().unwrap_or("");
+            Wing {
+                name: w["wing"].as_str().unwrap_or("").to_string(),
+                role: crate::plan_run::war_mission(kind),
+                planes: w["aircraft"].as_i64().unwrap_or(0),
+                base_id: w["air_base"]["base_id"].as_i64().unwrap_or(0),
+                base_state: w["air_base"]["state_id"].as_i64().unwrap_or(0),
+                range_km: w["air_range_km"].as_f64().unwrap_or(0.0),
+                region: w["region"]["id"].as_i64().filter(|r| *r > 0),
+                missions: strs(&w["missions"]),
+                standing_by: w["standing_by"].as_bool().unwrap_or(false),
+                attached: !w["attached_army"].is_null(),
+                transferring: w["transfer_to_base_id"].as_i64().is_some_and(|b| b > 0),
+            }
+        })
+        .filter(|w| !w.name.is_empty())
+        .collect()
+}
+
+pub fn bases_of(air: &Value, own: &BTreeSet<i64>) -> Vec<Base> {
+    air["air_bases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| {
+            let state = b["state_id"].as_i64()?;
+            (own.is_empty() || own.contains(&state)).then(|| Base { state, free: b["free"].as_i64().unwrap_or(0) })
+        })
+        .collect()
+}
+
+/// The map facts in a hoi4_states body.
+pub fn geo_of(body: &Value) -> BTreeMap<i64, Geo> {
+    body["states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            Some((
+                s["state_id"].as_i64()?,
+                Geo {
+                    x: s["x"].as_f64()?,
+                    z: s["z"].as_f64()?,
+                    region: s["region"].as_i64(),
+                    owner: s["owner"].as_str().unwrap_or("").to_string(),
+                    controller: s["controller"].as_str().unwrap_or("").to_string(),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// Our share of the air power per region (hoi4_air_regions `air_superiority`, rows shown only).
+pub fn superiority_of(body: &Value) -> BTreeMap<i64, f64> {
+    body["air_superiority"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["shown"] == json!(true))
+        .filter_map(|r| Some((r["region_id"].as_i64()?, r["superiority_pct"].as_f64()?)))
+        .collect()
+}
+
+/// The enemies an operation fights: its row's, else the owner of its objective.
+fn enemies_of(op: &Operation, geo: &BTreeMap<i64, Geo>) -> Vec<String> {
+    if !op.enemies.is_empty() {
+        return op.enemies.clone();
+    }
+    op.objective
+        .and_then(|o| geo.get(&o))
+        .map(|g| if g.controller.is_empty() { g.owner.clone() } else { g.controller.clone() })
+        .filter(|t| !t.is_empty())
+        .into_iter()
+        .collect()
+}
+
+fn dist(a: &Geo, b: &Geo) -> f64 {
+    ((a.x - b.x).powi(2) + (a.z - b.z).powi(2)).sqrt()
+}
+
+/// The axis: per operation (in the units lane's order) the enemy states in contact with its
+/// border, the nearest its objective first, grouped by region; at war with no operation, every
+/// hostile land border. `sup`: our share per region.
+pub fn axis(wars: &Value, ops: &[Operation], geo: &BTreeMap<i64, Geo>, sup: &BTreeMap<i64, f64>) -> Vec<AxisRegion> {
+    let borders: Vec<&Value> = wars["borders"].as_array().into_iter().flatten().collect();
+    let no_land: Vec<String> = strs(&wars["wars"]["no_land_front"]);
+    let mut groups: Vec<(Vec<i64>, Option<i64>)> = Vec::new();
+    for op in ops {
+        let enemies = enemies_of(op, geo);
+        let mut contact: Vec<i64> = borders
+            .iter()
+            .filter(|b| {
+                let tag = b["neighbour_tag"].as_str().unwrap_or("");
+                enemies.iter().any(|e| e == tag)
+                    || (enemies.is_empty() && op.objective.is_some_and(|o| ints(&b["neighbour_states"]).contains(&o)))
+            })
+            .filter(|b| op.border.is_empty() || ints(&b["own_border_states"]).iter().any(|s| op.border.contains(s)))
+            .flat_map(|b| ints(&b["neighbour_states"]))
+            .collect();
+        contact.sort_unstable();
+        contact.dedup();
+        groups.push((contact, op.objective));
+    }
+    if groups.iter().all(|g| g.0.is_empty()) && wars["wars"]["at_war"] == json!(true) {
+        let mut contact: Vec<i64> = borders
+            .iter()
+            .filter(|b| b["hostile"] == json!(true))
+            .filter(|b| !no_land.iter().any(|t| Some(t.as_str()) == b["neighbour_tag"].as_str()))
+            .flat_map(|b| ints(&b["neighbour_states"]))
+            .collect();
+        contact.sort_unstable();
+        contact.dedup();
+        groups = vec![(contact, None)];
+    }
+    let mut out: Vec<AxisRegion> = Vec::new();
+    for (mut contact, objective) in groups {
+        let goal = objective.and_then(|o| geo.get(&o));
+        let d = |s: &i64| goal.zip(geo.get(s)).map_or(f64::MAX, |(g, x)| dist(g, x));
+        contact.sort_by(|a, b| d(a).total_cmp(&d(b)).then(a.cmp(b)));
+        for s in &contact {
+            let region = geo.get(s).and_then(|g| g.region).unwrap_or(-s);
+            if let Some(r) = out.iter_mut().find(|r| r.region == region) {
+                r.contact += 1;
+            } else {
+                out.push(AxisRegion { region, target: *s, contact: 1, our_pct: sup.get(&region).copied() });
+            }
+        }
+    }
+    out
+}
+
+/// One order the planner wants.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Want {
+    pub tool: &'static str,
+    pub mission: Option<&'static str>,
+    /// the state named (the mission's target, the rebase's base)
+    pub state: Option<i64>,
+    pub region: Option<i64>,
+    pub wings: Vec<String>,
+    pub why: String,
+}
+
+/// What the planner decided: orders, fault rows, counts.
+#[derive(Debug, Default)]
+pub struct Planned {
+    pub wants: Vec<Want>,
+    pub faults: Vec<Value>,
+}
+
+/// The planner's inputs beyond the picture's wings and bases.
+pub struct Situation<'a> {
+    pub phase: Phase,
+    pub axis: &'a [AxisRegion],
+    pub geo: &'a BTreeMap<i64, Geo>,
+    /// km per map unit (the air read's), for the range estimate
+    pub km_per_unit: Option<f64>,
+    /// wings with an order not judged yet
+    pub pending: &'a BTreeSet<String>,
+    /// (wing, region, base id) the game refused
+    pub refused: &'a BTreeSet<(String, i64, i64)>,
+    /// (wing, base state) rebases the game refused
+    pub base_refused: &'a BTreeSet<(String, i64)>,
+    /// whether the fuel lets wings train
+    pub fuel_ok: bool,
+}
+
+/// Whether `w` reaches the region of axis row `r` from base state `base` by the lane's estimate
+/// (the centres' distance against the wing's range; unknown geometry: the game answers).
+fn reaches(s: &Situation, w: &Wing, base: i64, r: &AxisRegion) -> bool {
+    let (Some(k), Some(a), Some(b)) = (s.km_per_unit, s.geo.get(&base), s.geo.get(&r.target)) else {
+        return true;
+    };
+    w.range_km <= 0.0 || dist(a, b) * k <= w.range_km
+}
+
+fn km(s: &Situation, a: i64, b: i64) -> f64 {
+    match (s.km_per_unit, s.geo.get(&a), s.geo.get(&b)) {
+        (Some(k), Some(x), Some(y)) => dist(x, y) * k,
+        _ => f64::MAX,
+    }
+}
+
+/// The decision for every wing (pure): see the module text.
+pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
+    let mut out = Planned::default();
+    let free = |w: &Wing| !w.attached && !w.transferring && !s.pending.contains(&w.name);
+    if s.phase == Phase::Peace {
+        if s.fuel_ok {
+            let mut by_base: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+            for w in wings.iter().filter(|w| free(w) && w.standing_by) {
+                by_base.entry(w.base_state).or_default().push(w.name.clone());
+            }
+            for (base, names) in by_base {
+                for chunk in names.chunks(BATCH) {
+                    out.wants.push(Want { tool: MISSION, mission: Some("training"), state: Some(base), region: None,
+                        wings: chunk.to_vec(), why: "peace and no operation: standing-by wings train while the fuel covers an operation's deadline".into() });
+                }
+            }
+        }
+        return out;
+    }
+    if s.axis.is_empty() {
+        for w in wings.iter().filter(|w| free(w) && w.standing_by && w.role.is_some()) {
+            out.faults.push(json!({"wing": w.name, "reason": "no axis: no operation of the units lane and no hostile land border"}));
+        }
+        return out;
+    }
+    let on_axis = |r: Option<i64>| r.and_then(|r| s.axis.iter().position(|a| a.region == r));
+    // planes per axis region and role already flying there (kept: no churn)
+    let mut load: BTreeMap<(&str, usize), i64> = BTreeMap::new();
+    let mut todo: Vec<&Wing> = Vec::new();
+    for w in wings.iter().filter(|w| free(w)) {
+        let Some(role) = w.role else { continue };
+        let flying = !w.standing_by && !w.training() && w.missions.iter().any(|m| m == role);
+        match (flying, on_axis(w.region)) {
+            // close support over a region the enemy holds is decided again (moved or held)
+            (true, Some(i)) if !(role == "cas" && s.axis[i].lost()) => {
+                *load.entry((role, i)).or_default() += w.planes.max(1);
+            }
+            _ => todo.push(w),
+        }
+    }
+    // fighters first: the cover goes up before the support it covers
+    todo.sort_by_key(|w| (w.role != Some("air_superiority"), w.name.clone()));
+    let mut room: BTreeMap<i64, i64> = bases.iter().map(|b| (b.state, b.free)).collect();
+    let mut missions: BTreeMap<(&'static str, i64), (Option<i64>, Vec<String>)> = BTreeMap::new();
+    let mut rebases: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    let mut holds: Vec<String> = Vec::new();
+    for w in todo {
+        let role = w.role.unwrap_or("air_superiority");
+        // the regions it may fly over, in the order it should: fighters to a region the enemy
+        // holds first, then the least covered by its weight; close support to held regions only
+        // (all of them when none is held is no choice: it holds); bombers the main region
+        let mut order: Vec<usize> = (0..s.axis.len()).collect();
+        match role {
+            "air_superiority" | "cas" => {
+                let weight = |i: &usize| *load.get(&(role, *i)).unwrap_or(&0) as f64 / s.axis[*i].contact.max(1) as f64;
+                order.sort_by(|a, b| {
+                    let lost = |i: &usize| role == "air_superiority" && s.axis[*i].lost();
+                    lost(b).cmp(&lost(a)).then(weight(a).total_cmp(&weight(b))).then(a.cmp(b))
+                });
+                if role == "cas" {
+                    let held: Vec<usize> = order.iter().copied().filter(|i| !s.axis[*i].lost()).collect();
+                    if held.is_empty() {
+                        if !w.standing_by {
+                            holds.push(w.name.clone());
+                        }
+                        out.faults.push(json!({"wing": w.name, "reason": "close support held: the enemy holds more air power over every axis region"}));
+                        continue;
+                    }
+                    order = held;
+                }
+            }
+            _ => {}
+        }
+        let reachable: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|i| !s.refused.contains(&(w.name.clone(), s.axis[*i].region, w.base_id)) && reaches(s, w, w.base_state, &s.axis[*i]))
+            .collect();
+        if let Some(i) = reachable.first().copied() {
+            let a = &s.axis[i];
+            *load.entry((role, i)).or_default() += w.planes.max(1);
+            missions.entry((role, a.target)).or_insert_with(|| (Some(a.region), Vec::new())).1.push(w.name.clone());
+            continue;
+        }
+        // out of range (or refused) from its base: the own base nearest the first region in its
+        // order that reaches it and has room
+        // the first region in its order that an own base with room reaches (the nearest base to
+        // it): a move only when that base is nearer than its own, or its own was refused
+        let refused_here = s.refused.iter().any(|r| r.0 == w.name && r.2 == w.base_id);
+        let pick = order.iter().find_map(|i| {
+            let goal = &s.axis[*i];
+            room.iter()
+                .filter(|(st, free)| **free >= w.planes && **st != w.base_state && !s.base_refused.contains(&(w.name.clone(), **st)))
+                .filter(|(st, _)| reaches(s, w, **st, goal))
+                .min_by(|a, b| km(s, *a.0, goal.target).total_cmp(&km(s, *b.0, goal.target)).then(a.0.cmp(b.0)))
+                .map(|(st, _)| *st)
+                .filter(|st| refused_here || km(s, *st, goal.target) < km(s, w.base_state, goal.target))
+        });
+        if let Some(st) = pick {
+            *room.entry(st).or_default() -= w.planes;
+            rebases.entry(st).or_default().push(w.name.clone());
+        } else if w.standing_by || w.training() {
+            let goal = &s.axis[order[0]];
+            out.faults.push(json!({"wing": w.name, "reason": format!(
+                "no own air base with room for its {} planes within its {} km of any axis region (the first: region {}, state {})",
+                w.planes, w.range_km, goal.region, goal.target)}));
+        }
+    }
+    for ((role, target), (region, names)) in missions {
+        for chunk in names.chunks(BATCH) {
+            out.wants.push(Want { tool: MISSION, mission: Some(role), state: Some(target), region,
+                wings: chunk.to_vec(), why: format!("{role} over the axis region {} (contact state {target})", region.unwrap_or(-target)) });
+        }
+    }
+    for (st, names) in rebases {
+        for chunk in names.chunks(BATCH) {
+            out.wants.push(Want { tool: REBASE, mission: None, state: Some(st), region: None, wings: chunk.to_vec(),
+                why: format!("to the own air base in state {st}: the nearest the axis within the wings' range, with room") });
+        }
+    }
+    for name in holds {
+        out.wants.push(Want { tool: HOLD, mission: None, state: None, region: None, wings: vec![name],
+            why: "close support withdrawn: the enemy holds the air over every axis region".into() });
+    }
+    out
+}
+
+/// An order sent and not judged yet.
+#[derive(Clone, Debug)]
+struct Sent {
+    want: Want,
+    hour: GameHour,
+    /// per wing its base id when sent
+    bases: Vec<(String, i64)>,
+}
+
+/// The air lane.
+#[derive(Default)]
+pub struct AirLane {
+    geo: BTreeMap<i64, Geo>,
+    own: BTreeSet<i64>,
+    states_day: Option<GameHour>,
+    sup: BTreeMap<i64, f64>,
+    regions_day: Option<GameHour>,
+    sent: BTreeMap<String, Sent>,
+    refused: BTreeMap<(String, i64, i64), GameHour>,
+    base_refused: BTreeMap<(String, i64), GameHour>,
+    /// the operations row's hour last decided on
+    ops_seen: Option<i64>,
+    decided: Option<GameHour>,
+    day_row: Option<GameHour>,
+    war_seen: bool,
+    told: BTreeMap<String, GameHour>,
+}
+
+fn player(pic: &Picture) -> Option<String> {
+    pic.get("clock")
+        .and_then(|c| c["player"].as_str().or(c["tag"].as_str()).map(str::to_string))
+        .or_else(|| pic.get("wars").and_then(|w| w["player"].as_str().map(str::to_string)))
+}
+
+fn own_args(tag: &str) -> Value {
+    json!({"query": tag, "owned_only": true, "limit": 1000})
+}
+
+fn enemy_args(tag: &str) -> Value {
+    json!({"query": tag, "limit": 300})
+}
+
+fn at_war(pic: &Picture) -> bool {
+    pic.get("wars").is_some_and(|w| w["wars"]["at_war"] == json!(true))
+}
+
+impl AirLane {
+    fn phase(&self, pic: &Picture, ops: &[Operation]) -> Phase {
+        let war = pic.get("wars").map(|w| strs(&w["wars"]["enemies"])).unwrap_or_default();
+        let fights = |op: &Operation| enemies_of(op, &self.geo).iter().any(|e| war.contains(e));
+        if at_war(pic) && (ops.is_empty() || ops.iter().any(fights)) {
+            Phase::War
+        } else if !ops.is_empty() {
+            Phase::Prepare
+        } else if at_war(pic) {
+            Phase::War
+        } else {
+            Phase::Peace
+        }
+    }
+
+    /// The fuel lets wings train: its days at the present use cover an operation's deadline (the
+    /// plan's `units.assess.deadline_days`, else the units lane's default).
+    fn fuel_ok(pic: &Picture, plan: &Value) -> bool {
+        let days = pic.get("country").and_then(|c| c["fields"]["fuel"]["value"].as_f64());
+        let need = plan["units"]["assess"]["deadline_days"]
+            .as_i64()
+            .unwrap_or(crate::exec_units::assess::AssessParams::default().deadline_days) as f64;
+        days.is_none_or(|d| d >= need)
+    }
+
+    fn take_reads(&mut self, pic: &Picture) {
+        let mut read = false;
+        for (k, v) in &pic.extra {
+            if k.starts_with(STATES) {
+                let own = k.contains("\"owned_only\":true");
+                for (id, g) in geo_of(v) {
+                    if own {
+                        self.own.insert(id);
+                    }
+                    self.geo.insert(id, g);
+                }
+                read = true;
+            } else if k.starts_with(REGIONS) {
+                self.sup = superiority_of(v);
+                self.regions_day = Some(pic.hour);
+            }
+        }
+        if read {
+            self.states_day = Some(pic.hour);
+        }
+    }
+
+    fn judge(&mut self, outcomes: &[Outcome], hour: GameHour, d: &mut Decision) {
+        for o in outcomes.iter().filter(|o| o.lane == "air") {
+            let Some(sent) = self.sent.get(&o.id).cloned() else { continue };
+            match &o.result {
+                Result_::Pending => continue,
+                Result_::Applied => {}
+                Result_::Deferred(_) => {}
+                Result_::Refused(why) | Result_::Diverged(why) => {
+                    {
+                        for (wing, base) in &sent.bases {
+                            match (sent.want.tool, sent.want.region, sent.want.state) {
+                                (MISSION, Some(r), _) => {
+                                    self.refused.insert((wing.clone(), r, *base), hour);
+                                }
+                                (REBASE, _, Some(st)) => {
+                                    self.base_refused.insert((wing.clone(), st), hour);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    d.records.push(json!({"kind": "verdict", "by": "lane:air", "order": o.id, "tool": o.tool,
+                        "result": format!("{:?}", o.result), "wings": sent.want.wings, "why": why,
+                        "then": "the wing is not asked over that region from that base again: the next region or a nearer base is tried"}));
+                }
+            }
+            self.sent.remove(&o.id);
+        }
+        // an order with no verdict a game day on is judged by the read
+        self.sent.retain(|_, s| hour - s.hour < DAY);
+        // a rebase refusal is asked again after a game day
+        self.base_refused.retain(|_, at| hour - *at < DAY);
+    }
+}
+
+impl Lane for AirLane {
+    fn name(&self) -> &'static str {
+        "air"
+    }
+
+    fn sections(&self) -> &[&'static str] {
+        &["air", "wars"]
+    }
+
+    fn extra_reads(&self, pic: &Picture, mem: &dyn Memory) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        let ops = operations(mem);
+        let fighting = at_war(pic) || !ops.is_empty();
+        if self.states_day.is_none_or(|d| pic.hour - d >= DAY) || ops.iter().any(|o| o.objective.is_some_and(|s| !self.geo.contains_key(&s))) {
+            if let Some(tag) = player(pic) {
+                out.push((STATES.to_string(), own_args(&tag)));
+            }
+            let mut tags: BTreeSet<String> = ops.iter().flat_map(|o| o.enemies.clone()).collect();
+            if let Some(w) = pic.get("wars") {
+                tags.extend(strs(&w["wars"]["enemies"]).into_iter().filter(|t| !strs(&w["wars"]["no_land_front"]).contains(t)));
+            }
+            for t in tags {
+                out.push((STATES.to_string(), enemy_args(&t)));
+            }
+            // an objective whose owner is not known yet: that state alone
+            for o in ops.iter().filter(|o| o.enemies.is_empty()) {
+                if let Some(s) = o.objective.filter(|s| !self.geo.contains_key(s)) {
+                    out.push((STATES.to_string(), json!({"query": s.to_string()})));
+                }
+            }
+        }
+        if fighting && self.regions_day.is_none_or(|d| pic.hour - d >= DAY) {
+            out.push((REGIONS.to_string(), json!({})));
+        }
+        out
+    }
+
+    fn due(&self, pic: &Picture, mem: &dyn Memory) -> bool {
+        let Some(last) = self.decided else { return true };
+        pic.hour - last >= DAY
+            || ["air", "wars"].iter().any(|s| pic.changed.contains(*s))
+            || mem.get(OPERATION_ROW).and_then(|r| r["hour"].as_i64()) != self.ops_seen
+            || !self.sent.is_empty()
+    }
+
+    fn decide(&mut self, pic: &Picture, mem: &dyn Memory, plan: &Value, outcomes: &[Outcome], _broken: &[crate::exec_core::Assumption]) -> Decision {
+        let mut d = Decision::default();
+        let hour = pic.hour;
+        self.decided = Some(hour);
+        self.ops_seen = mem.get(OPERATION_ROW).and_then(|r| r["hour"].as_i64());
+        self.take_reads(pic);
+        self.judge(outcomes, hour, &mut d);
+        let Some(air) = pic.get("air") else {
+            return d;
+        };
+        let Some(wars) = pic.get("wars") else {
+            return d;
+        };
+        let ops = operations(mem);
+        let phase = self.phase(pic, &ops);
+        let axis = if phase == Phase::Peace { Vec::new() } else { axis(wars, &ops, &self.geo, &self.sup) };
+        let wings = wings_of(air);
+        // no rebase before the own states are read (the air read lists other countries' bases too)
+        let bases = if self.own.is_empty() { Vec::new() } else { bases_of(air, &self.own) };
+        let pending: BTreeSet<String> = self.sent.values().flat_map(|s| s.want.wings.clone()).collect();
+        // a refusal stands while the wing's base is the one it was refused from
+        let bases_now: BTreeMap<&str, i64> = wings.iter().map(|w| (w.name.as_str(), w.base_id)).collect();
+        self.refused.retain(|(w, _, b), _| bases_now.get(w.as_str()) == Some(b));
+        let refused: BTreeSet<(String, i64, i64)> = self.refused.keys().cloned().collect();
+        let base_refused: BTreeSet<(String, i64)> = self.base_refused.keys().cloned().collect();
+        let s = Situation {
+            phase,
+            axis: &axis,
+            geo: &self.geo,
+            km_per_unit: air["km_per_pixel"].as_f64().filter(|k| *k > 0.0),
+            pending: &pending,
+            refused: &refused,
+            base_refused: &base_refused,
+            fuel_ok: Self::fuel_ok(pic, plan),
+        };
+        let planned = plan_wings(&s, &wings, &bases);
+        for w in planned.wants {
+            let key = format!("air:{}:{}:{}:{}", w.tool, w.mission.unwrap_or(""), w.state.unwrap_or(0), w.wings.join(","));
+            let id = crate::exec_core::request_id(&key);
+            let mut args = if w.wings.len() == 1 { json!({"wing": w.wings[0]}) } else { json!({"wings": w.wings}) };
+            if let Some(m) = w.mission {
+                args["mission"] = json!(m);
+            }
+            if let Some(st) = w.state {
+                args["state_id"] = json!(st);
+            }
+            let mut o = Order::new("air", id.clone(), w.tool, args);
+            o.objects = w.wings.iter().map(|n| format!("wing:{n}")).collect();
+            o.cause = format!("{key}:{:?}", w.region);
+            o.value = 1.0;
+            o.facts = vec!["air".into(), "wars".into()];
+            o.max_age = DAY / 4;
+            d.records.push(json!({"kind": "choose", "by": "lane:air", "phase": format!("{phase:?}"),
+                "chose": {"id": id, "order": w.tool, "mission": w.mission, "state": w.state, "region": w.region, "wings": w.wings.len()},
+                "why": w.why}));
+            let bases_of_wings = w.wings.iter().map(|n| (n.clone(), bases_now.get(n.as_str()).copied().unwrap_or(0))).collect();
+            self.sent.insert(id, Sent { want: w, hour, bases: bases_of_wings });
+            d.orders.push(o);
+        }
+        // a fault row per idle wing with its reason, once a game day per wing and reason
+        for f in planned.faults {
+            let k = format!("{}|{}", f["wing"], f["reason"]);
+            if self.told.get(&k).is_none_or(|t| hour - t >= DAY) {
+                self.told.insert(k, hour);
+                d.records.push(json!({"kind": "fault", "fault": "air_wing_idle", "by": "lane:air", "wing": f["wing"], "reason": f["reason"]}));
+            }
+        }
+        self.told.retain(|_, t| hour - *t < DAY);
+        // the day row: what flies, what stands, over which regions; and the war's first hour
+        let war_start = phase == Phase::War && !self.war_seen;
+        if phase == Phase::War {
+            self.war_seen = true;
+        }
+        if war_start || self.day_row.is_none_or(|t| hour - t >= DAY) {
+            self.day_row = Some(hour);
+            let on: Vec<&Wing> = wings.iter().filter(|w| w.region.is_some()).collect();
+            let idle: Vec<&str> = wings.iter().filter(|w| w.standing_by && !w.attached && w.role.is_some()).map(|w| w.name.as_str()).collect();
+            d.records.push(json!({"kind": if war_start { "air_war_hour0" } else { "air_day" }, "by": "lane:air",
+                "phase": format!("{phase:?}"), "wings": wings.len(), "on_missions": on.len(),
+                "attached": wings.iter().filter(|w| w.attached).count(),
+                "training": wings.iter().filter(|w| w.training()).count(),
+                "standing_by": wings.iter().filter(|w| w.standing_by).count(),
+                "idle_with_role": idle,
+                "over_axis": on.iter().filter(|w| axis.iter().any(|a| Some(a.region) == w.region)).count(),
+                "axis": axis.iter().map(|a| json!({"region": a.region, "target": a.target, "contact": a.contact, "our_pct": a.our_pct})).collect::<Vec<_>>(),
+                "operations": ops.iter().map(|o| o.id.clone()).collect::<Vec<_>>()}));
+        }
+        d
+    }
+}
+
+#[cfg(test)]
+#[path = "exec_air_tests.rs"]
+mod tests;

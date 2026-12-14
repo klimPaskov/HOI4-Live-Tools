@@ -92,7 +92,7 @@ pub const FAMILIES: &[Family] = &[
     Family { name: "events", tools: &["hoi4_event_choose"], core_lane: "", when: CoreWhen::Never, tick_lane: "events" },
     Family { name: "templates", tools: &["hoi4_template_edit", "hoi4_template_create", "hoi4_template_delete", "hoi4_template_rename"], core_lane: "", when: CoreWhen::Never, tick_lane: "templates" },
     Family { name: "commanders", tools: &["hoi4_army_commander", "hoi4_general_trait"], core_lane: "", when: CoreWhen::Never, tick_lane: "command" },
-    Family { name: "air", tools: &["hoi4_air_mission", "hoi4_air_rebase", "hoi4_air_assign", "hoi4_air_hold", "hoi4_air_wing_create", "hoi4_air_attach"], core_lane: "", when: CoreWhen::Never, tick_lane: "air_plan" },
+    Family { name: "air", tools: &["hoi4_air_mission", "hoi4_air_rebase", "hoi4_air_assign", "hoi4_air_hold", "hoi4_air_wing_create", "hoi4_air_attach"], core_lane: "air", when: CoreWhen::Core, tick_lane: "air_plan" },
     Family { name: "doctrines", tools: &["hoi4_doctrine_adopt"], core_lane: "", when: CoreWhen::Never, tick_lane: "doctrines" },
     Family { name: "mio", tools: &["hoi4_mio_line", "hoi4_mio_trait", "hoi4_mio_policy"], core_lane: "", when: CoreWhen::Never, tick_lane: "mio" },
     Family { name: "intelligence", tools: &["hoi4_operative_recruit", "hoi4_operative_mission"], core_lane: "", when: CoreWhen::Never, tick_lane: "intelligence" },
@@ -217,24 +217,37 @@ pub const DOMAINS: &[Domain] = &[
         sends: &["hoi4_auto_import"],
         reason: "covers resource deficits by the automatic import; it stands aside while the trade judgement runs",
         gap: "resource deficits covered by the automatic import without the trade judgement" },
-    // one air owner: air_plan flies the plan's entries and the war missions; these leave its wings
-    // alone (claimed, attached) and do what it does not
-    Domain { lane: "air_idle", owner: "tick:air_plan", when: CoreWhen::Core, ruling: Delegate,
+    // one air owner: the core's air lane bases the wings and flies them over the units lane's
+    // operations (exec_air). The tick's deciders of the same missions are switched off; the lanes
+    // that do what it does not run as its delegates.
+    Domain { lane: "air_plan", owner: "core:air", when: CoreWhen::Core, ruling: Competing,
+        sends: &["hoi4_air_mission", "hoi4_air_rebase", "hoi4_air_hold", "hoi4_air_assign"],
+        reason: "flies the plan's air entries and the default war missions: the air lane bases and flies every wing over the operations' regions",
+        gap: "the plan's named air entries (a wing kept on a region the operations do not name) are not flown" },
+    Domain { lane: "air_idle", owner: "core:air", when: CoreWhen::Core, ruling: Competing,
         sends: &["hoi4_air_hold", "hoi4_air_mission"],
-        reason: "trains or holds a wing with no mission at peace: air_plan gives no peace missions",
-        gap: "idle wings trained to the game's training maximum, then held" },
-    Domain { lane: "air_reserve", owner: "tick:air_plan", when: CoreWhen::Core, ruling: Delegate,
-        sends: &["hoi4_air_wing_create"],
-        reason: "makes wings from planes in the reserve beyond the plan's deploy rows: air_plan deploys only its rows",
-        gap: "wings made from planes that stand in the reserve" },
-    Domain { lane: "air_superiority", owner: "tick:air_plan", when: CoreWhen::Core, ruling: Delegate,
+        reason: "trains or holds a wing with no mission at peace: the air lane trains standing-by wings while the fuel covers an operation's deadline",
+        gap: "a trained wing held at the game's training maximum" },
+    Domain { lane: "air_superiority", owner: "core:air", when: CoreWhen::Core, ruling: Competing,
         sends: &["hoi4_air_mission"],
-        reason: "sends fighters air_plan does not claim to the front region where the enemy's air superiority is highest",
-        gap: "fighters moved to the worst front region" },
-    Domain { lane: "air_attach", owner: "tick:air_plan", when: CoreWhen::Core, ruling: Delegate,
+        reason: "sends fighters to the front region where the enemy's air superiority is highest: the air lane sends the fighters first where the region read shows the enemy ahead",
+        gap: "" },
+    Domain { lane: "air_reserve", owner: "core:air", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_air_wing_create"],
+        reason: "makes wings from planes in the reserve: the air lane only bases and flies wings",
+        gap: "wings made from planes that stand in the reserve" },
+    Domain { lane: "air_attach", owner: "core:air", when: CoreWhen::Core, ruling: Delegate,
         sends: &["hoi4_air_attach"],
-        reason: "attaches close support and cover wings to the attacking armies: air_plan leaves attached wings alone",
+        reason: "attaches close support and cover wings to the attacking armies: the air lane leaves attached wings to their armies",
         gap: "wings attached to the armies they support" },
+    Domain { lane: "volunteers", owner: "core:air", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_air_rebase", "hoi4_air_mission"],
+        reason: "sends air volunteers to another country's bases and their missions there: the air lane flies own bases only",
+        gap: "air volunteers based abroad and flying there" },
+    Domain { lane: "airborne", owner: "core:air", when: CoreWhen::Core, ruling: Delegate,
+        sends: &["hoi4_air_rebase", "hoi4_air_wing_create"],
+        reason: "makes and bases the transport wings of a paradrop: the air lane gives transports no mission",
+        gap: "transport wings made and based for a paradrop" },
     // one template owner: the templates lane edits the plan's templates; these field and clean
     Domain { lane: "formations", owner: "tick:templates", when: CoreWhen::Core, ruling: Delegate,
         sends: &["hoi4_template_edit", "hoi4_division_disband"],
@@ -435,10 +448,11 @@ mod tests {
         assert_eq!(switched_off("convoys", HOSTED).map(|d| d.owner), Some("core:dockyards"));
         assert!(switched_off("import_budget", HOSTED).is_none(), "a delegate runs");
         assert_eq!(delegate_of("import_budget", HOSTED).map(|d| d.owner), Some("tick:trade"));
-        assert_eq!(delegate_of("air_idle", HOSTED).map(|d| d.owner), Some("tick:air_plan"));
+        assert_eq!(switched_off("air_idle", HOSTED).map(|d| d.owner), Some("core:air"));
+        assert_eq!(delegate_of("air_attach", HOSTED).map(|d| d.owner), Some("core:air"));
         assert_eq!(delegate_of("naval_queue", HOSTED).map(|d| d.owner), Some("core:dockyards"));
         assert_eq!(delegate_of("template_cleanup", HOSTED).map(|d| d.owner), Some("tick:templates"));
-        assert!(switched_off("air_plan", HOSTED).is_none(), "the owner runs");
+        assert_eq!(switched_off("air_plan", HOSTED).map(|d| d.owner), Some("core:air"), "the core's air lane flies the missions");
         assert!(switched_off("war", HOSTED).is_none(), "a lane with its own family runs");
         let rows = Facts { production_rows: true, ..HOSTED };
         assert!(switched_off("stockpile", rows).is_none(), "the plan's rows keep production with the tick");
@@ -451,10 +465,10 @@ mod tests {
             assert!(!d.reason.is_empty(), "{}: every ruling says why", d.lane);
             assert!(d.ruling == Competing || !d.gap.is_empty(), "{}: a delegate says what it does for its owner", d.lane);
         }
-        let row = switched_off_row(&["air_idle", "stockpile", "trade"], HOSTED).unwrap();
+        let row = switched_off_row(&["air_attach", "stockpile", "trade"], HOSTED).unwrap();
         assert_eq!(row["lanes"].as_array().unwrap().len(), 1, "{row}");
         assert_eq!(row["delegates"].as_array().unwrap().len(), 1, "{row}");
-        assert_eq!(row["delegates"][0]["owner"], json!("tick:air_plan"), "{row}");
+        assert_eq!(row["delegates"][0]["owner"], json!("core:air"), "{row}");
         assert!(switched_off_row(&["trade"], HOSTED).is_none());
         let t = table(HOSTED);
         assert_eq!(t["switched_off"].as_array().unwrap().len() + t["delegates"].as_array().unwrap().len(), DOMAINS.len());

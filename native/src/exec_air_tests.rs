@@ -1,0 +1,249 @@
+//! The air lane on reads cut from a live 1939 war bed (wars and the target's states of the bed,
+//! the own states and wings of the same country on the same build): see the fixture's `source`.
+use super::*;
+use crate::exec_core::Section;
+use std::sync::Arc;
+
+const FIXTURE: &str = include_str!("exec_air_fixtures/q73_poland.json");
+
+fn fx() -> Value {
+    serde_json::from_str(FIXTURE).unwrap()
+}
+
+const PEACE: &str = "1939.09.06.05";
+const WAR0: &str = "1939.09.07.02";
+const MOVED: &str = "1939.10.07.20";
+
+fn geo_all(f: &Value) -> BTreeMap<i64, Geo> {
+    let mut g = geo_of(&json!({"states": f["states"]["POL"]}));
+    g.extend(geo_of(&json!({"states": f["states"]["GER"]})));
+    g
+}
+
+fn own(f: &Value) -> BTreeSet<i64> {
+    geo_of(&json!({"states": f["states"]["GER"]})).keys().copied().collect()
+}
+
+/// The operation as the units lane's row names it today: the objective alone.
+fn op(f: &Value) -> Vec<Operation> {
+    vec![Operation { id: "computed:POL".into(), objective: f["objective"].as_i64(), ..Default::default() }]
+}
+
+struct Run {
+    axis: Vec<AxisRegion>,
+    planned: Planned,
+}
+
+fn run(f: &Value, date: &str, phase: Phase, air: &Value, sup: &BTreeMap<i64, f64>, refused: &BTreeSet<(String, i64, i64)>) -> Run {
+    let geo = geo_all(f);
+    let axis = axis(&f["wars"][date], &op(f), &geo, sup);
+    let pending = BTreeSet::new();
+    let base_refused = BTreeSet::new();
+    let s = Situation {
+        phase,
+        axis: &axis,
+        geo: &geo,
+        km_per_unit: air["km_per_pixel"].as_f64(),
+        pending: &pending,
+        refused,
+        base_refused: &base_refused,
+        fuel_ok: true,
+    };
+    let planned = plan_wings(&s, &wings_of(air), &bases_of(air, &own(f)));
+    Run { axis, planned }
+}
+
+fn ordered(p: &Planned) -> BTreeSet<String> {
+    p.wants.iter().flat_map(|w| w.wings.clone()).collect()
+}
+
+/// The air body with every wing given `f(wing) -> Some((mission, region))` flying.
+fn flying(air: &Value, f: impl Fn(&Value) -> Option<(&'static str, i64)>) -> Value {
+    let mut a = air.clone();
+    for w in a["wings"].as_array_mut().unwrap() {
+        if let Some((m, r)) = f(w) {
+            w["missions"] = json!([m]);
+            w["region"] = json!({"id": r});
+            w["standing_by"] = json!(false);
+        }
+    }
+    a
+}
+
+#[test]
+fn the_axis_is_the_contact_with_the_target_nearest_its_objective_by_region() {
+    let f = fx();
+    let r = run(&f, WAR0, Phase::War, &f["air"], &BTreeMap::new(), &BTreeSet::new());
+    let regions: Vec<i64> = r.axis.iter().map(|a| a.region).collect();
+    // the objective's region first (the contact states nearest Warsaw lie in it), then the
+    // others of the border; every contact state counted once
+    assert_eq!(regions[0], geo_all(&f)[&10].region.unwrap());
+    assert_eq!(r.axis.iter().map(|a| a.contact).sum::<usize>(), 8);
+    assert!(regions.len() >= 2);
+    // the units lane's enemies, when its row gives them, choose the same border
+    let geo = geo_all(&f);
+    let named = vec![Operation { enemies: vec!["POL".into()], ..op(&f)[0].clone() }];
+    assert_eq!(axis(&f["wars"][WAR0], &named, &geo, &BTreeMap::new()), r.axis);
+}
+
+#[test]
+fn at_war_hour_zero_every_wing_with_a_role_is_ordered_over_the_axis_or_to_a_base_in_its_range() {
+    let f = fx();
+    let r = run(&f, WAR0, Phase::War, &f["air"], &BTreeMap::new(), &BTreeSet::new());
+    let wings = wings_of(&f["air"]);
+    let roles: BTreeSet<String> = wings.iter().filter(|w| w.role.is_some()).map(|w| w.name.clone()).collect();
+    let got = ordered(&r.planned);
+    let faulted: BTreeSet<String> = r.planned.faults.iter().filter_map(|x| x["wing"].as_str().map(str::to_string)).collect();
+    // the bed: one wing ordered in 58 days; here every wing with a role is ordered or named idle
+    // with its reason
+    assert_eq!(&got | &faulted, roles, "faults: {:?}", r.planned.faults);
+    assert!(got.len() * 10 >= roles.len() * 9, "{} of {} ordered; faults {:?}", got.len(), roles.len(), r.planned.faults);
+    let axis_regions: BTreeSet<i64> = r.axis.iter().map(|a| a.region).collect();
+    for w in r.planned.wants.iter().filter(|w| w.tool == MISSION) {
+        assert!(axis_regions.contains(&w.region.unwrap()));
+        assert!(matches!(w.mission, Some("air_superiority" | "cas" | "port_strike" | "strategic_bombing")));
+    }
+    // fighters cover every axis region; close support flies where the cover is
+    let fighter_regions: BTreeSet<i64> = r.planned.wants.iter().filter(|w| w.mission == Some("air_superiority")).filter_map(|w| w.region).collect();
+    assert_eq!(fighter_regions, axis_regions);
+    // a wing whose base is out of range goes to an own base: never to another country's
+    let own = own(&f);
+    for w in r.planned.wants.iter().filter(|w| w.tool == REBASE) {
+        assert!(own.contains(&w.state.unwrap()));
+    }
+    // one order per mission and region (batched), not one per wing
+    assert!(r.planned.wants.len() < got.len());
+}
+
+#[test]
+fn before_the_declaration_the_prepared_operation_gets_the_same_air() {
+    let f = fx();
+    let peace = run(&f, PEACE, Phase::Prepare, &f["air"], &BTreeMap::new(), &BTreeSet::new());
+    let war = run(&f, WAR0, Phase::War, &f["air"], &BTreeMap::new(), &BTreeSet::new());
+    assert_eq!(peace.axis, war.axis);
+    assert_eq!(ordered(&peace.planned), ordered(&war.planned));
+}
+
+#[test]
+fn wings_flying_over_the_axis_are_left_alone_and_a_region_the_axis_left_is_followed() {
+    let f = fx();
+    let first = run(&f, WAR0, Phase::War, &f["air"], &BTreeMap::new(), &BTreeSet::new());
+    // every mission taken as ordered
+    let mut taken: BTreeMap<String, (&'static str, i64)> = BTreeMap::new();
+    for w in first.planned.wants.iter().filter(|w| w.tool == MISSION) {
+        for n in &w.wings {
+            taken.insert(n.clone(), (w.mission.unwrap(), w.region.unwrap()));
+        }
+    }
+    let air = flying(&f["air"], |w| taken.get(w["wing"].as_str().unwrap()).copied());
+    let again = run(&f, WAR0, Phase::War, &air, &BTreeMap::new(), &BTreeSet::new());
+    let re: BTreeSet<String> = ordered(&again.planned).intersection(&taken.keys().cloned().collect()).cloned().collect();
+    assert!(re.is_empty(), "re-ordered while flying: {re:?}");
+    // the front moved (three contact states taken): the regions still on the axis keep their wings
+    let moved = run(&f, MOVED, Phase::War, &air, &BTreeMap::new(), &BTreeSet::new());
+    let kept: BTreeSet<i64> = moved.axis.iter().map(|a| a.region).collect();
+    for n in ordered(&moved.planned).intersection(&taken.keys().cloned().collect()) {
+        assert!(!kept.contains(&taken[n].1), "{n} re-ordered over a region still on the axis");
+    }
+    // a wing over a region the axis no longer has follows the front
+    let stray = taken.iter().find(|(_, (m, _))| *m == "air_superiority").unwrap().0.clone();
+    let off = flying(&air, |w| (w["wing"] == json!(stray)).then_some(("air_superiority", 9999)));
+    let follow = run(&f, MOVED, Phase::War, &off, &BTreeMap::new(), &BTreeSet::new());
+    let w = follow.planned.wants.iter().find(|w| w.wings.contains(&stray)).expect("the stray wing is ordered");
+    assert!(w.tool == REBASE || kept.contains(&w.region.unwrap()));
+}
+
+#[test]
+fn a_region_the_enemy_holds_draws_the_fighters_first_and_close_support_leaves_it() {
+    let f = fx();
+    let base = run(&f, WAR0, Phase::War, &f["air"], &BTreeMap::new(), &BTreeSet::new());
+    let main = base.axis[0].region;
+    let lost: BTreeMap<i64, f64> = [(main, 30.0)].into();
+    let r = run(&f, WAR0, Phase::War, &f["air"], &lost, &BTreeSet::new());
+    let first_fighters = r.planned.wants.iter().find(|w| w.mission == Some("air_superiority")).unwrap();
+    assert_eq!(first_fighters.region, Some(main));
+    assert!(!r.planned.wants.iter().any(|w| w.mission == Some("cas") && w.region == Some(main)));
+    // close support already over it moves to a held region
+    let cas = flying(&f["air"], |w| (crate::plan_run::war_mission(w["aircraft_type"].as_str().unwrap()) == Some("cas")).then_some(("cas", main)));
+    let moved = run(&f, WAR0, Phase::War, &cas, &lost, &BTreeSet::new());
+    assert!(moved.planned.wants.iter().any(|w| w.mission == Some("cas") && w.region != Some(main)));
+    // every axis region lost: close support over it is held, and says why
+    let all: BTreeMap<i64, f64> = base.axis.iter().map(|a| (a.region, 20.0)).collect();
+    let held = run(&f, WAR0, Phase::War, &cas, &all, &BTreeSet::new());
+    assert!(held.planned.wants.iter().any(|w| w.tool == HOLD));
+    assert!(!held.planned.wants.iter().any(|w| w.mission == Some("cas")));
+    assert!(held.planned.faults.iter().any(|x| x["reason"].as_str().unwrap().contains("close support held")));
+}
+
+#[test]
+fn a_refused_region_is_not_asked_again_from_the_same_base() {
+    let f = fx();
+    let r = run(&f, WAR0, Phase::War, &f["air"], &BTreeMap::new(), &BTreeSet::new());
+    let w = r.planned.wants.iter().find(|w| w.tool == MISSION && w.mission == Some("air_superiority")).unwrap();
+    let name = w.wings[0].clone();
+    let base = wings_of(&f["air"]).into_iter().find(|x| x.name == name).unwrap().base_id;
+    let refused: BTreeSet<(String, i64, i64)> = r.axis.iter().map(|a| (name.clone(), a.region, base)).collect();
+    let again = run(&f, WAR0, Phase::War, &f["air"], &BTreeMap::new(), &refused);
+    // refused over every axis region from its base: rebased (or named idle), never asked again there
+    let mine: Vec<&Want> = again.planned.wants.iter().filter(|x| x.wings.contains(&name)).collect();
+    assert!(mine.iter().all(|x| x.tool == REBASE), "{mine:?}");
+    assert!(!mine.is_empty() || again.planned.faults.iter().any(|x| x["wing"] == json!(name)));
+}
+
+#[test]
+fn in_peace_wings_train_while_the_fuel_covers_a_deadline() {
+    let f = fx();
+    let geo = geo_all(&f);
+    let wings = wings_of(&f["air"]);
+    let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let mut s = Situation { phase: Phase::Peace, axis: &[], geo: &geo, km_per_unit: None, pending: &pending,
+        refused: &refused, base_refused: &base_refused, fuel_ok: true };
+    let p = plan_wings(&s, &wings, &[]);
+    assert!(p.wants.iter().all(|w| w.mission == Some("training")));
+    assert_eq!(ordered(&p).len(), wings.iter().filter(|w| w.standing_by).count());
+    s.fuel_ok = false;
+    assert!(plan_wings(&s, &wings, &[]).wants.is_empty());
+}
+
+fn picture(f: &Value, date: &str, hour: GameHour, air: &Value) -> Picture {
+    let mut p = Picture { hour, ..Default::default() };
+    let sec = |b: Value| Section { counter: hour as u64, body: Arc::new(b), hour, error: None };
+    p.sections.insert("wars".into(), sec(f["wars"][date].clone()));
+    p.sections.insert("air".into(), sec(air.clone()));
+    p.sections.insert("clock".into(), sec(json!({"player": "GER"})));
+    p.sections.insert("country".into(), sec(json!({"fields": {"fuel": {"value": 90.0}}})));
+    p.extra.insert(crate::exec_core::extra_key(STATES, &own_args("GER")), Arc::new(json!({"states": f["states"]["GER"]})));
+    p.extra.insert(crate::exec_core::extra_key(STATES, &enemy_args("POL")), Arc::new(json!({"states": f["states"]["POL"]})));
+    p.changed.insert("air".into());
+    p
+}
+
+#[test]
+fn the_lane_orders_from_the_units_lanes_row_and_writes_the_war_hour_row() {
+    let f = fx();
+    let mut lane = AirLane::default();
+    let mut mem: BTreeMap<String, Value> = BTreeMap::new();
+    // no operation, peace: training only
+    let pic = picture(&f, PEACE, 100, &f["air"]);
+    let d = lane.decide(&pic, &mem, &json!({}), &[], &[]);
+    assert!(d.orders.iter().all(|o| o.args["mission"] == json!("training")));
+    // the units lane publishes its operation: the next turn bases and flies for it
+    mem.insert(OPERATION_ROW.into(), json!({"hour": 120, "ops": [{"op": "computed:POL", "group": "Army Group 1", "objective": 10}]}));
+    let mut lane = AirLane::default();
+    let pic = picture(&f, PEACE, 120, &f["air"]);
+    assert!(lane.due(&pic, &mem));
+    let reads = lane.extra_reads(&pic, &mem);
+    assert!(reads.iter().any(|(t, a)| t == REGIONS && a == &json!({})));
+    let d = lane.decide(&pic, &mem, &json!({}), &[], &[]);
+    assert!(d.orders.iter().any(|o| o.tool == MISSION && o.args["mission"] == json!("air_superiority")));
+    assert!(d.orders.iter().all(|o| o.lane == "air" && !o.objects.is_empty() && o.objects.iter().all(|x| x.starts_with("wing:"))));
+    assert!(d.records.iter().any(|r| r["kind"] == "air_day" && r["phase"] == "Prepare"));
+    // the sent wings wait for their verdict; a refused mission is recorded and not repeated
+    let first = d.orders.iter().find(|o| o.tool == MISSION).unwrap().clone();
+    let out = vec![Outcome { id: first.id.clone(), lane: "air", tool: first.tool.clone(), hour: 121, result: Result_::Refused("action_not_applied".into()) }];
+    let pic = picture(&f, WAR0, 121, &f["air"]);
+    let d2 = lane.decide(&pic, &mem, &json!({}), &out, &[]);
+    assert!(d2.records.iter().any(|r| r["kind"] == "verdict" && r["order"] == json!(first.id)));
+    assert!(d2.records.iter().any(|r| r["kind"] == "air_war_hour0"));
+    assert!(!d2.orders.iter().any(|o| o.args == first.args), "the refused order went again unchanged");
+}
