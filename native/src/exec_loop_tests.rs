@@ -69,7 +69,8 @@ impl Server {
     }
 }
 
-/// A lane that sends one order per hour from its section, with what the test gives it.
+/// A lane that sends one order per hour from its section, with what the test gives it (a tool of
+/// no ownership family, `hoi4_probe_order`, so the ownership gate passes it).
 struct Probe {
     order: Option<Order>,
     seen: Vec<Outcome>,
@@ -98,7 +99,7 @@ impl Lane for Probe {
 }
 
 fn research_order(cause: &str) -> Order {
-    let mut o = Order::new("probe", "r1", "hoi4_research_start", json!({"slot": 1, "tech": "radio"}));
+    let mut o = Order::new("probe", "r1", "hoi4_probe_order", json!({"slot": 1, "tech": "radio"}));
     o.objects = vec!["slot:research:1".into()];
     o.cause = cause.into();
     o.facts = vec!["research".into()];
@@ -125,15 +126,15 @@ fn the_loop_runs_on_a_new_hour_only_and_sends_one_batch() {
     let rep = core.hour(&s, &plan, "L").unwrap().expect("a new hour");
     assert_eq!(rep.speed_order, None, "{:?}", rep.speed_reason);
     assert_eq!(rep.sent, 1);
-    assert_eq!(s.sent("hoi4_research_start").len(), 1);
+    assert_eq!(s.sent("hoi4_probe_order").len(), 1);
     // the same hour again: nothing decided, nothing sent
     assert!(core.hour(&s, &plan, "L").unwrap().is_none());
-    assert_eq!(s.sent("hoi4_research_start").len(), 1);
+    assert_eq!(s.sent("hoi4_probe_order").len(), 1);
     // the record names the choice
     let text = std::fs::read_to_string(&path).unwrap();
     let row: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
     assert_eq!(row["kind"], "choose");
-    assert_eq!(row["chose"]["order"], "hoi4_research_start");
+    assert_eq!(row["chose"]["order"], "hoi4_probe_order");
     assert_eq!(row["hour"], 100);
 }
 
@@ -181,14 +182,14 @@ fn a_refused_order_with_an_unchanged_cause_is_not_sent_again() {
         s.at(h, 3, json!({"research": {"slots": [{"tech": null}]}}));
         core.hour(&s, &json!({}), "L").unwrap();
     }
-    assert_eq!(s.sent("hoi4_research_start").len(), 1, "one send, then held by its cause");
+    assert_eq!(s.sent("hoi4_probe_order").len(), 1, "one send, then held by its cause");
 }
 
 #[test]
 fn a_request_unanswered_by_its_deadline_runs_its_default() {
     let s = server(vec![]);
     let mut core = Core::new("t", None);
-    let mut d = Order::new("probe", "ev1", "hoi4_event_choose", json!({"event": "e.1", "option": 0}));
+    let mut d = Order::new("probe", "ev1", "hoi4_probe_order", json!({"event": "e.1", "option": 0}));
     d.cause = "event:e.1".into();
     core.add_lane(Box::new(Probe {
         order: None,
@@ -197,13 +198,13 @@ fn a_request_unanswered_by_its_deadline_runs_its_default() {
     }));
     s.at(400, 3, json!({"research": {}}));
     core.hour(&s, &json!({}), "L").unwrap();
-    assert!(s.sent("hoi4_event_choose").is_empty());
+    assert!(s.sent("hoi4_probe_order").is_empty());
     s.at(405, 3, json!({"research": {}}));
     core.hour(&s, &json!({}), "L").unwrap();
-    assert_eq!(s.sent("hoi4_event_choose").len(), 1, "the default runs at the deadline");
+    assert_eq!(s.sent("hoi4_probe_order").len(), 1, "the default runs at the deadline");
     s.at(406, 3, json!({"research": {}}));
     core.hour(&s, &json!({}), "L").unwrap();
-    assert_eq!(s.sent("hoi4_event_choose").len(), 1, "once");
+    assert_eq!(s.sent("hoi4_probe_order").len(), 1, "once");
 }
 
 #[test]
@@ -218,6 +219,8 @@ fn s1936_a_guard_intent_fronts_the_nearest_army_and_faults_past_its_limit() {
             {"tool": "hoi4_army_plan", "args": {"army": "1. Armee", "execute": true}}]}]});
     let s = server(vec![("hoi4_front_plan", fp)]);
     let mut core = Core::new("t", None);
+    // (the stop-gap stands in for the units lane: the units are hosted)
+    core.units_hosted = Some(true);
     // the game at the plan's ceiling (game speed 4): no clock write in this scenario
     core.mem.insert("intent:guard:FRA".into(), json!(1000));
     s.at(1000, 3, json!({"armies": {"armies": []}}));
@@ -350,7 +353,7 @@ fn beside_run(settle_ms: u64) {
         }
         fn decide(&mut self, p: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
             self.judged.fetch_add(out.iter().filter(|o| o.result == Result_::Applied).count(), Ordering::Relaxed);
-            let mut o = Order::new("hourly", format!("h{}", p.hour), "hoi4_research_start", json!({"slot": 1}));
+            let mut o = Order::new("hourly", format!("h{}", p.hour), "hoi4_probe_order", json!({"slot": 1}));
             o.objects = vec![format!("slot:{}", p.hour)];
             o.cause = format!("hour {}", p.hour);
             Decision { orders: vec![o], ..Default::default() }
@@ -557,7 +560,7 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
                 return Decision::default();
             }
             self.sent = true;
-            let mut o = Order::new("research", format!("r{}", p.hour), "hoi4_research_start", json!({"slot": 0}));
+            let mut o = Order::new("research", format!("r{}", p.hour), "hoi4_probe_order", json!({"slot": 0}));
             o.objects = vec!["slot:research:0".into()];
             o.cause = "c".into();
             Decision { orders: vec![o], ..Default::default() }
@@ -594,7 +597,7 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
         t.join().unwrap();
     });
     let seen = seen.lock().unwrap();
-    assert!(seen.iter().any(|o| o.tool == "hoi4_research_start" && matches!(o.result, Result_::Refused(_) | Result_::Diverged(_))), "{seen:?}");
+    assert!(seen.iter().any(|o| o.tool == "hoi4_probe_order" && matches!(o.result, Result_::Refused(_) | Result_::Diverged(_))), "{seen:?}");
 }
 
 /// The process's one input lane: reentrant on its own thread; a try never waits behind an input
@@ -1156,4 +1159,48 @@ fn a_stale_input_order_is_dropped_and_its_lane_decides_again() {
     assert_eq!(rows.len(), 1, "{text}");
     assert_eq!(rows[0]["lag_hours_by_kind"]["research"]["20"], 1);
     assert!(text.contains("stale_at_post"));
+}
+
+/// THE OWNERSHIP GATE: an order of a family another lane owns is refused with its row (tool,
+/// owner, producer); the owner's own order passes; a delegate's order of its owner's family passes;
+/// a tool of no family passes. In the hour the refusal reaches the lane as Refused.
+#[test]
+fn an_order_of_a_family_another_owns_is_refused_and_a_delegates_passes() {
+    use crate::ownership::{delegate_of, owner_of, Facts, DOMAINS};
+    let facts = Facts { core: true, units_hosted: true, production_rows: false };
+    let orders = vec![
+        Order::new("research", "a", "hoi4_research_start", json!({})),
+        Order::new("construction", "b", "hoi4_research_start", json!({})),
+        Order::new("research", "c", "hoi4_army_front", json!({})),
+        Order::new("research", "d", "hoi4_snapshot", json!({})),
+    ];
+    let (pass, refused) = ownership_gate(orders, facts);
+    assert_eq!(pass.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["a", "d"]);
+    assert_eq!(refused.len(), 2);
+    assert_eq!(refused[0].1["owner"], "core:research");
+    assert_eq!(refused[0].1["producer"], "core:construction");
+    assert_eq!(refused[0].1["tool"], "hoi4_research_start");
+    assert_eq!(refused[1].1["owner"], "core:units");
+    // every delegate lane's own tools of its owner's family pass under any lane name it has
+    let mut checked = 0;
+    for d in DOMAINS.iter().filter(|d| delegate_of(d.lane, facts).is_some()) {
+        for tool in d.sends.iter().filter(|t| owner_of(t, facts).as_deref() == Some(d.owner)) {
+            let (pass, refused) = ownership_gate(vec![Order::new(d.lane, "x", tool, json!({}))], facts);
+            assert_eq!((pass.len(), refused.len()), (1, 0), "{} {tool}", d.lane);
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "a delegate was checked");
+    // in the hour: the lane is told Refused(ownership_violation)
+    let s = server(vec![]);
+    let mut core = Core::new("t", None);
+    core.units_hosted = Some(true);
+    let mut p = Probe { order: Some(Order::new("probe", "x1", "hoi4_research_start", json!({}))), seen: Vec::new(), request: None };
+    p.order.as_mut().unwrap().objects = vec!["slot:research:9".into()];
+    core.add_lane(Box::new(p));
+    s.at(500, 4, json!({"research": {}}));
+    let rep = core.hour(&s, &json!({"executor": {"core": true}}), "L").unwrap().expect("an hour");
+    assert_eq!(rep.refused, 1);
+    assert!(s.sent("hoi4_research_start").is_empty(), "never sent");
+    assert!(core.outcomes.get("probe").is_some_and(|v| v.iter().any(|o| matches!(&o.result, Result_::Refused(n) if n == "ownership_violation"))));
 }
