@@ -417,7 +417,10 @@ impl Ledger {
             let obj = k.split('|').next().unwrap_or("");
             match obj.split_once(':') {
                 Some(("division", d)) => w.div_index.contains_key(d),
-                Some(("army", a)) => w.army_index.contains_key(a),
+                // (a group or join names its armies joined by '+': the row stands while one of
+                // them exists; dropping it every hour, as an unknown army, made a create not yet
+                // shown by the read go again every hour, and no pass saw it unsettled)
+                Some(("army", a)) => a.split('+').any(|x| w.army_index.contains_key(x)),
                 _ => true,
             }
         });

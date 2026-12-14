@@ -2225,3 +2225,31 @@ fn an_operation_never_uncovers_another_border() {
     }
     eprintln!("[cover] group fronts {fronts}; orders {}", run.sent.len());
 }
+
+/// ONE GROUP, NEVER TWO CREATES FOR THE SAME ARMIES: on the bed of a war prepared ahead (its
+/// reads answer only what the lane asks; a create the lane sends is never shown by the bed's
+/// recorded reads), a group create sent and not yet visible in the read is pending: no create
+/// naming one of its armies goes in the game day after it (115 creates in 40 game days, two every
+/// hour, when the ledger forgot each group row the next hour as naming an unknown army "A+B").
+#[test]
+fn a_group_create_not_yet_seen_is_pending_never_sent_again() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/prepared_war_armed_neighbours.json")).unwrap();
+    let bed = &f["beds"][0];
+    let t0 = bed["reads"][0]["hour"].as_i64().unwrap();
+    let run = run_war_bed_gated(bed, &mut |_, _| None);
+    let creates: Vec<(i64, BTreeSet<String>, Value)> = run
+        .sent
+        .iter()
+        .filter(|(_, o)| o.tool == "hoi4_army_group_create" && o.args["group"].is_null())
+        .map(|(h, o)| (h - t0, o.args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect(), o.args.clone()))
+        .collect();
+    eprintln!("[groups] {} creates at hours {:?}", creates.len(), creates.iter().map(|c| c.0).take(20).collect::<Vec<_>>());
+    for (i, (h, a, args)) in creates.iter().enumerate() {
+        for (h2, b, args2) in &creates[..i] {
+            // (a create the read still does not show a game day later is judged not applied and
+            // decided again: the bed's recorded reads never show ours)
+            assert!(a.is_disjoint(b) || h - h2 >= 24, "hour {h}: create {args} names an army of the create at hour {h2}, still pending: {args2}");
+        }
+    }
+    assert!(!creates.is_empty(), "the prepared operation's group is created");
+}
