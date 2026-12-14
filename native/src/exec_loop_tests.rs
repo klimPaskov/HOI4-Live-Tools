@@ -1090,3 +1090,70 @@ fn shedding_skips_the_lowest_urgency_first_and_starves_nothing() {
     assert_eq!(run.iter().map(|k| l2[*k].name).collect::<Vec<_>>(), ["units", "decisions", "factories"]);
     assert_eq!(shed.iter().map(|k| l2[*k].name).collect::<Vec<_>>(), ["research", "construction"]);
 }
+
+fn batch(hour: GameHour, orders: &[(&str, &str)]) -> PostBatch {
+    let list: Vec<Value> = orders.iter().map(|(id, tool)| json!({"id": id, "tool": tool, "args": {}})).collect();
+    PostBatch { args: json!({"orders": list}), ids: orders.iter().map(|(id, _)| id.to_string()).collect(), hour }
+}
+
+/// STALENESS AT POST TIME: a batch the poster takes late loses the orders older than their kind's
+/// tolerance (a unit order: hours; an economy order: a game day); the rest go out with their lag;
+/// an unknown hour cuts nothing.
+#[test]
+fn an_order_older_than_its_kinds_tolerance_is_cut_at_the_post() {
+    let unit = crate::plan_run::UNITS_LANE_ORDERS[0];
+    let (_, ut, _) = post_tolerance(unit);
+    assert_eq!(post_tolerance(unit).0, "army");
+    assert_eq!(post_tolerance("hoi4_research_start").1, POST_TOLERANCE_OTHER.0);
+    let orders = [("u1", unit), ("r1", "hoi4_research_start")];
+    let mut b = batch(100, &orders);
+    let (stale, lags) = cut_stale(&mut b, 100 + ut);
+    assert!(stale.is_empty());
+    assert_eq!(lags, vec![("army", ut), ("research", ut)]);
+    let mut b = batch(100, &orders);
+    let (stale, lags) = cut_stale(&mut b, 101 + ut);
+    assert_eq!(stale.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["u1"]);
+    assert_eq!((stale[0].decided, stale[0].now, stale[0].tolerance), (100, 101 + ut, ut));
+    assert_eq!(lags, vec![("research", 1 + ut)]);
+    assert_eq!(b.ids, ["r1"]);
+    assert_eq!(b.args["orders"].as_array().unwrap().len(), 1);
+    let mut b = batch(100, &orders);
+    assert_eq!(cut_stale(&mut b, 101 + POST_TOLERANCE_OTHER.0).0.len(), 2);
+    assert!(b.ids.is_empty());
+    let mut b = batch(100, &orders);
+    assert!(cut_stale(&mut b, 0).0.is_empty(), "the hour unknown: nothing cut");
+}
+
+/// The input queue's order decided too long ago is not run: its lane gets Diverged and a
+/// stale_at_post row names both hours; a fresh one runs with its lag counted; the lag by kind is
+/// one row a game day.
+#[test]
+fn a_stale_input_order_is_dropped_and_its_lane_decides_again() {
+    let path = std::env::temp_dir().join(format!("stale_at_post_{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut c = Core::new("t", Some(path.clone()));
+    let unit = crate::plan_run::UNITS_LANE_ORDERS[0];
+    let o = Order::new("units", "u1", unit, json!({}));
+    c.decided.insert("u1".into(), 100);
+    assert!(!c.post_check(&o, 120), "20 game hours old: stale");
+    let row = c.judge_records.iter().find(|r| r["kind"] == "stale_at_post").expect("the row").clone();
+    assert_eq!((row["decided_hour"].clone(), row["post_hour"].clone()), (json!(100), json!(120)));
+    assert!(c.outcomes.get("units").is_some_and(|v| v.iter().any(|x| matches!(&x.result, Result_::Diverged(w) if w.starts_with("stale_at_post")))));
+    let r = Order::new("research", "r1", "hoi4_research_start", json!({}));
+    c.decided.insert("r1".into(), 100);
+    assert!(c.post_check(&r, 120), "an economy order 20 hours old runs");
+    assert_eq!(c.post_lag["research"][&20], 1);
+    assert!(c.post_check(&r, 500), "no decision hour known: it runs");
+    // the lag row once a game day, at the first picture of a new day
+    let s = server(vec![]);
+    s.at(DAY * 10 + 22, 4, json!({}));
+    c.hour(&s, &json!({}), "L").unwrap();
+    s.at(DAY * 11 + 1, 4, json!({}));
+    c.hour(&s, &json!({}), "L").unwrap();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let _ = std::fs::remove_file(&path);
+    let rows: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|r: &Value| r["kind"] == "post_lag").collect();
+    assert_eq!(rows.len(), 1, "{text}");
+    assert_eq!(rows[0]["lag_hours_by_kind"]["research"]["20"], 1);
+    assert!(text.contains("stale_at_post"));
+}
