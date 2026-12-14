@@ -1388,6 +1388,9 @@ pub struct State {
     doc_xp: HashMap<String, f64>,
     /// doctrine entry -> how often the game refused its Unlock
     doc_refused: HashMap<String, u32>,
+    /// experience pool -> the price of the officer corps spirit the core's lane judged worth
+    /// more per experience point than the best doctrine: the doctrine fill keeps it back
+    xp_spirit_first: HashMap<String, (String, f64)>,
     /// Failures per layout item ("create:<state>", "detach:<hint>") since it last worked.
     layout_fails: HashMap<String, u32>,
     /// Continuous management (plan_manage.rs): wake alarms, digest lines, the peace conference.
@@ -2394,6 +2397,7 @@ impl Default for State {
             layout: HashMap::new(),
             doc_xp: HashMap::new(),
             doc_refused: HashMap::new(),
+            xp_spirit_first: HashMap::new(),
             layout_fails: HashMap::new(),
             manage: Default::default(),
             military: Default::default(),
@@ -17625,12 +17629,12 @@ fn spectator_step(tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) {
 /// The executor cores of this process, one per run folder (plan path). The core lives across
 /// `run` calls: a core made per call forgot its ledger, its pending orders and its lanes' memory
 /// every call (the live 1939 bed: 22 orders re-chosen 23 times each, none ever judged).
-fn cores() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, crate::exec_loop::Core>> {
+pub(crate) fn cores() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, crate::exec_loop::Core>> {
     static C: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, crate::exec_loop::Core>>> = std::sync::OnceLock::new();
     C.get_or_init(Default::default)
 }
 
-fn new_core(plan_path: &Path) -> crate::exec_loop::Core {
+pub(crate) fn new_core(plan_path: &Path) -> crate::exec_loop::Core {
     let dir = plan_path.parent().map(Path::to_path_buf);
     let run = dir
         .as_ref()
@@ -17772,6 +17776,36 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
     };
     // the plan's `when` predicates the core lanes read, judged by this tick's own evaluator once a
     // game hour (the core reads no focus, war or stock predicate itself)
+    // the trucks the supply hubs' wanted motorisation takes, for the core's factories lane when
+    // it owns the pool (the tick's stockpile rule, which counts them otherwise, then stands
+    // aside), once a game day
+    let hub_trucks = if crate::exec_owner_lanes::owned_by_core(plan, "factories")
+        && plan_logistics::hubs_on(plan)
+        && !state.skipped(now, "corehub", "x")
+    {
+        state.skip(now, "corehub", "x", DAY);
+        let roster = tools.call("hoi4_armies", &json!({"threat": false})).ok();
+        let supply = plan_manage::supply(state, tools, now);
+        match (roster, supply) {
+            (Some(r), Some(s)) => plan_logistics::hub_raise_trucks(state, plan, &r, &s).map(|t| json!({"trucks": t, "hour": now})),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    // the spirits the core's experience lane put before the doctrines (one scale per point)
+    state.xp_spirit_first = {
+        let map = cores().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(plan_path)
+            .and_then(|c| c.mem.get("xp:spirit_first"))
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), (text(&v["spirit"]).to_string(), v["cost"].as_f64()?))))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     let judged_hour = {
         let map = cores().lock().unwrap_or_else(|e| e.into_inner());
         map.get(plan_path).and_then(|c| c.mem.get(crate::exec_owner_lanes::WHEN_ROW)).and_then(|r| r["hour"].as_i64())
@@ -17800,6 +17834,9 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
         c.mem.insert("politics:reserve".into(), json!({"pp": reserve, "picks": reserve_picks, "value": held.value, "unpriced": held.unpriced, "value_read_failed": held.read_failed, "writer": "tick:politics"}));
         if let Some(w) = &whens {
             c.mem.insert(crate::exec_owner_lanes::WHEN_ROW.into(), w.clone());
+        }
+        if let Some(t) = &hub_trucks {
+            c.mem.insert(crate::exec_owner_lanes::HUB_TRUCKS.into(), t.clone());
         }
         if let Some(r) = &xp_reserve {
             c.mem.insert("xp:reserve".into(), r.clone());
@@ -17830,8 +17867,13 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
                 }
             }
         }
-        let q = c.take_ui_queue();
-        q.into_iter().map(|(o, h)| { let a = c.ui_args(&o, h, lease); (o, h, a) }).collect::<Vec<_>>()
+        // a hosted core's input worker runs its input orders (never inline here)
+        if crate::exec_loop::CORE_HOSTED.load(std::sync::atomic::Ordering::Relaxed) {
+            Vec::new()
+        } else {
+            let q = c.take_ui_queue();
+            q.into_iter().map(|(o, h)| { let a = c.ui_args(&o, h, lease); (o, h, a) }).collect::<Vec<_>>()
+        }
     };
     if queued.is_empty() {
         return;
@@ -17864,6 +17906,15 @@ pub fn run_with_core(
     seconds: u64,
 ) -> Result<Value> {
     let on = read_plan(plan_path).is_ok_and(|p| p["executor"]["core"] == json!(true));
+    // the server hosts the core for the whole run: this call only attaches its plan and lease
+    // (the core keeps its hours between calls) and runs the old tick
+    if on && crate::exec_loop::CORE_HOSTED.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::exec_loop::attach(plan_path, lease);
+        CORE_BESIDE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let out = run(state, tools, plan_path, lease, seconds);
+        CORE_BESIDE.store(false, std::sync::atomic::Ordering::Relaxed);
+        return out;
+    }
     if !on || CORE_BESIDE.load(std::sync::atomic::Ordering::Relaxed) {
         return run(state, tools, plan_path, lease, seconds);
     }

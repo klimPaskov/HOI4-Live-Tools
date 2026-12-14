@@ -505,17 +505,13 @@ fn hubs_step(
     Ok(None)
 }
 
-/// The hubs rule runs with `logistics.hubs: true`, and also when an operation names its
-/// `supply.motorization` (an operation that asks for trucks gets them without a second key;
-/// t1939n, 27 Nov 2026: op_lowlands asked for level 2, the plan had no `logistics`, every army
-/// stood at 0 and the divisions past the border starved). `logistics.hubs: false` keeps it off.
-fn hubs_on(plan: &Value) -> bool {
-    match &plan["logistics"]["hubs"] {
-        Value::Bool(b) => *b,
-        _ => list(plan, "operations")
-            .iter()
-            .any(|op| op["supply"]["motorization"].as_u64().is_some()),
-    }
+/// The hubs rule runs unless `logistics.hubs: false` keeps it off: a plan that says nothing is
+/// no reason to switch the domain off (t1939n, 27 Nov 2026: op_lowlands asked for level 2, the
+/// plan had no `logistics`, every army stood at 0 and the divisions past the border starved).
+/// What it raises is judged from the reads (an operation's level, an army's supply below the
+/// floor), so a quiet army costs no trucks.
+pub(super) fn hubs_on(plan: &Value) -> bool {
+    plan["logistics"]["hubs"] != json!(false)
 }
 
 /// The logistics rule: the train line first, then the hubs.
@@ -671,8 +667,14 @@ mod tests {
             hub_raise_trucks(&state, &plan, &roster(), &supply()),
             Some(120.0)
         );
+        // a plan that says nothing still feeds the starving army (Sud, one state, two levels);
+        // only `logistics.hubs: false` asks nothing
         assert_eq!(
             hub_raise_trucks(&state, &json!({}), &roster(), &supply()),
+            Some(60.0)
+        );
+        assert_eq!(
+            hub_raise_trucks(&state, &json!({"logistics": {"hubs": false}}), &roster(), &supply()),
             None
         );
         // an ended operation asks nothing
@@ -692,7 +694,9 @@ mod tests {
         assert!(hubs_on(&plan));
         assert!(!hubs_on(&json!({"logistics": {"hubs": false},
             "operations": [{"id": "x", "supply": {"motorization": 2}}]})));
-        assert!(!hubs_on(&json!({"operations": [{"id": "x"}]})));
+        // a plan that says nothing keeps the rule on: what it raises is judged from the reads
+        assert!(hubs_on(&json!({"operations": [{"id": "x"}]})));
+        assert!(hubs_on(&json!({})));
         let mut state = State::default();
         state.done.insert("op:op_west:prep".into(), START);
         state.layout.insert("Armee Pommern".into(), "Ost".into());
@@ -804,8 +808,9 @@ mod tests {
         // a line already makes trains, or the plan declines it: nothing sent, a reason noted
         let f = fake(20, 1);
         let mut state = State::default();
+        // (the hubs off here: their own note would stand in the train line's place)
         assert_eq!(
-            logistics_step(&mut state, &f, &json!({}), "l", START).unwrap(),
+            logistics_step(&mut state, &f, &json!({"logistics": {"hubs": false}}), "l", START).unwrap(),
             None
         );
         assert!(f.sent.borrow().is_empty());

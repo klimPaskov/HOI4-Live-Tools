@@ -122,7 +122,7 @@ fn poland_war(hour: i64) -> Picture {
     )
 }
 
-/// The live 1939 Poland bed (K1): 14 days at war and no attack order. The lane, given the war hour
+/// The live 1939 Poland bed: 14 days at war and no attack order. The lane, given the war hour
 /// as the game read it (six armies on the Polish border, the war with Poland in the wars read),
 /// must name an operation against Poland at once and send the orders that fight it.
 #[test]
@@ -372,6 +372,7 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                     }
                     a["plan_executing"] = json!(false);
                 }
+                "hoi4_army_plan" if o.args.get("delete_order").is_some() => a["plan"] = json!([]),
                 "hoi4_army_plan" if o.args["execute"] == true => a["plan_executing"] = json!(true),
                 _ => {}
             }
@@ -393,7 +394,7 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
     assert_eq!(drawers.len(), 1, "one group draws the war's offensives: {objectives:?}");
 }
 
-/// The live q52 war bed went backwards: Poland ended holding Ermland-Masuren (5, walked into
+/// A live 1939 Poland war bed went backwards: Poland ended holding Ermland-Masuren (5, walked into
 /// empty) and Koenigsberg (763); Army 11 drew its offensive into our own state 5; Army 19 (19
 /// divisions) had no front; the border toward France had no army. From its last reads: every
 /// hostile border state (Poland's and France's) is in exactly one army's share (the draw asserts
@@ -628,4 +629,201 @@ fn a_stall_needs_an_executing_plan_and_never_leaves_an_army_without_an_objective
     }
     assert!(!recs.iter().any(|r| r["fault"] == "front_without_offensive"), "never left without an objective: {recs:?}");
     assert!(recs.iter().filter(|r| r["kind"] == "fault").all(|r| r["fault"].is_string() && r["code"].is_string() && r["reason"].is_string()), "{recs:?}");
+}
+
+/// How the game answered the group forms in a live bed.
+#[derive(Clone, Copy, PartialEq)]
+enum GroupAnswers {
+    /// the 30-day bed: group front Verified; the group offensive Posted then NotApplied
+    /// (action_not_applied) every time; the read shows no offensive
+    OffensiveNotApplied,
+    /// the short war bed: the group offensive Verified (attached by its read-back) while the
+    /// group's read lists no offensive (`offensives: null`); an execute of the group sets the
+    /// root front's executing flag, the armies' own flags stay false
+    OffensiveAttachedUnread,
+    /// as `OffensiveAttachedUnread`, a group army (Army 1) already on a per-army front of its own
+    /// on the group's border (the short war bed's second group had four)
+    AttachedWithPerArmyFront,
+}
+
+/// Runs the lane over the first war days of the 30-day bed with the game's real answers to the
+/// group forms; per-army forms apply as they did live (offensives by command 44-109 ms, execute
+/// Verified). Returns (orders by hour, records, the group, the objective, the overlay's final
+/// army plans and executing flags, the group root's executing flag).
+#[allow(clippy::type_complexity)]
+fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value)>, Vec<Value>, Option<String>, Option<u64>,
+    std::collections::BTreeMap<String, Value>, std::collections::BTreeMap<String, bool>, bool) {
+    use crate::exec_units::core_draft::{Outcome, OutcomeResult};
+    use std::collections::BTreeMap;
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_30_days_1939.json")).unwrap();
+    let days = f["days"].as_array().unwrap();
+    let t0 = 60_791_112i64;
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    let mut root: Option<(String, bool)> = None;
+    let mut army_plan: BTreeMap<String, Value> = BTreeMap::new();
+    if mode == GroupAnswers::AttachedWithPerArmyFront {
+        army_plan.insert("Army 1".into(), json!([{"id": 7, "kind": "front", "line": {"states": [5]}, "offensives": []}]));
+    }
+    let mut army_exec: BTreeMap<String, bool> = BTreeMap::new();
+    let mut sent = Vec::new();
+    let mut recs = Vec::new();
+    let mut objective = None;
+    for k in 0..hours {
+        let day = &days[1 + (k / 24) as usize];
+        let hour = t0 + k;
+        let mut armies = day["armies"].clone();
+        for g in armies["army_groups"].as_array_mut().unwrap() {
+            if let Some((name, ex)) = &root {
+                if g["army_group"] == name.as_str() {
+                    g["plan"] = json!([{"id": 1, "kind": "front", "executing": ex, "line": {"states": []}, "offensives": null}]);
+                }
+            }
+        }
+        for a in armies["armies"].as_array_mut().unwrap() {
+            let n = a["army"].as_str().unwrap_or("").to_string();
+            a["plan"] = army_plan.get(&n).cloned().unwrap_or(json!([]));
+            a["plan_executing"] = json!(army_exec.get(&n).copied().unwrap_or(false));
+        }
+        let mut rows = Vec::new();
+        for a in armies["armies"].as_array().unwrap() {
+            let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
+            for (st, n) in a["states"].as_object().into_iter().flatten() {
+                for _ in 0..n.as_u64().unwrap_or(0) {
+                    if let Some(id) = ids.next() {
+                        rows.push(json!({"id": id, "army": a["army"], "state": st.parse::<u64>().unwrap_or(0), "strength": 1.0,
+                            "organisation_ratio": 1.0, "supply_percent": 100.0}));
+                    }
+                }
+            }
+        }
+        let pic = Picture::from_bodies(hour, &[("clock", json!({"player": "GER"})), ("armies", armies.clone()), ("wars", day["wars"].clone()),
+            ("divisions", json!({"divisions": rows}))], &[("hoi4_states", json!({"query": "POL"}), day["states"].clone())]);
+        let r = lane.decide(&pic, &json!({}), &outcomes);
+        outcomes.clear();
+        recs.extend(r.records.iter().cloned().map(|mut x| { x["at"] = json!(k); x }));
+        for o in &r.orders {
+            let who = o.args["army"].as_str().unwrap_or("").to_string();
+            let is_group = armies["army_groups"].as_array().unwrap().iter().any(|g| g["army_group"] == who.as_str());
+            sent.push((k, o.tool.clone(), o.args.clone()));
+            let result = match o.tool.as_str() {
+                "hoi4_army_front" if is_group => {
+                    root = Some((who.clone(), false));
+                    OutcomeResult::Applied
+                }
+                "hoi4_army_offensive" if is_group => {
+                    objective = o.args["state_id"].as_u64();
+                    match mode {
+                        GroupAnswers::OffensiveNotApplied => OutcomeResult::Refused("action_not_applied".into()),
+                        GroupAnswers::OffensiveAttachedUnread | GroupAnswers::AttachedWithPerArmyFront => OutcomeResult::Applied,
+                    }
+                }
+                "hoi4_army_plan" if is_group && o.args["execute"] == true => {
+                    if let Some((_, ex)) = root.as_mut() {
+                        *ex = true;
+                    }
+                    OutcomeResult::Applied
+                }
+                "hoi4_army_front" => {
+                    army_plan.insert(who.clone(), json!([{"id": 100, "kind": "front", "line": {"states": o.args["own_states"]}, "offensives": []}]));
+                    OutcomeResult::Applied
+                }
+                "hoi4_army_offensive" => {
+                    let st = o.args["state_id"].clone();
+                    if let Some(p) = army_plan.get_mut(&who) {
+                        p[0]["offensives"] = json!([{"id": 101, "kind": "offensive", "target": {"states": [st]}}]);
+                    }
+                    OutcomeResult::Applied
+                }
+                "hoi4_army_plan" if o.args.get("delete_order").is_some() => {
+                    army_plan.remove(&who);
+                    OutcomeResult::Applied
+                }
+                "hoi4_army_plan" if o.args["execute"] == true => {
+                    army_exec.insert(who.clone(), true);
+                    OutcomeResult::Applied
+                }
+                _ => OutcomeResult::Applied,
+            };
+            outcomes.push(Outcome { id: o.id.clone(), result });
+        }
+    }
+    let ex = root.as_ref().is_some_and(|r| r.1);
+    (sent, recs, root.map(|r| r.0), objective, army_plan, army_exec, ex)
+}
+
+/// THE 30-DAY BED'S ANSWERS: the group offensive NotApplied and no offensive in the read. The
+/// form is replaced within the day: one offensive per army of the group at the same single
+/// objective (an army without its own front first draws one), and each army executes once its
+/// offensive reads back; the fault row names the failed form.
+#[test]
+fn a_group_offensive_the_game_does_not_apply_is_replaced_by_per_army_offensives_within_the_day() {
+    let (sent, recs, group, objective, plans, exec, _) = run_group_answers(GroupAnswers::OffensiveNotApplied, 48);
+    let group = group.expect("a group front");
+    let obj = objective.expect("a group offensive was tried");
+    let first = sent.iter().find(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).unwrap().0;
+    let tries = sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).count();
+    assert!(tries <= 2, "the failed form is not repeated: {tries} tries");
+    let rep = recs.iter().find(|r| r["fault"] == "order_form_replaced" && r["form_failed"] == "group offensive").expect("the fault names the failed form");
+    assert!(rep["at"].as_i64().unwrap() - first < 24, "{rep}");
+    let per: Vec<&(i64, String, Value)> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] != group.as_str()).collect();
+    assert!(!per.is_empty() && per.iter().all(|(k, _, a)| a["state_id"] == obj && k - first < 24), "{per:?}");
+    // every army that got its offensive executes after its read-back
+    for (_, _, a) in &per {
+        let n = a["army"].as_str().unwrap();
+        assert!(plans[n][0]["offensives"].as_array().is_some_and(|o| !o.is_empty()), "{n}");
+        assert_eq!(exec.get(n), Some(&true), "{n} executes after its offensive reads back");
+        let off_at = sent.iter().find(|(_, t, x)| t == "hoi4_army_offensive" && x["army"] == n).unwrap().0;
+        let ex_at = sent.iter().find(|(_, t, x)| t == "hoi4_army_plan" && x["army"] == n && x["execute"] == true).unwrap().0;
+        assert!(ex_at > off_at && ex_at - off_at <= 2, "{n}: offensive {off_at}, execute {ex_at}");
+    }
+    eprintln!("[ladder] group offensive tries {tries}, per-army offensives {}, objective {obj}", per.len());
+}
+
+/// THE SHORT WAR BED'S ANSWERS: the group offensive Verified (attached by its read-back) while
+/// the group's read lists no offensive. It is never re-sent (live: inproc_channel), the group
+/// execute goes at once and is judged by the root front's executing flag; no per-army form.
+#[test]
+fn an_attached_group_offensive_is_not_resent_and_the_group_executes_by_its_root_front() {
+    let (sent, recs, group, _, _, exec, root_exec) = run_group_answers(GroupAnswers::OffensiveAttachedUnread, 48);
+    let group = group.expect("a group front");
+    let offs: Vec<i64> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).map(|x| x.0).collect();
+    assert_eq!(offs.len(), 1, "sent once, never again: {offs:?}");
+    let ex = sent.iter().find(|(_, t, a)| t == "hoi4_army_plan" && a["army"] == group.as_str() && a["execute"] == true).expect("a group execute");
+    assert!(ex.0 - offs[0] <= 1, "the group execute follows the offensive's read-back: {} vs {}", ex.0, offs[0]);
+    assert!(root_exec, "the group root executes");
+    let _ = exec;
+    assert!(!recs.iter().any(|r| r["reason"].as_str().is_some_and(|x| x.contains("group execute is replaced"))), "no per-army execute while the group form works");
+    // one form per army: a group army's own front on the group's border is removed once, and stays removed
+    let dels = sent.iter().filter(|(_, t, a)| t == "hoi4_army_plan" && a.get("delete_order").is_some()).count();
+    let delete_armies: std::collections::BTreeSet<&str> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_plan" && a.get("delete_order").is_some()).filter_map(|(_, _, a)| a["army"].as_str()).collect();
+    assert_eq!(dels, delete_armies.len(), "each removed once");
+    // after the removal no group army's own front reaches into the group front's states
+    let gfront: BTreeSet<u64> = sent.iter().find(|(_, t, a)| t == "hoi4_army_front" && a["army"] == group.as_str())
+        .map(|(_, _, a)| a["own_states"].as_array().unwrap().iter().filter_map(|x| x.as_u64()).collect()).unwrap();
+    let last_front: std::collections::BTreeMap<&str, (i64, &Value)> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_front" && a["army"] != group.as_str())
+        .map(|(k, _, a)| (a["army"].as_str().unwrap(), (*k, a))).collect();
+    for (army, (k, a)) in &last_front {
+        if delete_armies.contains(army) {
+            let st: BTreeSet<u64> = a["own_states"].as_array().unwrap().iter().filter_map(|x| x.as_u64()).collect();
+            assert!(*k > 0 && st.is_disjoint(&gfront), "{army}'s hold after the removal covers only the other border: {st:?} vs {gfront:?}");
+        }
+    }
+    eprintln!("[one form] removed {delete_armies:?}; holds after {last_front:?}");
+    assert!(!recs.iter().any(|r| r["fault"] == "group_not_executing"), "no lapse");
+}
+
+/// ONE FORM PER ARMY: a group army on a per-army front of its own on the group's border while the
+/// group root exists (read back) has that front removed, once; it then fights by the group's.
+#[test]
+fn a_group_army_on_its_own_front_on_the_group_border_has_it_removed_once() {
+    let (sent, _, group, _, plans, _, root_exec) = run_group_answers(GroupAnswers::AttachedWithPerArmyFront, 48);
+    assert_eq!(group.as_deref(), Some("Army Group 1"));
+    let dels: Vec<&(i64, String, Value)> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_plan" && a.get("delete_order").is_some()).collect();
+    assert_eq!(dels.len(), 1, "{dels:?}");
+    assert_eq!(dels[0].2, json!({"army": "Army 1", "delete_order": 7}));
+    let front_at = sent.iter().find(|(_, t, a)| t == "hoi4_army_front" && a["army"] == "Army Group 1").unwrap().0;
+    assert!(dels[0].0 > front_at, "removed only after the group root's read-back");
+    assert!(!plans.contains_key("Army 1"), "and not redrawn");
+    assert!(root_exec);
 }

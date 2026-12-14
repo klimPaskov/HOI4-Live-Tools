@@ -679,7 +679,7 @@ fn officer_corps_spends_experience_on_spirits_by_value() {
     let d = lane.decide(&pic_of(h0 + 1, &a, &[("hoi4_officer_corps_state", officer_read(60.0))]), &mem, &plan,
         &[Outcome { id, lane: "officer_corps", tool: "hoi4_officer_corps".into(), hour: h0 + 1, result: Result_::Refused("insufficient_experience".into()) }], &[]);
     assert!(d.orders.is_empty(), "an outcome waits for the next read");
-    assert_eq!(lane.extra_reads(&pic_of(h0 + 2, &a, &[]), &mem).len(), 1, "the read is due at once after an outcome");
+    assert_eq!(lane.extra_reads(&pic_of(h0 + 2, &a, &[]), &mem).len(), 2, "the read (and the doctrines it is weighed with) is due at once after an outcome");
     let d = lane.decide(&pic_of(h0 + 2, &a, &[("hoi4_officer_corps_state", officer_read(60.0))]), &mem, &plan, &[], &[]);
     let sent: Vec<&Value> = d.orders.iter().map(|o| &o.args["spirit"]).collect();
     assert_eq!(sent, vec![&json!("a_loyal")], "the next best while d_big is held: {:?}", d.records);
@@ -959,6 +959,16 @@ fn idle_military_factories_go_to_what_the_fielded_and_queued_divisions_lack() {
     let d = lane.decide(&pic(h0 + DAY, 1), &mem, &plan, &[refused], &[]);
     assert!(d.orders.iter().all(|o| o.args["equipment"] != "support_equipment"), "{:?}", d.orders);
     assert!(d.records.iter().any(|r| r["kind"] == "hold" && r["why"].as_str().unwrap().contains("no_design")), "{:?}", d.records);
+    // the supply hubs' trucks (the tick's logistics judgement in the core memory) are drawn like
+    // the divisions': 2,000 hub trucks against 900 in stock put factories on the truck line
+    let mut hub = mem.clone();
+    hub.insert(crate::exec_owner_lanes::HUB_TRUCKS.into(), json!({"trucks": 2000.0, "hour": h0}));
+    let mut lane = FactoriesLane::default();
+    let d = lane.decide(&pic(h0, 1), &hub, &plan, &[], &[]);
+    assert!(d.orders.iter().any(|o| o.args["equipment"].as_str().is_some_and(|e| e.starts_with("motorized_equipment"))), "{:?}", d.records);
+    let mut lane = FactoriesLane::default();
+    let d = lane.decide(&pic(h0, 1), &mem, &plan, &[], &[]);
+    assert!(d.orders.iter().all(|o| !o.args["equipment"].as_str().unwrap_or("").starts_with("motorized_equipment")), "no hub need, no trucks");
     // with a production row the tick keeps the pool: the core lane writes nothing
     let rows_plan = json!({"executor": {"core": true}, "production": [{"equipment": "infantry_equipment", "factories": 10}]});
     let mut lane = FactoriesLane::default();
@@ -1283,4 +1293,39 @@ fn an_unanswered_picks_value_read_holds_then_faults_and_an_unmeasured_income_com
     let d = lane.decide(&pic_of(h0, &a, &[("hoi4_economy", econ(30.0, json!({"value": 2.0}))), ("hoi4_decisions_state", read(30.0, vec![good]))]), &mem, &plan, &[], &[]);
     let c = d.records.iter().find(|r| r["kind"] == "choose").unwrap_or_else(|| panic!("{:?}", d.records));
     assert!(c["why"].as_str().unwrap().contains("income the economy read's daily gain"), "{}", c["why"]);
+}
+
+/// One scale for the experience: a spirit chosen by value is weighed against the best doctrine
+/// the same experience buys, per experience point. A doctrine worth more per point takes the
+/// experience (the spirit waits, said in a hold row); a spirit worth more is written to
+/// `xp:spirit_first` with its price, which the tick's doctrine fill keeps back.
+#[test]
+fn spirits_and_doctrines_share_one_value_per_experience_scale() {
+    let plan = json!({"executor": {"core": true}});
+    let a = ["modify_officer_corps"];
+    let h0 = crate::plan_predicate::date_hour("1937.3.1").unwrap();
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let (tool, args) = crate::owners::doctrines_read();
+    let doctrines = |per_mod: f64, cost: f64| json!({"folders": [
+        {"folder": "land", "grand_doctrine": null, "available_grand_doctrines": [
+            {"id": "g_strong", "xp_cost": cost, "modifiers": {"army_attack_factor": per_mod}}]},
+        {"folder": "air", "grand_doctrine": null, "available_grand_doctrines": []}]});
+    // d_big: 0.07 points for 50 (0.0014 a point); a grand doctrine of 0.5 for 100 (0.005): the
+    // doctrine takes the army experience, the spirit waits
+    let mut lane = OfficerCorpsLane::default();
+    let mut pic = pic_of(h0, &a, &[("hoi4_officer_corps_state", officer_read(60.0))]);
+    pic.extra.insert(crate::exec_core::extra_key(tool, &args), std::sync::Arc::new(doctrines(0.5, 100.0)));
+    let d = lane.decide(&pic, &mem, &plan, &[], &[]);
+    assert!(d.orders.iter().all(|o| o.args["spirit"] != json!("d_big")), "{:?}", d.records);
+    let hold = d.records.iter().find(|r| r["kind"] == "hold" && r["why"].as_str().unwrap_or("").contains("the doctrine g_strong"));
+    assert!(hold.is_some(), "{:?}", d.records);
+    // a weak doctrine (0.01 for 100): the spirit is worth more and its price is kept back
+    let mut lane = OfficerCorpsLane::default();
+    let mut pic = pic_of(h0, &a, &[("hoi4_officer_corps_state", officer_read(60.0))]);
+    pic.extra.insert(crate::exec_core::extra_key(tool, &args), std::sync::Arc::new(doctrines(0.01, 100.0)));
+    let d = lane.decide(&pic, &mem, &plan, &[], &[]);
+    assert_eq!(d.orders[0].args["spirit"], json!("d_big"), "{:?}", d.records);
+    let w = d.writes.iter().find(|w| w.key == "xp:spirit_first").expect("spirit_first written");
+    assert_eq!(w.value["army"]["cost"], json!(50.0));
+    assert_eq!(w.value["army"]["against"]["doctrine"], json!("g_strong"));
 }

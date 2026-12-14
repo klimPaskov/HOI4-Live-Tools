@@ -236,6 +236,32 @@ pub fn doctrine_strength(data: &Value, plan: &Value) -> Option<f64> {
     Some(sum(m) + 0.5 * sum(r))
 }
 
+/// The best doctrine a folder offers by value per experience point (`(id, value per point,
+/// cost)`), on the scale the officer corps spirits are valued on: the stake of the unmet targets
+/// the folder's experience serves (1 without one) times the option's strength, over its price.
+/// None when the read carries no option with modifiers and a price.
+pub fn best_doctrine_per_xp(read: &Value, folder_kind: &str, plan: &Value, hour: i64) -> Option<(String, f64, f64)> {
+    let held = std::collections::HashMap::new();
+    let d = Doctrines { held: &held, reserve: Default::default(), rows: Default::default(), preferred: Default::default() };
+    let pic = picture_with(hour, &[(doctrines_read(), read.clone())]);
+    let mut best: Option<(String, f64, f64)> = None;
+    for c in Pool::options(&d, &pic) {
+        let folder = s(&c.data["folder"]);
+        if xp_kind(folder) != folder_kind {
+            continue;
+        }
+        let (Some(strength), Some(cost)) = (doctrine_strength(&c.data, plan), c.data["cost"].as_f64().filter(|c| *c > 0.0)) else {
+            continue;
+        };
+        let stake: f64 = targets(plan).iter().filter(|t| folder_serves(folder, &t.kind)).map(|t| t.weight * urgency(t, hour)).sum();
+        let per = if stake > 0.0 { stake } else { 1.0 } * strength / cost;
+        if best.as_ref().is_none_or(|b| per > b.1) {
+            best = Some((c.id.clone(), per, cost));
+        }
+    }
+    best
+}
+
 /// The points of a modifier map: each modifier's number, weighed by `weights` (key or key
 /// prefix -> weight, longest prefix wins; 1 by default), a cost, penalty, attrition, loss or
 /// consumption key with its sign turned (lower is better).

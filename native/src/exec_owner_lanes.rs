@@ -1243,7 +1243,12 @@ impl Lane for FactoriesLane {
             .and_then(|s| s["equipment"].as_array().cloned())
             .unwrap_or_default();
         let row = mem.get(TRAINING_DRAW).cloned().unwrap_or(Value::Null);
-        let draw: HashMap<String, f64> = serde_json::from_value(row["draw"].clone()).unwrap_or_default();
+        let mut draw: HashMap<String, f64> = serde_json::from_value(row["draw"].clone()).unwrap_or_default();
+        // the trucks the supply hubs' wanted motorisation still takes (the tick's logistics
+        // judgement, written once a game day): drawn from the same stock as the divisions'
+        if let Some(t) = mem.get(HUB_TRUCKS).and_then(|v| v["trucks"].as_f64()).filter(|t| *t > 0.0) {
+            *draw.entry("motorized_equipment".into()).or_insert(0.0) += t;
+        }
         let lines: Vec<(i64, String, i64, f64)> = Self::lines(pic);
         let needs = factory_needs(&rows, &draw, &row["goal"], &lines, plan);
         let mut left = idle;
@@ -2860,6 +2865,8 @@ impl Lane for DecisionsLane {
 pub struct OfficerCorpsLane {
     /// the read (hour, body)
     read: Option<(GameHour, Value)>,
+    /// the doctrines read (the options the same experience could buy)
+    doctrines: Option<Value>,
     /// an outcome came since the last read (the next one is due at once)
     stale: bool,
     /// spirit -> (refusal code, what frees it)
@@ -2886,6 +2893,8 @@ enum SpiritHold {
 }
 
 const OFFICER_READ: &str = "hoi4_officer_corps_state";
+/// The core memory row of the trucks the supply hubs' wanted motorisation takes.
+pub const HUB_TRUCKS: &str = "logistics:hub_trucks";
 const OFFICER_ALERT: &str = "modify_officer_corps";
 
 /// A spirit name or key as compared with a plan row (case, spaces and punctuation ignored).
@@ -2948,7 +2957,9 @@ impl Lane for OfficerCorpsLane {
                     pic.hour - *at >= DAY || self.alert_since.is_some_and(|s| s > *at)
                 }))
         {
-            vec![(OFFICER_READ.to_string(), json!({}))]
+            // the doctrines the same experience could buy, judged on one scale with the spirits
+            let (tool, args) = owners::doctrines_read();
+            vec![(OFFICER_READ.to_string(), json!({})), (tool.to_string(), args)]
         } else {
             Vec::new()
         }
@@ -2976,6 +2987,12 @@ impl Lane for OfficerCorpsLane {
         if let Some(b) = pic.extra(OFFICER_READ, &json!({})) {
             self.read = Some((h, b.clone()));
             self.stale = false;
+        }
+        {
+            let (tool, args) = owners::doctrines_read();
+            if let Some(b) = pic.extra(tool, &args) {
+                self.doctrines = Some(b.clone());
+            }
         }
         for o in outcomes {
             let Some((spirit, branch, xp_at)) = self.sent.get(&o.id).cloned() else {
@@ -3118,6 +3135,31 @@ impl Lane for OfficerCorpsLane {
                 }
             }
         }
+        // one scale for the experience: a spirit chosen by value is weighed against the best
+        // doctrine the same experience buys (value per experience point, owners::DOCTRINE_SCALE);
+        // the better of the two gets the experience, and the spirit that wins has its price
+        // kept back from the doctrine fill (`xp:spirit_first`)
+        let mut spirit_first = serde_json::Map::new();
+        best.retain(|branch, (rank, score, spirit, _, _, cost, _)| {
+            let doctrine = self.doctrines.as_ref().and_then(|r| owners::best_doctrine_per_xp(r, branch, plan, h));
+            match doctrine {
+                Some((id, per, dcost)) if *rank == 1 && per > *score => {
+                    let line = format!("{branch}: the experience goes to the doctrine {id} ({per:.4} per point for {dcost:.0}) before the spirit {spirit} ({score:.4} per point for {cost:.0}; {})", owners::DOCTRINE_SCALE);
+                    if self.saving_told.get(branch).is_none_or(|t| h - *t >= DAY) {
+                        self.saving_told.insert(branch.clone(), h);
+                        d.records.push(json!({"kind": "hold", "by": "pool:officer_corps", "chose": {"id": spirit.clone()}, "why": line.clone()}));
+                    }
+                    why_not.push(line);
+                    false
+                }
+                other => {
+                    spirit_first.insert(branch.clone(), json!({"spirit": spirit.clone(), "cost": *cost,
+                        "against": other.map(|(id, per, _)| json!({"doctrine": id, "per_point": per}))}));
+                    true
+                }
+            }
+        });
+        d.writes.push(MemoryWrite { key: "xp:spirit_first".into(), value: Value::Object(spirit_first) });
         // the pick goes by the input route (seconds of the whole server): one at a time, the
         // best branch first, the rest wait for its verdict
         let mut best: Vec<_> = best.into_iter().collect();

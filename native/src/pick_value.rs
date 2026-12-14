@@ -221,6 +221,15 @@ const NOT_EFFECTS: &[&str] = &[
     "name",
     "ai_chance",
     "add_ai_strategy",
+    // a temporary variable is the script's own arithmetic (an amount it computes for another
+    // effect), never an effect of its own
+    "set_temp_variable",
+    "add_to_temp_variable",
+    "subtract_from_temp_variable",
+    "multiply_temp_variable",
+    "divide_temp_variable",
+    "clamp_temp_variable",
+    "round_temp_variable",
     "set_country_flag",
     "clr_country_flag",
     "set_global_flag",
@@ -353,6 +362,23 @@ fn effects_at(block: &[Entry], lk: &Lookup, item: &mut Item, depth: usize) {
                     add_idea(&i.key, None, ideas, item);
                 }
             }
+            // an idea removed takes its modifiers away (a malus removed is a gain); a swap is a
+            // removal and an addition
+            ("remove_ideas", Val::Scalar(idea)) => remove_idea(idea, ideas, item),
+            ("remove_ideas", Val::Block(list)) => {
+                for i in list.iter().filter(|i| i.op.is_empty()) {
+                    remove_idea(&i.key, ideas, item);
+                }
+            }
+            ("swap_ideas", Val::Block(b)) => {
+                match (b.text("remove_idea"), b.text("add_idea")) {
+                    (Some(old), Some(new)) => {
+                        remove_idea(old, ideas, item);
+                        add_idea(new, b.number("days"), ideas, item);
+                    }
+                    _ => item.unread.push("swap_ideas".to_string()),
+                }
+            }
             // a dynamic modifier (common/dynamic_modifiers) held for its days, else while set;
             // a modifier whose value is a variable reads as no number and stays named
             ("add_dynamic_modifier", Val::Block(b)) => {
@@ -469,6 +495,16 @@ fn effects_at(block: &[Entry], lk: &Lookup, item: &mut Item, depth: usize) {
                 }
             }
         }
+    }
+}
+
+fn remove_idea(idea: &str, ideas: &HashMap<String, BTreeMap<String, f64>>, item: &mut Item) {
+    match ideas.get(idea) {
+        Some(m) => item.parts.push(Part {
+            modifiers: m.iter().map(|(k, v)| (k.clone(), -v)).collect(),
+            days: None,
+        }),
+        None => item.unread.push(format!("remove_ideas {idea}")),
     }
 }
 
@@ -1051,6 +1087,32 @@ mod tests {
         // the factories option (2 x 185/365), not the AI's favourite; and -0.05 consumer goods
         let want = 2.0 * 185.0 / 365.0 + 63.0 * 0.05;
         assert!((v - want).abs() < 1e-9, "{v} {want} {terms:?}");
+    }
+
+    /// Ideas removed and swapped (the panel's anti_democratic_raids and ban_communist_party at
+    /// the 1936 and 1939 starts): a removed idea takes its modifiers away, a swap is a removal
+    /// and an addition, a temporary variable is the script's arithmetic and no effect.
+    #[test]
+    fn removed_and_swapped_ideas_are_priced_and_temporary_variables_are_no_effects() {
+        let dec = crate::script::parse(r#"
+        cat = {
+            d_swap = { cost = 25 complete_effect = { swap_ideas = { remove_idea = bad add_idea = good } } }
+            d_rm = { cost = 25 complete_effect = { set_temp_variable = { t = 0.1 } multiply_temp_variable = { t = 2 } remove_ideas = bad } }
+        }"#);
+        let ideas = crate::script::parse(r#"
+        ideas = { country = {
+            bad = { modifier = { consumer_goods_factor = 0.1 } }
+            good = { modifier = { production_speed_buildings_factor = 0.05 } }
+        } }"#);
+        let c = catalog_of(&dec, &ideas, &[], &[], &[], &[], &[]);
+        let rm = &c.items["d_rm"];
+        assert!(rm.unread.is_empty(), "{rm:?}");
+        let (v_rm, _, _) = value(&item_json(rm), &ctx(), &json!({})).unwrap();
+        assert!(v_rm > 0.0, "a malus removed is a gain: {v_rm}");
+        let sw = &c.items["d_swap"];
+        assert!(sw.unread.is_empty(), "{sw:?}");
+        let (v_sw, _, _) = value(&item_json(sw), &ctx(), &json!({})).unwrap();
+        assert!(v_sw > v_rm, "the swap adds the good idea too: {v_sw} {v_rm}");
     }
 
     /// A decision whose worth is in a scripted effect that moves the variables a dynamic modifier

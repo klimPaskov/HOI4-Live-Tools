@@ -439,6 +439,14 @@ pub fn draw(
         if in_group.contains(army) && facing.is_subset(&group_border) {
             continue;
         }
+        // ... and that hold covers only the other border: one form per state, never the group's
+        let rest: BTreeSet<StateId>;
+        let facing = if in_group.contains(army) {
+            rest = facing.iter().copied().filter(|s| !group_border.contains(s)).collect();
+            &rest
+        } else {
+            facing
+        };
         let Some(&ai) = w.army_index.get(army) else { continue };
         let a = &w.armies[ai];
         let enemies: Vec<&String> = at_war
@@ -578,9 +586,11 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel) -> Vec<GroupPla
     out
 }
 
-/// Whether the group's plan executes: every army of the group with divisions reads executing.
+/// Whether the group's plan executes: its root front reads executing (a live bed: the armies'
+/// own flags stay false under an executing group root), or every army of the group does.
 pub fn group_executing(w: &World, p: &GroupPlan) -> bool {
-    p.armies.iter().all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
+    w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).any(|o| o.kind == "front" && o.executing)
+        || p.armies.iter().all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
 }
 
 /// Whether the group holds a front on the target's border.
@@ -606,12 +616,21 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
     let mut records = Vec::new();
     for p in plans {
         let g = &p.group;
-        let front = group_front(w, p);
+        let gobj = format!("group:{g}");
+        // the group's ROOT front: our group front read back (Verified), or a group front in the
+        // read with no army of the group on a front of its own (a live bed: the group offensive
+        // failed on a group that had only per-army fronts and no root yet)
+        let root_read_back = ledger.sent.get(&format!("{gobj}|front")).is_some_and(|s| s.state == SentState::Applied);
+        let own_fronts = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).any(|a| a.orders.iter().any(|o| o.kind == "front"));
+        // (a group front in the read after our own group front was sent is that root)
+        let ours = ledger.sent.get(&format!("{gobj}|front")).is_some_and(|s| !matches!(s.state, SentState::Refused(_)));
+        let front = root_read_back || (group_front(w, p) && (ours || !own_fronts));
         let off = group_offensive(w, p);
         let executing = group_executing(w, p);
+        // one order under a ledger key `{obj}|{kind}` (obj `group:<g>` or `army:<a>`)
         #[allow(clippy::too_many_arguments)]
-        let push = |ledger: &mut Ledger, kind: &str, tool: &str, args: Value, cause: String, value: f64, settle: GameHour, why: String| -> Option<(Order, Value)> {
-            let key = format!("group:{g}|{kind}");
+        let push = |ledger: &mut Ledger, obj: &str, kind: &str, tool: &str, args: Value, cause: String, value: f64, settle: GameHour, why: String| -> Option<(Order, Value)> {
+            let key = format!("{obj}|{kind}");
             let changed = ledger.sent.get(&key).is_some_and(|s| s.cause != cause);
             if !changed && !ledger.may_send_after(&key, &cause, hour, settle) {
                 return None;
@@ -619,12 +638,17 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
             ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
             let rec = json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": tool, "args": args, "group_plan": true, "reason": why});
-            Some((Order { id, lane: LANE, tool: tool.into(), args, objects: vec![format!("army_group:{g}")], cause, value, expect: None, undoes: vec![] }, rec))
+            let object = match obj.split_once(':') {
+                Some(("group", n)) => format!("army_group:{n}"),
+                _ => obj.to_string(),
+            };
+            Some((Order { id, lane: LANE, tool: tool.into(), args, objects: vec![object], cause, value, expect: None, undoes: vec![] }, rec))
         };
         let against: Value = if p.enemies.len() == 1 { json!(p.enemies[0]) } else { json!(p.enemies) };
         if !front {
             if let Some((o, r)) = push(
                 ledger,
+                &gobj,
                 "front",
                 "hoi4_army_front",
                 json!({"army": g, "against": against, "own_states": p.border.iter().take(64).collect::<Vec<_>>()}),
@@ -638,54 +662,148 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             }
             continue;
         }
+        // AN ORDER FORM THE GAME DOES NOT APPLY IS REPLACED, NOT REPEATED (a live war bed: the
+        // group offensive Posted then NotApplied three times, 26 fault rows and no change): two
+        // failures of a form by its read-back, or one route failure, and the next form that
+        // gives the same effect goes in the same hour; the fault row names the failed form
+        let (off_fails, off_code) = ledger.form_failures(&format!("{gobj}|offensive"));
+        let (ex_fails, ex_code) = ledger.form_failures(&format!("{gobj}|execute"));
+        let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
+        // the group offensive stands when the read shows it OR its own read-back attached it (a
+        // live bed: Verified with group_attached while the group's read lists no offensive; the
+        // re-send answered inproc_channel): what the read-back shows attached is never re-sent
+        let attached = p.objective.is_some_and(|obj| {
+            ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Applied && s.cause == format!("{}:offensive:{obj}", p.op))
+        });
+        let off = off.or_else(|| attached.then(|| p.objective.into_iter().collect()));
+        let per_army_off = off.is_none() && off_fails >= 2;
+        // ONE FORM PER ARMY: under the group form an army's own front is removed (an army on its
+        // own front does not follow the group's offensive); under the per-army form it stays
+        if !per_army_off && root_read_back {
+            for a in &armies {
+                // a front on the group's border is a second form: removed (a front only on another
+                // enemy's border is that army's hold there and stays; the hold is redrawn without
+                // the group's states)
+                for o in a.orders.iter().filter(|o| o.kind == "front" && (o.states.is_empty() || o.states.iter().any(|s| p.border.contains(s)))) {
+                    if let Some((ord, r)) = push(ledger, &format!("army:{}", a.name), &format!("delete:{}", o.id), "hoi4_army_plan",
+                        json!({"army": a.name, "delete_order": o.id}), format!("{}:one_form:group", p.op), 2.0, SETTLE,
+                        format!("{}: {} follows the group front; its own front {} is removed (one form per army)", p.op, a.name, o.id)) {
+                        orders.push(ord);
+                        records.push(r);
+                    }
+                }
+            }
+        }
         if off.is_none() {
             let Some(obj) = p.objective else {
                 records.push(json!({"kind": "fault", "fault": "group_without_objective", "code": "group_without_objective", "operation": p.op,
                     "group": g, "hour": hour, "reason": "at war with a group front and no enemy state to attack"}));
                 continue;
             };
-            if let Some((o, r)) = push(
-                ledger,
-                "offensive",
-                "hoi4_army_offensive",
-                json!({"army": g, "state_id": obj}),
-                format!("{}:offensive:{obj}", p.op),
-                3.0,
-                SETTLE,
-                format!("{}: one army-group offensive at state {obj}, the objective that ends the war", p.op),
-            ) {
-                orders.push(o);
-                records.push(r);
+            if !per_army_off {
+                if let Some((o, r)) = push(
+                    ledger,
+                    &gobj,
+                    "offensive",
+                    "hoi4_army_offensive",
+                    json!({"army": g, "state_id": obj}),
+                    format!("{}:offensive:{obj}", p.op),
+                    3.0,
+                    SETTLE,
+                    format!("{}: one army-group offensive at state {obj}, the objective that ends the war", p.op),
+                ) {
+                    orders.push(o);
+                    records.push(r);
+                }
+            } else {
+                // the next form: one offensive per army at the same objective, from the army's
+                // part of the group front; an army with no front of its own first draws one
+                let mut sent = Vec::new();
+                for a in &armies {
+                    if army_offensive(w, a) {
+                        continue;
+                    }
+                    let aobj = format!("army:{}", a.name);
+                    let got = if a.orders.iter().any(|o| o.kind == "front") {
+                        push(ledger, &aobj, "offensive", "hoi4_army_offensive", json!({"army": a.name, "state_id": obj}),
+                            format!("{}:offensive:{obj}:per_army", p.op), 3.0, SETTLE,
+                            format!("{}: the group offensive was not applied ({off_fails} failures, {off_code}): {} attacks state {obj} from its part of the group front", p.op, a.name))
+                    } else {
+                        let own: Vec<StateId> = a.states.keys().copied().filter(|s| p.border.contains(s)).collect();
+                        let own: Vec<StateId> = if own.is_empty() { p.border.iter().copied().take(64).collect() } else { own };
+                        push(ledger, &aobj, "front", "hoi4_army_front", json!({"army": a.name, "against": against, "own_states": own}),
+                            format!("{}:front:per_army", p.op), 3.0, SETTLE,
+                            format!("{}: the group offensive was not applied and {} has no front of its own under the group front: its own front first, then its offensive at {obj}", p.op, a.name))
+                    };
+                    if let Some((o, r)) = got {
+                        sent.push(json!([a.name, o.tool]));
+                        orders.push(o);
+                        records.push(r);
+                    }
+                }
+                if !sent.is_empty() {
+                    records.push(json!({"kind": "fault", "fault": "order_form_replaced", "code": off_code, "operation": p.op, "group": g, "hour": hour,
+                        "form_failed": "group offensive", "failures": off_fails, "replacement": "per-army offensives at the objective", "orders": sent,
+                        "reason": format!("the group offensive at state {obj} came back not applied ({off_code}); replaced in the same hour by one offensive per army")}));
+                }
             }
         }
-        // the plan executes whenever a group offensive stands (or was just drawn); a lapse is
-        // a new cause: re-executed at once
         if executing {
             ledger.idle_since.remove(g);
             continue;
         }
         let since = *ledger.idle_since.entry(g.clone()).or_insert(hour);
-        if hour - since >= DAY {
-            records.push(json!({"kind": "fault", "fault": "group_not_executing", "code": "group_not_executing", "operation": p.op, "group": g,
-                "hour": hour, "since": since, "reason": "at war in an active operation, the group's plan has not executed for a game day: executed again"}));
+        let idle_day = hour - since >= DAY;
+        if off.is_some() && hour - since >= EXECUTE_SETTLE {
+            records.push(json!({"kind": "fault", "fault": "offensive_not_executing", "code": "offensive_not_executing", "operation": p.op, "group": g,
+                "hour": hour, "since": since, "attached_by_read_back": attached,
+                "reason": "an offensive stands on the group's front and the front does not execute: execute sent again by the next form"}));
         }
-        if off.is_some() {
-            if let Some((o, r)) = push(
-                ledger,
-                "execute",
-                "hoi4_army_plan",
-                json!({"army": g, "execute": true}),
-                format!("{}:execute:since{since}", p.op),
-                4.0,
-                EXECUTE_SETTLE,
-                format!("{}: the group's plan executes (not executing since hour {since})", p.op),
-            ) {
-                orders.push(o);
-                records.push(r);
+        // EXECUTE NEVER WAITS FOR AN OFFENSIVE THAT DOES NOT COME: an army executes as soon as
+        // an offensive of its own or of its group reads back
+        let ready: Vec<&&super::world::Army> = armies.iter().filter(|a| !a.executing && (off.is_some() || army_offensive(w, a))).collect();
+        let per_army_ex = ex_fails >= 2 || per_army_off || idle_day;
+        let mut sent = Vec::new();
+        if !per_army_ex {
+            if off.is_some() {
+                if let Some((o, r)) = push(ledger, &gobj, "execute", "hoi4_army_plan", json!({"army": g, "execute": true}),
+                    format!("{}:execute:since{since}", p.op), 4.0, EXECUTE_SETTLE,
+                    format!("{}: the group's plan executes (not executing since hour {since})", p.op)) {
+                    orders.push(o);
+                    records.push(r);
+                }
             }
+        } else {
+            for a in &ready {
+                if let Some((o, r)) = push(ledger, &format!("army:{}", a.name), "execute", "hoi4_army_plan", json!({"army": a.name, "execute": true}),
+                    format!("{}:execute:since{since}:per_army", p.op), 4.0, EXECUTE_SETTLE,
+                    format!("{}: {} executes as soon as its offensive reads back (the group execute is replaced)", p.op, a.name)) {
+                    sent.push(json!(a.name));
+                    orders.push(o);
+                    records.push(r);
+                }
+            }
+        }
+        if idle_day || !sent.is_empty() {
+            let not_exec: Vec<&str> = armies.iter().filter(|a| !a.executing).map(|a| a.name.as_str()).collect();
+            let form_failed = if ex_fails >= 2 { format!("group execute ({ex_fails} failures, {ex_code})") }
+                else if per_army_off { "group offensive (no group plan to execute)".to_string() }
+                else if idle_day { "group execute (not executing for a game day)".to_string() }
+                else { String::new() };
+            records.push(json!({"kind": "fault", "fault": if idle_day { "group_not_executing" } else { "order_form_replaced" },
+                "code": if idle_day { "group_not_executing".to_string() } else { ex_code.clone() }, "operation": p.op, "group": g,
+                "hour": hour, "since": since, "not_executing": not_exec, "form_failed": form_failed,
+                "replacement": if per_army_ex { "execute per army" } else { "group execute" }, "orders": sent,
+                "reason": "at war in an active operation, armies of the group not executing: the next form of execute went in the same hour"}));
         }
     }
     (orders, records)
+}
+
+/// Whether the army holds a live offensive of its own (its plan or a line under it).
+fn army_offensive(w: &World, a: &super::world::Army) -> bool {
+    let live = |o: &super::world::PlanOrder| o.kind == "offensive" && !o.states.is_empty() && o.states.iter().any(|s| !w.is_own(*s));
+    a.orders.iter().flat_map(|o| std::iter::once(o).chain(o.children.iter())).any(live)
 }
 
 /// An execute not read back within this many game hours is judged from the armies read again.
