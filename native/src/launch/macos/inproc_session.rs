@@ -105,6 +105,7 @@ impl Conn {
                 format!("hello refused: {}", hello["error"]),
             ));
         }
+        note_locks(&hello);
         self.hello = hello;
         self.hello_at = Instant::now();
         Ok(())
@@ -497,3 +498,38 @@ pub(crate) fn stats() -> Value {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+/// The module's lock mode (`post.reads_beside_posts` of its hello): logged on the first hello and whenever it changes,
+/// so a run's log says whether pure reads ran beside posts or under the single request lock.
+fn note_locks(hello: &Value) {
+    static SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let mode = locks_mode(hello);
+    let code = match mode {
+        "reads_beside_posts" => 1,
+        "single_lock" => 2,
+        _ => 3,
+    };
+    if SEEN.swap(code, Ordering::Relaxed) != code {
+        eprintln!("[inproc] {}", json!({"event": "locks", "mode": mode}));
+    }
+}
+
+/// (pure) `reads_beside_posts`, `single_lock`, or `unknown` (a module older than the switch: single lock).
+fn locks_mode(hello: &Value) -> &'static str {
+    match hello["post"]["reads_beside_posts"].as_bool() {
+        Some(true) => "reads_beside_posts",
+        Some(false) => "single_lock",
+        None => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod locks_tests {
+    #[test]
+    fn the_hello_says_whether_reads_run_beside_posts() {
+        use serde_json::json;
+        assert_eq!(super::locks_mode(&json!({"post": {"reads_beside_posts": true}})), "reads_beside_posts");
+        assert_eq!(super::locks_mode(&json!({"post": {"reads_beside_posts": false}})), "single_lock");
+        assert_eq!(super::locks_mode(&json!({"post": {}})), "unknown");
+    }
+}
