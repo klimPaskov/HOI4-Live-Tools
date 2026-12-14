@@ -431,12 +431,11 @@ impl Lane for ResearchLane {
         let sig = Self::signature(body);
         for o in outcomes {
             let slot = o.id.split(':').nth(1).and_then(|n| n.parse::<i64>().ok());
-            let not_taken = match &o.result {
-                Result_::Refused(why) | Result_::Diverged(why) => Some(why.clone()),
-                Result_::Applied => None,
-                Result_::Pending => continue,
-                Result_::Deferred(_) => None,
-            };
+            if matches!(o.result, Result_::Pending) {
+                continue;
+            }
+            // only the game's own refusal holds a tech; an order that never reached it is due again
+            let not_taken = games_refusal(&o.result).map(str::to_string);
             if let Some(slot) = slot {
                 self.waiting.remove(&slot);
             }
@@ -744,7 +743,7 @@ impl Lane for ConstructionLane {
             self.states = Some((pic.hour, st.clone()));
         }
         for o in outcomes {
-            if let (Result_::Refused(why) | Result_::Diverged(why), Some(key)) = (&o.result, self.sent.get(&o.id)) {
+            if let (Some(why), Some(key)) = (games_refusal(&o.result), self.sent.get(&o.id)) {
                 self.held.insert(key.clone(), sig);
                 d.records.push(json!({"kind": "hold", "by": "pool:construction", "chose": {"id": key},
                     "why": format!("the game did not take it ({why}): held until the queue changes")}));
@@ -998,7 +997,7 @@ impl Lane for DockyardsLane {
         let sig = pic.sections.get("production").map_or(0, |s| s.counter);
         for o in outcomes {
             if let Some(fam) = self.sent.get(&o.id) {
-                if let Result_::Refused(why) | Result_::Diverged(why) = &o.result {
+                if let Some(why) = games_refusal(&o.result) {
                     self.resting.insert(fam.clone(), sig);
                     d.records.push(json!({"kind": "hold", "by": "pool:dockyards", "chose": {"id": fam},
                         "why": format!("the game did not take it ({why}): {fam} rests until the lines change")}));
@@ -1198,12 +1197,12 @@ impl Lane for FactoriesLane {
         }
         let sig = pic.sections.get("production").map_or(0, |s| s.counter);
         for o in outcomes {
-            if let (Result_::Refused(why) | Result_::Diverged(why), Some(line)) = (&o.result, self.sent.get(&o.id)) {
+            if let (Some(why), Some(line)) = (games_refusal(&o.result), self.sent.get(&o.id)) {
                 self.held.insert(*line, sig);
                 d.records.push(json!({"kind": "hold", "by": "pool:factories", "chose": {"id": format!("line:{line}")},
                     "why": format!("the game did not take it ({why}): held until the lines change")}));
             }
-            if let (Result_::Refused(why) | Result_::Diverged(why), Some(a)) = (&o.result, self.added.get(&o.id)) {
+            if let (Some(why), Some(a)) = (games_refusal(&o.result), self.added.get(&o.id)) {
                 self.held_new.insert(a.clone(), sig);
                 d.records.push(json!({"kind": "hold", "by": "pool:factories", "chose": {"id": format!("equipment:{a}")},
                     "why": format!("the game did not take a new {a} line ({why}): held until the lines change")}));
@@ -2455,6 +2454,10 @@ impl Lane for DecisionsLane {
                         self.listing = None;
                         self.changed = Some(h);
                     }
+                    Result_::Refused(why) | Result_::Diverged(why) if due_again(&o.result).is_some() => {
+                        d.records.push(json!({"kind": "retry", "by": "pool:decisions", "chose": {"id": key},
+                            "why": format!("the take did not reach the game ({why}): not the game's word, due again")}));
+                    }
                     Result_::Refused(why) | Result_::Diverged(why) => {
                         let listing = self.listing.as_ref().map(|(_, l)| l);
                         let cost = listing.and_then(|l| {
@@ -2854,6 +2857,10 @@ impl Lane for OfficerCorpsLane {
             };
             match &o.result {
                 Result_::Pending => continue,
+                Result_::Refused(code) | Result_::Diverged(code) if due_again(&o.result).is_some() => {
+                    d.records.push(json!({"kind": "retry", "by": "pool:officer_corps", "chose": {"id": spirit},
+                        "why": format!("the pick did not reach the game ({code}): not the game's word, due again")}));
+                }
                 Result_::Refused(code) | Result_::Diverged(code) => {
                     let hold = if code == "insufficient_experience" {
                         SpiritHold::Experience(xp_at)

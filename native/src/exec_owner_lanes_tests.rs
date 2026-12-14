@@ -1125,3 +1125,44 @@ fn the_power_across_a_take_is_recorded_and_a_spend_beyond_its_cost_is_a_fault() 
     let f = d.records.iter().find(|r| r["kind"] == "fault" && r["by"] == "pool:decisions").unwrap_or_else(|| panic!("{:?}", d.records));
     assert!(f["why"].as_str().unwrap().contains("76.69 -> 56.69"), "{f}");
 }
+
+/// Every pool lane: an order that never reached the game (dropped at a run call's end, no
+/// receipt, a failed route) holds nothing and is due again; the game's own refusal of the same
+/// order holds it (so the check below runs the lane's outcome path).
+#[test]
+fn every_lane_treats_never_ran_as_due_again_and_only_the_games_refusal_as_a_hold() {
+    let plan = json!({"executor": {"core": true}});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h = 5000;
+    let mut p = pic_of(h, &["research_slot_available", "decisions_available", "modify_officer_corps"], &[]);
+    p.sections.insert("research".into(), crate::exec_core::Section { counter: 1, body: std::sync::Arc::new(json!({"slots": []})), hour: h, error: None });
+    let out = |id: &str, lane: &'static str, r: Result_| Outcome { id: id.into(), lane, tool: "t".into(), hour: h, result: r };
+    let gone = || Result_::Diverged("never_ran:run_call_ended".into());
+    let refused = || Result_::Refused("refused_by_game_check".into());
+    for (r, held) in [(gone(), false), (refused(), true)] {
+        let mut l = ResearchLane::default();
+        l.sent.insert("research:0:x".into(), "x".into());
+        l.decide(&p, &mem, &plan, &[out("research:0:x", "research", r.clone())], &[]);
+        assert_eq!(l.held.contains_key("x"), held, "research {r:?}");
+        let mut l = ConstructionLane::default();
+        l.sent.insert("c:1".into(), "k".into());
+        l.decide(&p, &mem, &plan, &[out("c:1", "construction", r.clone())], &[]);
+        assert_eq!(l.held.contains_key("k"), held, "construction {r:?}");
+        let mut l = FactoriesLane::default();
+        l.sent.insert("f:1".into(), 3);
+        l.decide(&p, &mem, &plan, &[out("f:1", "factories", r.clone())], &[]);
+        assert_eq!(l.held.contains_key(&3), held, "factories {r:?}");
+        let mut l = DockyardsLane::default();
+        l.sent.insert("d:1".into(), "convoy".into());
+        l.decide(&p, &mem, &plan, &[out("d:1", "dockyards", r.clone())], &[]);
+        assert_eq!(l.resting.contains_key("convoy"), held, "dockyards {r:?}");
+        let mut l = DecisionsLane::default();
+        l.sent.insert("take:k".into(), ("k".into(), None));
+        l.decide(&p, &mem, &plan, &[out("take:k", "decisions", r.clone())], &[]);
+        assert_eq!(l.held.contains_key("k"), held, "decisions {r:?}");
+        let mut l = OfficerCorpsLane::default();
+        l.sent.insert("o:1".into(), ("s".into(), "army".into(), 0.0));
+        l.decide(&p, &mem, &plan, &[out("o:1", "officer_corps", r.clone())], &[]);
+        assert_eq!(l.held.contains_key("s"), held, "officer corps {r:?}");
+    }
+}
