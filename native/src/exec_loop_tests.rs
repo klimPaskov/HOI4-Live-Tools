@@ -784,52 +784,82 @@ fn no_order_is_left_in_flight_without_an_outcome_at_a_stop_a_call_end_or_a_poste
     eprintln!("sent {} never_ran {never_ran} inputs {} posts {}", sent.len(), game.inputs.load(Ordering::Relaxed), game.posts.load(Ordering::Relaxed));
 }
 
-/// THE WAR SPEED, HELD (a live war bed: 19 writes between the top and the slowest every 5 to 50
-/// game hours as orders waited and drained; the cycle 211-282 ms, a game hour at the top 81-232
-/// ms). While an operation runs: the fastest speed whose game hour holds the core's slowest hour
-/// of the day, the same speed however the waiting orders come and go; down at once only when unit
-/// orders wait at a speed the day's slowest hour does not fit; up only at the next game day, by
-/// that day's measurements.
+/// WHILE AN OPERATION RUNS THE SPEED IS JUDGED BY WHAT DELAY COSTS, ONE STEP AT A TIME: a single
+/// game hour of waiting work unseen in a day passes; a second steps down one speed; a game day
+/// with none steps up one; hours missed while nothing waits never count.
 #[test]
-fn while_an_operation_runs_the_war_speed_is_held_from_the_measured_cycle_and_game_hour() {
+fn while_an_operation_runs_the_speed_steps_by_unseen_hours_of_waiting_work() {
     let t0 = Instant::now();
     let mut p = SpeedPolicy::default();
-    // a game hour at the top of 120 ms (240 at 3, 480 at 2 ... derived until measured)
-    for h in 0..10 {
-        p.observe(h, Some(4), false, 0.0, t0 + std::time::Duration::from_millis(h as u64 * 120));
-    }
-    for c in [211.0, 282.0, 230.0, 250.0] {
-        p.cycle(c);
-    }
     p.operation = Some("op_poland".into());
-    let w = p.want(100, Some(4), false, None, false, t0);
-    assert_eq!(w, Some(json!({"speed": 2})), "282 ms fits 480 ms at the game's speed 3, not 240 at its speed 4: {}", p.last_reason);
-    assert!(p.last_reason.contains("op_poland") && p.last_reason.contains("282"), "{}", p.last_reason);
-    // the orders wait and drain for the rest of the day: no write, ever (no sawtooth)
-    let mut writes = 0;
-    for h in 101..124 {
-        let pressure = (h % 3 == 0).then(|| "at war 2 game hours went by unseen while 4 unit orders waited".to_string());
-        if pressure.is_none() {
-            p.clear();
+    // at the top, hours missed while nothing waits: stays
+    for h in 0..30 {
+        p.war_miss = false;
+        assert_eq!(p.want(h, Some(4), false, None, false, t0), None, "hour {h}");
+    }
+    // one hour of waiting work unseen: passes
+    p.war_miss = true;
+    assert_eq!(p.want(30, Some(4), false, None, false, t0), None, "a single slow hour passes");
+    p.war_miss = false;
+    assert_eq!(p.want(31, Some(4), false, None, false, t0), None);
+    // a second in the same game day: one step down, never two
+    p.war_miss = true;
+    assert_eq!(p.want(32, Some(4), false, None, false, t0), Some(json!({"speed": 3})), "{}", p.last_reason);
+    assert!(p.last_reason.contains("unseen"), "{}", p.last_reason);
+    p.war_miss = false;
+    for h in 33..(32 + DAY) {
+        assert_eq!(p.want(h, Some(3), false, None, false, t0), None, "hour {h}");
+    }
+    // a whole game day without one: one step up
+    assert_eq!(p.want(32 + DAY, Some(3), false, None, false, t0), Some(json!({"speed": 4})), "{}", p.last_reason);
+}
+
+/// THE LIVE BED'S HOURS (the hosted core's 30 war days: 877 core hours, 138 ms at the median,
+/// one spike a day, the game hour 50 ms at the top, 212 at the fourth, 2.7 s at the slowest; the
+/// bed took 26.4 s of wall per game day, 579 of 1,118 hours at the slowest speed): the policy,
+/// run over the same core hours, stays at the top and the fourth and takes a small part of that
+/// wall.
+#[test]
+fn the_war_speed_over_the_live_beds_core_hours_takes_a_fraction_of_its_wall() {
+    let f: Value = serde_json::from_str(include_str!("exec_units/fixtures/war_hours_1939.json")).unwrap();
+    let hour_ms = |v: u8| match v { 4 => 50.0, 3 => 212.0, 2 => 424.0, 1 => 1350.0, _ => 2700.0 };
+    let t0 = Instant::now();
+    let mut p = SpeedPolicy::default();
+    p.operation = Some("op_poland".into());
+    let (mut v, mut hour, mut wall) = (4u8, 0i64, 0.0f64);
+    let mut at: BTreeMap<u8, i64> = BTreeMap::new();
+    for r in f["rows"].as_array().unwrap() {
+        let (c, waiting) = (r[0].as_f64().unwrap(), r[1] == 1);
+        let hv = hour_ms(v);
+        let adv = if c <= hv { 1 } else { (c / hv).ceil() as i64 };
+        wall += c.max(hv);
+        hour += adv;
+        *at.entry(v).or_default() += adv;
+        p.war_miss = adv > 1 && waiting;
+        if let Some(w) = p.want(hour, Some(v), false, None, false, t0) {
+            v = w["speed"].as_u64().unwrap() as u8;
         }
-        p.cycle(240.0);
-        writes += usize::from(p.want(h, Some(2), false, pressure, false, t0).is_some());
     }
-    assert_eq!(writes, 0, "held while the operation runs");
-    // a slow hour (an hour of 600 ms) with unit orders waiting: down at once, to the speed it fits
-    p.cycle(600.0);
-    let w = p.want(124, Some(2), false, Some("at war 3 hours unseen while 6 unit orders waited".into()), false, t0);
-    assert_eq!(w, Some(json!({"speed": 1})), "{}", p.last_reason);
-    // a quiet next day: the cycle back to 200 ms: decided again a game day later, up by that day
-    p.clear();
-    for _ in 0..SpeedPolicy::WINDOW {
-        p.cycle(200.0);
-    }
-    assert_eq!(p.want(140, Some(1), false, None, false, t0), None, "not before a game day has passed");
-    assert_eq!(p.want(124 + 24, Some(1), false, None, false, t0), Some(json!({"speed": 3})), "200 ms fits 240 at the game's speed 4: {}", p.last_reason);
-    // the operation over: the peace rule (the top when nothing waits)
-    p.operation = None;
-    assert_eq!(p.want(200, Some(2), false, None, false, t0), Some(json!({"speed": 4})));
+    let per_day = wall / 1000.0 / (hour as f64 / 24.0);
+    eprintln!("[war speed] {hour} game hours, {per_day:.1} s of wall per game day, hours by speed {at:?}");
+    let bed = f["wall_s_per_game_day"].as_f64().unwrap();
+    assert!(per_day < bed / 3.0, "{per_day:.1} s per day against the bed's {bed}");
+    assert!(at.get(&0).copied().unwrap_or(0) == 0, "never the slowest: {at:?}");
+}
+
+/// An hour's length is measured only from an interval that ran wholly at one speed.
+#[test]
+fn an_interval_that_changed_speed_inside_it_is_not_measured() {
+    let t0 = Instant::now();
+    let ms = |m: u64| t0 + std::time::Duration::from_millis(m);
+    let mut p = SpeedPolicy::default();
+    p.observe(0, Some(0), false, 0.0, ms(0));
+    p.observe(1, Some(0), false, 0.0, ms(2700));
+    // the speed changed to 1 between the reads: 1,000 ms booked to nothing
+    p.observe(2, Some(1), false, 0.0, ms(3700));
+    p.observe(3, Some(1), false, 0.0, ms(5050));
+    assert_eq!(p.hour_ms_at(0).map(|x| x.round()), Some(2700.0));
+    assert_eq!(p.hour_ms_at(1).map(|x| x.round()), Some(1350.0), "only the whole interval at speed 1");
 }
 
 /// The hours between two reads went at the clock the FIRST read showed (a live war bed counted
