@@ -884,6 +884,29 @@ fn an_attached_group_offensive_is_not_resent_and_the_group_executes_by_its_root_
     assert!(!recs.iter().any(|r| r["fault"] == "group_not_executing"), "no lapse");
 }
 
+/// DAILY ROWS COUNT GAME DAYS, NOT HOUR MULTIPLES: reads that skip hours (every five here, so
+/// no read falls a whole number of days after the fault began) still give the at-war
+/// structure_not_formed row once per whole game day without a group, and the shares row once per
+/// game day read.
+#[test]
+fn daily_rows_count_game_days_on_reads_that_skip_hours() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/decl_group_1939.json")).unwrap();
+    let t0 = 60_791_152i64;
+    let mut lane = UnitsLane::default();
+    let (mut not_formed, mut shares, mut days) = (Vec::new(), 0, BTreeSet::new());
+    for k in 0..15 {
+        let hour = t0 + 5 * k;
+        let pic = read_picture(hour, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+        let r = lane.decide(&pic, &json!({}), &[]);
+        days.insert(hour.div_euclid(24));
+        not_formed.extend(r.records.iter().filter(|x| x["fault"] == "structure_not_formed").map(|x| x["hour"].as_i64().unwrap() - x["since"].as_i64().unwrap()));
+        shares += r.records.iter().filter(|x| x["kind"] == "shares").count();
+    }
+    eprintln!("[daily rows] structure_not_formed after {not_formed:?} hours; shares rows {shares} over {} days", days.len());
+    assert_eq!(not_formed, vec![25, 50], "one row for each whole game day without a group");
+    assert_eq!(shares, days.len(), "one shares row a game day read");
+}
+
 /// A GROUP ARMY ON ITS OWN FRONT GETS NO ORDER OF ITS OWN while the group's plan stands (a live
 /// bed: per-army orders beside the group emptied its roots): no delete, front, offensive or
 /// execute names it; the group's own orders carry the war.

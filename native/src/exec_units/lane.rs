@@ -1102,8 +1102,12 @@ impl UnitsLane {
         // group to fight it, a game day is a fault row naming what the structure waits for
         let at_war_op = self.mem.ops.iter().any(|o| o.owns() && o.kind == super::ops::Kind::Land && o.enemies.iter().any(|e| w.enemies.contains(e)));
         if at_war_op && gp.is_empty() {
+            // whole game days without a group, each written once in the first read that shows it
+            // (never by an hour multiple: a read may skip that hour)
             let since = *self.mem.ungrouped_since.get_or_insert(hour);
-            if hour - since >= DAY && (hour - since) % DAY == 0 {
+            let days = (hour - since).div_euclid(DAY);
+            if days >= 1 && self.mem.ledger.gate.get("structure_not_formed").is_none_or(|d| d.0 != days) {
+                self.mem.ledger.gate.insert("structure_not_formed".into(), (days, 0, 0));
                 let waits: Vec<String> = self.mem.ledger.sent.iter()
                     .filter(|(k, _)| k.ends_with("|group") || k.contains("|join|") || k.contains("|merge|") || k.contains("|spill|"))
                     .map(|(k, sv)| format!("{k}: {:?} at {}", sv.state, sv.hour))
@@ -1115,6 +1119,7 @@ impl UnitsLane {
             }
         } else {
             self.mem.ungrouped_since = None;
+            self.mem.ledger.gate.remove("structure_not_formed");
         }
         let (go, gr) = super::lines::simple_war(&gp, &w, &mut self.mem.ledger, hour);
         rep.war_path.extend(go.iter().map(|o| o.id.clone()));
