@@ -1349,7 +1349,9 @@ fn run_war_bed(bed: &Value) -> (Vec<Value>, Vec<(i64, String, Value, String)>, V
 fn no_order_moves_an_army_of_a_planned_group_over_two_beds_of_reads() {
     let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
     for (n, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
-        let (blocked, passed, all, _) = run_war_bed(bed);
+        let (blocked, passed, all, records) = run_war_bed(bed);
+        // (each bed's one root faces the enemy: no rear row)
+        assert!(records.iter().all(|r| r["kind"] != "rear_root"), "bed {n}: a root facing the enemy read as rear");
         let mut by_rule: std::collections::BTreeMap<String, usize> = Default::default();
         for b in &blocked {
             let rule = b["rule"].as_str().unwrap_or("").chars().filter(|c| !c.is_ascii_digit()).take(60).collect::<String>();
@@ -1533,4 +1535,58 @@ fn the_declared_war_is_prepared_ahead_of_its_date_on_two_beds_of_reads() {
         assert!(off.is_some_and(|(h, _)| h < war_hour), "bed {n}: the group offensive before the war");
         assert!(ex.as_ref().is_some_and(|(h, _)| *h >= war_hour), "bed {n}: the execute only at war, and then: {ex:?}");
     }
+}
+
+/// A REAR ROOT TAKES NO OFFENSIVE, NO FAULT AND HOLDS NOTHING UP, on a live probe's read (four
+/// roots of one group executing; roots of 6 and 5 divisions bare, the two large ones carrying the
+/// group's offensive). As read, every root's line touches the enemy: no rear row, and the small
+/// bare root answered twice is held with a row and counted in the attack share. With that root's
+/// line moved to an interior state (none on the border, none an enemy touches): one rear row
+/// naming it, no root_held for it, and the attack share counts only the roots that face the enemy.
+#[test]
+fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
+    use super::control::{AttackDay, Ledger, Sent, SentState};
+    use super::lines::{simple_war, war_objective, GroupPlan};
+    let f: Value = serde_json::from_str(include_str!("fixtures/offensive_ended_1939.json")).unwrap();
+    let read = &f["reads"][0];
+    let t0 = read["hour"].as_i64().unwrap();
+    let g = read["armies"]["army_groups"][0]["army_group"].as_str().unwrap().to_string();
+    let small = read["armies"]["army_groups"][0]["plan"][3]["id"].as_i64().unwrap();
+    let run = |armies: &Value| -> Vec<Value> {
+        let mut ledger = Ledger::default();
+        for (k, cause) in [("front", "op_pol:group_front"), ("offensive", "op_pol:offensive:10")] {
+            ledger.sent.insert(format!("group:{g}|{k}"), Sent { hour: t0 - 3 * 24, cause: cause.into(), state: SentState::Applied, order_id: format!("x{k}") });
+        }
+        ledger.root_answers.insert(format!("{g}|{small}"), (2, t0 - 3 * 24));
+        ledger.attack_day.insert(g.clone(), AttackDay { start: t0 - 1, ..Default::default() });
+        let mut rows = Vec::new();
+        for h in 0..30 {
+            let pic = read_picture(t0 + h, armies, &read["wars"], Some(&f["states"]));
+            let (w, m) = front(&pic);
+            let grp = w.groups.iter().find(|x| x.name == g).unwrap();
+            let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
+            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, armies: grp.armies.iter().cloned().collect(),
+                border, objective: war_objective(&w, &m, &["POL".to_string()]), deadline: Some(t0 + 10 * 24) };
+            rows.extend(simple_war(std::slice::from_ref(&p), &w, &mut ledger, t0 + h).1);
+        }
+        rows
+    };
+    let total: u64 = read["armies"]["army_groups"][0]["plan"].as_array().unwrap().iter().filter_map(|o| o["divisions"].as_u64()).sum();
+    let as_read = run(&read["armies"]);
+    assert!(as_read.iter().all(|r| r["kind"] != "rear_root"), "every recorded root faces the enemy");
+    assert!(as_read.iter().any(|r| r["kind"] == "root_held" && r["root"] == small), "as read, the bare root is held");
+    let share = |rows: &[Value]| rows.iter().find(|r| r["kind"] == "attack_read").map(|r| r["divisions"].as_u64().unwrap()).unwrap();
+    assert_eq!(share(&as_read), total);
+    let mut moved = read["armies"].clone();
+    let root = &mut moved["army_groups"][0]["plan"][3];
+    let small_divs = root["divisions"].as_u64().unwrap();
+    root["line"]["states"] = json!([64]);
+    let rear = run(&moved);
+    let rows: Vec<&Value> = rear.iter().filter(|r| r["kind"] == "rear_root").collect();
+    eprintln!("[rear] {rows:?}");
+    assert_eq!(rows.len(), 1, "one row for the rear root");
+    assert_eq!(rows[0]["root"], small);
+    assert!(rear.iter().all(|r| !(r["kind"] == "root_held" && r["root"] == small)), "no root_held for a rear root");
+    assert!(rear.iter().all(|r| r["fault"].is_null() || !r.to_string().contains(&format!("\"root\":{small}"))), "no fault names it");
+    assert_eq!(share(&rear), total - small_divs, "the attack share counts only roots facing the enemy");
 }

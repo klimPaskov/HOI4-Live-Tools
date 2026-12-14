@@ -844,8 +844,22 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         let per_army_off = false;
         // the group's root fronts with divisions, and those the read shows without an offensive
         // once the group's offensive stands, with the armies standing on them
-        let roots: Vec<&super::world::PlanOrder> =
+        let all_roots: Vec<&super::world::PlanOrder> =
             w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter()).filter(|o| o.kind == "front" && o.divisions > 0).collect();
+        // A REAR ROOT IS NO ATTACKING FRONT: a root none of whose line states lies on the war
+        // border (no state of the operation's border, none another controller holds, none an
+        // enemy-held state touches) faces nobody: the game draws it no offensive, so it gets
+        // none, no fault, and waits for nothing (not in root_held, the roots waiting, the
+        // execute gate or the attack share); one row names it
+        let rear: BTreeSet<i64> = all_roots.iter().filter(|r| rear_root(w, p, r)).map(|r| r.id).collect();
+        for r in all_roots.iter().filter(|r| rear.contains(&r.id)) {
+            if let std::collections::btree_map::Entry::Vacant(e) = ledger.root_answers.entry(format!("{g}|{}|rear", r.id)) {
+                e.insert((0, hour));
+                records.push(json!({"kind": "rear_root", "operation": p.op, "group": g, "hour": hour, "root": r.id, "divisions": r.divisions, "states": r.states,
+                    "reason": "none of this root's line states is on the war border: it faces no enemy, takes no offensive and holds the group's plan for nothing"}));
+            }
+        }
+        let roots: Vec<&super::world::PlanOrder> = all_roots.into_iter().filter(|r| !rear.contains(&r.id)).collect();
         // (an army with divisions on a root that attacks stays on the group's form: its own
         // front would take them off that attack; an army on two roots without one is taken once,
         // on the larger)
@@ -1178,6 +1192,15 @@ fn group_line(w: &World, p: &GroupPlan, obj: StateId) -> Value {
         args["states"] = json!(line);
     }
     args
+}
+
+/// Whether a root front stands in the rear: it names line states, none held by another
+/// controller, none on the operation's border and none touched by an enemy-held state (the wars
+/// read's own adjacency; an interior state the reads never name is ours).
+pub(super) fn rear_root(w: &World, p: &GroupPlan, r: &super::world::PlanOrder) -> bool {
+    let other = |s: StateId| w.controller(s).is_some_and(|c| Some(c) != w.player.as_deref());
+    !r.states.is_empty()
+        && r.states.iter().all(|s| !other(*s) && !p.border.contains(s) && !w.touch.values().any(|own| own.contains(s)))
 }
 
 /// Whether a root front carries a live offensive with divisions.
