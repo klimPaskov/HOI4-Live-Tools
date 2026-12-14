@@ -11811,8 +11811,17 @@ impl MacClock {
             // in-process filling reports them: the lines it took are the order done, not a divergence
             // (live 129, s129a/g129a: a capped queue read action_diverged and was asked again)
             let game_short: std::cell::Cell<Option<(i64, String)>> = std::cell::Cell::new(None);
+            // the in-process route's own read-back (the queue's lines before and after, read until they
+            // stand still): the lines the posts added. The verdict closes on it at once; without it a
+            // batch left the receipt Posted and a later look, its baseline read after the post, saw 0
+            let inproc_added: std::cell::Cell<Option<(i64, i64)>> = std::cell::Cell::new(None);
             let mut settle = || {
                 let now = queued()?;
+                if let Some((before, after)) = inproc_added.get() {
+                    let short = game_short.take();
+                    game_short.set(short.clone());
+                    return Ok(inproc_train_outcome(template, now, before, after, count, short));
+                }
                 process.begin_snapshot()?;
                 let r = crate::memory::Reader::new(process);
                 let added = deployment::added_lines(&r, process.image_base(), template, &standing)?;
@@ -11834,12 +11843,16 @@ impl MacClock {
                 })
             };
             let mut train_reply = None;
+            let in_process = train_route.is_some();
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let Some(p) = train_province {
                     train_reply =
                         inproc_training::train(process, &mut train_route, template, count, p)?;
                     if let Some(reply) = &train_reply {
+                        if let (Some(after), Some(before)) = (reply["lines"].as_i64(), reply["lines_before"].as_i64()) {
+                            inproc_added.set(Some((before, after)));
+                        }
                         if let Some(n) = reply["short"].as_i64().filter(|n| *n > 0) {
                             let why = reply["short_reason"].as_str().unwrap_or("").to_string();
                             game_short.set(Some((n, why)));
@@ -11853,7 +11866,13 @@ impl MacClock {
                 deployment::train(process, keys, template, count)?;
                 deployment::set_locations(process, keys, deploy_state).map(|_| ())
             };
-            let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+            // the in-process route reads its own effect back before it answers: its outcome is final
+            // in a batch too (a deferred verdict would wait for a look that cannot rebuild the baseline)
+            let mode = match (in_process, crate::image::verdict_mode()) {
+                (true, crate::image::VerdictMode::Defer | crate::image::VerdictMode::Early) => crate::image::VerdictMode::Judge,
+                (_, m) => m,
+            };
+            let receipt = crate::image::with_verdict_mode(mode, || actions.execute(id, &epoch, action, &mut settle, &mut dispatch))?;
             return Ok(with_inproc(receipt, train_reply));
         }
         if name == "hoi4_deploy_locations" {
@@ -14407,6 +14426,54 @@ fn module_in_process(
         inproc::Routed::Done(v) => Ok(Some(v)),
         inproc::Routed::Refused(what) => Err(inproc::refused_error(&what)),
         inproc::Routed::Gui => Ok(None),
+    }
+}
+
+/// The verdict of an in-process training order from its own read-back: the lines of its queue
+/// before and after. Lines added close it as reached (the game's own check may have stopped it
+/// short: the lines taken are the order done, with the reason); none added: unchanged.
+fn inproc_train_outcome(
+    template: &str,
+    queued: usize,
+    before: i64,
+    after: i64,
+    count: usize,
+    short: Option<(i64, String)>,
+) -> journal::Outcome {
+    let added = (after - before).max(0);
+    let mut detail = json!({"template": template, "queued_lines": queued, "added_lines": added,
+        "lines_before": before, "lines_after": after, "asked": count, "readback": "in-process: the queue's lines before and after"});
+    if added < count as i64 {
+        detail["short"] = json!(count as i64 - added);
+        if let Some((_, why)) = short {
+            detail["short_reason"] = json!(why);
+        }
+    }
+    if added > 0 {
+        journal::Outcome::Reached(detail)
+    } else {
+        journal::Outcome::Unchanged(detail)
+    }
+}
+
+#[cfg(test)]
+mod train_verdict_tests {
+    use super::*;
+
+    /// A batch train order whose in-process posts added lines to a standing queue (3 -> 10 asked 7)
+    /// closes as reached from its own read-back; one the game stopped short keeps its lines and
+    /// the reason; one that added nothing is unchanged, never left open.
+    #[test]
+    fn an_in_process_train_closes_from_its_queue_read_back() {
+        match inproc_train_outcome("Infantry", 10, 3, 10, 7, None) {
+            journal::Outcome::Reached(d) => assert_eq!((d["added_lines"].clone(), d.get("short").is_none()), (json!(7), true)),
+            _ => panic!("not reached"),
+        }
+        match inproc_train_outcome("Mountain", 4, 0, 4, 7, Some((3, "manpower".into()))) {
+            journal::Outcome::Reached(d) => assert_eq!((d["short"].clone(), d["short_reason"].clone()), (json!(3), json!("manpower"))),
+            _ => panic!("not reached"),
+        }
+        assert!(matches!(inproc_train_outcome("Armour", 0, 0, 0, 2, None), journal::Outcome::Unchanged(_)));
     }
 }
 

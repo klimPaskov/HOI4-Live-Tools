@@ -315,6 +315,17 @@ fn note_signals(name: &str, kept: Option<&SectionKept>, body: &Value, hour: i32)
 /// an unchanged fingerprint does not prove an unchanged body): always run.
 const CHANNEL_SECTIONS: &[&str] = &["wars", "fleets", "mios", "armies"];
 
+/// Sections read from the game's interface objects (the top bar's alert icons): their input
+/// bytes did not move when an alert rose or cleared (measured: kept on all but one picture
+/// over a month of war), so a kept body is reused only within the game hour it was read in; the
+/// read is one short walk (about 2 ms).
+const HOURLY_SECTIONS: &[&str] = &["alerts"];
+
+/// Whether a kept section may be reused for an image of game hour `hour` on its fingerprint.
+fn keep_allowed(name: &str, kept_hour: i32, hour: i32) -> bool {
+    !CHANNEL_SECTIONS.contains(&name) && (!HOURLY_SECTIONS.contains(&name) || kept_hour == hour)
+}
+
 /// The game hour of the newest image (None before the first capture).
 fn live_hour() -> Option<i32> {
     image::store().hour()
@@ -423,6 +434,7 @@ pub fn snapshot(
                     body: clock_body.clone(),
                     input: None,
                     generation: img.generation,
+                        hour: img.date_raw,
                 },
             );
             sections.insert(
@@ -459,6 +471,7 @@ pub fn snapshot(
                             body: body.clone(),
                             input: None,
                             generation: img.generation,
+                        hour: img.date_raw,
                         },
                     );
                     sections.insert(
@@ -487,7 +500,7 @@ pub fn snapshot(
         let kept = image::store().section(name).filter(|k| k.body_hash != 0);
         // unchanged input bytes (same arguments): the reader is not run at all
         let skip = kept.as_ref().is_some_and(|k| {
-            !CHANNEL_SECTIONS.contains(&name)
+            keep_allowed(name, k.hour, img.date_raw)
                 && k.input
                     .as_ref()
                     .is_some_and(|(reads, fp)| image::fingerprint(&img, reads) == Some(*fp))
@@ -540,6 +553,7 @@ pub fn snapshot(
                         body: body.clone(),
                         input,
                         generation: img.generation,
+                        hour: img.date_raw,
                     },
                 );
                 sections.insert(
@@ -1355,6 +1369,16 @@ mod tests {
             order_result("a", "t", Ok(json!({})), 1.0)["result"],
             "pending"
         );
+    }
+
+    #[test]
+    fn the_alerts_section_is_read_again_every_game_hour() {
+        // same hour, same input: kept; the next hour: read again whatever the fingerprint says
+        assert!(keep_allowed("alerts", 100, 100));
+        assert!(!keep_allowed("alerts", 100, 101));
+        // an image section keeps across hours on its fingerprint; a channel section never keeps
+        assert!(keep_allowed("country", 100, 101));
+        assert!(!keep_allowed("wars", 100, 100));
     }
 
     #[test]

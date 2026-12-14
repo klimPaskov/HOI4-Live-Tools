@@ -74,11 +74,13 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * 35-441 ms, a supply node on a province, an inland naval base refused unposted, move
                                    * top/up/down/bottom, remove, running; a count over the free slots is posted whole and
                                    * the game keeps what fits: read back Diverged) */,
-                                0 /* training (engineer 82): a training queue of a template, its series, lines, location,
+                                1 /* training (engineer 82): a training queue of a template, its series, lines, location,
                                    * deploy, cancel (S15-TRAINING STOPPED live 28 Nov 2026, s96b: count 7 queued 9 lines,
                                    * the add_lines posts of 5 and 1 gave 8 and the receipt read Verified as added >= count;
                                    * a create whose add_lines the game refused left a 1-line queue while the tool said
-                                   * nothing was posted) */,
+                                   * nothing was posted). PASSED live on 1.20.2.0 under the trial switch: one
+                                   * line posted at a time, the tool reads the queue back: count 3 gave lines 0 -> 3 and
+                                   * count 7 gave 3 -> 10, 12 module posts (create, series, add_lines, location), 0 refused */,
                                 1 /* mio (engineer 84): an organisation's trait queue / unlock, its policy, a production
                                    * line's organisation (S16-MIO PASSED live 27 Nov 2026, s89c: unlock 0.9 s / 14 ms post
                                    * (GUI 34.6 s), queue, trait_indices of 3, policy refused by the window's gate unposted,
@@ -90,8 +92,9 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                 1 /* doctrine (engineer 85): a grand doctrine, a subdoctrine into a track slot
                                    * (S18-DOCTRINE D2/D3 PASSED live 28 Nov 2026, s115a; S29 D1/D2 PASSED s129a: Grand
                                    * Battleplan replacing Mobile Warfare Verified 0.18 s, repeat already_adopted) */,
-                                0 /* projects (engineer 85): a facility's project start / stop, its scientist attach /
-                                   * unattach (S19-PROJECTS) */,
+                                1 /* projects (engineer 85): a facility's project start / stop, its scientist attach /
+                                   * unattach (S19-PROJECTS). PASSED live on 1.20.2.0: attach and start posted, the tool read
+                                   * the scientist assigned and the project started */,
                                 0 /* navyhq (engineer 102, 28 Nov): an admiral to a naval headquarters (S20-NAVYHQ; no
                                    * read gives a headquarters' address yet) */,
                                 1 /* move (engineer 105, 28 Nov): a division's move order to a province, the right click's
@@ -106,8 +109,9 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * the diplomacy session S27-DIPLOMACY-ANY) */,
                                 0 /* leader (engineer 127, 28 Nov): a general's assignable trait by its key, the trait
                                    * tree's own CLearnTraitCommand (S31-TRAIT) */,
-                                0 /* faction (engineer 131, 28 Nov): a faction goal by its key into a free slot, become the
-                                   * faction's spymaster (S32-FACTION) */,
+                                1 /* faction (engineer 131, 28 Nov): a faction goal by its key into a free slot, become the
+                                   * faction's spymaster (S32-FACTION). PASSED live on 1.20.2.0: a faction goal posted 1,
+                                   * executed 1 (the spymaster post not yet seen executed) */,
                                 1 /* decrypt (engineer 133, 28 Nov): start or stop decrypting a country's cipher, activate a
                                    * broken cipher's bonuses (S33-DECRYPT T1-T6 PASSED live 29 Nov 2026, s141B; T7/T8, the
                                    * activation, wait for a broken cipher) */,
