@@ -378,7 +378,7 @@ fn original_non_queue_edges(r: &Reader<'_>, anchor: &SelectionAnchor) -> Result<
             "Construction production owner changed before queue payload",
         ));
     }
-    if r.u64(idler + 0x4c0)? != b.registry || r.u64(idler + 0x670)? != b.manager {
+    if r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)? != b.registry || r.u64(idler + crate::xlayout::mac_idler(0x670)?)? != b.manager {
         return Err(changed("Construction own interface changed before payload"));
     }
     exact(r, b.base, b.registry, 0x36a5810)?;
@@ -509,9 +509,9 @@ fn canonical_with_queue(
         ));
     }
     w.section("mac_construction_selection_interface");
-    let registry = r.u64(idler + 0x4c0)?;
+    let registry = r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)?;
     exact(&r, base, registry, 0x36a5810)?;
-    let manager = r.u64(idler + 0x670)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(0x670)?)?;
     construction::pointer(manager)?;
     if r.u64(manager + 0x180)? != idler {
         return Err(changed(

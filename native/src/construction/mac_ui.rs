@@ -455,9 +455,9 @@ fn observe(
     let catalog = catalog::observe(&r, base)?;
     let target = catalog.required(key)?.clone();
     w.section("mac_construction_interface");
-    let registry = r.u64(idler + 0x4c0)?;
+    let registry = r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)?;
     exact(&r, base, registry, 0x36a5810)?;
-    let manager = r.u64(idler + 0x670)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(0x670)?)?;
     pointer(manager)?;
     if r.u64(manager + 0x180)? != idler {
         return Err(invalid("Mac construction manager must retain own idler"));

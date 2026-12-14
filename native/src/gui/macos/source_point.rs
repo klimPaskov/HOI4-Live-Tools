@@ -112,7 +112,7 @@ pub(crate) fn from_reader(
     if r.u64(idler)? != image(base, 0x35089d8)? {
         return Err(invalid("Exact Mac source idler required"));
     }
-    let provider = r.u64(idler + 0x4c8)?;
+    let provider = r.u64(idler + crate::xlayout::mac_idler(0x4c8)?)?;
     if original.is_some_and(|b| b.provider != provider) {
         return Err(changed(
             "Original Mac input provider changed before payload",
