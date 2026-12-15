@@ -78,6 +78,9 @@ pub struct UnitsMemory {
     /// the divisions the operations claim this hour to close, wall or reduce a pocket (their
     /// moves pass the group-plan guard)
     pub pocket_claimed: BTreeSet<String>,
+    /// the diplomacy read's sides (never screened; our war goals' targets) and its hour
+    pub sides: Option<(BTreeSet<String>, BTreeSet<String>)>,
+    pub sides_day: Option<GameHour>,
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
@@ -317,6 +320,10 @@ impl UnitsLane {
         if !exploiting.is_empty() {
             out.push(("hoi4_encirclement_candidates".into(), json!({"enemy": exploiting, "max_gap": 2})));
         }
+        // the diplomacy read once a game day: who is never screened, whom a war is planned with
+        if self.mem.sides_day.is_none_or(|d| pic.hour - d >= DAY) {
+            out.push(("hoi4_diplomacy_state".into(), json!({})));
+        }
         // own states' centres and infrastructure for the march time, once a game day
         if self.mem.states_day.is_none_or(|d| pic.hour - d >= DAY) {
             if let Some(tag) = pic.body("clock").and_then(|c| c["player"].as_str().or(c["tag"].as_str())) {
@@ -402,6 +409,10 @@ impl UnitsLane {
         if !bodies.is_empty() {
             self.mem.states_bodies = bodies;
             self.mem.states_day = Some(pic.hour);
+        }
+        if let Some(b) = pic.extra_of("hoi4_diplomacy_state").next() {
+            self.mem.sides = Some(alloc::diplomacy_sides(b));
+            self.mem.sides_day = Some(pic.hour);
         }
         if pic.extra_of("hoi4_weather").next().is_some() {
             self.mem.weather_day = Some(pic.hour);
@@ -615,6 +626,35 @@ impl UnitsLane {
             let ratio = plan["units"]["war_displace_ratio"].as_f64().filter(|r| *r > 0.0).unwrap_or(ops::DISPLACE_RATIO);
             let proposed = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan), ratio)
                 .or_else(|| ops::propose_ahead(&w, &m, &self.mem.ops, hour, &due, &lead_why));
+            // A SIDE OPERATION NEEDS AN ADVANTAGE THERE AND TAKES NOTHING FROM THE MAIN ONE (a live
+            // bed: an offensive on a second enemy opened during the main operation and aborted at
+            // odds 0.22): beside a running land operation, it starts only when the attack odds on
+            // its own front, with the divisions already standing there, reach `units.side_min_odds`;
+            // it is fought by the armies on its border only and its border is no focus of the
+            // allocation (the main operation keeps every division the allocation gives it)
+            let main = self.mem.ops.iter().find(|o| o.owns() && o.kind == Kind::Land).map(|o| o.id.clone());
+            let proposed = match (proposed, main) {
+                (Some(op), Some(main)) if op.displaces.is_none() && op.id != main && op.kind == Kind::Land && !op.ahead && op.enemies.iter().any(|e| w.enemies.contains(e)) => {
+                    let min = plan["units"]["side_min_odds"].as_f64().unwrap_or(0.6);
+                    let odds = m.segments.iter().filter(|g| g.relation == super::front::Relation::War && op.enemies.contains(&g.tag)).map(|g| g.attack.p).fold(0.0, f64::max);
+                    let day = hour.div_euclid(DAY);
+                    if odds < min {
+                        if self.mem.stretch_rows.insert(format!("{}|side_refused|{day}", op.id)) {
+                            rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "side_refused", "main": main,
+                                "value": odds, "assumptions": {"side_min_odds": min},
+                                "reason": "a side operation beside the running one needs the attack odds there, with what already stands there, at side_min_odds: its border is held"}));
+                        }
+                        None
+                    } else {
+                        let mut op = op;
+                        op.side = true;
+                        rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "side", "main": main, "value": odds,
+                            "assumptions": {"side_min_odds": min}, "reason": "the odds on its own front reach side_min_odds: fought by the armies on its border, no division drawn from the main operation"}));
+                        Some(op)
+                    }
+                }
+                (p, _) => p,
+            };
             if let Some(mut op) = proposed {
                 // the front plan's best route from each axis's front gives its objectives in order
                 if let Some(routes) = self.mem.front_plan.routes.get(&op.enemies[0]) {
@@ -795,7 +835,13 @@ impl UnitsLane {
         // allocation: re-run on a material change, a changed claim set, new divisions or a day
         let mut ap = AllocParams::from_plan(plan);
         // the operation's enemies (preparing or running): their borders get what the objective needs
-        ap.focus = self.mem.ops.iter().filter(|o| o.owns() && o.kind == super::ops::Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
+        ap.focus = self.mem.ops.iter().filter(|o| o.owns() && o.kind == super::ops::Kind::Land && !o.side).flat_map(|o| o.enemies.iter().cloned()).collect();
+        if let Some((friendly, goals)) = &self.mem.sides {
+            ap.friendly = friendly.clone();
+            ap.planned_war = goals.clone();
+        }
+        ap.planned_war.extend(ops::declared_enemies(plan));
+        ap.planned_war.extend(self.mem.ops.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().cloned()));
         let rerun = match &self.mem.alloc {
             None => true,
             Some(a) => {

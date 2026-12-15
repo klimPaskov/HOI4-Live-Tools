@@ -201,6 +201,9 @@ pub struct Operation {
     /// the running operation this one displaces (its war's cause changed and it is worth more):
     /// the lane releases that one when this one starts
     pub displaces: Option<String>,
+    /// a side operation beside the main one: fought by its own border's armies, never the
+    /// allocation's focus
+    pub side: bool,
 }
 
 /// What an aborted attack stood on: a new operation on the same enemy needs a change of it.
@@ -239,6 +242,7 @@ impl Operation {
             ahead: false,
             at_abort: None,
             displaces: None,
+            side: false,
         }
     }
 
