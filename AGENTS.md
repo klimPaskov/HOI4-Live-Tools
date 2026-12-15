@@ -8,8 +8,9 @@ state command, merge and test queues): `CLAUDE.local.md` when present; it is not
 - The agent wins campaigns the way a skilled human player does: overwhelming, on time, every domain managed
   (land, air, navy, economy, research, diplomacy, espionage), for any country and with mods. The benchmark is
   skilled human play and our best runs, never the game AI. The goal past any plan is world conquest.
-- Done means: a mechanism in the runtime, a regression test, a knowledge row, and a game record that shows the
-  effect. Passing tests alone is not done. A capability nobody calls is not a capability.
+- Done means: a mechanism in the runtime, wired to its caller, a regression test, the gate, and a game record that
+  shows the effect plus its knowledge row (the five steps: the `land-a-fix` skill; invoke it before answering "is it
+  done?"). Passing tests alone is not done. A capability nobody calls is not a capability.
 
 ## Layout
 - `native/`: the Rust runtime (memory reads, input, executor, MCP server). macOS first; Linux via `native/layouts/`.

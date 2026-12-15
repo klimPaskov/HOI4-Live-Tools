@@ -1,6 +1,6 @@
 ---
 name: land-a-fix
-description: The definition of done for any product change on this project, and how to submit it through the merge gate and prove it in a game. Use before calling any fix, feature or capability finished, before appending to MERGE-INBOX.txt, and when reviewing a worker's report of "done".
+description: The definition of done for any product change on this project, and how to submit it through the merge gate and prove it in a game. Use whenever anyone asks whether a fix, feature or change is done, finished, ready or can be merged (also "it passes tests, is it done?"), before calling anything finished, before appending to MERGE-INBOX.txt, and when reviewing a worker's report of "done".
 ---
 # Land a fix
 
