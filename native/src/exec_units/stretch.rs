@@ -160,15 +160,27 @@ pub fn split(w: &World, m: &FrontModel, graph: &Graph, own_read: &BTreeSet<State
         // divisions over the segments of ours facing it, so the sum counts each once), never the
         // frontage floor (one a contact province: on a recorded bed the wars read listed every
         // enemy border state against every own one, 16 provinces a state: 32 for a stretch
-        // facing 8 to 9 enemy divisions)
-        let need: usize = segs.iter().map(|s| s.need_by_odds).sum();
+        // facing 8 to 9 enemy divisions). The enemy reader's expectation beyond what is seen (its
+        // reserve, concentrated) can stand at one segment at a time: it counts once, at the
+        // segment where it asks most (a live bed: two segments each counted the whole reserve,
+        // 81 enemy divisions "next to" a stretch facing about 11, need 92 for 24 holding, and
+        // the holder never attacked)
+        let seen_need = |s: &&super::front::Segment| s.need_by_odds_seen.min(s.need_by_odds);
+        let lift = segs.iter().max_by_key(|s| (s.need_by_odds - seen_need(s), std::cmp::Reverse(s.key.clone())));
+        let need: usize = segs.iter().map(seen_need).sum::<usize>() + lift.map_or(0, |s| s.need_by_odds - seen_need(s));
         let frontage_need: usize = segs.iter().map(|s| s.need_if_war).sum();
         let mut need_by_state: BTreeMap<StateId, usize> = BTreeMap::new();
         for g in &segs {
-            *need_by_state.entry(g.own_state).or_default() += g.need_by_odds;
+            *need_by_state.entry(g.own_state).or_default() += seen_need(g);
         }
-        // the enemy's divisions next to it as the model reads them (its share of each state across)
-        let enemy_divisions: f64 = segs.iter().filter_map(|s| s.enemy).sum();
+        if let Some(l) = lift {
+            *need_by_state.entry(l.own_state).or_default() += l.need_by_odds - seen_need(l);
+        }
+        // the enemy's divisions next to it as the model reads them (its share of each state
+        // across), the expectation beyond the seen once
+        let seen_of = |s: &&super::front::Segment| s.enemy_seen.unwrap_or(0.0);
+        let enemy_divisions: f64 = segs.iter().map(seen_of).sum::<f64>()
+            + segs.iter().map(|s| (s.enemy.unwrap_or(0.0) - seen_of(s)).max(0.0)).fold(0.0, f64::max);
         // the holder kept from an earlier read (its army still there with divisions), else the
         // army standing on it with the most divisions there, outside any group
         let held = kept
@@ -315,4 +327,53 @@ pub fn sized_row(s: &Sizing, op: &str, states: &BTreeSet<StateId>, hour: i64) ->
         "taken": s.taken, "short": s.short, "front_states": s.front_states, "left": s.left,
         "from": s.transfers.iter().map(|(a, d, h)| json!({"army": a, "divisions": d.len(), "march_hours": h})).collect::<Vec<_>>(),
         "reason": s.why})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec_units::front::FrontParams;
+    use crate::exec_units::odds::GroundRules;
+    use crate::exec_units::world::TemplateBook;
+
+    /// THE ENEMY'S RESERVE COUNTS ONCE OVER A STRETCH: two own states cut off from the main
+    /// border, each facing an enemy state with a few divisions seen; the enemy reader's worst
+    /// case puts its whole reserve on each segment. The stretch's enemy is what is seen plus the
+    /// reserve once, and its need is the seen needs plus the largest lift, never the sum of two
+    /// whole reserves (a live bed: 81 "next to" a stretch facing about 11, need 92).
+    #[test]
+    fn the_enemy_reserve_counts_once_over_a_stretch() {
+        let mut w = crate::exec_units::synth::two_borders(
+            &[(1, 4), (2, 4), (3, 10), (4, 10), (5, 10)],
+            &[(11, "E", Some(3.0)), (12, "E", Some(3.0)), (13, "E", Some(3.0)), (14, "E", Some(3.0)), (15, "E", Some(3.0))],
+            &[(1, 11), (2, 12), (3, 13), (4, 14), (5, 15)],
+        );
+        let base = FrontModel::build(&w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
+        for k in ["1:E", "2:E", "3:E", "4:E", "5:E"] {
+            w.seg_threat.insert(k.into(), (30.0, 30.0, 24));
+        }
+        let m = FrontModel::build(&w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
+        let mut graph: Graph = Graph::new();
+        graph.insert(10, (1, vec![20]));
+        graph.insert(20, (2, vec![10]));
+        graph.insert(30, (3, vec![40]));
+        graph.insert(40, (4, vec![30, 50]));
+        graph.insert(50, (5, vec![40]));
+        let own: BTreeSet<StateId> = [1, 2, 3, 4, 5].into();
+        let st = split(&w, &m, &graph, &own, "op", &["E".to_string()], &Vec::new()).unwrap();
+        assert_eq!(st.len(), 1);
+        let s = &st[0];
+        assert_eq!(s.states, [1, 2].into());
+        let seg = |k: &str| &m.segments[m.by_key[k]];
+        let one = seg("1:E").need_by_odds;
+        let seen: usize = ["1:E", "2:E"].iter().map(|k| seg(k).need_by_odds_seen).sum();
+        eprintln!("[reserve] one {one} seen {seen} need {} enemy {}", s.need, s.enemy_divisions);
+        assert!(one > seg("1:E").need_by_odds_seen, "the worst case lifts a segment's need");
+        assert_eq!(s.need, seen + one - seg("1:E").need_by_odds_seen, "seen needs plus one lift");
+        assert!(s.need < 2 * one, "never two whole reserves");
+        assert!((s.enemy_divisions - 30.0 - 3.0).abs() < 1e-6, "{}", s.enemy_divisions);
+        // without the reader the need is the seen need (as before)
+        let s0 = &split(&w, &base, &graph, &own, "op", &["E".to_string()], &Vec::new()).unwrap()[0];
+        assert_eq!(s0.need, seen);
+    }
 }

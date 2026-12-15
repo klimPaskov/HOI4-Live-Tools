@@ -292,6 +292,7 @@ the player decides strategy:
   Wello, then only Wello's one province once Begemder fell, and the army stood stacked there). The counter-attack phase is entered by measurable conditions: a
   date, `casualty_ratio:<enemy>` (the attacker's losses over the defender's), the defender's own
   surrender progress, or a focus the chosen branch reaches.
+- A stretch of the border cut off from the rest (an exclave) is held by one army outside the group, and that army attacks from the war's first hour when its best segment's attack odds against the enemy expected there reach `front.attack_confidence`; the enemy's concentrated reserve counts once over the stretch, never once per segment (live: a 24-division exclave army judged short against 81 "next to it" when about 11 stood there held its line for eight war days).
 - `"stall_days": 8` (default): an ordered army that took no province of its target, or of any
   state its divisions stand in, for that long
   first has its plan stopped and planned again (`replans`, default 2 per target: it stands on its
