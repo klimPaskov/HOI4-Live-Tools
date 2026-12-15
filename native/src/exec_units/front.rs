@@ -134,6 +134,10 @@ pub struct Segment {
     pub weather: f64,
     pub planning: f64,
     pub attack: Odds,
+    /// the attack odds against what the segment is expected to meet (the seen enemy, or the
+    /// enemy reader's mean when higher; never its concentrated worst case): what an attack
+    /// decision reads (the worst case is a holding figure)
+    pub attack_mean: Odds,
     pub defend: Odds,
     /// divisions (line infantry) needed to hold at the confidence
     pub need: usize,
@@ -143,6 +147,10 @@ pub struct Segment {
     /// the divisions the odds alone ask against the enemy read across (no frontage floor): what
     /// the enemy next to the segment can attack with, at the hold confidence
     pub need_by_odds: usize,
+    /// the same against the enemy seen next to it only (no expectation added): the part of
+    /// `need_by_odds` that adds up over segments (the enemy reader's reserve can stand at one
+    /// segment at a time, so its share counts once where segments are summed)
+    pub need_by_odds_seen: usize,
     pub coverage: Coverage,
     /// victory points and ground across
     pub value: f64,
@@ -322,6 +330,12 @@ impl FrontModel {
                 None => theirs.iter().filter_map(|t| w.threat.get(t)).sum(),
             };
             let enemy_seen = enemy;
+            // the reader's mean (no concentration): what an attack expects to meet
+            let expected_mean: f64 = match w.seg_threat.get(&key_here) {
+                Some(&(exp, _, _)) => exp,
+                None => theirs.iter().filter_map(|t| w.threat.get(t)).sum(),
+            };
+            let enemy_mean = enemy_seen.unwrap_or(0.0).max(expected_mean);
             let enemy = match (enemy, expected > 0.0) {
                 (Some(e), true) => Some(e.max(expected)),
                 (None, true) => Some(expected),
@@ -366,12 +380,16 @@ impl FrontModel {
                 entrenched: true,
             };
             let attack = odds::closed_form(&att, &foes, &g_att, r);
+            let mean_n = enemy_mean.round().max(0.0) as usize;
+            let attack_mean = if mean_n == enemy_n { attack } else { odds::closed_form(&att, &vec![foe; mean_n], &g_att, r) };
             let defend = odds::defence(&foes, &def, &g_def, r);
             let floor = match relation {
                 Relation::Peace if enemy.is_none() => 0,
                 _ => (p.per_province * frontage).ceil() as usize,
             };
             let by_odds = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, r, p.hold_confidence, 96);
+            let seen_n = enemy_seen.unwrap_or(0.0).round().max(0.0) as usize;
+            let by_odds_seen = if seen_n == enemy_n { by_odds } else { odds::defenders_needed(&vec![foe; seen_n], Fighter::infantry(), &g_def, r, p.hold_confidence, 96) };
             let need = floor.max(by_odds);
             let need_if_war = need.max((p.per_province * frontage).ceil() as usize);
             let coverage = if need == 0 || own.len() >= need {
@@ -413,10 +431,12 @@ impl FrontModel {
                 weather,
                 planning,
                 attack,
+                attack_mean,
                 defend,
                 need,
                 need_if_war,
                 need_by_odds: by_odds,
+                need_by_odds_seen: by_odds_seen.min(by_odds),
                 coverage,
                 value: vp + theirs.len() as f64,
                 battles: theirs

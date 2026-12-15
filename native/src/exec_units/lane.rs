@@ -1332,7 +1332,34 @@ impl UnitsLane {
         let gfacts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
         let planned_now: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
         let mut skip: BTreeSet<String> = reshaped.union(&planned_now).cloned().collect();
-        skip.extend(holders.iter().cloned());
+        // A STRETCH'S HOLDER ATTACKS WHEN ITS OWN ODDS SAY SO (live beds: a 24-division holder cut
+        // off from the main border held its front for eight days or the whole war while the group
+        // attacked beside it): at war with the stretch's enemy, its stretch front read back, and
+        // the attack odds against what its best segment is expected to meet at the plan's attack
+        // confidence, it fights by its own front, offensive and execute as an attacker outside
+        // the group plans does; else it holds (its front only)
+        for st in &stretches {
+            let Some(a) = &st.army else { continue };
+            let Some(army) = w.army_index.get(a).map(|i| &w.armies[*i]) else { continue };
+            let fronted = army.orders.iter().any(|o| o.kind == "front" && o.states.iter().any(|s| st.states.contains(s)));
+            let best = m
+                .segments
+                .iter()
+                .filter(|g| g.relation == super::front::Relation::War && st.enemies.contains(&g.tag) && st.states.contains(&g.own_state))
+                .map(|g| g.attack_mean.p)
+                .fold(None, |b: Option<f64>, p| Some(b.map_or(p, |b| b.max(p))));
+            let attacks = fronted && best.is_some_and(|p| p >= fp.attack_confidence);
+            if let Some(p) = best.filter(|_| fronted) {
+                if self.mem.stretch_rows.insert(format!("{}|attacks|{a}|{attacks}|{}", st.op, hour.div_euclid(DAY))) {
+                    rep.records.push(json!({"kind": "stretch_attack", "operation": st.op, "hour": hour, "army": a, "states": st.states,
+                        "chosen": if attacks { "attack" } else { "hold" }, "attack_p": p, "confidence": fp.attack_confidence,
+                        "reason": if attacks { "the holder's best segment is attacked at the plan's confidence: it attacks along its own axis" } else { "below the plan's attack confidence on every segment of the stretch: it holds" }}));
+                }
+            }
+            if !attacks {
+                skip.insert(a.clone());
+            }
+        }
         // each stretch's holding army: its own front there, once (read back by its front order)
         for st in &stretches {
             let Some(a) = &st.army else { continue };
