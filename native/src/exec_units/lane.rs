@@ -202,6 +202,10 @@ fn eval(c: &Value, w: &World) -> Option<bool> {
                 Some(w.enemies.contains(t))
             } else if let Some(n) = s.strip_prefix("controls_state:") {
                 n.parse::<u32>().ok().map(|n| w.is_own(n))
+            } else if let Some(t) = s.strip_prefix("capitulated:") {
+                Some(w.capitulated.contains(t))
+            } else if let Some(d) = s.strip_prefix("date >=") {
+                crate::plan_predicate::date_hour(d).map(|at| w.hour >= at)
             } else {
                 None
             }
@@ -614,6 +618,18 @@ impl UnitsLane {
         ops::from_plan(plan, &mut self.mem.ops, hour);
         // an operation whose every enemy capitulated ends (once) and is not re-created
         super::capitulation::end_operations(&mut self.mem.cap, &mut self.mem.ops, &w, hour);
+        // a plan operation owns armies only once it is due: its prepare_from holds and its war
+        // exists (not capitulated) or its dated declaration is within the planning lead (ops::wake)
+        {
+            let fig = self.mem.planning.clone().unwrap_or_default();
+            let soon = ops::declarations_due(plan, hour, |_| ops::planning_lead(plan, &fig, 0).0);
+            for op in self.mem.ops.iter_mut() {
+                let from = eval(&op.prepare_from, &w);
+                if let Some(row) = ops::wake(op, &w, from, &soon, hour) {
+                    rep.records.push(row);
+                }
+            }
+        }
         if plan["units"]["propose_operations"].as_bool() != Some(false) {
             // the plan's dated declaration prepared ahead by the planning figure: the operation
             // and its group stand before the war; at war it is the war's operation
@@ -1704,7 +1720,9 @@ mod tests {
         assert_eq!(eval(&json!("at_war_with:E"), &w), Some(true));
         assert_eq!(eval(&json!("at_war_with:X"), &w), Some(false));
         assert_eq!(eval(&json!({"all": ["at_war_with:E", "controls_state:1"]}), &w), Some(true));
-        assert_eq!(eval(&json!({"any": ["controls_state:1001", "date >= 1940.1.1"]}), &w), None);
+        assert_eq!(eval(&json!({"any": ["controls_state:1001", "focus_completed:X"]}), &w), None);
+        assert_eq!(eval(&json!({"any": ["controls_state:1001", "date >= 1940.1.1"]}), &w), Some(false));
+        assert_eq!(eval(&json!("capitulated:E"), &w), Some(false));
         assert_eq!(go_of(&json!("date >= 1"), &w, &json!({"units": {"go": {"op": true}}}), "op"), Some(true));
     }
 
