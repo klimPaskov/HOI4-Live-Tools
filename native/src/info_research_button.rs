@@ -34,8 +34,8 @@ pub(crate) fn observe(
     registry: u64,
 ) -> Result<Value> {
     // Caller has already proved own Info/canonical selection/local visibility.
-    exact(r, info, base + 0x44a9750)?;
-    exact(r, container, base + 0x44e62b0)?;
+    exact(r, info, base + 0x44b9500)?;
+    exact(r, container, base + 0x44f62b0)?;
     if r.u64(container + 0x98)? != registry {
         return Err(Error::new(
             "invalid_gui_owner",
@@ -64,7 +64,7 @@ pub(crate) fn observe(
     }
     let mut reuse = Reuse::new(base, 0);
     out["control_type_encoding"] = metadata(r, &mut reuse, button)?;
-    if r.u64(button)? != base + 0x44e54f0 {
+    if r.u64(button)? != base + 0x44f54f0 {
         out["reason"] = json!("control_layout_unavailable");
         return Ok(out);
     }
@@ -87,7 +87,7 @@ pub(crate) fn observe(
     out["flags_raw"] = json!(u32::from_le_bytes(
         r.read(button + 0x74, 4)?.try_into().unwrap()
     ));
-    if r.u64(button + 0x80)? != base + 0x44e58d0 {
+    if r.u64(button + 0x80)? != base + 0x44f58d0 {
         out["reason"] = json!("observer_layout_unavailable");
         return Ok(out);
     }
@@ -139,13 +139,13 @@ pub(crate) fn observe(
         out["reason"] = json!("callback_unavailable");
         return Ok(out);
     }
-    if r.u64(expected)? != base + 0x44a9888 {
+    if r.u64(expected)? != base + 0x44b9638 {
         out["reason"] = json!("callback_layout_unavailable");
         return Ok(out);
     }
     // Research uses FIRST VOID capture +8/+18/+20, not tree Ctrl +28/+38/+40.
-    if r.u64(expected + 0x18)? != base + 0x2916700
-        || r.u64(expected + 0x20)? != base + 0x29166d0
+    if r.u64(expected + 0x18)? != base + 0x7ffd_001f_0000
+        || r.u64(expected + 0x20)? != base + 0x7ffd_001e_0000
         || r.u64(expected + 0x38)? != 0
         || r.u64(expected + 0x1d8)? != 0
     {
@@ -160,7 +160,7 @@ pub(crate) fn observe(
             "Void callback must capture own Info",
         ));
     }
-    if r.u64(capture)? != base + 0x290cce0 || r.u64(capture + 8)? != 0 {
+    if r.u64(capture)? != base + 0x7ffd_001d_0000 || r.u64(capture + 8)? != 0 {
         out["reason"] = json!("callback_member_unavailable");
         return Ok(out);
     }
@@ -169,10 +169,10 @@ pub(crate) fn observe(
     out["renderer_type_encoding"] = metadata(r, &mut reuse, render)?;
     let primary = if render == 0 { 0 } else { r.u64(render)? };
     if ![
-        base + 0x44f51d8,
-        base + 0x44e95e0,
+        base + 0x45051d8,
+        base + 0x44f95e0,
         base + 0x44ea820,
-        base + 0x44f7818,
+        base + 0x4507818,
     ]
     .contains(&primary)
     {
@@ -188,14 +188,14 @@ pub(crate) fn observe(
         ));
     }
     out["renderer_control_join_verified"] = json!(true);
-    if primary == base + 0x44f7818 {
+    if primary == base + 0x4507818 {
         out["text_raw_diagnostic"] = text_raw(r, &mut reuse, render, container, registry)?;
         out["available"] = out["text_raw_diagnostic"]["raw_fields_available"].clone();
         out["reason"] = json!("ordinary_void_callback_and_text_renderer_join");
         return Ok(out);
     }
-    if primary != base + 0x44f51d8 {
-        let (resource_offset, alias_offset) = if primary == base + 0x44e95e0 {
+    if primary != base + 0x45051d8 {
+        let (resource_offset, alias_offset) = if primary == base + 0x44f95e0 {
             (0x1b0, 0x168)
         } else {
             (0x160, 8)
@@ -208,7 +208,7 @@ pub(crate) fn observe(
             return Ok(out);
         }
         out["resource_type_encoding"] = metadata(r, &mut reuse, resource)?;
-        if resource == 0 || r.u64(resource)? != base + 0x44e98d8 {
+        if resource == 0 || r.u64(resource)? != base + 0x44f98d8 {
             out["reason"] = json!("resource_layout_unavailable");
             return Ok(out);
         }
@@ -240,7 +240,7 @@ pub(crate) fn observe(
             out["resource_cache"]["texture_height_raw"] = json!(height);
         }
     }
-    if primary == base + 0x44e95e0 {
+    if primary == base + 0x44f95e0 {
         out["frame_raw_geometry"] = frame_raw_geometry(r, &mut reuse, render, container, registry)?;
     }
     out["available"] = json!(true);
@@ -312,7 +312,7 @@ pub(crate) fn text_raw(
         "hit_projection_available":false,"frame_unwrapping_verified":false,
         "hierarchy_status":"unavailable_text_leaf_not_reviewed","client_rectangle_available":false,
         "current_frame_verified":false,"effective_routing_verified":false,"input_authorized":false});
-    if resource == 0 || r.u64(resource)? != reuse.base() + 0x44f7b80 {
+    if resource == 0 || r.u64(resource)? != reuse.base() + 0x4507b80 {
         return Ok(out);
     }
     pointer(resource)?;

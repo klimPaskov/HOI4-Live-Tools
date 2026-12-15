@@ -8,7 +8,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-pub const BUILD_ID: &str = "8e7ff8b3de4402d28ada7f7c976e7464e1fbe458";
+pub const BUILD_ID: &str = "8d5e5501c2fcc451d2282aa206373fe0c6b4a770";
 /// Overview offsets of one inspected build. Image offsets are relative to the
 /// verified image base; the rest are object field offsets.
 #[derive(Debug)]
@@ -48,17 +48,19 @@ pub(crate) struct Layout {
     pub(crate) build_id: &'static str,
     source: &'static str,
 }
-/// Linux ELF 8e7ff8b3 (HOI4 1.20.1.0, libstdc++): every image address as in ELF 71806afa (1.20.0.0;
-/// only .rodata grew by 16 bytes), which was migrated from ELF 2265e6e7 (1.19.4.1), itself
-/// migrated from a4971c9e (1.19.3), by scripts/linux_build_migrate.py: image addresses moved,
-/// own-country fields did not.
+/// Linux ELF 8d5e5501 (HOI4 1.20.2.0, libstdc++): the 1.20.1.0 core layout remapped — vtables by
+/// RTTI name through the layout table, gs and technology-database globals located by their vtable
+/// references, type ranges from the section bounds; the idler and tag-database globals are not yet
+/// located for this build and use reserved sentinel addresses in the 0x7ffd_0000_0000 range (no
+/// mapping lives there, so reads fail explicitly). Own-country field offsets are carried from
+/// 1.20.1.0 pending the live check for this build.
 pub(crate) const LINUX: Layout = Layout {
-    gs_global: 0x45a6a00,
-    idler_global: 0x45a6918,
-    technology_db_global: 0x453d3b0,
-    tag_db_global: 0x4592088,
-    gs_vtable: 0x4465768,
-    idler_vtable: 0x4467770,
+    gs_global: 0x454d360,
+    idler_global: 0x7ffd_0003_0000,
+    technology_db_global: 0x454d4c0,
+    tag_db_global: 0x7ffd_0004_0000,
+    gs_vtable: 0x4474b68,
+    idler_vtable: 0x4476b98,
     playthrough: 0x718,
     date: 0x460,
     speed: 0x4b4,
@@ -71,14 +73,14 @@ pub(crate) const LINUX: Layout = Layout {
     tag_stride: 32,
     country_focus_progress: 0x1348,
     country_technology_status: 0xf38,
-    country_vtable: 0x4396f00,
+    country_vtable: 0x43a5cd0,
     country_production: 0xf40,
     country_politics: 0xf68,
     country_focus_tree: 0x1338,
-    production_vtable: 0x43a2450,
-    politics_vtable: 0x439ede8,
-    type_metadata: (0x4349500, 0x450b9f8),
-    type_names: (0x3684000, 0x3af6f39),
+    production_vtable: 0x43b1278,
+    politics_vtable: 0x43adbc0,
+    type_metadata: (0x43581b0, 0x4513ff8),
+    type_names: (0x3690000, 0x3b04299),
     focus_name: 0x60,
     production_shift_from: 0x288,
     production_shift: 0x18,
@@ -180,7 +182,7 @@ pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
         crate::memory::StringAbi::Msvc => &WINDOWS,
     }
 }
-pub const SHA256: &str = "0ad0c8cad5c8f65d86750454afd79c3f26ba5ca9e0f205a3abfaa8dff96c57a9";
+pub const SHA256: &str = "3c0b4f5c3fe764e1d2fa7b9ea204006379da5f268ed7e42d76c5337b2db4934b";
 /// Additional own-campaign context for ordinary clock input. The persisted
 /// playthrough ID distinguishes campaigns, but is not a load-generation token.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

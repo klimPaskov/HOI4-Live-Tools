@@ -99,7 +99,7 @@ fn window(r: &Reader<'_>, base: u64, p: u64, registry: u64) -> Result<Option<Loc
     if p == 0 {
         return Ok(None);
     }
-    exact(r, p, base + 0x44e62b0)?;
+    exact(r, p, base + 0x44f62b0)?;
     if r.u64(p + 0x98)? != registry {
         return Err(Error::new(
             "invalid_focus_owner",
@@ -151,7 +151,7 @@ pub(crate) fn observe(
     let panels = array(r, view + 0x1180, 32)?;
     let mut details = vec![];
     for panel in panels {
-        exact(r, panel, base + 0x43023f8)?;
+        exact(r, panel, base + 0x7ffd_000d_0000)?;
         if r.u64(panel + 0x7b8)? != idler || r.u64(panel + 0x7c0)? != view {
             return Err(Error::new(
                 "invalid_focus_owner",
@@ -166,7 +166,7 @@ pub(crate) fn observe(
     let research_panel = if panel == 0 {
         None
     } else {
-        exact(r, panel, base + 0x43eac28)?;
+        exact(r, panel, base + 0x43f9a90)?;
         if r.u64(panel + 0x2f0)? != idler {
             return Err(Error::new(
                 "invalid_focus_owner",
@@ -180,7 +180,7 @@ pub(crate) fn observe(
     let research = if tree == 0 {
         None
     } else {
-        exact(r, tree, base + 0x43eae38)?;
+        exact(r, tree, base + 0x43f9ca0)?;
         if r.u64(tree + 0x2f0)? != idler {
             return Err(Error::new(
                 "invalid_focus_owner",
@@ -195,7 +195,7 @@ pub(crate) fn observe(
             let infos = array(r, tree + 0xdc0, 64)?;
             let mut windows = vec![];
             for info in infos {
-                exact(r, info, base + 0x44a9750)?;
+                exact(r, info, base + 0x44b9500)?;
                 if r.u64(info + 0xa78)? != idler || r.u64(info + 0xa80)? != tree {
                     return Err(Error::new(
                         "invalid_focus_owner",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Linux, HOI4 1.20.2.0.** The native runtime's Linux build moves from 1.20.1.0 to 1.20.2.0: the layout table's vtable values are remapped by RTTI name and address-point ordinal (every class keeps exactly one primary point), its two vtable-entry values are repointed by class and slot, and fields and globals are carried; `scripts/game_migrate.py check` against the 1.20.2.0 executable passes every image entry and reports only the six field-order entries the 1.20.1.0 table already had. The three casualties-trigger functions could not be located in this build and are left out, so reads that need them fail with `layout_unmapped`; the core gs and technology-database globals were located by their vtable references and the idler and tag-database globals stay unmapped. Written and static-checked against the executable; the owned supervisor launches the 1.20.2.0 game and publishes the new build identity; in-campaign snapshot reads are not yet verified for this build.
+
 - **Licence.** HOI4 Live Tools is now licensed under the PolyForm Noncommercial License 1.0.0 (`LICENSE`): free to
   use, change and share for any noncommercial purpose; selling it or a version of it, or running a paid or monetised
   service on it, is not permitted. Releases published before this change (up to and including 1.5.0-beta.2) keep the

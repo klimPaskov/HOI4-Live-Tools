@@ -157,7 +157,7 @@ pub(crate) fn observe(
         let idler = campaign.anchors[1];
         let registry = reader.u64(idler + 0x4f8)?;
         let manager = reader.u64(idler + 0x6b8)?;
-        if reader.u64(base + 0x47166f8)? != registry {
+        if reader.u64(base + 0x7ffd_0005_0000)? != registry {
             return Err(Error::new(
                 "invalid_production_controls",
                 "Input GUI must equal own production registry",
@@ -438,7 +438,8 @@ mod mac_canonical_tests {
             .reads
             .borrow()
             .iter()
-            .any(|(address, _)| *address == IMAGE + 0x45a6a00 || *address == IMAGE + 0x47166f8));
+            .any(|(address, _)| *address == IMAGE + 0x454d360
+                || *address == IMAGE + 0x7ffd_0005_0000));
         assert!(observed.scope.is_empty() && observed.geometry.is_empty());
     }
     #[test]

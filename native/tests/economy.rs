@@ -65,10 +65,10 @@ impl Fixture {
             fault_reads: Cell::new(0),
         };
         let base = 0x10000;
-        f.word(base + 0x45a6a00, 0x30000);
-        f.word(base + 0x45a6918, 0x32000);
-        f.word(base + 0x453d3b0, 0x36000);
-        f.word(base + 0x4592088, 0x37000);
+        f.word(base + 0x454d360, 0x30000);
+        f.word(base + 0x7ffd_0003_0000, 0x32000);
+        f.word(base + 0x454d4c0, 0x36000);
+        f.word(base + 0x7ffd_0004_0000, 0x37000);
         for (a, n) in [
             (0x30000, 0x700),
             (0x32000, 0x700),
@@ -78,8 +78,8 @@ impl Fixture {
         ] {
             f.region(a, n);
         }
-        f.word(0x30000, base + 0x4465768);
-        f.word(0x32000, base + 0x4467770);
+        f.word(0x30000, base + 0x4474b68);
+        f.word(0x32000, base + 0x4476b98);
         f.number(0x30460, 60759371);
         f.number(0x304b4, 4);
         f.number(0x30518, 1);
@@ -164,15 +164,15 @@ impl Process for Fixture {
 }
 impl Fixture {
     fn economy(&mut self) {
-        self.object(0x20000, "CCountry", 0x10000 + 0x4396f00);
+        self.object(0x20000, "CCountry", 0x10000 + 0x43a5cd0);
         self.number(0x20008, 1);
         self.region(0x40000, 0x400);
         self.region(0x41000, 0x100);
         self.word(0x20f40, 0x40000);
         self.word(0x20f68, 0x41000);
-        self.word(0x40000, 0x10000 + 0x43a2450);
+        self.word(0x40000, 0x10000 + 0x43b1278);
         self.word(0x402a8, 0x20000);
-        self.word(0x41000, 0x10000 + 0x439ede8);
+        self.word(0x41000, 0x10000 + 0x43adbc0);
         self.word(0x410c8, 0x20000);
         for (off, raw) in [
             (0x2d0, 1_099_999i64),
@@ -389,9 +389,9 @@ fn production_fixture() -> Fixture {
     f.array(0x40058, 0x70000, 3);
     f.region(0x70000, 24);
     for (index, p, table, handle) in [
-        (0, 0x80000, 0x448b358, 0xffff000100000038u64),
-        (1, 0x81000, 0x448b4d8, 0xffff000100000039u64),
-        (2, 0x82000, 0x448b358, 0x0000000200000038u64),
+        (0, 0x80000, 0x449afd0, 0xffff000100000038u64),
+        (1, 0x81000, 0x449b150, 0xffff000100000039u64),
+        (2, 0x82000, 0x449afd0, 0x0000000200000038u64),
     ] {
         f.region(p, 0xf8);
         f.word(0x70000 + index * 8, p);
@@ -631,8 +631,8 @@ fn production_lines_all_collection_owner_handle_counter_and_roots_are_witnessed(
         (0x20f40, 8),
         (0x402a8, 8),
         (0x20008, 4),
-        (0x10000 + 0x45a6a00, 8),
-        (0x10000 + 0x45a6918, 8),
+        (0x10000 + 0x454d360, 8),
+        (0x10000 + 0x7ffd_0003_0000, 8),
         (0x60000, 36),
     ] {
         let mut f = production_fixture();
@@ -881,7 +881,7 @@ fn production_lines_default_page_is_compact_with_fresh_nonpersistent_collection_
         let line = 0x80000 + index * 0x1000;
         f.region(line, 0xf8);
         f.word(0x70000 + index * 8, line);
-        f.word(line, 0x10000 + 0x448b358);
+        f.word(line, 0x10000 + 0x449afd0);
         f.word(line + 0x20, 0x40000);
         f.word(line + 8, ((index + 1) << 32) | 0x38);
     }

@@ -161,7 +161,7 @@ fn window(r: &Reader<'_>, base: u64, pointer: u64, registry: u64) -> Result<Valu
     if pointer == 0 {
         return Ok(json!({"materialized":false,"visible_predicate":null}));
     }
-    exact(r, pointer, base + 0x44e62b0)?;
+    exact(r, pointer, base + 0x44f62b0)?;
     if r.u64(pointer + 0x98)? != registry {
         return Err(Error::new(
             "invalid_gui_owner",
@@ -233,7 +233,7 @@ pub(crate) fn nullable_type(r: &Reader<'_>, base: u64, object: u64) -> Result<Va
 }
 pub(crate) fn render_details(r: &Reader<'_>, base: u64, object: u64) -> Result<Value> {
     let table = r.u64(object)?;
-    if ![base + 0x44ea820, base + 0x44e95e0, base + 0x44f51d8].contains(&table) {
+    if ![base + 0x44ea820, base + 0x44f95e0, base + 0x45051d8].contains(&table) {
         // Even a matching RTTI name never supplies a renderer field layout.
         return Ok(json!({"field_layout_verified":false}));
     }
@@ -242,7 +242,7 @@ pub(crate) fn render_details(r: &Reader<'_>, base: u64, object: u64) -> Result<V
         object
             + if table == base + 0x44ea820 {
                 0x160
-            } else if table == base + 0x44e95e0 {
+            } else if table == base + 0x44f95e0 {
                 0x1b0
             } else {
                 // Exact primary CSprite: the plain sprite factory passes its
@@ -252,7 +252,7 @@ pub(crate) fn render_details(r: &Reader<'_>, base: u64, object: u64) -> Result<V
             },
     )?;
     let mut value = json!({"current_frame_raw":frame,"hit_resource_type_encoding":nullable_type(r,base,hit_resource)?,"geometry_verified":false});
-    if table == base + 0x44e95e0 {
+    if table == base + 0x44f95e0 {
         // Different getters use +168 and +1b0. The factory constructor stores
         // the same direct resource object in both; observe equality afresh.
         let dimension_resource = r.u64(object + 0x168)?;
@@ -295,7 +295,7 @@ fn technology_info(
     let mut output = Vec::new();
     let mut visible_count = 0;
     for info in &entries {
-        exact(r, *info, base + 0x44a9750)?;
+        exact(r, *info, base + 0x44b9500)?;
         if !unique.insert(*info) || r.u64(info + 0xa78)? != idler || r.u64(info + 0xa80)? != tree {
             return Err(Error::new(
                 "invalid_gui_owner",
@@ -314,7 +314,7 @@ fn technology_info(
             output.push(json!({"technology":null,"window":container_state,"ordinary_research_button":null,"eligibility":"unavailable","input_authorized":false}));
             continue;
         }
-        exact(r, technology, base + 0x43ac798)?;
+        exact(r, technology, base + 0x43bb5c0)?;
         // Refuse foreign technology before traversing its template/payload.
         if r.u64(technology + 0x158)? != status {
             return Err(Error::new(
@@ -323,8 +323,8 @@ fn technology_info(
             ));
         }
         if catalog.is_none() {
-            let db = r.u64(base + 0x453d3b0)?;
-            exact(r, db, base + 0x43ad108)?;
+            let db = r.u64(base + 0x454d4c0)?;
+            exact(r, db, base + 0x43bbf30)?;
             let templates = array(r, db + 0x48, 8192)?;
             let own = array(r, status + 0x88, 8192)?;
             if templates.is_empty() || own.len() != templates.len() - 1 {
@@ -337,7 +337,7 @@ fn technology_info(
         }
         let (templates, own) = catalog.as_ref().unwrap();
         let template = r.u64(technology + 0x160)?;
-        exact(r, template, base + 0x43ad078)?;
+        exact(r, template, base + 0x43bbea0)?;
         let id = r.i32(template + 0x30)?;
         if id <= 0
             || templates.get(id as usize) != Some(&template)
@@ -365,7 +365,7 @@ fn technology_info(
                     "Named research button must match ordinary callback control",
                 ));
             }
-            exact(r, button, base + 0x44e54f0)?;
+            exact(r, button, base + 0x44f54f0)?;
             let disabled = r.i32(button + 0xac)?;
             let flags = u32::from_le_bytes(r.read(button + 0x74, 4)?.try_into().unwrap());
             json!({"materialized":true,"selected_control_alias_matches":r.u64(info + 0xab0)?==button,"disabled_raw":disabled,"disabled_predicate":disabled==3,"flags_raw":flags,"input_authorized":false})
@@ -491,12 +491,12 @@ fn observe(
     let observed = Witnesses::new(process);
     let r = Reader::new(&observed);
     let base = process.image_base();
-    let gs = r.u64(base + 0x45a6a00)?;
-    let idler = r.u64(base + 0x45a6918)?;
-    exact(&r, gs, base + 0x4465768)?;
-    exact(&r, idler, base + 0x4467770)?;
+    let gs = r.u64(base + 0x454d360)?;
+    let idler = r.u64(base + 0x7ffd_0003_0000)?;
+    exact(&r, gs, base + 0x4474b68)?;
+    exact(&r, idler, base + 0x4476b98)?;
     let registry = r.u64(idler + 0x4f8)?;
-    exact(&r, registry, base + 0x4411218)?;
+    exact(&r, registry, base + 0x4420078)?;
     let tag = r.i32(gs + 0x518)?;
     if !(1..4096).contains(&tag) {
         return Err(Error::new(
@@ -537,7 +537,7 @@ fn observe(
     );
     r.object_type(country, "CCountry")?;
     let status = r.u64(country + 0xf38)?;
-    exact(&r, status, base + 0x43ac898)?;
+    exact(&r, status, base + 0x43bb6c0)?;
     if r.u64(status + 0x130)? != country || r.i32(status + 0x138)? != tag {
         return Err(Error::new(
             "invalid_research_owner",
@@ -547,7 +547,7 @@ fn observe(
     let slots = array(&r, status + 0xa0, 32)?;
     let mut unique = std::collections::BTreeSet::new();
     for slot in &slots {
-        exact(&r, *slot, base + 0x43ac838)?;
+        exact(&r, *slot, base + 0x43bb660)?;
         if !unique.insert(*slot) || r.u64(slot + 0x10)? != status {
             return Err(Error::new(
                 "invalid_research_owner",
@@ -564,8 +564,8 @@ fn observe(
     }
     let view = r.u64(manager + 0xf0)?;
     let tree = r.u64(manager + 0xf8)?;
-    exact(&r, view, base + 0x43eac28)?;
-    exact(&r, tree, base + 0x43eae38)?;
+    exact(&r, view, base + 0x43f9a90)?;
+    exact(&r, tree, base + 0x43f9ca0)?;
     if r.u64(view + 0x2f0)? != idler || r.u64(tree + 0x2f0)? != idler || r.i32(tree + 0xe24)? != 6 {
         return Err(Error::new(
             "invalid_gui_owner",
@@ -603,7 +603,7 @@ fn observe(
     let mut output = Vec::new();
     let mut widget_ids = std::collections::BTreeSet::new();
     for (index, widget) in widgets.iter().enumerate() {
-        exact(&r, *widget, base + 0x43eb7e0)?;
+        exact(&r, *widget, base + 0x43fa648)?;
         if !widget_ids.insert(*widget)
             || r.u64(widget + 0x2a8)? != registry
             || r.u64(widget + 0x2b0)? != view
@@ -631,10 +631,10 @@ fn observe(
             let encoding = type_encoding(&r, base, *button)?;
             let mut value = json!({"type_encoding":encoding,"geometry_verified":false});
             let table = r.u64(*button)?;
-            let render = if table == base + 0x44e54f0 {
+            let render = if table == base + 0x44f54f0 {
                 value["disabled_raw"] = json!(r.i32(button + 0xac)?);
                 Some(r.u64(button + 0xe8)?)
-            } else if table == base + 0x44e4f10 {
+            } else if table == base + 0x44f4f10 {
                 // CButtonDrag's constructor/getter use +110. Its +e8 is
                 // position data, and +ac is a state machine, not disabled.
                 value["state_raw"] = json!(r.i32(button + 0xac)?);
@@ -760,12 +760,12 @@ fn observe_target(
     let observed = Witnesses::new(process);
     let r = Reader::new(&observed);
     let base = process.image_base();
-    let gs = r.u64(base + 0x45a6a00)?;
-    let idler = r.u64(base + 0x45a6918)?;
-    exact(&r, gs, base + 0x4465768)?;
-    exact(&r, idler, base + 0x4467770)?;
+    let gs = r.u64(base + 0x454d360)?;
+    let idler = r.u64(base + 0x7ffd_0003_0000)?;
+    exact(&r, gs, base + 0x4474b68)?;
+    exact(&r, idler, base + 0x4476b98)?;
     let registry = r.u64(idler + 0x4f8)?;
-    exact(&r, registry, base + 0x4411218)?;
+    exact(&r, registry, base + 0x4420078)?;
     let tag = r.i32(gs + 0x518)?;
     if !(1..4096).contains(&tag) {
         return Err(Error::new(
@@ -795,7 +795,7 @@ fn observe_target(
     );
     r.object_type(country, "CCountry")?;
     let status = r.u64(country + 0xf38)?;
-    exact(&r, status, base + 0x43ac898)?;
+    exact(&r, status, base + 0x43bb6c0)?;
     if r.u64(status + 0x130)? != country || r.i32(status + 0x138)? != tag {
         return Err(Error::new(
             "invalid_research_owner",
@@ -805,7 +805,7 @@ fn observe_target(
     let slots = array(&r, status + 0xa0, 32)?;
     let mut unique = std::collections::BTreeSet::new();
     for slot in &slots {
-        exact(&r, *slot, base + 0x43ac838)?;
+        exact(&r, *slot, base + 0x43bb660)?;
         if !unique.insert(*slot) || r.u64(slot + 0x10)? != status {
             return Err(Error::new(
                 "invalid_research_owner",
@@ -822,8 +822,8 @@ fn observe_target(
     }
     let view = r.u64(manager + 0xf0)?;
     let tree = r.u64(manager + 0xf8)?;
-    exact(&r, view, base + 0x43eac28)?;
-    exact(&r, tree, base + 0x43eae38)?;
+    exact(&r, view, base + 0x43f9a90)?;
+    exact(&r, tree, base + 0x43f9ca0)?;
     if r.u64(view + 0x2f0)? != idler || r.u64(tree + 0x2f0)? != idler || r.i32(tree + 0xe24)? != 6 {
         return Err(Error::new(
             "invalid_gui_owner",
@@ -870,7 +870,7 @@ fn observe_target(
     let mut visible = 0;
     let mut matching_info = None;
     for info in entries {
-        exact(&r, info, base + 0x44a9750)?;
+        exact(&r, info, base + 0x44b9500)?;
         if !unique.insert(info) || r.u64(info + 0xa78)? != idler || r.u64(info + 0xa80)? != tree {
             return Err(Error::new(
                 "invalid_gui_owner",

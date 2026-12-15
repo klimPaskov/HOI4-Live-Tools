@@ -17,8 +17,8 @@ _spec = importlib.util.spec_from_file_location('gen_linux_layout', ROOT / 'scrip
 gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen)
 
-TABLE = ROOT / 'native' / 'layouts' / 'linux-8e7ff8b3de4402d28ada7f7c976e7464e1fbe458.json'
-BASELINE = ROOT / 'scripts' / 'data' / 'xlayout-unmapped-1.20.1.0.json'
+TABLE = ROOT / 'native' / 'layouts' / 'linux-8d5e5501c2fcc451d2282aa206373fe0c6b4a770.json'
+BASELINE = ROOT / 'scripts' / 'data' / 'xlayout-unmapped-1.20.2.0.json'
 REFRESH = ('python3 scripts/gen_linux_layout.py extend ' + str(TABLE.relative_to(ROOT)) +
            ' --unmapped ' + str(BASELINE.relative_to(ROOT)))
 

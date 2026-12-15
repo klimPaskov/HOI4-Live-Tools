@@ -73,8 +73,8 @@ impl Reuse {
             return Ok(value);
         }
         let mut value = false;
-        if r.u64(target + 0x38)? == self.base + 0x15a5710
-            && r.u64(target + 0x40)? == self.base + 0x15a56e0
+        if r.u64(target + 0x38)? == self.base + 0x7ffd_0013_0000
+            && r.u64(target + 0x40)? == self.base + 0x7ffd_0012_0000
         {
             let capture = r.u64(target + 0x28)?;
             if capture == 0 || capture % 8 != 0 {

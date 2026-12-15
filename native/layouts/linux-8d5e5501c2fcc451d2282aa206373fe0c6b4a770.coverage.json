@@ -5,46 +5,13 @@
  },
  "elf": {
   "file": "hoi4",
-  "build_id": "8e7ff8b3de4402d28ada7f7c976e7464e1fbe458"
+  "build_id": "8d5e5501c2fcc451d2282aa206373fe0c6b4a770"
  },
  "accepted_confidence": [
   "high",
   "medium"
  ],
  "image": {
-  "0xf6f510": {
-   "kind": "function",
-   "rtti": null,
-   "status": "mapped",
-   "elf": "0xa53890",
-   "confidence": "medium",
-   "notes": [],
-   "used": [
-    "launch/macos/war_stats.rs:295"
-   ]
-  },
-  "0xfd8350": {
-   "kind": "function",
-   "rtti": null,
-   "status": "mapped",
-   "elf": "0xacc0e0",
-   "confidence": "high",
-   "notes": [],
-   "used": [
-    "launch/macos/war_stats.rs:295"
-   ]
-  },
-  "0xfd8410": {
-   "kind": "function",
-   "rtti": null,
-   "status": "mapped",
-   "elf": "0xacc1a0",
-   "confidence": "high",
-   "notes": [],
-   "used": [
-    "launch/macos/war_stats.rs:295"
-   ]
-  },
   "0x27b8910": {
    "kind": "function",
    "rtti": null,
@@ -88,7 +55,7 @@
    "kind": "vtable",
    "rtti": "8CAirWing",
    "status": "mapped",
-   "elf": "0x44154b0",
+   "elf": "0x4424310",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -101,7 +68,7 @@
    "kind": "vtable",
    "rtti": "12CAirWingPool",
    "status": "mapped",
-   "elf": "0x4415578",
+   "elf": "0x44243d8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -113,7 +80,7 @@
    "kind": "vtable",
    "rtti": "5CArmy",
    "status": "mapped",
-   "elf": "0x4415b30",
+   "elf": "0x4424990",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -127,7 +94,7 @@
    "kind": "vtable",
    "rtti": "14CLandCombatant",
    "status": "mapped",
-   "elf": "0x4418a90",
+   "elf": "0x4427930",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -139,7 +106,7 @@
    "kind": "vtable",
    "rtti": "11CLandCombat",
    "status": "mapped",
-   "elf": "0x4418bb8",
+   "elf": "0x4427a58",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -151,7 +118,7 @@
    "kind": "vtable",
    "rtti": "14CCombatManager",
    "status": "mapped",
-   "elf": "0x4419910",
+   "elf": "0x44287b0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -163,7 +130,7 @@
    "kind": "vtable",
    "rtti": "13CCombatTactic",
    "status": "mapped",
-   "elf": "0x4419a88",
+   "elf": "0x4428928",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -175,7 +142,7 @@
    "kind": "vtable",
    "rtti": "18CCountryFuelStatus",
    "status": "mapped",
-   "elf": "0x441a2e0",
+   "elf": "0x44291a8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -189,7 +156,7 @@
    "kind": "vtable",
    "rtti": "24CCountryOccupationStatus",
    "status": "mapped",
-   "elf": "0x4421278",
+   "elf": "0x4430450",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -201,7 +168,7 @@
    "kind": "vtable",
    "rtti": "21CDivisionTemplateData",
    "status": "mapped",
-   "elf": "0x445f278",
+   "elf": "0x446e5d8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -215,7 +182,7 @@
    "kind": "vtable",
    "rtti": "27CReferencedDivisionTemplate",
    "status": "mapped",
-   "elf": "0x445f2d8",
+   "elf": "0x446e638",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -229,7 +196,7 @@
    "kind": "vtable",
    "rtti": "6CEvent",
    "status": "mapped",
-   "elf": "0x445fa70",
+   "elf": "0x446ee00",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -241,7 +208,7 @@
    "kind": "vtable",
    "rtti": "6CFleet",
    "status": "mapped",
-   "elf": "0x445ff70",
+   "elf": "0x446f300",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -253,7 +220,7 @@
    "kind": "vtable",
    "rtti": "17CCurrentGameState",
    "status": "mapped",
-   "elf": "0x4465768",
+   "elf": "0x4474b68",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -267,7 +234,7 @@
    "kind": "vtable",
    "rtti": "12CInGameIdler",
    "status": "mapped",
-   "elf": "0x4467770",
+   "elf": "0x4476b98",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -281,7 +248,7 @@
    "kind": "vtable",
    "rtti": "16CCountryManpower",
    "status": "mapped",
-   "elf": "0x4469020",
+   "elf": "0x44784b8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -293,7 +260,7 @@
    "kind": "vtable",
    "rtti": "9CModifier",
    "status": "mapped",
-   "elf": "0x446ac60",
+   "elf": "0x447a178",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -306,7 +273,7 @@
    "kind": "vtable",
    "rtti": "14COccupationLaw",
    "status": "mapped",
-   "elf": "0x446e310",
+   "elf": "0x447d980",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -318,7 +285,7 @@
    "kind": "vtable",
    "rtti": "14COrderInstance",
    "status": "mapped",
-   "elf": "0x44708f8",
+   "elf": "0x4480020",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -332,7 +299,7 @@
    "kind": "vtable",
    "rtti": "12COrdersGroup",
    "status": "mapped",
-   "elf": "0x4474960",
+   "elf": "0x4484268",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -344,7 +311,7 @@
    "kind": "vtable",
    "rtti": "11CResistance",
    "status": "mapped",
-   "elf": "0x4476290",
+   "elf": "0x4485bb8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -356,7 +323,7 @@
    "kind": "vtable",
    "rtti": "5CShip",
    "status": "mapped",
-   "elf": "0x4477120",
+   "elf": "0x4486a40",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -368,7 +335,7 @@
    "kind": "vtable",
    "rtti": "20CCountryAirContainer",
    "status": "mapped",
-   "elf": "0x4477388",
+   "elf": "0x4486ca8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -380,7 +347,7 @@
    "kind": "vtable",
    "rtti": "8CAirBase",
    "status": "mapped",
-   "elf": "0x4477408",
+   "elf": "0x4486d28",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -392,7 +359,7 @@
    "kind": "vtable",
    "rtti": "13CStrategicAir",
    "status": "mapped",
-   "elf": "0x4477470",
+   "elf": "0x4486d90",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -404,7 +371,7 @@
    "kind": "vtable",
    "rtti": "10CNavalBase",
    "status": "mapped",
-   "elf": "0x4479b48",
+   "elf": "0x4489548",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -416,7 +383,7 @@
    "kind": "vtable",
    "rtti": "18CStrategicResource",
    "status": "mapped",
-   "elf": "0x447ab18",
+   "elf": "0x448a518",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -430,7 +397,7 @@
    "kind": "vtable",
    "rtti": "22CStrategicResourcePool",
    "status": "mapped",
-   "elf": "0x447ab78",
+   "elf": "0x448a578",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -442,7 +409,7 @@
    "kind": "vtable",
    "rtti": "26CStrategicResourceDatabase",
    "status": "mapped",
-   "elf": "0x447ac38",
+   "elf": "0x448a638",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -455,7 +422,7 @@
    "kind": "vtable",
    "rtti": "18CSubUnitDefinition",
    "status": "mapped",
-   "elf": "0x447ae70",
+   "elf": "0x448a870",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -469,7 +436,7 @@
    "kind": "vtable",
    "rtti": "10CTaskForce",
    "status": "mapped",
-   "elf": "0x447b488",
+   "elf": "0x448ae88",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -482,7 +449,7 @@
    "kind": "vtable",
    "rtti": "12CTerrainType",
    "status": "mapped",
-   "elf": "0x447be38",
+   "elf": "0x448b838",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -494,7 +461,7 @@
    "kind": "vtable",
    "rtti": "8CWarGoal",
    "status": "mapped",
-   "elf": "0x447fbd8",
+   "elf": "0x448f718",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -507,7 +474,7 @@
    "kind": "vtable",
    "rtti": "9CBuilding",
    "status": "mapped",
-   "elf": "0x434f3f0",
+   "elf": "0x435e0a0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -520,7 +487,7 @@
    "kind": "vtable",
    "rtti": "15CBuildingStatus",
    "status": "mapped",
-   "elf": "0x434fcf8",
+   "elf": "0x435e9a8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -533,7 +500,7 @@
    "kind": "vtable",
    "rtti": "17CBuildingTemplate",
    "status": "mapped",
-   "elf": "0x434ff58",
+   "elf": "0x435ec08",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -546,7 +513,7 @@
    "kind": "vtable",
    "rtti": "10CCharacter",
    "status": "mapped",
-   "elf": "0x4350350",
+   "elf": "0x435f000",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -559,7 +526,7 @@
    "kind": "vtable",
    "rtti": "18CCountryCharacters",
    "status": "mapped",
-   "elf": "0x43507c0",
+   "elf": "0x435f470",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -573,7 +540,7 @@
    "kind": "vtable",
    "rtti": "10CScientist",
    "status": "mapped",
-   "elf": "0x4350ce8",
+   "elf": "0x435f998",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -585,7 +552,7 @@
    "kind": "vtable",
    "rtti": "15CScientistTrait",
    "status": "mapped",
-   "elf": "0x43510e8",
+   "elf": "0x435fd98",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -597,7 +564,7 @@
    "kind": "vtable",
    "rtti": "N9NFactions3NUi19CCountryFactionViewE",
    "status": "mapped",
-   "elf": "0x4355220",
+   "elf": "0x4363ed0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -608,7 +575,7 @@
    "kind": "vtable",
    "rtti": "N9NFactions3NUi19CFactionSetupWindowE",
    "status": "mapped",
-   "elf": "0x4357db8",
+   "elf": "0x4366a68",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -619,7 +586,7 @@
    "kind": "vtable",
    "rtti": "N9NFactions8CFactionE",
    "status": "mapped",
-   "elf": "0x435a718",
+   "elf": "0x43693c8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -633,7 +600,7 @@
    "kind": "vtable",
    "rtti": "N9NFactions14CFactionSystemE",
    "status": "mapped",
-   "elf": "0x435c328",
+   "elf": "0x436afd8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -646,7 +613,7 @@
    "kind": "vtable",
    "rtti": "22CAirBaseAccessRelation",
    "status": "mapped",
-   "elf": "0x44866d0",
+   "elf": "0x4496330",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -658,7 +625,7 @@
    "kind": "vtable",
    "rtti": "27COfferAirBaseAccessRelation",
    "status": "mapped",
-   "elf": "0x44867a0",
+   "elf": "0x4496400",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -670,7 +637,7 @@
    "kind": "vtable",
    "rtti": "22CDockingRightsRelation",
    "status": "mapped",
-   "elf": "0x4486928",
+   "elf": "0x4496588",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -682,7 +649,7 @@
    "kind": "vtable",
    "rtti": "27COfferDockingRightsRelation",
    "status": "mapped",
-   "elf": "0x44869f8",
+   "elf": "0x4496658",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -694,7 +661,7 @@
    "kind": "vtable",
    "rtti": "22CNavalBlockadeRelation",
    "status": "mapped",
-   "elf": "0x4486af8",
+   "elf": "0x4496758",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -706,7 +673,7 @@
    "kind": "vtable",
    "rtti": "16CAutonomousState",
    "status": "mapped",
-   "elf": "0x435f898",
+   "elf": "0x436e5f0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -719,7 +686,7 @@
    "kind": "vtable",
    "rtti": "16CDiplomacyStatus",
    "status": "mapped",
-   "elf": "0x435fab8",
+   "elf": "0x436e810",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -732,7 +699,7 @@
    "kind": "vtable",
    "rtti": "12CWarRelation",
    "status": "mapped",
-   "elf": "0x4365730",
+   "elf": "0x4374498",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -746,7 +713,7 @@
    "kind": "vtable",
    "rtti": "32CLicenceProductionAccessRelation",
    "status": "mapped",
-   "elf": "0x4365800",
+   "elf": "0x4374568",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -758,7 +725,7 @@
    "kind": "vtable",
    "rtti": "23CMilitaryAccessRelation",
    "status": "mapped",
-   "elf": "0x43658d0",
+   "elf": "0x4374638",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -770,7 +737,7 @@
    "kind": "vtable",
    "rtti": "28COfferMilitaryAccessRelation",
    "status": "mapped",
-   "elf": "0x43659a0",
+   "elf": "0x4374708",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -782,7 +749,7 @@
    "kind": "vtable",
    "rtti": "25CImproveRelationsRelation",
    "status": "mapped",
-   "elf": "0x4365a70",
+   "elf": "0x43747d8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -794,7 +761,7 @@
    "kind": "vtable",
    "rtti": "16CAttacheRelation",
    "status": "mapped",
-   "elf": "0x4365b40",
+   "elf": "0x43748a8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -806,7 +773,7 @@
    "kind": "vtable",
    "rtti": "29CBoostPartyPopularityRelation",
    "status": "mapped",
-   "elf": "0x4365c10",
+   "elf": "0x4374978",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -818,7 +785,7 @@
    "kind": "vtable",
    "rtti": "18CGuaranteeRelation",
    "status": "mapped",
-   "elf": "0x4365ce0",
+   "elf": "0x4374a48",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -830,7 +797,7 @@
    "kind": "vtable",
    "rtti": "26CNonAggressionPactRelation",
    "status": "mapped",
-   "elf": "0x4365db0",
+   "elf": "0x4374b18",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -842,7 +809,7 @@
    "kind": "vtable",
    "rtti": "18CLendLeaseRelation",
    "status": "mapped",
-   "elf": "0x4365e80",
+   "elf": "0x4374be8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -854,7 +821,7 @@
    "kind": "vtable",
    "rtti": "16CSubjectRelation",
    "status": "mapped",
-   "elf": "0x4366020",
+   "elf": "0x4374d88",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -868,7 +835,7 @@
    "kind": "vtable",
    "rtti": "16CEmbargoRelation",
    "status": "mapped",
-   "elf": "0x4366180",
+   "elf": "0x4374ee8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -880,7 +847,7 @@
    "kind": "vtable",
    "rtti": "12CWorldThreat",
    "status": "mapped",
-   "elf": "0x4366d28",
+   "elf": "0x4375a90",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -893,7 +860,7 @@
    "kind": "vtable",
    "rtti": "N10NDoctrines20CCountryDoctrineViewE",
    "status": "mapped",
-   "elf": "0x43692b8",
+   "elf": "0x4378030",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -907,7 +874,7 @@
    "kind": "vtable",
    "rtti": "N10NDoctrines22CDoctrineSelectionListE",
    "status": "mapped",
-   "elf": "0x4487708",
+   "elf": "0x4497368",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -921,7 +888,7 @@
    "kind": "vtable",
    "rtti": "14CEquipmentType",
    "status": "mapped",
-   "elf": "0x43947c0",
+   "elf": "0x43a3530",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -935,7 +902,7 @@
    "kind": "vtable",
    "rtti": "16CEquipmentModule",
    "status": "mapped",
-   "elf": "0x4395ae8",
+   "elf": "0x43a48b8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -948,7 +915,7 @@
    "kind": "vtable",
    "rtti": "20CEquipmentModuleSlot",
    "status": "mapped",
-   "elf": "0x4395d30",
+   "elf": "0x43a4b00",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -960,7 +927,7 @@
    "kind": "vtable",
    "rtti": "21CEquipmentVariantPool",
    "status": "mapped",
-   "elf": "0x4395da8",
+   "elf": "0x43a4b78",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -974,7 +941,7 @@
    "kind": "vtable",
    "rtti": "17CEquipmentVariant",
    "status": "mapped",
-   "elf": "0x43960f0",
+   "elf": "0x43a4ec0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -988,7 +955,7 @@
    "kind": "vtable",
    "rtti": "8CCountry",
    "status": "mapped",
-   "elf": "0x4396f00",
+   "elf": "0x43a5cd0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1002,7 +969,7 @@
    "kind": "vtable",
    "rtti": "9CProvince",
    "status": "mapped",
-   "elf": "0x4397678",
+   "elf": "0x43a6448",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1014,7 +981,7 @@
    "kind": "vtable",
    "rtti": "6CState",
    "status": "mapped",
-   "elf": "0x43979e8",
+   "elf": "0x43a67b8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1028,7 +995,7 @@
    "kind": "vtable",
    "rtti": "12CWarGoalType",
    "status": "mapped",
-   "elf": "0x439d6a8",
+   "elf": "0x43ac480",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1041,7 +1008,7 @@
    "kind": "vtable",
    "rtti": "5CIdea",
    "status": "mapped",
-   "elf": "0x439d990",
+   "elf": "0x43ac768",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1055,7 +1022,7 @@
    "kind": "vtable",
    "rtti": "16CPoliticalStatus",
    "status": "mapped",
-   "elf": "0x439ede8",
+   "elf": "0x43adbc0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1069,7 +1036,7 @@
    "kind": "vtable",
    "rtti": "13CPowerBalance",
    "status": "mapped",
-   "elf": "0x439f000",
+   "elf": "0x43addd8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1081,7 +1048,7 @@
    "kind": "vtable",
    "rtti": "19CPowerBalanceSystem",
    "status": "mapped",
-   "elf": "0x439f060",
+   "elf": "0x43ade38",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1093,7 +1060,7 @@
    "kind": "vtable",
    "rtti": "21CPowerBalanceTemplate",
    "status": "mapped",
-   "elf": "0x439f3f0",
+   "elf": "0x43ae1c8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1105,7 +1072,7 @@
    "kind": "vtable",
    "rtti": "18CPowerBalanceRange",
    "status": "mapped",
-   "elf": "0x439f488",
+   "elf": "0x43ae260",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1117,7 +1084,7 @@
    "kind": "vtable",
    "rtti": "17CPowerBalanceSide",
    "status": "mapped",
-   "elf": "0x439f528",
+   "elf": "0x43ae300",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1129,7 +1096,7 @@
    "kind": "vtable",
    "rtti": "N23NIndustrialOrganisation21COrganisationDatabaseE",
    "status": "mapped",
-   "elf": "0x43a0b90",
+   "elf": "0x43af9b8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1141,7 +1108,7 @@
    "kind": "vtable",
    "rtti": "N23NIndustrialOrganisation11CTraitBonusE",
    "status": "mapped",
-   "elf": "0x43a1128",
+   "elf": "0x43aff50",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1153,7 +1120,7 @@
    "kind": "vtable",
    "rtti": "23CMilitaryProductionLine",
    "status": "mapped",
-   "elf": "0x448b358",
+   "elf": "0x449afd0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1167,7 +1134,7 @@
    "kind": "vtable",
    "rtti": "20CNavalProductionLine",
    "status": "mapped",
-   "elf": "0x448b4d8",
+   "elf": "0x449b150",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1179,7 +1146,7 @@
    "kind": "vtable",
    "rtti": "15CProductionLine",
    "status": "mapped",
-   "elf": "0x43a17e8",
+   "elf": "0x43b0610",
    "confidence": "medium",
    "notes": [
     "slot count differs (macho 11, elf 24)"
@@ -1195,7 +1162,7 @@
    "kind": "vtable",
    "rtti": "22CConsumerGoodsConsumer",
    "status": "mapped",
-   "elf": "0x448ba78",
+   "elf": "0x449b6f0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1208,7 +1175,7 @@
    "kind": "vtable",
    "rtti": "24CSpecialProjectsConsumer",
    "status": "mapped",
-   "elf": "0x448bab8",
+   "elf": "0x449b730",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1219,7 +1186,7 @@
    "kind": "vtable",
    "rtti": "27CLicensedProductionConsumer",
    "status": "mapped",
-   "elf": "0x448baf8",
+   "elf": "0x449b770",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1230,7 +1197,7 @@
    "kind": "vtable",
    "rtti": "14CTradeConsumer",
    "status": "mapped",
-   "elf": "0x448bb38",
+   "elf": "0x449b7b0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1241,7 +1208,7 @@
    "kind": "vtable",
    "rtti": "24CContractPaymentConsumer",
    "status": "mapped",
-   "elf": "0x43a1ac8",
+   "elf": "0x43b08f0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1252,7 +1219,7 @@
    "kind": "vtable",
    "rtti": "17CDeploymentStatus",
    "status": "mapped",
-   "elf": "0x43a1c98",
+   "elf": "0x43b0ac0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1264,7 +1231,7 @@
    "kind": "vtable",
    "rtti": "27CMilitaryDeploymentConveyor",
    "status": "mapped",
-   "elf": "0x43a2380",
+   "elf": "0x43b11a8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1276,7 +1243,7 @@
    "kind": "vtable",
    "rtti": "17CProductionStatus",
    "status": "mapped",
-   "elf": "0x43a2450",
+   "elf": "0x43b1278",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1290,7 +1257,7 @@
    "kind": "vtable",
    "rtti": "23CProductionResourceCost",
    "status": "mapped",
-   "elf": "0x43a27b8",
+   "elf": "0x43b15e0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1303,7 +1270,7 @@
    "kind": "vtable",
    "rtti": "38CGenericDefaultConfirmationPopUpWindow",
    "status": "mapped",
-   "elf": "0x43578f0",
+   "elf": "0x43665a0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1317,7 +1284,7 @@
    "kind": "vtable",
    "rtti": "N8NProject8CProgramE",
    "status": "mapped",
-   "elf": "0x43a6978",
+   "elf": "0x43b57a0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1329,7 +1296,7 @@
    "kind": "vtable",
    "rtti": "N8NProject8CProjectE",
    "status": "mapped",
-   "elf": "0x43a6ae8",
+   "elf": "0x43b5910",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1341,7 +1308,7 @@
    "kind": "vtable",
    "rtti": "N8NProject16CProjectTemplateE",
    "status": "mapped",
-   "elf": "0x448f900",
+   "elf": "0x449f628",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1353,7 +1320,7 @@
    "kind": "vtable",
    "rtti": "N8NProject15SProjectHistoryE",
    "status": "mapped",
-   "elf": "0x43a8a88",
+   "elf": "0x43b78b0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1366,7 +1333,7 @@
    "kind": "vtable",
    "rtti": "N8NProject12CProjectPoolE",
    "status": "mapped",
-   "elf": "0x43a8b18",
+   "elf": "0x43b7940",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1378,7 +1345,7 @@
    "kind": "vtable",
    "rtti": "N8NProject19CSimpleProjectStateE",
    "status": "mapped",
-   "elf": "0x43a8dc8",
+   "elf": "0x43b7bf0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1391,7 +1358,7 @@
    "kind": "vtable",
    "rtti": "N8NProject20CProjectStateMachineE",
    "status": "mapped",
-   "elf": "0x43a8c60",
+   "elf": "0x43b7a88",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1403,7 +1370,7 @@
    "kind": "vtable",
    "rtti": "N8NProject14CProgramStatusE",
    "status": "mapped",
-   "elf": "0x43a8e48",
+   "elf": "0x43b7c70",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1415,7 +1382,7 @@
    "kind": "vtable",
    "rtti": "N8NProject3NUi18CFacilitiesTabViewE",
    "status": "mapped",
-   "elf": "0x448fbb8",
+   "elf": "0x449f8e0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1427,7 +1394,7 @@
    "kind": "vtable",
    "rtti": "N8NProject3NUi12CProgramItemE",
    "status": "mapped",
-   "elf": "0x43a9360",
+   "elf": "0x43b8188",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1440,7 +1407,7 @@
    "kind": "vtable",
    "rtti": "N8NProject3NUi14CScientistItemE",
    "status": "mapped",
-   "elf": "0x44902d8",
+   "elf": "0x44a0000",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1453,7 +1420,7 @@
    "kind": "vtable",
    "rtti": "N8NProject3NUi16CScientistRosterE",
    "status": "mapped",
-   "elf": "0x43a9698",
+   "elf": "0x43b84c0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1465,7 +1432,7 @@
    "kind": "vtable",
    "rtti": "N8NProject3NUi12CProgramViewE",
    "status": "mapped",
-   "elf": "0x43a9768",
+   "elf": "0x43b8590",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1478,7 +1445,7 @@
    "kind": "vtable",
    "rtti": "N8NProject3NUi12CProjectItemE",
    "status": "mapped",
-   "elf": "0x43a9b70",
+   "elf": "0x43b8998",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1491,7 +1458,7 @@
    "kind": "vtable",
    "rtti": "N8NProject3NUi23CRecruitScientistWindowE",
    "status": "mapped",
-   "elf": "0x43aa408",
+   "elf": "0x43b9230",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1505,7 +1472,7 @@
    "kind": "vtable",
    "rtti": "20CCountrySupplySystem",
    "status": "mapped",
-   "elf": "0x43aa9c0",
+   "elf": "0x43b97e8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1518,7 +1485,7 @@
    "kind": "vtable",
    "rtti": "20CProvinceRailwayInfo",
    "status": "mapped",
-   "elf": "0x43ab4b0",
+   "elf": "0x43ba2d8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1531,7 +1498,7 @@
    "kind": "vtable",
    "rtti": "15CRailwayManager",
    "status": "mapped",
-   "elf": "0x43ab510",
+   "elf": "0x43ba338",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1544,7 +1511,7 @@
    "kind": "vtable",
    "rtti": "13CSupplySystem",
    "status": "mapped",
-   "elf": "0x43ab5a0",
+   "elf": "0x43ba3c8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1557,7 +1524,7 @@
    "kind": "vtable",
    "rtti": "17CCountryResources",
    "status": "mapped",
-   "elf": "0x43adf60",
+   "elf": "0x43bcd88",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1569,7 +1536,7 @@
    "kind": "vtable",
    "rtti": "11CArmyLeader",
    "status": "mapped",
-   "elf": "0x43dcb40",
+   "elf": "0x43eb9a8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1583,7 +1550,7 @@
    "kind": "vtable",
    "rtti": "12CEventWindow",
    "status": "mapped",
-   "elf": "0x44964c0",
+   "elf": "0x44a6228",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1597,7 +1564,7 @@
    "kind": "vtable",
    "rtti": "15CAirBaseMapIcon",
    "status": "mapped",
-   "elf": "0x43def60",
+   "elf": "0x43eddc8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1610,7 +1577,7 @@
    "kind": "vtable",
    "rtti": "24CEquipmentModuleSlotView",
    "status": "mapped",
-   "elf": "0x44c8730",
+   "elf": "0x44d8700",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1622,7 +1589,7 @@
    "kind": "vtable",
    "rtti": "22CEquipmentDesignerView",
    "status": "mapped",
-   "elf": "0x449e1d0",
+   "elf": "0x44adf80",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1634,7 +1601,7 @@
    "kind": "vtable",
    "rtti": "21CEquipmentModuleEntry",
    "status": "mapped",
-   "elf": "0x44c8bc8",
+   "elf": "0x44d8b98",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1646,7 +1613,7 @@
    "kind": "vtable",
    "rtti": "24CNationalFocusInfoWindow",
    "status": "mapped",
-   "elf": "0x449fac8",
+   "elf": "0x44af880",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1660,7 +1627,7 @@
    "kind": "vtable",
    "rtti": "22CNationalFocusTreeItem",
    "status": "mapped",
-   "elf": "0x43e6918",
+   "elf": "0x43f5780",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1674,7 +1641,7 @@
    "kind": "vtable",
    "rtti": "18CNationalFocusView",
    "status": "mapped",
-   "elf": "0x43e69f8",
+   "elf": "0x43f5860",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1688,7 +1655,7 @@
    "kind": "vtable",
    "rtti": "N20NInternationalMarket31CCountryInternationalMarketViewE",
    "status": "mapped",
-   "elf": "0x44a0078",
+   "elf": "0x44afe30",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1702,7 +1669,7 @@
    "kind": "vtable",
    "rtti": "24COperationOverviewWindow",
    "status": "mapped",
-   "elf": "0x44a3910",
+   "elf": "0x44b36c8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1716,7 +1683,7 @@
    "kind": "vtable",
    "rtti": "26CAgencyLogoSelectionWindow",
    "status": "mapped",
-   "elf": "0x44a48c0",
+   "elf": "0x44b4678",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1730,7 +1697,7 @@
    "kind": "vtable",
    "rtti": "21CAgencyUpgradesWindow",
    "status": "mapped",
-   "elf": "0x43e8bd0",
+   "elf": "0x43f7a38",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1744,7 +1711,7 @@
    "kind": "vtable",
    "rtti": "30CCountryIntelligenceAgencyView",
    "status": "mapped",
-   "elf": "0x43e9348",
+   "elf": "0x43f81b0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1758,7 +1725,7 @@
    "kind": "vtable",
    "rtti": "19COperativeBottomBar",
    "status": "mapped",
-   "elf": "0x44a5bc0",
+   "elf": "0x44b5978",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1772,7 +1739,7 @@
    "kind": "vtable",
    "rtti": "18COperativeOrderBar",
    "status": "mapped",
-   "elf": "0x44a6598",
+   "elf": "0x44b6350",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1786,7 +1753,7 @@
    "kind": "vtable",
    "rtti": "22CPeaceConferenceWindow",
    "status": "mapped",
-   "elf": "0x43e9c40",
+   "elf": "0x43f8aa8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1798,7 +1765,7 @@
    "kind": "vtable",
    "rtti": "N23NIndustrialOrganisation21COrganisationListItemE",
    "status": "mapped",
-   "elf": "0x44cc3b0",
+   "elf": "0x44dc380",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1812,7 +1779,7 @@
    "kind": "vtable",
    "rtti": "N23NIndustrialOrganisation23COrganisationListWindowE",
    "status": "mapped",
-   "elf": "0x44a8688",
+   "elf": "0x44b8440",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1826,7 +1793,7 @@
    "kind": "vtable",
    "rtti": "N23NIndustrialOrganisation13CPolicyWindowE",
    "status": "mapped",
-   "elf": "0x44cc928",
+   "elf": "0x44dc8f8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1840,7 +1807,7 @@
    "kind": "vtable",
    "rtti": "N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE",
    "status": "mapped",
-   "elf": "0x44a8ad0",
+   "elf": "0x44b8888",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1851,7 +1818,7 @@
    "kind": "vtable",
    "rtti": "N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE",
    "status": "mapped",
-   "elf": "0x44a8af8",
+   "elf": "0x44b88b0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1862,7 +1829,7 @@
    "kind": "vtable",
    "rtti": "21CTechnologyInfoWindow",
    "status": "mapped",
-   "elf": "0x44a9750",
+   "elf": "0x44b9500",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1876,7 +1843,7 @@
    "kind": "vtable",
    "rtti": "23CTechnologyTreeTechItem",
    "status": "mapped",
-   "elf": "0x43eb2e8",
+   "elf": "0x43fa150",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1890,7 +1857,7 @@
    "kind": "vtable",
    "rtti": "17CResearchSlotItem",
    "status": "mapped",
-   "elf": "0x43eb7e0",
+   "elf": "0x43fa648",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1902,7 +1869,7 @@
    "kind": "vtable",
    "rtti": "20CAcceptCommandDialog",
    "status": "mapped",
-   "elf": "0x43ebf20",
+   "elf": "0x43fad88",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1916,7 +1883,7 @@
    "kind": "vtable",
    "rtti": "32CConfirmCancelNavyActivityDialog",
    "status": "mapped",
-   "elf": "0x43ec268",
+   "elf": "0x43fb0d0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1928,7 +1895,7 @@
    "kind": "vtable",
    "rtti": "11CArmiesView",
    "status": "mapped",
-   "elf": "0x43ec708",
+   "elf": "0x43fb570",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1940,7 +1907,7 @@
    "kind": "vtable",
    "rtti": "14CArmyBadgeView",
    "status": "mapped",
-   "elf": "0x43ec770",
+   "elf": "0x43fb5d8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1954,7 +1921,7 @@
    "kind": "vtable",
    "rtti": "21CArmyDivisionListView",
    "status": "mapped",
-   "elf": "0x43ec798",
+   "elf": "0x43fb600",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1966,7 +1933,7 @@
    "kind": "vtable",
    "rtti": "17CArmyDivisionView",
    "status": "mapped",
-   "elf": "0x43ec830",
+   "elf": "0x43fb698",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1980,7 +1947,7 @@
    "kind": "vtable",
    "rtti": "22CArmyLeaderTraitWindow",
    "status": "mapped",
-   "elf": "0x43ee068",
+   "elf": "0x43fced0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -1991,7 +1958,7 @@
    "kind": "vtable",
    "rtti": "24CChangeGroupLeaderDialog",
    "status": "mapped",
-   "elf": "0x44abaf8",
+   "elf": "0x44bb8a8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2003,7 +1970,7 @@
    "kind": "vtable",
    "rtti": "23CChangeNavyLeaderDialog",
    "status": "mapped",
-   "elf": "0x44abc28",
+   "elf": "0x44bb9d8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2015,7 +1982,7 @@
    "kind": "vtable",
    "rtti": "36CCountryConstructionViewBuildingItem",
    "status": "mapped",
-   "elf": "0x44adce0",
+   "elf": "0x44bda90",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2029,7 +1996,7 @@
    "kind": "vtable",
    "rtti": "22CCountryDeploymentView",
    "status": "mapped",
-   "elf": "0x44afe70",
+   "elf": "0x44bfc20",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2041,7 +2008,7 @@
    "kind": "vtable",
    "rtti": "21CCountryDiplomacyView",
    "status": "mapped",
-   "elf": "0x43eedb0",
+   "elf": "0x43fdc18",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2053,7 +2020,7 @@
    "kind": "vtable",
    "rtti": "20CCountryPoliticsView",
    "status": "mapped",
-   "elf": "0x43f17a8",
+   "elf": "0x4400610",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2067,7 +2034,7 @@
    "kind": "vtable",
    "rtti": "25CDiplomacyPopupWindowBase",
    "status": "mapped",
-   "elf": "0x44b4f60",
+   "elf": "0x44c4d10",
    "confidence": "medium",
    "notes": [
     "slot count differs (macho 13, elf 19)"
@@ -2081,7 +2048,7 @@
    "kind": "vtable",
    "rtti": "23CStandardDiplomacyPopup",
    "status": "mapped",
-   "elf": "0x44b5088",
+   "elf": "0x44c4e38",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2094,7 +2061,7 @@
    "kind": "vtable",
    "rtti": "26CScriptedGUIDiplomacyPopup",
    "status": "mapped",
-   "elf": "0x44b51b0",
+   "elf": "0x44c4f60",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2107,7 +2074,7 @@
    "kind": "vtable",
    "rtti": "32CIncomingLendLeaseDiplomacyPopup",
    "status": "mapped",
-   "elf": "0x44b52d8",
+   "elf": "0x44c5088",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2120,7 +2087,7 @@
    "kind": "vtable",
    "rtti": "30CForeignManpowerDiplomacyPopup",
    "status": "mapped",
-   "elf": "0x44b5400",
+   "elf": "0x44c51b0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2133,7 +2100,7 @@
    "kind": "vtable",
    "rtti": "23CDismantleFactionDialog",
    "status": "mapped",
-   "elf": "0x43f7960",
+   "elf": "0x44067c8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2145,7 +2112,7 @@
    "kind": "vtable",
    "rtti": "29CEquipmentUpgradeDesignerView",
    "status": "mapped",
-   "elf": "0x44b5df0",
+   "elf": "0x44c5ba0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2157,7 +2124,7 @@
    "kind": "vtable",
    "rtti": "31CEquipmentUpgradeDesignerWindow",
    "status": "mapped",
-   "elf": "0x44b5e18",
+   "elf": "0x44c5bc8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2169,7 +2136,7 @@
    "kind": "vtable",
    "rtti": "9CFindView",
    "status": "mapped",
-   "elf": "0x44b66d0",
+   "elf": "0x44c6480",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2182,7 +2149,7 @@
    "kind": "vtable",
    "rtti": "16CLeaderGroupView",
    "status": "mapped",
-   "elf": "0x43fa838",
+   "elf": "0x44096a0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2196,7 +2163,7 @@
    "kind": "vtable",
    "rtti": "18CPoliticalIdeaItem",
    "status": "mapped",
-   "elf": "0x43ff488",
+   "elf": "0x440e2c0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2210,7 +2177,7 @@
    "kind": "vtable",
    "rtti": "28CPoliticalSelectableIdeaItem",
    "status": "mapped",
-   "elf": "0x43ff538",
+   "elf": "0x440e398",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2224,7 +2191,7 @@
    "kind": "vtable",
    "rtti": "26CPoliticsIdeaCategoryEntry",
    "status": "mapped",
-   "elf": "0x43ff6f8",
+   "elf": "0x440e558",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2238,7 +2205,7 @@
    "kind": "vtable",
    "rtti": "31CDefaultConfirmationPopUpWindow",
    "status": "mapped",
-   "elf": "0x43ffdf8",
+   "elf": "0x440ec58",
    "confidence": "medium",
    "notes": [
     "slot count differs (macho 17, elf 21)"
@@ -2252,7 +2219,7 @@
    "kind": "vtable",
    "rtti": "28CResearchFinishedPopUpWindow",
    "status": "mapped",
-   "elf": "0x4400228",
+   "elf": "0x440f088",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2264,7 +2231,7 @@
    "kind": "vtable",
    "rtti": "31CIntelAgencyFinishedPopUpWindow",
    "status": "mapped",
-   "elf": "0x4400340",
+   "elf": "0x440f1a0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2277,7 +2244,7 @@
    "kind": "vtable",
    "rtti": "34CSpecialProjectFinishedPopUpWindow",
    "status": "mapped",
-   "elf": "0x4400458",
+   "elf": "0x440f2b8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2290,7 +2257,7 @@
    "kind": "vtable",
    "rtti": "34CSpecialProjectCapturedPopUpWindow",
    "status": "mapped",
-   "elf": "0x4400570",
+   "elf": "0x440f3d0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2303,7 +2270,7 @@
    "kind": "vtable",
    "rtti": "24CConfirmationPopUpWindow",
    "status": "mapped",
-   "elf": "0x4400688",
+   "elf": "0x440f4e8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2316,7 +2283,7 @@
    "kind": "vtable",
    "rtti": "25CFocusFinishedPopUpWindow",
    "status": "mapped",
-   "elf": "0x44007a0",
+   "elf": "0x440f600",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2328,7 +2295,7 @@
    "kind": "vtable",
    "rtti": "24CPeaceSummaryPopUpWindow",
    "status": "mapped",
-   "elf": "0x44008b8",
+   "elf": "0x440f718",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2340,7 +2307,7 @@
    "kind": "vtable",
    "rtti": "26CProductionEquipmentWindow",
    "status": "mapped",
-   "elf": "0x44bf260",
+   "elf": "0x44cf010",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2352,7 +2319,7 @@
    "kind": "vtable",
    "rtti": "27CProductionLineMilitaryItem",
    "status": "mapped",
-   "elf": "0x4402728",
+   "elf": "0x4411588",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2366,7 +2333,7 @@
    "kind": "vtable",
    "rtti": "24CProductionLineNavalItem",
    "status": "mapped",
-   "elf": "0x4402870",
+   "elf": "0x44116d0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2378,7 +2345,7 @@
    "kind": "vtable",
    "rtti": "30CReassignFullOrdersGroupDialog",
    "status": "mapped",
-   "elf": "0x44055a0",
+   "elf": "0x4414400",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2390,7 +2357,7 @@
    "kind": "vtable",
    "rtti": "23CSurrenderedPopupWindow",
    "status": "mapped",
-   "elf": "0x4409248",
+   "elf": "0x44180a8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2403,7 +2370,7 @@
    "kind": "vtable",
    "rtti": "7CTopBar",
    "status": "mapped",
-   "elf": "0x4409e70",
+   "elf": "0x4418cd0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2416,7 +2383,7 @@
    "kind": "vtable",
    "rtti": "17CTradeOfferWindow",
    "status": "mapped",
-   "elf": "0x44c1b10",
+   "elf": "0x44d18c0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2429,7 +2396,7 @@
    "kind": "vtable",
    "rtti": "19CConfirmDeleteUnits",
    "status": "mapped",
-   "elf": "0x440a368",
+   "elf": "0x44191c8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2441,7 +2408,7 @@
    "kind": "vtable",
    "rtti": "33COperativeLeaderRecruitmentWindow",
    "status": "mapped",
-   "elf": "0x440bba0",
+   "elf": "0x441aa00",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2455,7 +2422,7 @@
    "kind": "vtable",
    "rtti": "34COperativeLeaderForOperationWindow",
    "status": "mapped",
-   "elf": "0x440bcf0",
+   "elf": "0x441ab50",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2469,7 +2436,7 @@
    "kind": "vtable",
    "rtti": "24CWorldTensionPopUpWindow",
    "status": "mapped",
-   "elf": "0x440fa18",
+   "elf": "0x441e878",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2481,7 +2448,7 @@
    "kind": "vtable",
    "rtti": "27CCountryArmyOfficerCorpView",
    "status": "mapped",
-   "elf": "0x4410128",
+   "elf": "0x441ef88",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2495,7 +2462,7 @@
    "kind": "vtable",
    "rtti": "30CCountryCharacterSelectionItem",
    "status": "mapped",
-   "elf": "0x4410948",
+   "elf": "0x441f7a8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2509,7 +2476,7 @@
    "kind": "vtable",
    "rtti": "27CCommandStructureLeaderView",
    "status": "mapped",
-   "elf": "0x4410f50",
+   "elf": "0x441fdb0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2523,7 +2490,7 @@
    "kind": "vtable",
    "rtti": "5CIcon",
    "status": "mapped",
-   "elf": "0x44e2d90",
+   "elf": "0x44f2d90",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2537,7 +2504,7 @@
    "kind": "vtable",
    "rtti": "15CButtonStandard",
    "status": "mapped",
-   "elf": "0x44e54f0",
+   "elf": "0x44f54f0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2551,7 +2518,7 @@
    "kind": "vtable",
    "rtti": "9CCheckBox",
    "status": "mapped",
-   "elf": "0x44e5e38",
+   "elf": "0x44f5e38",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2562,7 +2529,7 @@
    "kind": "vtable",
    "rtti": "16CContainerWindow",
    "status": "mapped",
-   "elf": "0x44e62b0",
+   "elf": "0x44f62b0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2576,7 +2543,7 @@
    "kind": "vtable",
    "rtti": "8CEditBox",
    "status": "mapped",
-   "elf": "0x44e7dd0",
+   "elf": "0x44f7dd0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2589,7 +2556,7 @@
    "kind": "vtable",
    "rtti": "20CFrameAnimatedSprite",
    "status": "mapped",
-   "elf": "0x44e95e0",
+   "elf": "0x44f95e0",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2600,7 +2567,7 @@
    "kind": "vtable",
    "rtti": "18CInstantTextObject",
    "status": "mapped",
-   "elf": "0x44eaee8",
+   "elf": "0x44faee8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2613,7 +2580,7 @@
    "kind": "vtable",
    "rtti": "14CSmoothListbox",
    "status": "mapped",
-   "elf": "0x44f47c0",
+   "elf": "0x4504618",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2625,7 +2592,7 @@
    "kind": "vtable",
    "rtti": "7CSprite",
    "status": "mapped",
-   "elf": "0x44f51d8",
+   "elf": "0x45051d8",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2639,7 +2606,7 @@
    "kind": "vtable",
    "rtti": "16CStandardGridBox",
    "status": "mapped",
-   "elf": "0x44f5730",
+   "elf": "0x4505730",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -2653,7 +2620,7 @@
    "kind": "vtable",
    "rtti": "11CTextSprite",
    "status": "mapped",
-   "elf": "0x44f7818",
+   "elf": "0x4507818",
    "confidence": "high",
    "notes": [],
    "used": [
@@ -11213,14 +11180,14 @@
   "CCountryDiplomacyView+0x3ea8"
  ],
  "target": {
-  "file": "hoi4",
-  "sha256": "0ad0c8cad5c8f65d86750454afd79c3f26ba5ca9e0f205a3abfaa8dff96c57a9",
-  "size": 72597688,
+  "file": "/home/lexys/Games/Hearts of Iron IV/game/hoi4",
+  "sha256": "3c0b4f5c3fe764e1d2fa7b9ea204006379da5f268ed7e42d76c5337b2db4934b",
+  "size": 72663240,
   "system": "linux",
   "format": "elf",
-  "build_id": "8e7ff8b3de4402d28ada7f7c976e7464e1fbe458",
-  "game_version": "1.20.1.0",
-  "version_label": "Operation Postern v1.20.1.0.0fd1 (724a)",
+  "build_id": "8d5e5501c2fcc451d2282aa206373fe0c6b4a770",
+  "game_version": "1.20.2.0",
+  "version_label": "Operation Postern v1.20.2.0.25c1 (1ca0)",
   "canonical": false
  },
  "static_check": {

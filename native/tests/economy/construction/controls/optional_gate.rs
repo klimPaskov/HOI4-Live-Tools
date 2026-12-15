@@ -6,7 +6,7 @@ fn owned_gate(button: u64, parent: u64, descend: u8) -> Fixture {
     let mut f = controls_fixture();
     f.word(button + 0x1a8, POSITION);
     f.word(parent + 0xe78, POSITION);
-    f.word(POSITION, BASE + 0x44e6a58);
+    f.word(POSITION, BASE + 0x44f6a58);
     // No other position payload is mapped: only the admitted byte is needed.
     f.put(POSITION + 0x128, &[descend]);
     f

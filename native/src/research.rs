@@ -28,14 +28,14 @@ pub(crate) struct Layout {
 }
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
-    database_vtable: 0x43ad108,
-    template_vtable: 0x43ad078,
+    database_vtable: 0x43bbf30,
+    template_vtable: 0x43bbea0,
     database_templates: 0x48,
     template_index: 0x30,
     template_threshold: 0x3cc,
-    technology_vtable: 0x43ac798,
-    status_vtable: 0x43ac898,
-    slot_vtable: 0x43ac838,
+    technology_vtable: 0x43bb5c0,
+    status_vtable: 0x43bb6c0,
+    slot_vtable: 0x43bb660,
 };
 /// macOS Mach-O 089EA519 (libc++), mapped live on 18 October 2026: vtables by
 /// RTTI name, template index/array moved by the 24-byte key string, threshold

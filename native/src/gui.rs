@@ -13,20 +13,23 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 fn point_source(r: &Reader<'_>, base: u64, receiver: u64) -> Result<Value> {
     let unavailable = |reason| json!({"getter_source_layout_verified":false,"reason":reason});
-    if receiver == 0 || r.u64(receiver)? != base + 0x44faf38 {
+    if receiver == 0 || r.u64(receiver)? != base + 0x450af38 {
         return Ok(unavailable("receiver_layout_unavailable"));
     }
     // Constructor-proved CPdxMouse primary +c8 tail-calls the packed point
     // wrapper. Its incoming byte arguments are overwritten, not returned.
-    if r.u64(base + 0x44faf38 + 0xc8)? != base + 0x311f650 {
+    if r.u64(base + 0x450af38 + 0xc8)? != base + 0x7ffd_0020_0000 {
         return Ok(unavailable("receiver_getter_unavailable"));
     }
     // SDL_DYNAMIC_API can replace this implementation. Never infer globals
     // from the initial ELF relocation or invoke its lazy initializer.
-    if r.u64(base + 0x452f008)? != base + 0x3186960 {
+    if r.u64(base + 0x7ffd_0009_0000)? != base + 0x7ffd_0021_0000 {
         return Ok(unavailable("builtin_point_source_unavailable"));
     }
-    let point = [r.i32(base + 0x47da960)?, r.i32(base + 0x47da964)?];
+    let point = [
+        r.i32(base + 0x7ffd_0001_0000)?,
+        r.i32(base + 0x7ffd_0002_0000)?,
+    ];
     if point.iter().any(|v| v.unsigned_abs() > 1_000_000) {
         return Err(Error::new(
             "invalid_gui_geometry",
@@ -61,7 +64,7 @@ fn source_window(r: &Reader<'_>, base: u64, dimensions: &[i32]) -> Result<Value>
             return Ok(unavailable("x11_driver_layout_unavailable"));
         }
     }
-    let window = r.u64(base + 0x47da958)?;
+    let window = r.u64(base + 0x7ffd_000a_0000)?;
     if window == 0 {
         return Ok(unavailable("input_window_focus_unavailable"));
     }
@@ -123,7 +126,10 @@ fn source_window(r: &Reader<'_>, base: u64, dimensions: &[i32]) -> Result<Value>
             "Bounded native input window ID required",
         ));
     }
-    let relative = [r.i32(base + 0x47da984)?, r.i32(base + 0x47da988)?];
+    let relative = [
+        r.i32(base + 0x7ffd_000b_0000)?,
+        r.i32(base + 0x7ffd_000c_0000)?,
+    ];
     Ok(
         json!({"association_available":true,"association_scope":"builtin input focus and reciprocal X11 driver registry","native_window_id":xid,"window_dimensions":size,"graphics_dimensions_match":size==dimensions[..2],"relative_mode_raw":relative,"normal_absolute_mode":relative==[0,0],"owned_os_window_verified":false,"client_origin_verified":false,"fresh_event_verified":false}),
     )
@@ -193,9 +199,9 @@ fn input_geometry_from_reader_with_source(
             "Optional source-point observation requires the reviewed Mac layout",
         ));
     }
-    let gs = r.u64(base + 0x45a6a00)?;
-    let idler = r.u64(base + 0x45a6918)?;
-    if r.u64(gs)? != base + 0x4465768 || r.u64(idler)? != base + 0x4467770 {
+    let gs = r.u64(base + 0x454d360)?;
+    let idler = r.u64(base + 0x7ffd_0003_0000)?;
+    if r.u64(gs)? != base + 0x4474b68 || r.u64(idler)? != base + 0x4476b98 {
         return Err(Error::new("campaign_unavailable", "In-game GUI required"));
     }
     // CGameGui's constructor calls CGui at offset zero, then installs its own
@@ -203,14 +209,14 @@ fn input_geometry_from_reader_with_source(
     // CGui stores CGraphics at +b8; the game-derived graphics constructor
     // installs CGameGraphics, also published by the graphics global setter.
     let gui = r.u64(idler + 0x4f8)?;
-    let graphics = r.u64(base + 0x47166a8)?;
-    if r.u64(gui)? != base + 0x4411218 {
+    let graphics = r.u64(base + 0x7ffd_0006_0000)?;
+    if r.u64(gui)? != base + 0x4420078 {
         return Err(Error::new(
             "gui_unavailable",
             "Exact primary CGameGui required",
         ));
     }
-    if r.u64(graphics)? != base + 0x43de4d0 {
+    if r.u64(graphics)? != base + 0x43ed338 {
         return Err(Error::new(
             "gui_unavailable",
             "Exact primary CGameGraphics required",
@@ -292,15 +298,15 @@ fn input_geometry_from_reader_with_source(
         source_point["logical_cache_equivalent"] = json!(logical == point);
         source_point["window_association"] = source_window(r, base, &dims)?;
     }
-    if r.u64(base + 0x45a6a00)? != gs
-        || r.u64(base + 0x45a6918)? != idler
-        || r.u64(gs)? != base + 0x4465768
-        || r.u64(idler)? != base + 0x4467770
+    if r.u64(base + 0x454d360)? != gs
+        || r.u64(base + 0x7ffd_0003_0000)? != idler
+        || r.u64(gs)? != base + 0x4474b68
+        || r.u64(idler)? != base + 0x4476b98
         || r.u64(idler + 0x4f8)? != gui
-        || r.u64(base + 0x47166a8)? != graphics
-        || r.u64(gui)? != base + 0x4411218
+        || r.u64(base + 0x7ffd_0006_0000)? != graphics
+        || r.u64(gui)? != base + 0x4420078
         || r.u64(gui + 0xb8)? != graphics
-        || r.u64(graphics)? != base + 0x43de4d0
+        || r.u64(graphics)? != base + 0x43ed338
         || r.read(graphics + 0x40, 8)? != pointer
         || r.read(graphics + 0x178, 16)? != dimensions
         || r.read(graphics + 0x1d0, 16)? != scales

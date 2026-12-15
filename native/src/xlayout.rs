@@ -148,12 +148,13 @@ impl Table {
 /// below 2^64.
 pub(crate) const UNMAPPED: u64 = 1 << 47;
 
-/// Table for the Linux build (HOI4 1.20.1.0, GNU build ID 8e7ff8b3): `scripts/game_migrate.py` against
-/// the macOS key build, joined with the 1.20.0.0 table moved by `scripts/linux_build_migrate.py --table`
-/// (the move wins where they differ: its values are the 1.20.0.0 ones, several confirmed live); entries
-/// neither could confirm are left out.
+/// Table for the Linux build (HOI4 1.20.2.0, GNU build ID 8d5e5501): the 1.20.1.0 table (itself
+/// `scripts/game_migrate.py` against the macOS key build, joined with the 1.20.0.0 table moved by
+/// `scripts/linux_build_migrate.py --table`) with its vtable values remapped to this build by RTTI
+/// name and ordinal; the three casualties-trigger functions could not be located in this build and
+/// are left out, so their reads fail with `layout_unmapped`.
 const LINUX_TABLE: Option<&str> = Some(include_str!(
-    "../layouts/linux-8e7ff8b3de4402d28ada7f7c976e7464e1fbe458.json"
+    "../layouts/linux-8d5e5501c2fcc451d2282aa206373fe0c6b4a770.json"
 ));
 
 /// Development builds only (`--features dev-table`, never in releases): the

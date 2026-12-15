@@ -38,7 +38,7 @@ pub(crate) fn observe(
             "Start Standard must belong to own registry",
         ));
     }
-    if r.u64(button + 0x80)? != base + 0x44e58d0 {
+    if r.u64(button + 0x80)? != base + 0x44f58d0 {
         out["reason"] = json!("observer_layout_unavailable");
         return Ok(out);
     }
@@ -114,13 +114,25 @@ pub(crate) fn observe(
     // Only the witnessed selected-event branch is locally equivalent. Other
     // event kinds may differ; this is not global routing or input authority.
     for (glue, offset, manager, invoker, member) in [
-        (panel + 0x2a8, 0x28, 0x283a060, 0x283a030, 0x282ffe0),
-        (panel + 0x530, 0x228, 0x283a100, 0x283a0d0, 0x2839080),
+        (
+            panel + 0x2a8,
+            0x28,
+            0x7ffd_0022_0000,
+            0x7ffd_0023_0000,
+            0x7ffd_0027_0000,
+        ),
+        (
+            panel + 0x530,
+            0x228,
+            0x7ffd_0025_0000,
+            0x7ffd_0026_0000,
+            0x7ffd_0024_0000,
+        ),
     ] {
         if selected_only && glue == panel + 0x530 {
             continue;
         }
-        if r.u64(glue)? != base + 0x4302598
+        if r.u64(glue)? != base + 0x7ffd_000e_0000
             || r.u64(glue + offset + 0x10)? != base + manager
             || r.u64(glue + offset + 0x18)? != base + invoker
         {
@@ -165,7 +177,7 @@ pub(crate) fn observe(
         return Ok(out);
     }
     let primary = r.u64(renderer)?;
-    if ![0x44f51d8, 0x44e95e0, 0x44ea820, 0x44f7818]
+    if ![0x45051d8, 0x44f95e0, 0x44ea820, 0x4507818]
         .iter()
         .any(|p| primary == base + p)
     {

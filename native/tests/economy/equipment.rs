@@ -13,12 +13,12 @@ fn fixture() -> Fixture {
     f.array(DB + 0x60, ARRAY, 2);
     f.word(ARRAY, SENTINEL);
     f.word(ARRAY + 8, TYPE);
-    f.word(TYPE, BASE + 0x43947c0);
+    f.word(TYPE, BASE + 0x43a3530);
     f.put(TYPE + 8, &INTERN.to_le_bytes());
     f.string(TYPE + 0x10, "infantry_eq_1");
     for (line, variant) in [(0x80000, 0xd0000), (0x81000, 0xe0000), (0x82000, 0xf0000)] {
         f.word(line + 0x88, variant);
-        f.word(variant, BASE + 0x43960f0);
+        f.word(variant, BASE + 0x43a4ec0);
         f.put(variant + 0x14, &INTERN.to_le_bytes());
         f.word(variant + 0x3f0, TYPE);
     }
@@ -191,7 +191,7 @@ fn malformed_names_and_duplicate_selected_keys_never_become_equipment_identity()
     );
     let mut f = fixture();
     f.word(ARRAY, OTHER);
-    f.word(OTHER, BASE + 0x43947c0);
+    f.word(OTHER, BASE + 0x43a3530);
     f.put(OTHER + 8, &(INTERN + 1).to_le_bytes());
     f.string(OTHER + 0x10, "infantry_eq_1");
     f.word(0xf03f0, OTHER);
