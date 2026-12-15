@@ -332,7 +332,7 @@ pub fn allocate(
         if if focused { !focus(s) } else { s.relation != Relation::War } {
             continue;
         }
-        let foes = vec![foe; s.enemy.unwrap_or(0.0).round().max(0.0) as usize];
+        let foes = vec![foe; s.enemy_attack.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize];
         let holders = quota.get(&s.key).map_or(0, |q| q.0);
         // the holders attack with the plan; the package is what has to come on top
         let need = odds::attackers_needed(&foes, Fighter::infantry(), &ground(s), gr, fp.attack_confidence, ap.attack_cap);
@@ -363,7 +363,7 @@ pub fn allocate(
         for &i in &opened {
             let s = &m.segments[i];
             let q = quota[&s.key];
-            let foes = vec![foe; s.enemy.unwrap_or(0.0).round().max(0.0) as usize];
+            let foes = vec![foe; s.enemy_attack.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize];
             let now = gain(s.value, odds::closed_form(&vec![Fighter::infantry(); q.0 + q.1], &foes, &ground(s), gr));
             let next = gain(s.value, odds::closed_form(&vec![Fighter::infantry(); q.0 + q.1 + 1], &foes, &ground(s), gr));
             let d = next - now;
@@ -406,7 +406,7 @@ pub fn allocate(
         // state on the operation's own border)
         out.stretches = m.segments.iter().filter(|s| focus(s)).map(|s| {
             let q = quota.get(&s.key).copied().unwrap_or((0, 0));
-            json!({"key": s.key, "hold": q.0, "attack": q.1, "need": hold_need(s).0, "enemy_seen": s.enemy_seen, "enemy": s.enemy})
+            json!({"key": s.key, "hold": q.0, "attack": q.1, "need": hold_need(s).0, "enemy_seen": s.enemy_seen, "enemy": s.enemy, "enemy_attack": s.enemy_attack})
         }).collect();
         for sc in &out.screens {
             let k = sc["key"].as_str().unwrap_or("");
@@ -1074,6 +1074,28 @@ mod tests {
             .filter(|(d, t)| w.divs[w.div_index[*d]].fast && **t == Task::Attack(axis.clone()))
             .count();
         assert!(fast_on_axis > 0);
+    }
+
+    /// A replay of a recorded war allocation: about 3.5 enemy divisions seen per stretch, the
+    /// enemy reader's mean a little above it, its worst case (the whole unseen reserve
+    /// concentrated) about 21 on every stretch, no own reserve to answer it. Every stretch
+    /// charged the worst case and no allocation funded an attack. Attacks are sized on the
+    /// mean (the reserve counted once across the stretches); holds keep the worst case.
+    #[test]
+    fn attacks_are_sized_on_the_reserve_share_not_the_worst_case() {
+        let mut w = synth::line(6, 120, 3.0);
+        let (m0, _) = run(&w, None);
+        for s in &m0.segments {
+            w.seg_threat.insert(s.key.clone(), (4.5, 21.0, 168));
+        }
+        w.reserve_state = None;
+        let (m, a) = run(&w, None);
+        for s in &m.segments {
+            assert!(s.enemy >= Some(21.0), "the hold keeps the worst case: {:?}", s.enemy);
+            assert_eq!(s.enemy_attack, Some(4.5), "{}", s.key);
+        }
+        let opened = a.quota.values().filter(|q| q.1 > 0).count();
+        assert!(opened >= 1, "an attack is funded against the mean: {:?}", a.quota);
     }
 
     #[test]

@@ -555,6 +555,11 @@ Evidence for each line is named in brackets (W = the work folder of the macOS la
 - **Organisation decides attacks.** Attack with organisation above about 50% of the template's max; rest at about
   30%, resume at about 80%, then attack again all at once on the same axis. Continuous weak attacks lose. Under
   objective strikes a worn army turns to another objective instead of resting in front of the same one (5c).
+- **Size an attack on the enemy expected there, hold against the worst case.** The enemy's unseen reserve
+  can be in one place, not in every place: an attack on a stretch counts what is seen there plus that
+  stretch's share of the reserve, counted once across the front; only a hold assumes the whole reserve
+  could arrive. Charging the whole reserve against every stretch made every attack look hopeless and none
+  was funded.
 - **Exploit what the enemy lacks.** No air force: every fighter and CAS wing over the attack. No anti-tank: armour
   and fast divisions lead breakthroughs and pincers. Weak defence in open terrain: encircle there.
 - **Aim at victory points.** Capitulation comes from lost victory points; the capital and big cities end wars, so
