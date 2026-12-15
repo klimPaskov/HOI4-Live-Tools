@@ -294,6 +294,8 @@ pub fn lanes() -> Vec<Box<dyn Lane>> {
         Box::new(Routed(OfficerCorpsLane::default())),
         // the wings' bases and missions over the units lane's operations (exec_air)
         Box::new(Routed(crate::exec_air::AirLane::default())),
+        // the monthly economy row the loop scores (decides nothing)
+        Box::new(crate::exec_economy::EconomyLane::default()),
     ]
 }
 
