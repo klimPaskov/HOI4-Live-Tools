@@ -664,10 +664,10 @@ fn ms(t: Instant) -> f64 {
 /// `hoi4_snapshot` (contract section 1). `clock` is the server's own overview (date, speed, paused);
 /// `call` runs one read tool through the server (visibility rule included).
 pub fn snapshot(
-    live: &dyn Process,
+    live: &(dyn Process + Sync),
     args: &Map<String, Value>,
     clock: &dyn Fn() -> Result<Value>,
-    call: &dyn Fn(&str, &Value) -> Result<Value>,
+    call: &(dyn Fn(&str, &Value) -> Result<Value> + Sync),
 ) -> Result<Value> {
     for k in args.keys() {
         if ![
@@ -743,14 +743,11 @@ pub fn snapshot(
         }
     })?;
     let capture_ms = ms(t);
-    // the hour's main-thread module reads in one job, before the sections ask them (macOS module); only for a
-    // picture with the sections that ask them (a clock-only snapshot leaves the hour's bundle alone)
-    let t = Instant::now();
-    if wanted.iter().any(|s| matches!(*s, "armies" | "wars" | "divisions")) {
-        image::picture_started(Some(img.date_raw));
-    }
-    let bundle_ms = ms(t);
     let clock_body = clock()?;
+    // the hour's main-thread module reads in one job, before the sections that ask them (macOS module); only for a
+    // picture with those sections (a clock-only snapshot leaves the hour's bundle alone)
+    let wants_bundle = wanted.iter().any(|s| matches!(*s, "armies" | "wars" | "divisions"));
+    let mut bundle_ms = 0.0;
     let mut sections = Map::new();
     let mut sec_ms = Map::new();
     let mut how = Map::new();
@@ -759,229 +756,85 @@ pub fn snapshot(
     let mut fact_hour: BTreeMap<String, i32> = BTreeMap::new();
     // per section read this picture: whether its body differs from the kept one (the change rate, measured)
     let mut changed: BTreeMap<String, bool> = BTreeMap::new();
-    sec_ms.insert("bundle".into(), json!(bundle_ms));
-    for &name in &wanted {
-        if name == "orders" || name == "signals" {
-            continue; // after every other section (below)
-        }
-        if name == "clock" {
-            let kept = image::store().section("clock");
-            let h = section_hash(&clock_body);
-            let counter = match &kept {
-                Some(k) if k.body_hash == h => k.counter,
-                Some(k) => k.counter + 1,
-                None => 1,
-            };
-            image::store().put_section(
-                "clock",
-                SectionKept {
-                    counter,
-                    body_hash: h,
-                    body: clock_body.clone(),
-                    input: None,
-                    generation: img.generation,
-                        hour: img.date_raw,
-                },
-            );
-            sections.insert(
-                "clock".into(),
-                section_value(counter, since, "clock", &clock_body, img.date_raw),
-            );
-            continue;
-        }
-        if name == "divisions" {
-            let st = Instant::now();
-            SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
-            SHARED_HITS.with(|c| c.set(0));
-            let got = crate::division_section::body(img.date_raw, call);
-            SNAP.with(|s| *s.borrow_mut() = None);
-            if SHARED_HITS.with(|c| c.replace(0)) > 0 {
-                how.insert(name.into(), json!("shared"));
-            }
-            sec_ms.insert(name.into(), json!(ms(st)));
-            match got {
-                Ok(body) => {
-                    let kept = image::store().section(name);
-                    note_signals(name, kept.as_ref(), &body, img.date_raw);
-                    let h = section_hash(&body);
-                    let counter = match &kept {
-                        Some(k) if k.body_hash == h => k.counter,
-                        Some(k) => k.counter + 1,
-                        None => 1,
-                    };
-                    changed.insert(name.into(), kept.as_ref().is_none_or(|k| k.body_hash != h));
-                    image::store().put_section(
-                        name,
-                        SectionKept {
-                            counter,
-                            body_hash: h,
-                            body: body.clone(),
-                            input: None,
-                            generation: img.generation,
-                        hour: img.date_raw,
-                        },
-                    );
-                    sections.insert(
-                        name.into(),
-                        section_value(counter, since, name, &body, img.date_raw),
-                    );
-                }
-                Err(e) => {
-                    sections.insert(
-                        name.into(),
-                        json!({"counter": 0, "changed": false, "body": null, "hour": img.date_raw,
-                            "error": {"code": "not_available", "cause": e.code, "message": e.message}}),
-                    );
-                }
-            }
-            continue;
-        }
-        let (_, tool, raw) = SECTIONS.iter().find(|s| s.0 == name).copied().unwrap();
-        let mut a: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({}));
-        // sized to the game: the lanes' arguments, kept apart from the model-sized body of the same section
-        let game = if sized { game_size(name) } else { None };
-        if let Some((g, _)) = game {
-            if let Ok(Value::Object(g)) = serde_json::from_str::<Value>(g) {
-                for (k, v) in g {
-                    a[k] = v;
-                }
-            }
-        }
-        let key = store_key(name, game.is_some());
-        if let Some(Value::Object(extra)) = args.get("args").and_then(|x| x.get(name)) {
-            for (k, v) in extra {
-                a[k] = v.clone();
-            }
-        }
-        let st = Instant::now();
-        let kept = image::store().section(&key).filter(|k| k.body_hash != 0);
-        let own_args = args.get("args").and_then(|x| x.get(name)).is_some();
-        // kept on its cadence: the body is of the hour its reader last ran
-        let cadenced = !own_args
-            && kept
-                .as_ref()
-                .is_some_and(|k| cadence_keeps(name, k.hour, img.date_raw));
-        // unchanged input bytes (same arguments): the reader is not run at all, and the body is confirmed as of
-        // this image
-        let confirmed = !own_args
-            && !cadenced
-            && kept.as_ref().is_some_and(|k| {
-                keep_allowed(name, k.hour, img.date_raw)
-                    && k.input
-                        .as_ref()
-                        .is_some_and(|(reads, fp)| image::fingerprint(&img, reads) == Some(*fp))
-            });
-        // a channel section whose module input has a token (the macOS armies rows) is kept while the token and the
-        // write count stand, for at most CHANNEL_KEEP_HOURS from its reader's run
-        let token = if own_args || cadenced || confirmed {
-            None
-        } else {
-            channel_input(name, img.date_raw)
+    if wanted.contains(&"clock") {
+        let kept = image::store().section("clock");
+        let h = section_hash(&clock_body);
+        let counter = match &kept {
+            Some(k) if k.body_hash == h => k.counter,
+            Some(k) => k.counter + 1,
+            None => 1,
         };
-        let keeps = kept
-            .as_ref()
-            .is_some_and(|k| channel_keeps(k, token, img.date_raw));
-        // once a game day a body its token would keep is read again and compared with the kept one (`[consistency]`)
-        let recheck = keeps && truncated_today(&format!("audit:{name}"), img.date_raw);
-        let by_token = keeps && !recheck;
-        if cadenced || confirmed || by_token {
-            let k = kept.unwrap();
-            // a token-kept body: its parts read outside the module are of the hour its reader ran
-            let hour = kept_fact_hour(cadenced || by_token, k.hour, img.date_raw);
-            fact_hour.insert(name.into(), hour);
-            sections.insert(
-                name.into(),
-                section_value(k.counter, since, name, &k.body, hour),
-            );
-            sec_ms.insert(name.into(), json!(ms(st)));
-            how.insert(name.into(), json!("kept"));
-            continue;
-        }
-        SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
-        TRACE.with(|c| *c.borrow_mut() = None);
-        SHARED_HITS.with(|c| c.set(0));
-        let (got, pages) = match game {
-            Some((_, true)) => match all_pages(call, tool, &a) {
-                Ok((b, n)) => (Ok(b), n),
-                Err(e) => (Err(e), 1),
+        image::store().put_section(
+            "clock",
+            SectionKept {
+                counter,
+                body_hash: h,
+                body: clock_body.clone(),
+                input: None,
+                generation: img.generation,
+                hour: img.date_raw,
             },
-            _ => (call(tool, &a), 1),
-        };
-        SNAP.with(|s| *s.borrow_mut() = None);
-        // a body read in several pages is never kept on a trace (the trace holds the last page's reads only)
-        let trace = TRACE.with(|c| c.borrow_mut().take()).filter(|_| pages == 1);
-        if SHARED_HITS.with(|c| c.replace(0)) > 0 {
-            how.insert(name.into(), json!("shared"));
+        );
+        sections.insert(
+            "clock".into(),
+            section_value(counter, since, "clock", &clock_body, img.date_raw),
+        );
+    }
+    // every other section: each on a thread of its own (the readers share nothing a picture writes; a section's
+    // trace, image and shared-read count are its thread's), joined in the asked order
+    let jobs: Vec<&'static str> = wanted
+        .iter()
+        .filter(|n| !matches!(**n, "orders" | "signals" | "clock"))
+        .filter_map(|n| SECTIONS.iter().map(|s| s.0).chain(DERIVED.iter().copied()).find(|s| s == n))
+        .collect();
+    let ctx = SectionCtx { live, img: &img, args, since, sized, call };
+    let mut bundle = || {
+        let t = Instant::now();
+        if wants_bundle {
+            image::picture_started(Some(img.date_raw));
         }
-        // a channel section is read live by the module (its own main-thread job): its hour is the live
-        // hour right after; an image section's hour is the image's
-        let hour = if CHANNEL_SECTIONS.contains(&name) {
-            stamp(live).unwrap_or(img.date_raw)
-        } else {
-            img.date_raw
-        };
-        fact_hour.insert(name.into(), hour);
-        sec_ms.insert(name.into(), json!(ms(st)));
-        match got {
-            Ok(body) => {
-                note_signals(name, kept.as_ref(), &body, hour);
-                let h = section_hash(&body);
-                let counter = match &kept {
-                    Some(k) if k.body_hash == h => k.counter,
-                    Some(k) => k.counter + 1,
-                    None => 1,
-                };
-                changed.insert(name.into(), kept.as_ref().is_none_or(|k| k.body_hash != h));
-                if recheck {
-                    if let Some(k) = kept.as_ref() {
-                        eprintln!("[consistency] {}", consistency_row(name, img.date_raw, k, &body));
-                    }
+        bundle_ms = ms(t);
+    };
+    let outs: Vec<SectionOut> = if jobs.len() > 1 && picture_threads() {
+        std::thread::scope(|s| {
+            let ctx = &ctx;
+            // the sections that read no module part of the bundle start at once, beside the bundle's wait for the
+            // game's main thread; the others after it (they take their module reads from its answer)
+            let spawn = |n: &'static str| s.spawn(move || run_section(ctx, n));
+            let mut handles: Vec<Option<_>> =
+                jobs.iter().map(|&n| BESIDE_BUNDLE.contains(&n).then(|| spawn(n))).collect();
+            bundle();
+            for (h, &n) in handles.iter_mut().zip(&jobs) {
+                if h.is_none() {
+                    *h = Some(spawn(n));
                 }
-                let input = match token {
-                    // a channel section's input is its token (no image reads)
-                    Some(t) => Some((Vec::new(), t)),
-                    None => trace
-                        .and_then(image::Trace::into_reads)
-                        .and_then(|reads| image::fingerprint(&img, &reads).map(|fp| (reads, fp))),
-                };
-                image::store().put_section(
-                    &key,
-                    SectionKept {
-                        counter,
-                        body_hash: h,
-                        body: body.clone(),
-                        input,
-                        generation: img.generation,
-                        hour: img.date_raw,
-                    },
-                );
-                let mut v = section_value(counter, since, name, &body, hour);
-                if let Some(t) = truncation(&body) {
-                    if game.is_some() && truncated_today(name, img.date_raw) {
-                        eprintln!(
-                            "[truncated] {}",
-                            json!({"hour": img.date_raw, "section": name, "pages": pages, "cut": t})
-                        );
-                    }
-                    v["truncated"] = t;
-                }
-                sections.insert(name.into(), v);
             }
-            Err(e) => {
-                how.insert(name.into(), json!("error"));
-                let counter = kept.as_ref().map_or(0, |k| k.counter);
-                let code = if is_structural(&e) || e.code == "torn_read" {
-                    "torn_read"
-                } else {
-                    "not_available"
-                };
-                sections.insert(
-                    name.into(),
-                    json!({"counter": counter, "changed": false, "body": null, "hour": hour,
-                        "error": {"code": code, "cause": e.code, "message": e.message}}),
-                );
-            }
+            handles
+                .into_iter()
+                .zip(&jobs)
+                .map(|(h, &n)| {
+                    h.and_then(|h| h.join().ok())
+                        .unwrap_or_else(|| SectionOut::panicked(n, ctx.img.date_raw))
+                })
+                .collect()
+        })
+    } else {
+        bundle();
+        jobs.iter().map(|&n| run_section(&ctx, n)).collect()
+    };
+    sec_ms.insert("bundle".into(), json!(bundle_ms));
+    for o in outs {
+        sec_ms.insert(o.name.clone(), json!(o.ms));
+        if let Some(h) = o.how {
+            how.insert(o.name.clone(), json!(h));
         }
+        if let Some(h) = o.fact_hour {
+            fact_hour.insert(o.name.clone(), h);
+        }
+        if let Some(c) = o.changed {
+            changed.insert(o.name.clone(), c);
+        }
+        sections.insert(o.name, o.value);
     }
     // the verdicts of orders posted before this image (CONTRACT v2 item 4)
     let waiting = pending().len();
@@ -1050,6 +903,268 @@ pub fn snapshot(
         "ms": {"total": total_ms, "capture": capture_ms, "sections": sec_ms},
         "sections": sections,
     }))
+}
+
+/// What a picture's section reader needs (shared by the section threads).
+struct SectionCtx<'a> {
+    live: &'a (dyn Process + Sync),
+    img: &'a Arc<image::Image>,
+    args: &'a Map<String, Value>,
+    since: Option<&'a Map<String, Value>>,
+    sized: bool,
+    call: &'a (dyn Fn(&str, &Value) -> Result<Value> + Sync),
+}
+
+/// One section's part of the picture: its entry, its ms, how it was answered (None = ran), the game hour its facts
+/// are of and whether its body changed since the kept one (None = not read this picture).
+struct SectionOut {
+    name: String,
+    value: Value,
+    ms: f64,
+    how: Option<&'static str>,
+    fact_hour: Option<i32>,
+    changed: Option<bool>,
+}
+
+impl SectionOut {
+    /// A section whose reader panicked: no body, said as an error (the picture's other sections stand).
+    fn panicked(name: &str, hour: i32) -> SectionOut {
+        SectionOut {
+            name: name.into(),
+            value: json!({"counter": 0, "changed": false, "body": null, "hour": hour,
+                "error": {"code": "not_available", "cause": "reader_panicked", "message": "the section's reader panicked"}}),
+            ms: 0.0,
+            how: Some("error"),
+            fact_hour: None,
+            changed: None,
+        }
+    }
+}
+
+/// Sections whose readers take nothing from the hour's module bundle (memory reads only): they run beside its wait.
+const BESIDE_BUNDLE: &[&str] = &[
+    "country", "production", "shortages", "stockpile", "construction", "research", "alerts", "air", "battles",
+    "supply", "focus",
+];
+
+/// Whether a picture reads its sections on threads of their own (`HOI4_PICTURE_THREADS=0`: one after another).
+fn picture_threads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HOI4_PICTURE_THREADS").map_or(true, |v| v != "0"))
+}
+
+/// Read one section of a picture (on the calling thread: the image, trace and shared-read count are its own).
+fn run_section(ctx: &SectionCtx<'_>, name: &str) -> SectionOut {
+    if name == "divisions" {
+        divisions_section(ctx)
+    } else {
+        tool_section(ctx, name)
+    }
+}
+
+/// The divisions section: composed from several reads (division_section), never kept.
+fn divisions_section(ctx: &SectionCtx<'_>) -> SectionOut {
+    let (img, name) = (ctx.img, "divisions");
+    let st = Instant::now();
+    SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
+    SHARED_HITS.with(|c| c.set(0));
+    let got = crate::division_section::body(img.date_raw, ctx.call);
+    SNAP.with(|s| *s.borrow_mut() = None);
+    let how = (SHARED_HITS.with(|c| c.replace(0)) > 0).then_some("shared");
+    let ms = ms(st);
+    match got {
+        Ok(body) => {
+            let kept = image::store().section(name);
+            note_signals(name, kept.as_ref(), &body, img.date_raw);
+            let h = section_hash(&body);
+            let counter = match &kept {
+                Some(k) if k.body_hash == h => k.counter,
+                Some(k) => k.counter + 1,
+                None => 1,
+            };
+            let changed = kept.as_ref().is_none_or(|k| k.body_hash != h);
+            image::store().put_section(
+                name,
+                SectionKept {
+                    counter,
+                    body_hash: h,
+                    body: body.clone(),
+                    input: None,
+                    generation: img.generation,
+                    hour: img.date_raw,
+                },
+            );
+            SectionOut {
+                name: name.into(),
+                value: section_value(counter, ctx.since, name, &body, img.date_raw),
+                ms,
+                how,
+                fact_hour: None,
+                changed: Some(changed),
+            }
+        }
+        Err(e) => SectionOut {
+            name: name.into(),
+            value: json!({"counter": 0, "changed": false, "body": null, "hour": img.date_raw,
+                "error": {"code": "not_available", "cause": e.code, "message": e.message}}),
+            ms,
+            how,
+            fact_hour: None,
+            changed: None,
+        },
+    }
+}
+
+/// A section read by one tool: kept on its cadence, its fingerprint or its channel token, read otherwise.
+fn tool_section(ctx: &SectionCtx<'_>, name: &str) -> SectionOut {
+    let (img, args, since) = (ctx.img, ctx.args, ctx.since);
+    let (_, tool, raw) = SECTIONS.iter().find(|s| s.0 == name).copied().unwrap();
+    let mut a: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({}));
+    // sized to the game: the lanes' arguments, kept apart from the model-sized body of the same section
+    let game = if ctx.sized { game_size(name) } else { None };
+    if let Some((g, _)) = game {
+        if let Ok(Value::Object(g)) = serde_json::from_str::<Value>(g) {
+            for (k, v) in g {
+                a[k] = v;
+            }
+        }
+    }
+    let key = store_key(name, game.is_some());
+    if let Some(Value::Object(extra)) = args.get("args").and_then(|x| x.get(name)) {
+        for (k, v) in extra {
+            a[k] = v.clone();
+        }
+    }
+    let st = Instant::now();
+    let kept = image::store().section(&key).filter(|k| k.body_hash != 0);
+    let own_args = args.get("args").and_then(|x| x.get(name)).is_some();
+    // kept on its cadence: the body is of the hour its reader last ran
+    let cadenced = !own_args
+        && kept
+            .as_ref()
+            .is_some_and(|k| cadence_keeps(name, k.hour, img.date_raw));
+    // unchanged input bytes (same arguments): the reader is not run at all, and the body is confirmed as of
+    // this image
+    let confirmed = !own_args
+        && !cadenced
+        && kept.as_ref().is_some_and(|k| {
+            keep_allowed(name, k.hour, img.date_raw)
+                && k.input
+                    .as_ref()
+                    .is_some_and(|(reads, fp)| image::fingerprint(img, reads) == Some(*fp))
+        });
+    // a channel section whose module input has a token (the macOS armies rows) is kept while the token and the
+    // write count stand, within the hour its reader ran
+    let token = if own_args || cadenced || confirmed {
+        None
+    } else {
+        channel_input(name, img.date_raw)
+    };
+    let keeps = kept
+        .as_ref()
+        .is_some_and(|k| channel_keeps(k, token, img.date_raw));
+    // once a game day a body its token would keep is read again and compared with the kept one (`[consistency]`)
+    let recheck = keeps && truncated_today(&format!("audit:{name}"), img.date_raw);
+    let by_token = keeps && !recheck;
+    if cadenced || confirmed || by_token {
+        let k = kept.unwrap();
+        // a token-kept body: its parts read outside the module are of the hour its reader ran
+        let hour = kept_fact_hour(cadenced || by_token, k.hour, img.date_raw);
+        return SectionOut {
+            name: name.into(),
+            value: section_value(k.counter, since, name, &k.body, hour),
+            ms: ms(st),
+            how: Some("kept"),
+            fact_hour: Some(hour),
+            changed: None,
+        };
+    }
+    SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
+    TRACE.with(|c| *c.borrow_mut() = None);
+    SHARED_HITS.with(|c| c.set(0));
+    let (got, pages) = match game {
+        Some((_, true)) => match all_pages(ctx.call, tool, &a) {
+            Ok((b, n)) => (Ok(b), n),
+            Err(e) => (Err(e), 1),
+        },
+        _ => ((ctx.call)(tool, &a), 1),
+    };
+    SNAP.with(|s| *s.borrow_mut() = None);
+    // a body read in several pages is never kept on a trace (the trace holds the last page's reads only)
+    let trace = TRACE.with(|c| c.borrow_mut().take()).filter(|_| pages == 1);
+    let mut how = (SHARED_HITS.with(|c| c.replace(0)) > 0).then_some("shared");
+    // a channel section is read live by the module (its own main-thread job): its hour is the live
+    // hour right after; an image section's hour is the image's
+    let hour = if CHANNEL_SECTIONS.contains(&name) {
+        stamp(ctx.live).unwrap_or(img.date_raw)
+    } else {
+        img.date_raw
+    };
+    let took = ms(st);
+    match got {
+        Ok(body) => {
+            note_signals(name, kept.as_ref(), &body, hour);
+            let h = section_hash(&body);
+            let counter = match &kept {
+                Some(k) if k.body_hash == h => k.counter,
+                Some(k) => k.counter + 1,
+                None => 1,
+            };
+            let changed = kept.as_ref().is_none_or(|k| k.body_hash != h);
+            if recheck {
+                if let Some(k) = kept.as_ref() {
+                    eprintln!("[consistency] {}", consistency_row(name, img.date_raw, k, &body));
+                }
+            }
+            let input = match token {
+                // a channel section's input is its token (no image reads)
+                Some(t) => Some((Vec::new(), t)),
+                None => trace
+                    .and_then(image::Trace::into_reads)
+                    .and_then(|reads| image::fingerprint(img, &reads).map(|fp| (reads, fp))),
+            };
+            image::store().put_section(
+                &key,
+                SectionKept {
+                    counter,
+                    body_hash: h,
+                    body: body.clone(),
+                    input,
+                    generation: img.generation,
+                    hour: img.date_raw,
+                },
+            );
+            let mut v = section_value(counter, since, name, &body, hour);
+            if let Some(t) = truncation(&body) {
+                if game.is_some() && truncated_today(name, img.date_raw) {
+                    eprintln!(
+                        "[truncated] {}",
+                        json!({"hour": img.date_raw, "section": name, "pages": pages, "cut": t})
+                    );
+                }
+                v["truncated"] = t;
+            }
+            SectionOut { name: name.into(), value: v, ms: took, how, fact_hour: Some(hour), changed: Some(changed) }
+        }
+        Err(e) => {
+            how = Some("error");
+            let counter = kept.as_ref().map_or(0, |k| k.counter);
+            let code = if is_structural(&e) || e.code == "torn_read" {
+                "torn_read"
+            } else {
+                "not_available"
+            };
+            SectionOut {
+                name: name.into(),
+                value: json!({"counter": counter, "changed": false, "body": null, "hour": hour,
+                    "error": {"code": code, "cause": e.code, "message": e.message}}),
+                ms: took,
+                how,
+                fact_hour: Some(hour),
+                changed: None,
+            }
+        }
+    }
 }
 
 /// One section of the answer: its counter, its own game hour (the raw date its bytes are of) and its
@@ -2155,6 +2270,17 @@ mod tests {
         assert_eq!(v["hour"], json!(100));
         assert_eq!(fact_spread(102, &fact), 2);
         assert_eq!(fact_spread(102, &BTreeMap::new()), 0);
+    }
+
+    #[test]
+    fn the_sections_read_beside_the_bundle_take_no_module_part_and_a_panicked_reader_is_an_error() {
+        for n in BESIDE_BUNDLE {
+            assert!(SECTIONS.iter().any(|s| s.0 == *n), "{n} is a section");
+            assert!(!CHANNEL_SECTIONS.contains(n) && !matches!(*n, "armies" | "wars" | "divisions"), "{n}");
+        }
+        let out = SectionOut::panicked("air", 7);
+        assert_eq!((out.how, out.value["error"]["cause"].clone()), (Some("error"), json!("reader_panicked")));
+        assert_eq!(out.value["hour"], json!(7));
     }
 
     #[test]
