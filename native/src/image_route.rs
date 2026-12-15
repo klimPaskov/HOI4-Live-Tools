@@ -968,7 +968,24 @@ fn divisions_section(ctx: &SectionCtx<'_>) -> SectionOut {
     let st = Instant::now();
     SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
     SHARED_HITS.with(|c| c.set(0));
-    let got = crate::division_section::body(img.date_raw, ctx.call);
+    let got = if picture_threads() {
+        // the battles read beside the supply read (each on the picture's image), then the controllers
+        std::thread::scope(|s| {
+            let battles = s.spawn(|| {
+                SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
+                SHARED_HITS.with(|c| c.set(0));
+                let b = (ctx.call)(crate::division_section::BATTLES_TOOL, &crate::division_section::battles_args());
+                SNAP.with(|s| *s.borrow_mut() = None);
+                (b.ok(), SHARED_HITS.with(|c| c.replace(0)))
+            });
+            let supply = (ctx.call)("hoi4_supply", &json!({"summary": false}));
+            let (battles, hits) = battles.join().unwrap_or((None, 0));
+            SHARED_HITS.with(|c| c.set(c.get() + hits));
+            supply.and_then(|supply| crate::division_section::body_from(img.date_raw, supply, battles, ctx.call))
+        })
+    } else {
+        crate::division_section::body(img.date_raw, ctx.call)
+    };
     SNAP.with(|s| *s.borrow_mut() = None);
     let how = (SHARED_HITS.with(|c| c.replace(0)) > 0).then_some("shared");
     let ms = ms(st);
