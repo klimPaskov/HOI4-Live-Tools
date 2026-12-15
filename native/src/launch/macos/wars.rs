@@ -49,6 +49,8 @@ use std::{
 
 const DEFAULT_MAX_STATES: usize = 200;
 const STATE_BUDGET: u64 = 4096;
+/// The most states one `states` argument may name.
+const MAX_ASKED_STATES: usize = 64;
 
 type Adjacency = BTreeMap<i32, BTreeSet<i32>>;
 
@@ -606,6 +608,86 @@ fn seen_where(
     out
 }
 
+/// The provinces of each asked state (pure, from the install's state files).
+fn provinces_of_states(state_of: &HashMap<i32, i32>, asked: &[i32]) -> BTreeMap<i32, Vec<i32>> {
+    let mut out: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+    for (&province, &state) in state_of {
+        if asked.contains(&state) {
+            out.entry(state).or_default().push(province);
+        }
+    }
+    for v in out.values_mut() {
+        v.sort_unstable();
+    }
+    out
+}
+
+/// What the player's map shows in each asked state (pure): a province is in view when the player controls it or
+/// one bordering it (visibility::enemy_division_seen, the map's fog line); only divisions standing in a province in
+/// view are counted, per tag and per province. A state with every province in view is `seen` (the count is what
+/// the map shows), with some `partial` (the count is a floor), with none `unknown` (no count: what stands there is
+/// not returned). Recon by air, radar, intelligence or ships is not read, so a count can be low, never high.
+fn seen_in_states(
+    asked: &[i32],
+    provinces_of: &BTreeMap<i32, Vec<i32>>,
+    places: &BTreeMap<String, Vec<(u64, i32, i32)>>,
+    controls: &dyn Fn(i32) -> bool,
+    neighbours: &HashMap<i32, Vec<i32>>,
+) -> Value {
+    let mut rows = Map::new();
+    for &state in asked {
+        let Some(provinces) = provinces_of.get(&state).filter(|p| !p.is_empty()) else {
+            rows.insert(
+                state.to_string(),
+                json!({"visibility":"unknown","enemy_divisions_seen":null,
+                    "reason":"state not in the install's map files"}),
+            );
+            continue;
+        };
+        let in_view: BTreeSet<i32> = provinces
+            .iter()
+            .copied()
+            .filter(|&p| crate::visibility::enemy_division_seen(p, controls, neighbours))
+            .collect();
+        let mut by_tag: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut by_province: BTreeMap<i32, usize> = BTreeMap::new();
+        let mut counted = BTreeSet::new();
+        for (tag, list) in places {
+            for &(division, _, province) in list {
+                if in_view.contains(&province) && counted.insert(division) {
+                    *by_tag.entry(tag).or_insert(0) += 1;
+                    *by_province.entry(province).or_insert(0) += 1;
+                }
+            }
+        }
+        let visibility = if in_view.is_empty() {
+            "unknown"
+        } else if in_view.len() == provinces.len() {
+            "seen"
+        } else {
+            "partial"
+        };
+        let total: usize = by_tag.values().sum();
+        rows.insert(
+            state.to_string(),
+            json!({
+                "visibility": visibility,
+                "enemy_divisions_seen": (visibility != "unknown").then_some(total),
+                "by_tag": by_tag,
+                "by_province": by_province.iter().map(|(p, n)| (p.to_string(), json!(n))).collect::<Map<String, Value>>(),
+                "provinces": provinces.len(),
+                "provinces_in_view": in_view.len(),
+            }),
+        );
+    }
+    json!({
+        "states": rows,
+        "basis": "the map's fog line: a division counts only in a province the player controls or one bordering it; \
+recon by air, radar, intelligence and ships is not read (the game's own per-province visibility is not mapped), so \
+partial is a floor and unknown returns no count; hidden divisions are never returned",
+    })
+}
+
 fn name_of(names: &HashMap<i32, String>, id: i32) -> Value {
     names.get(&id).map_or(Value::Null, |n| json!(n))
 }
@@ -1047,7 +1129,8 @@ fn analyse(input: &Input<'_>) -> Value {
 // ---------------------------------------------------------------------------
 // Tool entry point.
 
-fn parse_args(args: &Map<String, Value>) -> Result<(BTreeSet<String>, usize)> {
+/// The arguments: the caller's enemy tags, the row cap and the states asked about (any state, also across the sea).
+fn parse_args(args: &Map<String, Value>) -> Result<(BTreeSet<String>, usize, Vec<i32>)> {
     let mut enemies = BTreeSet::new();
     if let Some(list) = args.get("enemies") {
         let list = list
@@ -1074,11 +1157,27 @@ fn parse_args(args: &Map<String, Value>) -> Result<(BTreeSet<String>, usize)> {
             .ok_or_else(|| Error::new("invalid_arguments", "max_states must be 1..1100"))?
             as usize,
     };
-    Ok((enemies, max))
+    let mut states = Vec::new();
+    if let Some(list) = args.get("states") {
+        let list = list
+            .as_array()
+            .filter(|l| l.len() <= MAX_ASKED_STATES)
+            .ok_or_else(|| Error::new("invalid_arguments", "states must list at most 64 state ids"))?;
+        for id in list {
+            let id = id
+                .as_i64()
+                .filter(|n| (1..=i64::from(i32::MAX)).contains(n))
+                .ok_or_else(|| Error::new("invalid_arguments", "states are positive state ids"))?;
+            if !states.contains(&(id as i32)) {
+                states.push(id as i32);
+            }
+        }
+    }
+    Ok((enemies, max, states))
 }
 
 pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>) -> Result<Value> {
-    let (enemies, max_states) = parse_args(args)?;
+    let (enemies, max_states, asked) = parse_args(args)?;
     let started = Instant::now();
     let snap = read(process, snapshot)?;
     let graph = adjacency(dir);
@@ -1122,6 +1221,15 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
             }
         }
     }
+    // the controllers of the states the caller asks about (a landing target across the sea): their divisions
+    // are read for the seen count there only
+    let target_tags: BTreeSet<String> = snap
+        .states
+        .iter()
+        .filter(|s| asked.contains(&s.id) && !s.controller.is_empty() && s.controller != snap.player)
+        .map(|s| s.controller.clone())
+        .collect();
+    let seen_tags: BTreeSet<String> = foreign_tags.union(&target_tags).cloned().collect();
     let foreign = read(process, |r, image| {
         foreign_divisions(r, image, &foreign_tags)
     })
@@ -1131,7 +1239,7 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
     let seen = read(process, |r, image| {
         let w = super::diplomacy_state::world(r, image)?;
         let mut places: BTreeMap<String, Vec<(u64, i32, i32)>> = BTreeMap::new();
-        for tag in &foreign_tags {
+        for tag in &seen_tags {
             let Ok(index) = super::diplomacy_state::tag_index_of(r, image, tag) else {
                 continue;
             };
@@ -1146,8 +1254,18 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
     })
     .and_then(|places| {
         let neighbours = province_neighbours(dir)?;
+        let provinces_of = if asked.is_empty() {
+            BTreeMap::new()
+        } else {
+            provinces_of_states(&province_states(dir)?, &asked)
+        };
         let mut ask: BTreeSet<i32> = BTreeSet::new();
-        for &(_, _, p) in places.values().flatten() {
+        for &p in places
+            .values()
+            .flatten()
+            .map(|(_, _, p)| p)
+            .chain(provinces_of.values().flatten())
+        {
             ask.insert(p);
             ask.extend(neighbours.get(&p).into_iter().flatten().copied());
         }
@@ -1169,10 +1287,18 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
             .iter()
             .map(|(t, v)| (t.clone(), seen_per_state(v, &controls, &neighbours)))
             .collect();
+        let counted: BTreeMap<String, Vec<(u64, i32, i32)>> = places
+            .iter()
+            .filter(|(t, _)| enemy_tags.contains(*t) || target_tags.contains(*t))
+            .map(|(t, v)| (t.clone(), v.clone()))
+            .collect();
+        let states_seen = (!asked.is_empty())
+            .then(|| seen_in_states(&asked, &provinces_of, &counted, &controls, &neighbours));
         Ok((
             seen_per_state(&enemy_places, &controls, &neighbours),
             seen_where(&enemy_places, &controls, &neighbours),
             per_tag,
+            states_seen,
         ))
     })
     .map_err(|e| format!("{}: {}", e.code, e.message));
@@ -1193,8 +1319,8 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
         wars: wars_value,
         max_states,
         foreign: foreign.as_ref().map_err(Clone::clone),
-        foreign_seen: seen.as_ref().map(|(_, _, t)| t).map_err(Clone::clone),
-        seen: seen.as_ref().map(|(m, _, _)| m).map_err(Clone::clone),
+        foreign_seen: seen.as_ref().map(|(_, _, t, _)| t).map_err(Clone::clone),
+        seen: seen.as_ref().map(|(m, _, _, _)| m).map_err(Clone::clone),
         seen_at,
     });
     let capital = match &graph {
@@ -1221,9 +1347,19 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
     finish(
         &mut out,
         capital,
-        seen.as_ref().ok().map(|(_, at, _)| at),
+        seen.as_ref().ok().map(|(_, at, _, _)| at),
         started.elapsed().as_secs_f64() * 1000.0,
     );
+    if !asked.is_empty() {
+        match &seen {
+            Ok((_, _, _, Some(v))) => out["states_seen"] = v.clone(),
+            Ok(_) => out["states_seen"] = Value::Null,
+            Err(e) => {
+                out["states_seen"] = Value::Null;
+                out["states_seen_reason"] = json!(e);
+            }
+        }
+    }
     // where the read's time went (snapshot, war list, foreign divisions, seen divisions, the rest), per call
     out["freshness"]["parts_ms"] = Value::Object(parts);
     Ok(out)
@@ -1924,15 +2060,50 @@ mod tests {
     }
 
     #[test]
+    fn asked_states_return_only_what_the_map_shows() {
+        // state 1: provinces 10, 11 (10 borders our 5); state 2: province 20 across the sea; state 3: unknown file
+        let mut state_of = HashMap::new();
+        state_of.extend([(10, 1), (11, 1), (20, 2), (5, 9)]);
+        let provinces_of = provinces_of_states(&state_of, &[1, 2, 3]);
+        let neighbours: HashMap<i32, Vec<i32>> =
+            [(10, vec![5, 11]), (11, vec![10]), (20, vec![]), (5, vec![10])].into_iter().collect();
+        let controls = |p: i32| p == 5;
+        let mut places = BTreeMap::new();
+        // ENG: one in 10 (seen), one in 11 (hidden), two in 20 (hidden, across the sea); one division listed twice
+        places.insert("ENG".to_string(), vec![(1, 1, 10), (1, 1, 10), (2, 1, 11), (3, 2, 20), (4, 2, 20)]);
+        let v = seen_in_states(&[1, 2, 3], &provinces_of, &places, &controls, &neighbours);
+        let s1 = &v["states"]["1"];
+        assert_eq!(s1["visibility"], "partial");
+        assert_eq!(s1["enemy_divisions_seen"], 1);
+        assert_eq!(s1["by_province"], json!({"10": 1}));
+        assert_eq!((s1["provinces"].as_u64(), s1["provinces_in_view"].as_u64()), (Some(2), Some(1)));
+        let s2 = &v["states"]["2"];
+        assert_eq!(s2["visibility"], "unknown");
+        assert!(s2["enemy_divisions_seen"].is_null(), "no count for a state out of view");
+        assert_eq!(s2["by_tag"], json!({}));
+        assert_eq!(v["states"]["3"]["visibility"], "unknown");
+        // every province in view: the count is what the map shows
+        let all = |p: i32| p == 5 || p == 11;
+        let v = seen_in_states(&[1], &provinces_of, &places, &all, &neighbours);
+        assert_eq!(v["states"]["1"]["visibility"], "seen");
+        assert_eq!(v["states"]["1"]["enemy_divisions_seen"], 2);
+    }
+
+    #[test]
     fn arguments_are_validated() {
         let ok = json!({"enemies":["POL","FRA"],"max_states":10});
-        let (e, m) = parse_args(ok.as_object().unwrap()).unwrap();
-        assert_eq!((e.len(), m), (2, 10));
+        let (e, m, s) = parse_args(ok.as_object().unwrap()).unwrap();
+        assert_eq!((e.len(), m, s.len()), (2, 10, 0));
+        let ok = json!({"states":[42, 7, 42]});
+        assert_eq!(parse_args(ok.as_object().unwrap()).unwrap().2, vec![42, 7]);
         for bad in [
             json!({"enemies":["pol"]}),
             json!({"enemies":"POL"}),
             json!({"max_states":0}),
             json!({"max_states":5000}),
+            json!({"states":[0]}),
+            json!({"states":"42"}),
+            json!({"states":(1..=65).collect::<Vec<i32>>()}),
         ] {
             assert!(parse_args(bad.as_object().unwrap()).is_err(), "{bad}");
         }
