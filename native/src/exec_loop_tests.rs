@@ -30,8 +30,9 @@ impl Tools for Server {
                 .iter()
                 .map(|o| {
                     let refused = o["args"]["refuse"] == json!(true);
+                    let pend = o["args"]["pend"] == json!(true);
                     json!({"id": o["id"], "tool": o["tool"],
-                        "result": if refused { "refused" } else { "applied" },
+                        "result": if refused { "refused" } else if pend { "pending" } else { "applied" },
                         "code": if refused { json!("not_allowed") } else { Value::Null }})
                 })
                 .collect();
@@ -1521,4 +1522,73 @@ fn the_hours_a_row_may_cover_follow_the_kinds_decided_within_a_day() {
     kinds.insert("army", 980);
     assert_eq!(hours_allowed(&kinds, 1000), 3.0);
     assert_eq!(hours_allowed(&kinds, 980 + DAY), 12.0, "the army order is a day old");
+}
+
+/// A lane that keeps every outcome it is handed (shared with the test).
+struct Seen(std::sync::Arc<std::sync::Mutex<Vec<Outcome>>>);
+impl Lane for Seen {
+    fn name(&self) -> &'static str {
+        "probe"
+    }
+    fn sections(&self) -> &[&'static str] {
+        &["research"]
+    }
+    fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
+        true
+    }
+    fn decide(&mut self, _: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+        self.0.lock().unwrap().extend(out.iter().cloned());
+        Decision { orders: Vec::new(), writes: Vec::new(), requests: Vec::new(), records: Vec::new() }
+    }
+}
+
+/// u15-base-a (v1203war 1146): an offensive posted at hour 60791521, its looks skipped while input orders held the
+/// controller, closed as order_unanswered at +9 and judged Diverged by the bridge at +16. Its verdict must reach the
+/// units lane: kept in flight while the bridge lists its look as deferred, and applied once when it comes even
+/// after a close.
+#[test]
+fn a_deferred_or_late_verdict_reaches_its_lane_once() {
+    const ID: &str = "u:60791521:cacdbbf9b722ade7";
+    let diverged = || json!({"research": {"slots": [{"tech": null}]},
+        "orders": {"verdicts": [{"id": ID, "result": "diverged", "code": "action_diverged", "tool": "hoi4_probe_order"}],
+                   "deferred_looks": []}});
+    let run = |deferred: bool| {
+        let s = server(vec![]);
+        let mut core = Core::new("t", None);
+        let mut o = Order::new("probe", ID, "hoi4_probe_order", json!({"army": "Army 21", "pend": true}));
+        o.cause = "computed:POL:offensive:97".into();
+        core.add_lane(Box::new(Probe { order: Some(o), seen: vec![], request: None }));
+        s.at(60791521, 4, json!({"research": {"slots": [{"tech": null}]}}));
+        core.hour(&s, &json!({}), "L").unwrap();
+        assert_eq!(core.pending(), 1, "posted, in flight");
+        core.lanes.clear();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        core.add_lane(Box::new(Seen(seen.clone())));
+        let looks = if deferred { json!([{"request_id": format!("c10b-a-1200p48691-1:60791521:{ID}"), "tool": "hoi4_army_offensive", "since_hour": 60791522}]) } else { json!([]) };
+        let mut last = None;
+        for h in 60791522..60791537 {
+            s.at(h, 4, json!({"research": {"slots": [{"tech": null}]}, "orders": {"verdicts": [], "deferred_looks": looks}}));
+            last = core.hour(&s, &json!({}), "L").unwrap();
+        }
+        let before = last.unwrap();
+        s.at(60791537, 4, diverged());
+        let rep = core.hour(&s, &json!({}), "L").unwrap().unwrap();
+        // handed over once more by mistake: never applied twice
+        s.at(60791538, 4, diverged());
+        core.hour(&s, &json!({}), "L").unwrap();
+        let got: Vec<Result_> = seen.lock().unwrap().iter().filter(|x| x.id == ID).map(|x| x.result.clone()).collect();
+        (before, rep, got, core.pending())
+    };
+    // listed as deferred: never closed unanswered, the verdict judges it
+    let (before, rep, got, pending) = run(true);
+    assert_eq!(before.unanswered_total, 0);
+    assert!(before.deferred_kept > 0);
+    assert_eq!(pending, 0);
+    assert_eq!(rep.late_verdicts, 0);
+    assert_eq!(got.iter().filter(|r| matches!(r, Result_::Diverged(c) if c == "action_diverged")).count(), 1, "{got:?}");
+    // not listed: closed unanswered, then the late verdict is applied once and counted
+    let (before, rep, got, _) = run(false);
+    assert_eq!(before.unanswered_total, 1);
+    assert_eq!(rep.late_verdicts, 1);
+    assert_eq!(got.iter().filter(|r| matches!(r, Result_::Diverged(c) if c == "action_diverged")).count(), 1, "{got:?}");
 }

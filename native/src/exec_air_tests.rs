@@ -48,6 +48,7 @@ fn run(f: &Value, date: &str, phase: Phase, air: &Value, sup: &BTreeMap<i64, f64
         refused,
         base_refused: &base_refused,
         fuel_ok: true,
+        rows: &[],
     };
     let planned = plan_wings(&s, &wings_of(air), &bases_of(air, &own(f)));
     Run { axis, planned }
@@ -197,7 +198,7 @@ fn in_peace_wings_train_while_the_fuel_covers_a_deadline() {
     let wings = wings_of(&f["air"]);
     let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut s = Situation { phase: Phase::Peace, axis: &[], geo: &geo, km_per_unit: None, pending: &pending,
-        refused: &refused, base_refused: &base_refused, fuel_ok: true };
+        refused: &refused, base_refused: &base_refused, fuel_ok: true, rows: &[] };
     let p = plan_wings(&s, &wings, &[]);
     assert!(p.wants.iter().all(|w| w.mission == Some("training")));
     assert_eq!(ordered(&p).len(), wings.iter().filter(|w| w.standing_by).count());
@@ -256,7 +257,7 @@ fn the_lane_orders_from_the_units_lanes_row_and_writes_the_war_hour_row() {
 fn the_region_of_a_state_is_learned_from_a_wing_flying_the_mission_sent_over_it() {
     let mut geo = BTreeMap::from([(87, Geo { x: 1.0, z: 1.0, region: None, owner: "POL".into(), controller: "POL".into() }),
         (98, Geo { x: 2.0, z: 2.0, region: Some(39), owner: "POL".into(), controller: "POL".into() })]);
-    let wing = |name: &str, region: Option<i64>| Wing { name: name.into(), role: Some("cas"), planes: 50, base_id: 1, base_state: 63,
+    let wing = |name: &str, region: Option<i64>| Wing { name: name.into(), kind: String::new(), role: Some("cas"), planes: 50, base_id: 1, base_state: 63,
         range_km: 550.0, region, missions: vec!["cas".into()], standing_by: region.is_none(), attached: false, transferring: false };
     let mut learned = BTreeMap::new();
     let flown = BTreeMap::from([("KG 3 'Blitz'".to_string(), 87), ("KG 2".to_string(), 98)]);
@@ -267,4 +268,152 @@ fn the_region_of_a_state_is_learned_from_a_wing_flying_the_mission_sent_over_it(
     geo.insert(87, Geo { x: 1.0, z: 1.0, region: None, owner: "POL".into(), controller: "POL".into() });
     learn_regions(&mut geo, &mut learned, &[], &BTreeMap::new());
     assert_eq!(geo[&87].region, Some(38));
+}
+
+const BASES: &str = include_str!("exec_air_fixtures/q81_r39s_bases.json");
+
+/// q81 R39S: the operation was published with its enemy named while the lane's states read was a
+/// day old and held the own states only. Every contact state became a region of its own (-72, -85,
+/// ...): fighters already over region 38 were sent over -85, -86, ... and refused each time (50
+/// refusals by the game's check, 14 out of range from western bases, in 33 game hours). The enemy is
+/// read at once and nothing is planned over it before the read lands; then every mission names a
+/// region of the read.
+#[test]
+fn no_mission_goes_over_an_enemy_before_its_states_are_read_and_then_only_over_read_regions() {
+    let f = fx();
+    let mut lane = AirLane::default();
+    let mut mem: BTreeMap<String, Value> = BTreeMap::new();
+    // the own states are read, the enemy's are not
+    mem.insert(OPERATION_ROW.into(), json!({"hour": 110, "ops": [{"op": "computed:POL", "enemies": ["POL"], "border": []}]}));
+    let mut pic = picture(&f, PEACE, 110, &f["air"]);
+    pic.extra.remove(&crate::exec_core::extra_key(STATES, &enemy_args("POL")));
+    let reads = lane.extra_reads(&pic, &mem);
+    assert!(reads.iter().any(|(t, a)| t == STATES && a == &enemy_args("POL")), "the enemy is read the same hour: {reads:?}");
+    let d = lane.decide(&pic, &mem, &json!({}), &[], &[]);
+    assert!(d.orders.is_empty(), "{:?}", d.orders.iter().map(|o| &o.args).collect::<Vec<_>>());
+    assert!(d.records.iter().any(|r| r["kind"] == "wait"));
+    assert!(lane.due(&pic, &mem));
+    // the read lands: missions over read regions only, never a state taken for a region
+    let pic = picture(&f, PEACE, 111, &f["air"]);
+    let d = lane.decide(&pic, &mem, &json!({}), &[], &[]);
+    let missions: Vec<&Value> = d.records.iter().filter(|r| r["kind"] == "choose" && r["chose"]["order"] == MISSION).collect();
+    assert!(!missions.is_empty(), "{:?}", d.records.iter().map(|r| (r["kind"].clone(), r["chose"]["order"].clone(), r["why"].clone(), r["reason"].clone())).collect::<Vec<_>>());
+    assert!(missions.iter().all(|r| r["chose"]["region"].as_i64().is_some_and(|x| x > 0)), "{missions:?}");
+}
+
+/// q81 R39S: the transport LG 'Greifswald' was sent training 464 times in peace: the game's check
+/// refused it, a mission over no region left no refusal behind, and the core answered every copy
+/// `unchanged_cause`. The refusal now stands while the wing keeps its base; a module handback is
+/// asked again a game day on, not before; an order that already stands is taken as flown.
+#[test]
+fn a_refused_training_is_not_sent_again_and_a_handback_waits_a_day() {
+    let b: Value = serde_json::from_str(BASES).unwrap();
+    let air = json!({"wings": [b["transport"].clone()], "air_bases": b["air_bases"].clone(), "km_per_pixel": 7.114});
+    let f = fx();
+    let mem: BTreeMap<String, Value> = BTreeMap::new();
+    let mut lane = AirLane::default();
+    let d = lane.decide(&picture(&f, PEACE, 100, &air), &mem, &json!({}), &[], &[]);
+    let o = d.orders.iter().find(|o| o.args["mission"] == json!("training")).unwrap().clone();
+    let refused = |id: &str, code: &str, hour| vec![Outcome { id: id.into(), lane: "air", tool: MISSION.into(), hour, result: Result_::Refused(code.into()) }];
+    let d = lane.decide(&picture(&f, PEACE, 101, &air), &mem, &json!({}), &refused(&o.id, "refused_by_game_check", 101), &[]);
+    assert!(d.orders.is_empty());
+    for h in [102, 130, 200, 500] {
+        assert!(lane.decide(&picture(&f, PEACE, h, &air), &mem, &json!({}), &[], &[]).orders.is_empty(), "sent again at {h}");
+    }
+    // a handback from the module: not the same hour, again a day on
+    let mut lane = AirLane::default();
+    let d = lane.decide(&picture(&f, PEACE, 100, &air), &mem, &json!({}), &[], &[]);
+    let o = d.orders[0].clone();
+    assert!(lane.decide(&picture(&f, PEACE, 101, &air), &mem, &json!({}), &refused(&o.id, "mouse_declined", 101), &[]).orders.is_empty());
+    assert!(lane.decide(&picture(&f, PEACE, 110, &air), &mem, &json!({}), &[], &[]).orders.is_empty());
+    assert!(!lane.decide(&picture(&f, PEACE, 101 + DAY, &air), &mem, &json!({}), &[], &[]).orders.is_empty());
+    // an order the game says already stands is flown: no refusal is kept for it
+    let mut lane = AirLane::default();
+    let d = lane.decide(&picture(&f, PEACE, 100, &air), &mem, &json!({}), &[], &[]);
+    lane.decide(&picture(&f, PEACE, 101, &air), &mem, &json!({}), &refused(&d.orders[0].id, "already_stands", 101), &[]);
+    assert!(lane.refused.is_empty());
+}
+
+/// q81 R39S, the air read at the declaration: base 66 covers all of region 38 at 823 km. A wing of
+/// 900 km there reaches it whatever the lane's centre-to-centre estimate says.
+#[test]
+fn the_read_full_cover_range_of_a_base_is_reach_without_the_estimate() {
+    let b: Value = serde_json::from_str(BASES).unwrap();
+    let bases = bases_of(&json!({"air_bases": b["air_bases"]}), &BTreeSet::new());
+    let base = bases.iter().find(|x| x.state == 66).unwrap();
+    assert_eq!(base.full_km.get(&38), Some(&823.0));
+    let geo = BTreeMap::from([(66, Geo { x: 0.0, z: 0.0, ..Default::default() }), (98, Geo { x: 1000.0, z: 0.0, region: Some(38), ..Default::default() })]);
+    let axis = vec![AxisRegion { region: 38, target: 98, contact: 1, our_pct: None }];
+    let wing = |range_km: f64| Wing { name: "KG 1".into(), kind: String::new(), role: Some("cas"), planes: 84, base_id: 13, base_state: 66, range_km, region: None,
+        missions: vec![], standing_by: true, attached: false, transferring: false };
+    let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let s = Situation { phase: Phase::War, axis: &axis, geo: &geo, km_per_unit: Some(1.0), pending: &pending, refused: &refused,
+        base_refused: &base_refused, fuel_ok: true, rows: &[] };
+    let p = plan_wings(&s, &[wing(900.0)], std::slice::from_ref(base));
+    assert!(p.wants.iter().any(|w| w.tool == MISSION && w.region == Some(38)), "{:?}", p.wants);
+    // 800 km: short of the full cover and of the estimate: no mission from there
+    let p = plan_wings(&s, &[wing(800.0)], std::slice::from_ref(base));
+    assert!(!p.wants.iter().any(|w| w.tool == MISSION), "{:?}", p.wants);
+}
+
+const DENNOR: &str = include_str!("exec_air_fixtures/q81_dennor.json");
+
+/// q81 LW-DENNOR-1940-03: at war with France, Germany went to war on Norway (no land front) with the
+/// plan's rows for the crossing (fighters and naval strike over sea region 173, cover over 275 from
+/// the base in state 58). The lane read no plan row and flew region 19 alone for 58 game days. Each
+/// row whose condition the picture shows holding takes the wings it asks first; the rest fly the
+/// standing front; a row waiting on a state never read names it and the state is read.
+#[test]
+fn a_new_war_at_sea_flies_the_plans_rows_beside_the_standing_front() {
+    let f: Value = serde_json::from_str(DENNOR).unwrap();
+    let plan = json!({"air_plan": f["rows"]});
+    let now = crate::plan_predicate::date_hour("1940.4.11").unwrap();
+    let mut geo = BTreeMap::new();
+    let (rows, unread) = plan_rows(&plan, &f["wars"], &geo, "GER", now);
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, vec!["ap_weser_cover"], "the rows that name Norway's ports wait for their states");
+    assert!(unread.iter().any(|(id, c)| id == "ap_weser_navstrike" && named_states(c).contains(&110)), "{unread:?}");
+    for st in [110, 142] {
+        geo.insert(st, Geo { controller: "NOR".into(), owner: "NOR".into(), ..Default::default() });
+    }
+    let (rows, unread) = plan_rows(&plan, &f["wars"], &geo, "GER", now);
+    assert!(unread.is_empty(), "{unread:?}");
+    assert!(rows.iter().any(|r| r.id == "ap_weser_navstrike" && r.mission == "naval_strike" && r.region == 173));
+    // the date in the row ends the sea cover
+    let later = crate::plan_predicate::date_hour("1940.5.11").unwrap();
+    assert!(!plan_rows(&plan, &f["wars"], &geo, "GER", later).0.iter().any(|r| r.id == "ap_weser_sea_cover"));
+    // the wings: every row gets its wings (over its region, or to its base first); the rest the front
+    let axis = vec![AxisRegion { region: 19, target: 28, contact: 1, our_pct: None }];
+    let wings: Vec<Wing> = wings_of(&f["air"]).into_iter().map(|mut w| {
+        w.missions.clear();
+        w.region = None;
+        w.standing_by = true;
+        w
+    }).collect();
+    let bases = bases_of(&f["air"], &BTreeSet::new());
+    let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let s = Situation { phase: Phase::War, axis: &axis, geo: &geo, km_per_unit: f["air"]["km_per_pixel"].as_f64(), pending: &pending,
+        refused: &refused, base_refused: &base_refused, fuel_ok: true, rows: &rows };
+    let p = plan_wings(&s, &wings, &bases);
+    for row in &rows {
+        let served = p.wants.iter().any(|w| w.why.starts_with(&format!("plan row {}:", row.id)));
+        assert!(served || row.base_state.is_some_and(|b| !bases.iter().any(|x| x.state == b)), "{} got no wing: {:?}", row.id, p.wants);
+    }
+    let naval: Vec<&Want> = p.wants.iter().filter(|w| w.mission == Some("naval_strike") || (w.tool == REBASE && w.why.contains("ap_weser_nav"))).collect();
+    assert!(!naval.is_empty());
+    assert!(p.wants.iter().any(|w| w.tool == MISSION && w.region == Some(19)), "the standing front keeps wings");
+    let mut seen = BTreeSet::new();
+    assert!(p.wants.iter().flat_map(|w| w.wings.clone()).all(|n| seen.insert(n)), "a wing in two orders");
+}
+
+/// A war beside the operations (Denmark beside the French front): its land contact joins the axis.
+#[test]
+fn a_war_no_operation_fights_joins_the_axis_after_the_operations() {
+    let wars = json!({"wars": {"at_war": true, "enemies": ["FRA", "DEN"], "no_land_front": []},
+        "borders": [{"neighbour_tag": "FRA", "hostile": true, "neighbour_states": [28], "own_border_states": [42]},
+                    {"neighbour_tag": "DEN", "hostile": true, "neighbour_states": [99], "own_border_states": [7]}]});
+    let geo = BTreeMap::from([(28, Geo { region: Some(19), ..Default::default() }), (99, Geo { region: Some(275), ..Default::default() })]);
+    let ops = vec![Operation { id: "west".into(), enemies: vec!["FRA".into()], ..Default::default() }];
+    let a = axis(&wars, &ops, &geo, &BTreeMap::new());
+    assert_eq!(a.iter().map(|r| r.region).collect::<Vec<_>>(), vec![19, 275]);
 }

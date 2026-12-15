@@ -1703,6 +1703,9 @@ struct Sched {
     /// Lanes whose command turn deferred an order (or a panel read) that needs the input: since
     /// when, and what waits. Cleared by a turn of the lane that needed nothing more.
     owed: HashMap<&'static str, (GameHour, String)>,
+    /// The tick (`ticks`) of the last owed turn ([`owed_turn`]): one every other tick at most
+    /// while the war's mouse orders wait.
+    owed_tick: Option<u64>,
     /// The game day (its first hour) and each lane's counted turns in it (the cadence's day row).
     day_turns: (GameHour, BTreeMap<&'static str, u32>),
     /// Dated rows (`lane:row`) whose urgent turn was quiet: the hour, so the row is offered
@@ -5726,6 +5729,16 @@ fn lanes_turns(
             longest_input = round.elapsed();
         }
     }
+    // a lane owed the input past the fairness's promise, when this tick's input is still free
+    if many && !picked_input && input_calls() == inputs_before && plan["scheduler"]["owed_first"] != json!(false) {
+        let round = Wall::now();
+        if let Some(line) = owed_turn(state, tools, plan, lease, now)? {
+            lines.push(line);
+        }
+        if input_calls() != inputs_before {
+            longest_input = longest_input.max(round.elapsed());
+        }
+    }
     for _ in 0..if picked_input { 0 } else { most.max(1) } {
         let before = input_calls();
         let round = Wall::now();
@@ -6530,6 +6543,93 @@ fn due_turn(
         return Ok(result);
     }
     Ok(None)
+}
+
+/// THE LANE OWED THE INPUT LONGEST HAS IT (a war bed of 58.7 game days: the navy's command turn
+/// deferred its fleet orders from its third day to the end, 978 game hours and more, and so did
+/// the designs, intelligence and MIO lines: the command round names a lane owed the input, but
+/// the war's deferred orders held the input sweep and the due turn in every tick, and no other
+/// turn reads the owed list). A lane owed the input past the fairness's promise
+/// ([`FAIR_MAX_WAIT`]) takes this tick's input turn, oldest first, ahead of the rounds; while the
+/// war's own mouse orders wait it does so at most every other tick, so the war keeps the input at
+/// least every other tick. Not while events are open, a dated declaration is near, or the war,
+/// the opening or the air's declaration wait holds the lane.
+fn owed_turn(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let Some(name) = owed_pick(&state.sched.owed, now) else {
+        return Ok(None);
+    };
+    if state.sched.events_blocked
+        || state.sched.war_watch.overdue(now)
+        || (state.round.war_waits && state.sched.owed_tick.is_some_and(|t| t + 1 >= state.sched.ticks))
+    {
+        return Ok(None);
+    }
+    if plan_operation::awaiting_war(state)
+        && plan_affairs::declaration_near(state, tools, plan, now, AIR_DECLARE_AHEAD)
+    {
+        return Ok(None);
+    }
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    let all = lanes(plan, war_first);
+    let Some(&(_, step)) = all.iter().find(|(n, _)| *n == name) else {
+        return Ok(None);
+    };
+    if state.sched.tick_turned.contains(name)
+        || war_holds_lane(state, name, now)
+        || opening_holds(state, tools, plan, name, now)
+        || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
+    {
+        return Ok(None);
+    }
+    state.sched.owed_tick = Some(state.sched.ticks);
+    let (since, what) = state.sched.owed.get(name).cloned().unwrap_or((now, String::new()));
+    crate::watch::feed().note(
+        "owed_turn",
+        false,
+        json!({"lane": name, "hours_owed": now.saturating_sub(since), "waited": what,
+               "war_waits": state.round.war_waits, "game_hour": now}),
+    );
+    let last = state.sched.turns.insert(name, now);
+    state.last_ok = None;
+    let before = all_notes(state);
+    let at = Wall::now();
+    let opened = open_turn(state, name, now);
+    let result = step(state, tools, plan, lease, now)?;
+    let (result, input) = close_turn(state, name, opened, result);
+    turn_counted(state, name, last, now);
+    if input {
+        state.round.lanes_turn(now);
+    }
+    state.sched.owed.remove(name);
+    state.sched.tick_turned.insert(name);
+    state.round.timed(name, result.is_some(), at);
+    record_turn(state, name, result.as_ref(), &before, now);
+    match &result {
+        Some(_) => {
+            state.round.lane_acted(now);
+            state.round.acted.push(name);
+            trace_lanes(now, &format!("owed {name} acted"));
+        }
+        None => trace_lanes(now, &format!("owed {name} quiet")),
+    }
+    Ok(result)
+}
+
+/// The pass lane owed the input longest, once it is owed past [`FAIR_MAX_WAIT`] (a fast key such
+/// as `fast:focus` is not a pass lane: the fast turns serve it); pure.
+fn owed_pick(owed: &HashMap<&'static str, (GameHour, String)>, now: GameHour) -> Option<&'static str> {
+    owed.iter()
+        .filter(|(k, (since, _))| !k.contains(':') && now.saturating_sub(*since) > FAIR_MAX_WAIT)
+        .min_by_key(|(k, (since, _))| (*since, **k))
+        .map(|(k, _)| *k)
 }
 
 /// The pass lanes whose last turn needed the input (or that never turned) wait at least this long

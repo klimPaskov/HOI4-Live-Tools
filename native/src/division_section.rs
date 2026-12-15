@@ -34,7 +34,23 @@ pub fn forget() {
 /// The section body at game hour `hour`. `call` runs a read tool on the current image.
 pub fn body(hour: i32, call: &dyn Fn(&str, &Value) -> Result<Value>) -> Result<Value> {
     let supply = call("hoi4_supply", &json!({"summary": false}))?;
-    let battles = call("hoi4_battles", &json!({"limit": 200, "divisions": false})).ok();
+    let battles = call(BATTLES_TOOL, &battles_args()).ok();
+    body_from(hour, supply, battles, call)
+}
+
+/// The battles read the section is composed with (tool and arguments): a caller may read it beside the supply read.
+pub const BATTLES_TOOL: &str = "hoi4_battles";
+pub fn battles_args() -> Value {
+    json!({"limit": 200, "divisions": false})
+}
+
+/// The section body from its supply and battles reads (read by the caller); `call` reads the controllers.
+pub fn body_from(
+    hour: i32,
+    supply: Value,
+    battles: Option<Value>,
+    call: &dyn Fn(&str, &Value) -> Result<Value>,
+) -> Result<Value> {
     let rows = supply["divisions"].as_array().cloned().unwrap_or_default();
     let provinces: BTreeSet<i64> = rows
         .iter()
