@@ -25,6 +25,9 @@ Do not read: the old notes log (rotated to `<work>/archive/`), whole register fi
 
 Then decide:
 - Order work by what cost the last games most (board + essentials), not by what was asked last.
+- Waiting is yours, not a seat's (a seat cannot sleep through a wait and burns its budget reading logs): run
+  `zsh <work>/c10/loop/watch.sh` as ONE background task; it returns on a campaign row, on gate verdicts or at its deadline.
+  Start a seat only when what it returns needs work.
 - At most as many workers as the merge gate absorbs (watch MERGE-OUT.txt for queued/RED lines and the cargo lock waits).
 - A brief = the job, the evidence (record path:line or essentials row), the definition of done, the handover file name.
   The worker type (`.claude/agents/seat-*`) carries the rules: do not retype them.
