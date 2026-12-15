@@ -4688,6 +4688,11 @@
             "type": "boolean",
             "description": "send a row the AI would refuse"
           },
+          "retry_days": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "a row the game disabled, refused or whose view never showed is not sent again until our faction, wars, the world tension or our other rows toward the target change, or this many game days pass (default 30; a view that never showed: 7)"
+          },
           "joiners_ok": {
             "type": "array",
             "items": {
