@@ -405,6 +405,15 @@ pub fn with_image_mark<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+thread_local! {
+    static MISS_READS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+/// This thread's reads an image did not hold (answered by the live process) since the last call: (count, ms).
+pub fn take_miss_reads() -> (u64, f64) {
+    let (n, ns) = MISS_READS.with(|c| c.replace((0, 0)));
+    (n, ns as f64 / 1e6)
+}
+
 /// A `Process` that answers reads from an image, a miss from the live process.
 pub struct ImageProcess<'a> {
     pub image: &'a Image,
@@ -431,7 +440,10 @@ impl<'a> ImageProcess<'a> {
 impl ReadMemory for ImageProcess<'_> {
     fn read(&self, address: u64, size: usize) -> Result<Vec<u8>> {
         if let Some(i) = self.image.index(address, size) {
-            self.image.hit[i].store(true, Ordering::Relaxed);
+            // a load first: readers on several threads keep the flag's line shared instead of writing it each read
+            if !self.image.hit[i].load(Ordering::Relaxed) {
+                self.image.hit[i].store(true, Ordering::Relaxed);
+            }
             if let Some(t) = self.trace.borrow_mut().as_mut() {
                 t.reads.insert((address, size as u32));
             }
@@ -442,7 +454,14 @@ impl ReadMemory for ImageProcess<'_> {
         if let Some(t) = self.trace.borrow_mut().as_mut() {
             t.incomplete = true;
         }
-        self.live.read(address, size)
+        let t = std::time::Instant::now();
+        let out = self.live.read(address, size);
+        let ns = u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        MISS_READS.with(|c| {
+            let (n, total) = c.get();
+            c.set((n + 1, total.saturating_add(ns)));
+        });
+        out
     }
     fn string_abi(&self) -> StringAbi {
         self.live.string_abi()
@@ -751,8 +770,8 @@ struct StoreState {
     image: Option<Arc<Image>>,
     kept: Vec<Kept>,
     generation: u64,
-    memo: HashMap<String, (u64, Value)>,
-    sections: HashMap<String, SectionKept>,
+    memo: HashMap<String, (u64, Arc<Value>)>,
+    sections: HashMap<String, Arc<SectionKept>>,
     /// The game hour of the last capture and how many captures were made in it (the replay check:
     /// one per game hour plus one per order that invalidated the image).
     hour_captures: (i32, u32),
@@ -897,12 +916,14 @@ impl Store {
     }
     /// The kept body of a pure read with these arguments in this image generation.
     pub fn memo_get(&self, key: &str, generation: u64) -> Option<Value> {
+        // the body is copied outside the store's lock (a large view copied under it held the other section threads)
         let got = self
             .lock()
             .memo
             .get(key)
             .filter(|(g, _)| *g == generation)
             .map(|(_, v)| v.clone());
+        let got = got.map(|v| (*v).clone());
         if got.is_some() {
             self.memo_hits.fetch_add(1, Ordering::Relaxed);
         } else {
@@ -911,15 +932,18 @@ impl Store {
         got
     }
     pub fn memo_put(&self, key: String, generation: u64, body: &Value) {
+        let body = Arc::new(body.clone());
         let mut s = self.lock();
         if s.generation == generation && !self.invalid.load(Ordering::SeqCst) {
-            s.memo.insert(key, (generation, body.clone()));
+            s.memo.insert(key, (generation, body));
         }
     }
     pub fn section(&self, name: &str) -> Option<SectionKept> {
-        self.lock().sections.get(name).cloned()
+        let kept = self.lock().sections.get(name).cloned();
+        kept.map(|k| (*k).clone())
     }
     pub fn put_section(&self, name: &str, kept: SectionKept) {
+        let kept = Arc::new(kept);
         self.lock().sections.insert(name.to_string(), kept);
     }
     /// The generation of the newest image (0 before the first).
