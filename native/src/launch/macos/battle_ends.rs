@@ -49,9 +49,7 @@ pub(super) fn loser(last: &Battle, rates: [Option<f64>; 2]) -> Option<usize> {
         (true, true) => return None,
         _ => {}
     }
-    let avg = |k: usize| {
-        (last.hours > 0).then(|| last.sides[k].org_taken / f64::from(last.hours))
-    };
+    let avg = |k: usize| (last.hours > 0).then(|| last.sides[k].org_taken / f64::from(last.hours));
     let h = |k: usize| hours_left(&last.sides[k], rates[k].or_else(|| avg(k)));
     match (h(0), h(1)) {
         (Some(a), Some(d)) if (a - d).abs() > f64::EPSILON => Some(if a < d { 0 } else { 1 }),
@@ -195,9 +193,10 @@ pub(super) fn annotate(out: &mut Value, all: &[Battle], date: i32, country: &str
                 if !side.is_object() {
                     continue;
                 }
-                side["org_damage_per_hour_recent"] = json!(r[k].map(|v| (v * 100.0).round() / 100.0));
-                side["hours_until_broken_recent"] = json!(hours_left(&battle.sides[k], r[k])
-                    .map(|h| (h * 10.0).round() / 10.0));
+                side["org_damage_per_hour_recent"] =
+                    json!(r[k].map(|v| (v * 100.0).round() / 100.0));
+                side["hours_until_broken_recent"] =
+                    json!(hours_left(&battle.sides[k], r[k]).map(|h| (h * 10.0).round() / 10.0));
             }
         }
     }
@@ -210,7 +209,13 @@ mod tests {
     use super::*;
 
     fn div(tag: &str, org: f64) -> Division {
-        Division { id: format!("{tag}{org}"), tag: tag.into(), org, strength: 100.0, ..Default::default() }
+        Division {
+            id: format!("{tag}{org}"),
+            tag: tag.into(),
+            org,
+            strength: 100.0,
+            ..Default::default()
+        }
     }
     fn battle(id: i32, hours: i32, att: (&str, f64, f64), def: (&str, f64, f64)) -> Battle {
         let side = |(t, org, taken): (&str, f64, f64)| Side {
@@ -218,7 +223,13 @@ mod tests {
             org_taken: taken,
             ..Default::default()
         };
-        Battle { id, province: 7, hours, sides: [side(att), side(def)], ..Default::default() }
+        Battle {
+            id,
+            province: 7,
+            hours,
+            sides: [side(att), side(def)],
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -231,8 +242,14 @@ mod tests {
     #[test]
     fn an_ended_battle_is_lost_by_the_side_closer_to_breaking() {
         let mut book = Book::default();
-        book.step(&[battle(1, 10, ("GER", 50.0, 4.0), ("POL", 40.0, 8.0))], 100);
-        book.step(&[battle(1, 20, ("GER", 45.0, 9.0), ("POL", 4.0, 28.0))], 110);
+        book.step(
+            &[battle(1, 10, ("GER", 50.0, 4.0), ("POL", 40.0, 8.0))],
+            100,
+        );
+        book.step(
+            &[battle(1, 20, ("GER", 45.0, 9.0), ("POL", 4.0, 28.0))],
+            110,
+        );
         book.step(&[], 120);
         let s = book.summary("GER");
         assert_eq!((s["won"].clone(), s["lost"].clone()), (json!(1), json!(0)));

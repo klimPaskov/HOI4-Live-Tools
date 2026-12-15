@@ -76,7 +76,9 @@ impl MobileParams {
             demand_days: m["demand_days"].as_i64().unwrap_or(d.demand_days),
             stat_classes: m["stat_classes"].as_bool().unwrap_or(d.stat_classes),
             reread_days: m["reread_days"].as_i64().unwrap_or(d.reread_days),
-            reads_per_hour: m["reads_per_hour"].as_u64().map_or(d.reads_per_hour, |v| v as usize),
+            reads_per_hour: m["reads_per_hour"]
+                .as_u64()
+                .map_or(d.reads_per_hour, |v| v as usize),
         }
     }
 }
@@ -87,7 +89,11 @@ fn fielded(pic: &Picture) -> BTreeMap<String, usize> {
     let rows = pic
         .body("divisions")
         .and_then(|b| b["divisions"].as_array().cloned())
-        .or_else(|| pic.extra_of("hoi4_army_state").next().and_then(|b| b["divisions"].as_array().cloned()))
+        .or_else(|| {
+            pic.extra_of("hoi4_army_state")
+                .next()
+                .and_then(|b| b["divisions"].as_array().cloned())
+        })
         .unwrap_or_default();
     for r in rows {
         if let Some(t) = r["template"].as_str() {
@@ -107,7 +113,11 @@ pub fn extra_reads(book: &TemplateBook, pic: &Picture) -> Vec<(String, Value)> {
     let p = MobileParams::default();
     let mut due: Vec<(usize, String)> = fielded(pic)
         .into_iter()
-        .filter(|(t, _)| book.real.get(t).is_none_or(|(h, _)| pic.hour - h >= p.reread_days * DAY))
+        .filter(|(t, _)| {
+            book.real
+                .get(t)
+                .is_none_or(|(h, _)| pic.hour - h >= p.reread_days * DAY)
+        })
         .map(|(t, n)| (n, t))
         .collect();
     due.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -147,16 +157,41 @@ impl Stats {
 /// Whether a template is mobile against the line template, and why.
 pub fn classify(t: &Stats, line: &Stats, p: &MobileParams) -> (bool, String) {
     if line.speed > 0.0 && t.speed >= p.speed_ratio * line.speed {
-        return (true, format!("speed {:.1} >= {} x line {:.1}", t.speed, p.speed_ratio, line.speed));
+        return (
+            true,
+            format!(
+                "speed {:.1} >= {} x line {:.1}",
+                t.speed, p.speed_ratio, line.speed
+            ),
+        );
     }
     if t.hardness >= p.hardness_min {
-        return (true, format!("hardness {:.2} >= {}", t.hardness, p.hardness_min));
+        return (
+            true,
+            format!("hardness {:.2} >= {}", t.hardness, p.hardness_min),
+        );
     }
     let per_w = |s: &Stats| s.breakthrough / s.width.max(1.0);
     if per_w(line) > 0.0 && per_w(t) >= p.breakthrough_ratio * per_w(line) {
-        return (true, format!("breakthrough/width {:.2} >= {} x line {:.2}", per_w(t), p.breakthrough_ratio, per_w(line)));
+        return (
+            true,
+            format!(
+                "breakthrough/width {:.2} >= {} x line {:.2}",
+                per_w(t),
+                p.breakthrough_ratio,
+                per_w(line)
+            ),
+        );
     }
-    (false, format!("speed {:.1}, hardness {:.2}, breakthrough/width {:.2}: line-like", t.speed, t.hardness, per_w(t)))
+    (
+        false,
+        format!(
+            "speed {:.1}, hardness {:.2}, breakthrough/width {:.2}: line-like",
+            t.speed,
+            t.hardness,
+            per_w(t)
+        ),
+    )
 }
 
 /// Take this hour's sim answers into the book and class every template read against the line.
@@ -169,7 +204,11 @@ pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
         else {
             continue;
         };
-        let stats = if v["stats"].is_object() { v["stats"].clone() } else { Value::Null };
+        let stats = if v["stats"].is_object() {
+            v["stats"].clone()
+        } else {
+            Value::Null
+        };
         // an answer without statistics is kept too (not asked again before the re-read)
         book.real.insert(name, (pic.hour, stats));
         changed = true;
@@ -179,8 +218,11 @@ pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
     }
     let p = MobileParams::from_plan(plan);
     let counts = fielded(pic);
-    let stats: BTreeMap<&String, Stats> =
-        book.real.iter().filter_map(|(n, (_, v))| Some((n, Stats::of(v)?))).collect();
+    let stats: BTreeMap<&String, Stats> = book
+        .real
+        .iter()
+        .filter_map(|(n, (_, v))| Some((n, Stats::of(v)?)))
+        .collect();
     let Some(line) = stats
         .iter()
         .max_by(|a, b| {
@@ -198,12 +240,21 @@ pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
             continue;
         }
         let (fast, _) = classify(s, &line, &p);
-        let rel = |a: f64, b: f64| if p.stat_classes && b > 0.0 { a / b } else { 1.0 };
+        let rel = |a: f64, b: f64| {
+            if p.stat_classes && b > 0.0 {
+                a / b
+            } else {
+                1.0
+            }
+        };
         book.by_name.insert(
             (*name).clone(),
             TemplateFacts {
                 fast,
-                attack: rel(s.soft_attack + s.hard_attack, line.soft_attack + line.hard_attack),
+                attack: rel(
+                    s.soft_attack + s.hard_attack,
+                    line.soft_attack + line.hard_attack,
+                ),
                 defence: rel(s.defense, line.defense),
                 breakthrough: rel(s.breakthrough, line.breakthrough),
                 width: s.width,
@@ -233,10 +284,18 @@ pub fn mobile_with(w: &World, book: &TemplateBook, divs: &[usize], p: &MobilePar
         .filter(|&i| w.divs[i].org.min(w.divs[i].strength) >= p.ready_share)
         .map(|i| {
             let d = &w.divs[i];
-            (d.org * d.strength, book.facts(d.template.as_deref()).breakthrough, i)
+            (
+                d.org * d.strength,
+                book.facts(d.template.as_deref()).breakthrough,
+                i,
+            )
         })
         .collect();
-    out.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
+    out.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then(b.1.total_cmp(&a.1))
+            .then(a.2.cmp(&b.2))
+    });
     out.into_iter().map(|x| x.2).collect()
 }
 
@@ -268,7 +327,13 @@ pub fn family(f: &TemplateFacts, p: &MobileParams) -> &'static str {
 /// none is held) against those held, by `by_hour`. Fields: kind, family, want, have, short,
 /// by_hour, template (the fielded template of the family with the most divisions: the one to
 /// train), why.
-pub fn force_demand(w: &World, book: &TemplateBook, p: &MobileParams, operations: usize, by_hour: GameHour) -> Vec<Value> {
+pub fn force_demand(
+    w: &World,
+    book: &TemplateBook,
+    p: &MobileParams,
+    operations: usize,
+    by_hour: GameHour,
+) -> Vec<Value> {
     if operations == 0 || w.divs.is_empty() {
         return Vec::new();
     }
@@ -283,14 +348,26 @@ pub fn force_demand(w: &World, book: &TemplateBook, p: &MobileParams, operations
     }
     let total = w.divs.len() as f64;
     let want_all = (p.share_wanted * total).ceil() as usize;
-    let (arm, mot) = (have.get("armour").copied().unwrap_or(0), have.get("motorised").copied().unwrap_or(0));
-    let armour_share = if arm + mot == 0 { 0.5 } else { arm as f64 / (arm + mot) as f64 };
+    let (arm, mot) = (
+        have.get("armour").copied().unwrap_or(0),
+        have.get("motorised").copied().unwrap_or(0),
+    );
+    let armour_share = if arm + mot == 0 {
+        0.5
+    } else {
+        arm as f64 / (arm + mot) as f64
+    };
     let want_arm = (want_all as f64 * armour_share).round() as usize;
     let mut out = Vec::new();
-    for (fam, want, held) in [("armour", want_arm, arm), ("motorised", want_all.saturating_sub(want_arm), mot)] {
-        let template = top
-            .get(fam)
-            .and_then(|m| m.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(t, _)| t.to_string()));
+    for (fam, want, held) in [
+        ("armour", want_arm, arm),
+        ("motorised", want_all.saturating_sub(want_arm), mot),
+    ] {
+        let template = top.get(fam).and_then(|m| {
+            m.iter()
+                .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+                .map(|(t, _)| t.to_string())
+        });
         out.push(json!({"kind": "force_demand", "family": fam, "want": want, "have": held,
             "short": want.saturating_sub(held), "by_hour": by_hour, "template": template,
             "why": format!("{operations} owned operation(s) want {:.0}% of {} divisions mobile (units.mobile.share_wanted)", p.share_wanted * 100.0, w.divs.len())}));
@@ -300,7 +377,13 @@ pub fn force_demand(w: &World, book: &TemplateBook, p: &MobileParams, operations
 
 /// The daily rows: `mobile` and `force_demand`. `operations`: the owned operations with an axis;
 /// `start`: the earliest planned start among them, when known.
-pub fn rows(w: &World, book: &mut TemplateBook, plan: &Value, operations: usize, start: Option<GameHour>) -> Vec<Value> {
+pub fn rows(
+    w: &World,
+    book: &mut TemplateBook,
+    plan: &Value,
+    operations: usize,
+    start: Option<GameHour>,
+) -> Vec<Value> {
     if book.mobile_row_hour.is_some_and(|h| w.hour - h < DAY) {
         return Vec::new();
     }
@@ -319,13 +402,23 @@ pub fn rows(w: &World, book: &mut TemplateBook, plan: &Value, operations: usize,
                 "width": f.width, "attack": (f.attack * 100.0).round() / 100.0, "breakthrough": (f.breakthrough * 100.0).round() / 100.0})))
         })
         .collect();
-    let id = |v: &[usize]| v.iter().take(40).map(|&i| json!({"id": w.divs[i].id, "org": (w.divs[i].org * 100.0).round() / 100.0, "army": w.divs[i].army})).collect::<Vec<_>>();
-    let mut out = vec![json!({"kind": "mobile", "hour": w.hour, "mobile": fast, "ready": ready.len(), "spent": spent.len(),
+    let id = |v: &[usize]| {
+        v.iter().take(40).map(|&i| json!({"id": w.divs[i].id, "org": (w.divs[i].org * 100.0).round() / 100.0, "army": w.divs[i].army})).collect::<Vec<_>>()
+    };
+    let mut out = vec![
+        json!({"kind": "mobile", "hour": w.hour, "mobile": fast, "ready": ready.len(), "spent": spent.len(),
         "ready_divisions": id(&ready), "spent_divisions": id(&spent), "templates": classes,
         "chosen": if spent.is_empty() { "lead with the ready mobile divisions" } else { "pull the spent mobile divisions out to recover" },
         "rule": format!("mobile by statistics against the line template (speed x{}, hardness {}, breakthrough/width x{}); spent below {} organisation",
-            p.speed_ratio, p.hardness_min, p.breakthrough_ratio, p.spent_org)})];
-    out.extend(force_demand(w, book, &p, operations, start.unwrap_or(w.hour + p.demand_days * DAY)));
+            p.speed_ratio, p.hardness_min, p.breakthrough_ratio, p.spent_org)}),
+    ];
+    out.extend(force_demand(
+        w,
+        book,
+        &p,
+        operations,
+        start.unwrap_or(w.hour + p.demand_days * DAY),
+    ));
     out
 }
 
@@ -335,32 +428,64 @@ mod tests {
     use crate::exec_units::world::Div;
 
     fn st(speed: f64, hardness: f64, bt: f64, width: f64) -> Stats {
-        Stats { width, speed, hardness, breakthrough: bt, soft_attack: 10.0, hard_attack: 1.0, defense: 20.0 }
+        Stats {
+            width,
+            speed,
+            hardness,
+            breakthrough: bt,
+            soft_attack: 10.0,
+            hard_attack: 1.0,
+            defense: 20.0,
+        }
     }
 
     #[test]
     fn classes_by_statistics_not_names() {
         let p = MobileParams::default();
         let line = st(4.0, 0.1, 8.0, 18.0);
-        assert!(classify(&st(12.0, 0.1, 8.0, 18.0), &line, &p).0, "motorised: speed");
-        assert!(classify(&st(4.0, 0.8, 40.0, 30.0), &line, &p).0, "slow heavy armour: hardness");
-        assert!(!classify(&st(4.0, 0.1, 9.0, 18.0), &line, &p).0, "another infantry");
+        assert!(
+            classify(&st(12.0, 0.1, 8.0, 18.0), &line, &p).0,
+            "motorised: speed"
+        );
+        assert!(
+            classify(&st(4.0, 0.8, 40.0, 30.0), &line, &p).0,
+            "slow heavy armour: hardness"
+        );
+        assert!(
+            !classify(&st(4.0, 0.1, 9.0, 18.0), &line, &p).0,
+            "another infantry"
+        );
     }
 
     fn world(rows: &[(&str, bool, f64)]) -> World {
         let mut w = World::default();
         for (i, (t, fast, org)) in rows.iter().enumerate() {
-            w.divs.push(Div { id: format!("d{i}"), template: Some(t.to_string()), fast: *fast, org: *org, strength: 1.0, ..Default::default() });
+            w.divs.push(Div {
+                id: format!("d{i}"),
+                template: Some(t.to_string()),
+                fast: *fast,
+                org: *org,
+                strength: 1.0,
+                ..Default::default()
+            });
         }
         w
     }
 
     #[test]
     fn ready_first_spent_out() {
-        let w = world(&[("inf", false, 1.0), ("pz", true, 0.9), ("pz", true, 0.2), ("pz", true, 1.0)]);
+        let w = world(&[
+            ("inf", false, 1.0),
+            ("pz", true, 0.9),
+            ("pz", true, 0.2),
+            ("pz", true, 1.0),
+        ]);
         let b = TemplateBook::default();
         assert_eq!(mobile_divisions(&w, &b, &[0, 1, 2, 3]), vec![3, 1]);
-        assert_eq!(spent_mobile(&w, &[0, 1, 2, 3], &MobileParams::default()), vec![2]);
+        assert_eq!(
+            spent_mobile(&w, &[0, 1, 2, 3], &MobileParams::default()),
+            vec![2]
+        );
     }
 
     #[test]
@@ -369,10 +494,25 @@ mod tests {
         rows.push(("mot", true, 1.0));
         let w = world(&rows);
         let mut b = TemplateBook::default();
-        b.by_name.insert("mot".into(), TemplateFacts { fast: true, hardness: Some(0.2), width: 20.0, ..Default::default() });
+        b.by_name.insert(
+            "mot".into(),
+            TemplateFacts {
+                fast: true,
+                hardness: Some(0.2),
+                width: 20.0,
+                ..Default::default()
+            },
+        );
         let d = force_demand(&w, &b, &MobileParams::default(), 1, 500);
         let mot = d.iter().find(|r| r["family"] == "motorised").unwrap();
-        assert_eq!((mot["want"].clone(), mot["have"].clone(), mot["short"].clone()), (json!(4), json!(1), json!(3)));
+        assert_eq!(
+            (
+                mot["want"].clone(),
+                mot["have"].clone(),
+                mot["short"].clone()
+            ),
+            (json!(4), json!(1), json!(3))
+        );
         assert!(force_demand(&w, &b, &MobileParams::default(), 0, 500).is_empty());
     }
 }

@@ -39,13 +39,13 @@ pub(super) struct Params {
 
 impl Params {
     fn from_plan(plan: &Value) -> Params {
-        let m = &plan["manage"]["template_gain"];
+        let gain_keys = &plan["manage"]["template_gain"];
         Params {
-            days: m["days"].as_i64().filter(|d| *d > 0).unwrap_or(7),
-            min_xp: m["min_xp"].as_f64().unwrap_or(25.0),
-            min_gain: m["min_gain"].as_f64().unwrap_or(0.05),
-            ic_slack: m["ic_slack"].as_f64().unwrap_or(0.25),
-            templates: m["templates"].as_u64().map_or(3, |v| v as usize),
+            days: gain_keys["days"].as_i64().filter(|d| *d > 0).unwrap_or(7),
+            min_xp: gain_keys["min_xp"].as_f64().unwrap_or(25.0),
+            min_gain: gain_keys["min_gain"].as_f64().unwrap_or(0.05),
+            ic_slack: gain_keys["ic_slack"].as_f64().unwrap_or(0.25),
+            templates: gain_keys["templates"].as_u64().map_or(3, |v| v as usize),
         }
     }
 }
@@ -99,11 +99,17 @@ pub(super) fn xp_cost(
     keys.dedup();
     let (mut added, mut removed) = (0, 0);
     for k in keys {
-        let (h, w) = (have.get(k).copied().unwrap_or(0), want.get(k).copied().unwrap_or(0));
+        let (h, w) = (
+            have.get(k).copied().unwrap_or(0),
+            want.get(k).copied().unwrap_or(0),
+        );
         added += w.saturating_sub(h);
         removed += h.saturating_sub(w);
     }
-    let support_added = want_support.iter().filter(|s| !have_support.contains(s)).count();
+    let support_added = want_support
+        .iter()
+        .filter(|s| !have_support.contains(s))
+        .count();
     5.0 * added.max(removed) as f64
         + 10.0 * support_added as f64
         + 25.0 * want_columns.saturating_sub(have_columns) as f64
@@ -125,25 +131,47 @@ pub(super) struct Choice {
 pub(super) fn weigh(row: &Value, search: &Value, p: &Params) -> Vec<Choice> {
     let name = text(&row["template"]).to_string();
     let divisions = row["divisions_using_template"].as_f64().unwrap_or(0.0);
-    let (Some(r0), Some(ic0)) = (search["incumbent"]["r"].as_f64(), search["incumbent"]["frontage_ic"].as_f64()) else {
+    let (Some(r0), Some(ic0)) = (
+        search["incumbent"]["r"].as_f64(),
+        search["incumbent"]["frontage_ic"].as_f64(),
+    ) else {
         return Vec::new();
     };
     let have = counts_of_columns(&row["columns"]);
-    let have_support: Vec<String> = list(row, "support").iter().filter_map(|s| s.as_str().map(str::to_string)).collect();
+    let have_support: Vec<String> = list(row, "support")
+        .iter()
+        .filter_map(|s| s.as_str().map(str::to_string))
+        .collect();
     let have_columns = row["columns"].as_array().map_or(0, Vec::len);
     let mut out = Vec::new();
     for c in list(search, "candidates") {
-        let (Some(r), Some(ic)) = (c["r"].as_f64(), c["frontage_ic"].as_f64()) else { continue };
+        let (Some(r), Some(ic)) = (c["r"].as_f64(), c["frontage_ic"].as_f64()) else {
+            continue;
+        };
         let want = counts_of_layout(&c["layout"]["regiments"]);
         let Some(cols) = columns(&want) else { continue };
-        let support: Vec<String> = list(&c["layout"], "support").iter().filter_map(|s| s.as_str().map(str::to_string)).collect();
-        if want == have && support.iter().all(|s| have_support.contains(s)) && support.len() == have_support.len() {
+        let support: Vec<String> = list(&c["layout"], "support")
+            .iter()
+            .filter_map(|s| s.as_str().map(str::to_string))
+            .collect();
+        if want == have
+            && support.iter().all(|s| have_support.contains(s))
+            && support.len() == have_support.len()
+        {
             continue;
         }
         if r < r0 * (1.0 + p.min_gain) || ic > ic0 * (1.0 + p.ic_slack) {
             continue;
         }
-        let xp = xp_cost(&have, &have_support, have_columns, &want, &support, cols.len()).max(5.0);
+        let xp = xp_cost(
+            &have,
+            &have_support,
+            have_columns,
+            &want,
+            &support,
+            cols.len(),
+        )
+        .max(5.0);
         let r_gain = r - r0;
         out.push(Choice {
             template: name.clone(),
@@ -177,13 +205,26 @@ fn terrain_mix(tools: &dyn Tools, plan: &Value) -> Value {
     if total <= 0.0 {
         return json!("plains");
     }
-    Value::Object(n.into_iter().map(|(k, v)| (k, json!(v / total))).collect::<Map<_, _>>())
+    Value::Object(
+        n.into_iter()
+            .map(|(k, v)| (k, json!(v / total)))
+            .collect::<Map<_, _>>(),
+    )
 }
 
 /// The rule (called first by the templates lane): at most one edit per evaluation.
-pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) -> Result<Option<String>> {
-    let cfg = &plan["manage"]["template_gain"];
-    if cfg["off"] == json!(true) || plan["manage"]["template_gain"] == json!(false) || state.skipped(now, "tgain", "x") {
+pub(super) fn step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let gain_cfg = &plan["manage"]["template_gain"];
+    if gain_cfg["off"] == json!(true)
+        || plan["manage"]["template_gain"] == json!(false)
+        || state.skipped(now, "tgain", "x")
+    {
         return Ok(None);
     }
     let p = Params::from_plan(plan);
@@ -225,19 +266,39 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &s
     }
     all.sort_by(|a, b| b.value.total_cmp(&a.value));
     let affordable: Vec<&Choice> = all.iter().filter(|o| o.xp <= xp).collect();
-    let alternatives: Vec<String> = all.iter().take(4).map(|o| format!("{} ({:.4}/xp: {})", o.template, o.value, o.why)).collect();
+    let alternatives: Vec<String> = all
+        .iter()
+        .take(4)
+        .map(|o| format!("{} ({:.4}/xp: {})", o.template, o.value, o.why))
+        .collect();
     let Some(best) = affordable.first() else {
-        super::plan_manage::note(state, "template_gain", format!(
-            "no affordable improvement ({xp:.0} army experience held); weighed: [{}]{}",
-            alternatives.join("; "),
-            if faults.is_empty() { String::new() } else { format!("; sim refused: {}", faults.join(", ")) }));
+        super::plan_manage::note(
+            state,
+            "template_gain",
+            format!(
+                "no affordable improvement ({xp:.0} army experience held); weighed: [{}]{}",
+                alternatives.join("; "),
+                if faults.is_empty() {
+                    String::new()
+                } else {
+                    format!("; sim refused: {}", faults.join(", "))
+                }
+            ),
+        );
         return Ok(None);
     };
     let args = json!({"template": best.template, "regiments": best.columns, "support": best.support, "allow_in_use": true});
     let (ok, why) = state.act(tools, lease, "hoi4_template_edit", args, "tg")?;
     if !ok {
         // a window over the screen: weighed again within hours
-        if matches!(super::plan_military::code(&why), "events_open" | "input_busy" | "ui_blocked" | "selection_lost" | "input_readback_failed") {
+        if matches!(
+            super::plan_military::code(&why),
+            "events_open"
+                | "input_busy"
+                | "ui_blocked"
+                | "selection_lost"
+                | "input_readback_failed"
+        ) {
             state.skip(now, "tgain", "x", 6);
         }
     }
@@ -253,7 +314,11 @@ mod tests {
 
     #[test]
     fn columns_fit_the_designer() {
-        let c: BTreeMap<String, usize> = [("infantry".to_string(), 7), ("artillery_brigade".to_string(), 2)].into();
+        let c: BTreeMap<String, usize> = [
+            ("infantry".to_string(), 7),
+            ("artillery_brigade".to_string(), 2),
+        ]
+        .into();
         let cols = columns(&c).unwrap();
         assert_eq!(cols.len(), 3);
         let big: BTreeMap<String, usize> = [("infantry".to_string(), 30)].into();
@@ -262,8 +327,16 @@ mod tests {
 
     #[test]
     fn experience_is_the_change_only() {
-        let have: BTreeMap<String, usize> = [("motorized".to_string(), 4), ("medium_armor".to_string(), 4)].into();
-        let want: BTreeMap<String, usize> = [("motorized".to_string(), 3), ("medium_armor".to_string(), 5)].into();
+        let have: BTreeMap<String, usize> = [
+            ("motorized".to_string(), 4),
+            ("medium_armor".to_string(), 4),
+        ]
+        .into();
+        let want: BTreeMap<String, usize> = [
+            ("motorized".to_string(), 3),
+            ("medium_armor".to_string(), 5),
+        ]
+        .into();
         let s = vec!["engineer".to_string()];
         // one battalion replaced (5) + one support company added (10)
         assert_eq!(xp_cost(&have, &[], 2, &want, &s, 2), 15.0);
