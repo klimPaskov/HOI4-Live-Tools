@@ -341,8 +341,20 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                         }
                         objectives.push((army.clone(), st));
                         drawn_at.insert(army.clone(), (st, hour));
+                        // the game gives an arrow on a manned front the front's divisions
+                        let held: u64 = armies["armies"].as_array().unwrap().iter().filter(|a| a["army_group"] == army.as_str())
+                            .map(|a| a["divisions"].as_array().map_or(0, |d| d.len() as u64)).sum();
                         if let Some(front) = armies["army_groups"][gi]["plan"].as_array_mut().and_then(|p| p.first_mut()) {
-                            front["offensives"] = json!([{"id": h * 10 + 2, "kind": "offensive", "target": {"states": [st]}}]);
+                            front["offensives"] = json!([{"id": h * 10 + 2, "kind": "offensive", "divisions": held, "target": {"states": [st]}}]);
+                        }
+                    }
+                    // the game removes the one arrow named; the group's front stands and keeps executing
+                    "hoi4_army_plan" if o.args.get("delete_order").is_some() => {
+                        let id = o.args["delete_order"].clone();
+                        for f in armies["army_groups"][gi]["plan"].as_array_mut().into_iter().flatten() {
+                            if let Some(offs) = f["offensives"].as_array_mut() {
+                                offs.retain(|x| x["id"] != id);
+                            }
                         }
                     }
                     "hoi4_army_plan" => {
@@ -376,7 +388,21 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                     }
                     a["plan_executing"] = json!(false);
                 }
-                "hoi4_army_plan" if o.args.get("delete_order").is_some() => a["plan"] = json!([]),
+                // the game removes the one order named (an arrow leaves its front standing)
+                "hoi4_army_plan" if o.args.get("delete_order").is_some() => {
+                    let id = o.args["delete_order"].clone();
+                    let mut arrow = false;
+                    for f in a["plan"].as_array_mut().into_iter().flatten() {
+                        if let Some(offs) = f["offensives"].as_array_mut() {
+                            let n = offs.len();
+                            offs.retain(|x| x["id"] != id);
+                            arrow |= offs.len() != n;
+                        }
+                    }
+                    if !arrow {
+                        a["plan"] = json!([]);
+                    }
+                }
                 "hoi4_army_plan" if o.args["execute"] == true => a["plan_executing"] = json!(true),
                 _ => {}
             }
@@ -912,6 +938,37 @@ fn daily_rows_count_game_days_on_reads_that_skip_hours() {
     eprintln!("[daily rows] structure_not_formed after {not_formed:?} hours; shares rows {shares} over {} days", days.len());
     assert_eq!(not_formed, vec![25, 50], "one row for each whole game day without a group");
     assert_eq!(shares, days.len(), "one shares row a game day read");
+}
+
+/// THE STRUCTURE FAULT HAS A RESPONDER: once `structure_not_formed` stands the plan's rebuild
+/// days, the structure's sent orders are forgotten (a `structure_rebuilt` row) and the structure
+/// is proposed again from the current fronts; without the key the default is two days.
+#[test]
+fn structure_not_formed_is_answered_by_a_rebuild() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/decl_group_1939.json")).unwrap();
+    let t0 = 60_791_152i64;
+    for (plan, first_day) in [(json!({"units": {"structure_rebuild_days": 1}}), 1i64), (json!({}), 2)] {
+        let mut lane = UnitsLane::default();
+        let mut rebuilt: Vec<i64> = Vec::new();
+        let mut structure_after = 0;
+        for k in 0..15 {
+            let hour = t0 + 5 * k;
+            let pic = read_picture(hour, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+            let r = lane.decide(&pic, &plan, &[]);
+            for x in r.records.iter().filter(|x| x["kind"] == "structure_rebuilt") {
+                rebuilt.push(x["days"].as_i64().unwrap());
+                let forgotten = x["forgotten"].as_array().unwrap();
+                assert!(forgotten.iter().all(|k| !lane.mem.ledger.sent.contains_key(k.as_str().unwrap()) || lane.mem.ledger.sent[k.as_str().unwrap()].hour == hour),
+                    "a forgotten structure order is gone or sent again this hour: {x}");
+            }
+            if !rebuilt.is_empty() {
+                structure_after += r.orders.iter().filter(|o| matches!(o.tool.as_str(), "hoi4_army_group_create" | "hoi4_army_merge" | "hoi4_army_detach")).count();
+            }
+        }
+        eprintln!("[structure rebuild] plan {plan}: rebuilt at days {rebuilt:?}; structure orders after {structure_after}");
+        assert_eq!(rebuilt.first().copied(), Some(first_day), "the first rebuild comes at the rebuild days");
+        assert!(structure_after > 0, "the structure is proposed again after the rebuild");
+    }
 }
 
 /// A GROUP ARMY ON ITS OWN FRONT GETS NO ORDER OF ITS OWN while the group's plan stands (a live
@@ -2545,8 +2602,10 @@ fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
     for (h, a) in offs.iter().filter(|(_, a)| a["army"].as_str().is_some_and(|x| x.starts_with("Army Group"))) {
         assert!(a.get("states").is_none(), "a group offensive with a states list at {h}: {a}");
     }
+    // break before make (a live bed: a new arrow beside the stalled one holding the front's
+    // divisions was made empty 55 times): the stalled offensive goes first
     let del = dels.iter().find(|(h, _)| h >= h0).expect("the stalled offensive is removed");
-    assert!(del.0 > first.0, "removed after the new one: {} vs {}", del.0, first.0);
+    assert!(del.0 <= first.0, "removed before the new one: {} vs {}", del.0, first.0);
     // a stall after a complete re-plan is judged on a later day, never in the same one
     for (h, _) in stalls.iter().skip(1) {
         let last = done.iter().filter(|d| **d < *h).max().copied();

@@ -25,9 +25,12 @@
 
 pub mod alloc;
 pub mod assess;
+pub mod capitulation;
 pub mod control;
 pub mod core_lane;
 pub mod core_draft;
+pub mod defend;
+pub mod directives;
 pub mod emit_guard;
 pub mod front;
 pub mod lane;
@@ -50,3 +53,5 @@ mod replay_tests;
 mod core_tests;
 
 pub use core_draft::{GameHour, Order, Outcome, OutcomeResult, Picture, Section, DAY};
+#[cfg(test)]
+mod capitulation_tests;

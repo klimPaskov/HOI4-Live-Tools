@@ -38,9 +38,32 @@ BLOCKED_BATCH_DAYS = 5
 FAILURE_REASONS = ("refused", "order_given_up")
 
 
+def read_series_signals(run_dir, date=None):
+    """The campaign series' actionable rows the triggers act on (series.TRIGGER_IDS, RUN/analytics/signals.json); each
+    read is a row in RUN/analytics/signals_read.jsonl (reader planner.triggers)."""
+    from ..analytics import series
+    d = os.path.join(run_dir, "analytics")
+    try:
+        with open(os.path.join(d, series.SIGNALS), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return []
+    rows = [r for r in doc.get("signals") or [] if isinstance(r, dict) and r.get("id") in series.TRIGGER_IDS
+            and r.get("suggests") not in (None, "hold", "track")]
+    try:
+        with open(os.path.join(d, "signals_read.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"reader": "planner.triggers", "date": date, "series_date": doc.get("date"),
+                                "ids": [r["id"] for r in rows]}) + "\n")
+    except OSError:
+        pass
+    return rows
+
+
 def _reads(plan, snap):
     enemies = sorted(set((plan.get("war") or {}).get("enemies") or []) | set(snap.get("wars") or []))
+    # hoi4_wars: capitulations, surrender progress, fronts and contact states (warfacts.from_wars)
     out = [("hoi4_overview", {}), ("hoi4_economy", {}), ("hoi4_armies", {"threat": False}), ("hoi4_war_stats", {}),
+           ("hoi4_wars", {}),
            ("hoi4_production_lines", {}), ("hoi4_technology_list", {"available": True, "limit": 100}),
            ("hoi4_research", {"limit": 100})]
     # the own country's states too: the next objective is picked from what borders them (adapt.next_objective)
@@ -77,6 +100,8 @@ class PlannerWorker:
         self.counts = {"ticks": 0, "updates": 0, "applied": 0, "rejected": 0, "no_change": 0, "rollbacks": 0, "triggers": {},
                        "batched": 0}
         self.held = []          # blocked small-order triggers waiting for their batch
+        self.model_queue = []   # triggers that need the model (tg.MODEL_LANE) seen while its lane was busy
+        self.updater.now = self.state.snapshot     # the stale-answer guard judges an answer by the state read now
         self.hour = None
 
     def attach(self, facts, tools=None):
@@ -96,6 +121,7 @@ class PlannerWorker:
         if not err and isinstance(feed, dict):
             self.seq = feed.get("seq", self.seq)
             self.state.feed("hoi4_observe", feed)
+        self.state.series_signals = read_series_signals(self.run_dir, snap.get("date"))
 
     def plan_state(self):
         return up.read_json(os.path.join(self.run_dir, "plan_state.json"))
@@ -196,6 +222,11 @@ class PlannerWorker:
             t.setdefault("seen_at", now)
         self.read_offers(plan, snap, fired)
         if self.busy():
+            # a capitulation or an idle army needs the model, not only the computed default: queued for the model
+            # lane, asked the moment the update in flight ends (the fast lane still gives its default now)
+            need = [t for t in fired if t["kind"] in tg.MODEL_LANE]
+            known = {t["id"] for t in self.model_queue}
+            self.model_queue += [t for t in need if t["id"] not in known]
             urgent = [t for t in fired if t["kind"] in tg.URGENT]
             if urgent and not self.fast_busy():
                 self.triggers.fired(urgent, snap["day"])
@@ -209,6 +240,13 @@ class PlannerWorker:
                     return urgent
                 return self._update(urgent, snap, h, pstate, False)
             return None
+        # answers that came back stale and triggers queued while the model lane was busy are asked now
+        queued, self.model_queue = self.model_queue + list(self.updater.reask), []
+        self.updater.reask = []
+        if queued:
+            have = {t["id"] for t in fired}
+            fired = fired + [dict(t, queued=True) for t in queued if t["id"] not in have and not have.add(t["id"])]
+            self.counts["requeued"] = self.counts.get("requeued", 0) + len(queued)
         if fired:
             self.triggers.fired(fired, snap["day"])
             for t in fired:

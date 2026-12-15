@@ -109,6 +109,14 @@ pub struct AllocParams {
     /// the enemies of the running (or preparing) land operation: their borders get what the
     /// objective needs, every other border what its enemy actually threatens
     pub focus: BTreeSet<String>,
+    /// countries never screened at peace: faction members, subjects, our overlord, countries we
+    /// guarantee or that guarantee us (the diplomacy read)
+    pub friendly: BTreeSet<String>,
+    /// neutrals a war with is planned (a war goal, a plan declaration): screened in full
+    pub planned_war: BTreeSet<String>,
+    /// a neutral with no planned war keeps this share of the defenders its seen divisions need
+    /// (0: no screen)
+    pub neutral_share: f64,
 }
 
 impl Default for AllocParams {
@@ -118,6 +126,9 @@ impl Default for AllocParams {
             reserve_share: 0.1,
             attack_cap: 64,
             focus: BTreeSet::new(),
+            friendly: BTreeSet::new(),
+            planned_war: BTreeSet::new(),
+            neutral_share: 0.25,
         }
     }
 }
@@ -130,9 +141,31 @@ impl AllocParams {
             quota_hysteresis: a["quota_hysteresis"].as_f64().unwrap_or(d.quota_hysteresis),
             reserve_share: a["reserve_share"].as_f64().unwrap_or(d.reserve_share),
             attack_cap: a["attack_cap"].as_u64().map(|x| x as usize).unwrap_or(d.attack_cap),
-            focus: BTreeSet::new(),
+            neutral_share: a["neutral_screen_share"].as_f64().map(|x| x.clamp(0.0, 1.0)).unwrap_or(d.neutral_share),
+            ..d
         }
     }
+}
+
+/// From a `hoi4_diplomacy_state` read: (the countries never screened at peace: faction
+/// members, subjects, overlord, guarantees either way; the targets of our war goals).
+pub fn diplomacy_sides(d: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
+    let tag = |v: &Value| v.as_str().map(str::to_string).or_else(|| v["tag"].as_str().map(str::to_string)).filter(|t| !t.is_empty());
+    let me = tag(&d["player"]);
+    let mut friendly = BTreeSet::new();
+    for m in d["faction"]["faction"]["members"].as_array().into_iter().flatten() {
+        friendly.extend(tag(m));
+    }
+    for k in ["subjects", "overlord", "guarantees_given", "guarantees_received"] {
+        for r in d[k].as_array().into_iter().flatten() {
+            friendly.extend(tag(&r["with"]).or_else(|| tag(&r["subject"])).or_else(|| tag(&r["from"])).or_else(|| tag(&r["to"])));
+        }
+    }
+    let goals = d["own_war_goals"].as_array().into_iter().flatten().filter_map(|g| tag(&g["target"])).collect();
+    if let Some(me) = me {
+        friendly.remove(&me);
+    }
+    (friendly, goals)
 }
 
 /// Hops between states over the map's province graph and the reads' adjacency (BFS once per
@@ -239,7 +272,7 @@ pub fn allocate(
     // whole western cover east and a border toward an armed neighbour stood empty)
     let armed = |s: &super::front::Segment| s.enemy_seen.or(s.enemy).unwrap_or(0.0) > 0.0;
     let must: Vec<usize> = (0..m.segments.len())
-        .filter(|i| m.segments[*i].relation != Relation::Peace || (focused && (focus(&m.segments[*i]) || armed(&m.segments[*i]))))
+        .filter(|i| m.segments[*i].relation != Relation::Peace || (focused && (focus(&m.segments[*i]) || (armed(&m.segments[*i]) && !ap.friendly.contains(&m.segments[*i].tag)))))
         .collect();
     let foe = Fighter {
         class: fp.enemy_class,
@@ -268,8 +301,15 @@ pub fn allocate(
         // capped by the full hold (at peace: the hold if war came); never zero while the
         // neighbour has divisions there
         let floor = usize::from(armed(s));
-        (odds::defenders_needed(&foes, Fighter::infantry(), &g_def, gr, fp.hold_confidence, 96).min(s.need.max(s.need_if_war)).max(floor),
-            "a screen: the defenders the odds need against the enemy seen, on our forts and rivers; it has not attacked here")
+        let full = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, gr, fp.hold_confidence, 96).min(s.need.max(s.need_if_war)).max(floor);
+        // A NEUTRAL IS SCREENED BY ITS THREAT (a live bed: 32 divisions asked against a neutral
+        // that never moved while the operation ran short): no war planned with it, its share of
+        // the full screen, zero when the plan says so
+        if s.relation == Relation::Peace && !ap.planned_war.contains(&s.tag) {
+            let q = (full as f64 * ap.neutral_share).ceil() as usize;
+            return (if ap.neutral_share > 0.0 { q.max(floor) } else { 0 }, "a neutral's screen: no war is planned with it, its threat share of the defenders the odds need against what is seen");
+        }
+        (full, "a screen: the defenders the odds need against the enemy seen, on our forts and rivers; it has not attacked here")
     };
     let mut left = free.len();
     // holds first, the most threatened (largest gap) first. With an operation, in three passes
@@ -305,7 +345,8 @@ pub fn allocate(
         let q = quota.get(&s.key).map_or(0, |q| q.0);
         out.hold_shortfall += need.saturating_sub(q);
         if focused && !focus(s) {
-            out.screens.push(json!({"key": s.key, "tag": s.tag, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
+            let side = if s.relation != Relation::Peace { "hostile" } else if ap.friendly.contains(&s.tag) { "friendly" } else { "neutral" };
+            out.screens.push(json!({"key": s.key, "tag": s.tag, "side": side, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
         }
     }
     // attack packages
@@ -1069,6 +1110,38 @@ mod tests {
     use crate::exec_units::front::FrontModel;
     use crate::exec_units::synth;
     use crate::exec_units::world::{Army, TemplateBook};
+
+    /// Cut from a live war's screen rows: with the operation on one enemy, 42 divisions stood on
+    /// borders that were no threat (a neutral asked 32; faction members and subjects screened).
+    /// A friendly border keeps none, a neutral with no war planned its threat share, one a war
+    /// is planned with its full screen.
+    #[test]
+    fn no_screen_against_friends_and_a_neutral_by_its_threat() {
+        let w = synth::two_borders(&[(1, 10), (2, 10), (3, 10)], &[(11, "E", Some(4.0)), (12, "NF", Some(12.0)), (13, "NN", Some(12.0))], &[(1, 11), (2, 12), (3, 13)]);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let keeps = |ap: &AllocParams, tag: &str| -> Option<u64> {
+            let a = allocate(&w, &m, &fp, &gr, ap, &BTreeMap::new(), None, 10);
+            a.screens.iter().find(|x| x["tag"] == tag).and_then(|x| x["keeps"].as_u64())
+        };
+        let mut ap = AllocParams { focus: ["E".to_string()].into_iter().collect(), neutral_share: 1.0, planned_war: ["NN".to_string()].into_iter().collect(), ..Default::default() };
+        let full = keeps(&ap, "NN").unwrap();
+        assert!(full > 1, "{full}");
+        assert!(keeps(&ap, "NF").unwrap() > 0, "an unknown neutral is screened");
+        ap.friendly = ["NF".to_string()].into_iter().collect();
+        assert_eq!(keeps(&ap, "NF"), None, "a friend is never screened");
+        ap.planned_war.clear();
+        ap.neutral_share = 0.25;
+        let part = keeps(&ap, "NN").unwrap();
+        assert!(part >= 1 && part < full, "{part} of {full}");
+        ap.neutral_share = 0.0;
+        assert_eq!(keeps(&ap, "NN"), Some(0));
+        let (friendly, goals) = diplomacy_sides(&json!({"player": {"tag": "ME"}, "faction": {"faction": {"members": [{"tag": "ME"}, {"tag": "F1"}]}},
+            "subjects": [{"with": {"tag": "S1"}}], "guarantees_given": [{"with": {"tag": "G1"}}], "own_war_goals": [{"target": {"tag": "T1"}}]}));
+        assert_eq!(friendly, ["F1", "G1", "S1"].iter().map(|x| x.to_string()).collect());
+        assert_eq!(goals, ["T1".to_string()].into_iter().collect());
+    }
 
     fn run(w: &World, prev: Option<&Allocation>) -> (FrontModel, Allocation) {
         let fp = FrontParams::default();
