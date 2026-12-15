@@ -197,11 +197,6 @@ impl Hops {
     }
 }
 
-/// gain_s(n) of the stated objective.
-fn gain(value: f64, o: odds::Odds) -> f64 {
-    value * o.p * (o.ratio.min(4.0) / 4.0)
-}
-
 /// Allocate. `claims`: division id -> (operation, role) fixed by the operation layer.
 /// `prev`: the previous allocation for hysteresis.
 #[allow(clippy::too_many_arguments)]
@@ -708,6 +703,7 @@ struct Candidate {
 
 /// The extra attackers of `pool` spread over the stretches `set` (each at least `min_each`
 /// while the pool lasts), the rest by marginal net value; what adds nothing stays back.
+#[allow(clippy::too_many_arguments)]
 fn fill(sts: &[Stretch], set: &[usize], pool: usize, min_each: usize, cap: usize, planning: Option<f64>, gr: &GroundRules, sp: &ShapeParams) -> Vec<(usize, usize)> {
     let mut ex: Vec<usize> = vec![0; set.len()];
     let mut left = pool;
@@ -765,6 +761,7 @@ fn score(shape: Shape, sts: &[Stretch], attack: Vec<(usize, usize)>, pocketed: V
 }
 
 /// The attacking candidates of one front with `pool` extra attackers, at `planning` when given.
+#[allow(clippy::too_many_arguments)]
 fn attack_candidates(sts: &[Stretch], pool: usize, cap: usize, planning: Option<f64>, hops: &mut Hops, own: &[StateId], gr: &GroundRules, sp: &ShapeParams) -> Vec<Candidate> {
     let mut out = Vec::new();
     let all: Vec<usize> = (0..sts.len()).collect();
