@@ -288,6 +288,11 @@ impl Ledger {
                 // the core's own gate held it (its rule, not the game's answer): no answer about
                 // it, it goes again the next hour (live beds: the war's group front refused
                 // input_busy once, never re-sent; then the core's same-cause rule held it four months)
+                // the core's same-cause rule answers for an earlier refusal of the game: held by the
+                // cause like that answer (a live bed: a group offensive refused army_group_not_army
+                // was proposed again every hour, 1,480 times, each refused unchanged_cause)
+                // (a day later it goes again: the earlier refusal may have been a lock, never the game)
+                SentState::Refused(c) if c == "unchanged_cause" => s.cause != cause || hour - s.hour >= 24,
                 SentState::Refused(c) if crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => hour > s.hour,
                 // not delivered past the day's bound: again a game day later
                 SentState::Refused(c) if c.starts_with("undelivered:") || c == JUDGED => s.cause != cause || hour - s.hour >= 24,

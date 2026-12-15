@@ -953,6 +953,7 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, gobj: &str, hour: 
         return false;
     }
     let arrows: Vec<(i64, u32)> = group_arrows(w, g).iter().filter(|a| all || a.divisions == 0).map(|a| (a.id, a.divisions)).collect();
+    let mut blocked = false;
     for (id, divisions) in &arrows {
         let key = format!("{gobj}|delete:{id}");
         match ledger.sent.get(&key) {
@@ -969,24 +970,37 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, gobj: &str, hour: 
                     objects: vec![format!("army_group:{g}")], cause, value: 3.5, expect: None, undoes: vec![] });
                 return false;
             }
-            Some(s) if s.state != SentState::Pending && hour - s.hour >= SETTLE => {
-                let fk = format!("{gobj}|delete_fault:{id}");
-                if !ledger.sent.contains_key(&fk) {
-                    ledger.sent.insert(fk, Sent { hour, cause: "fault".into(), state: SentState::Refused("fault".into()), order_id: String::new() });
-                    records.push(json!({"kind": "fault", "fault": "arrow_not_removed", "code": "arrow_not_removed", "operation": p.op, "group": g,
-                        "hour": hour, "order": id, "reason": "the arrow's removal was answered a game day ago and the read still shows it: no new arrow beside it"}));
+            Some(s) => {
+                // a removal the game took counts as done (the read follows); one it refused, or
+                // one still shown a game day after, is a fault row once
+                let refused = matches!(s.state, SentState::Refused(_));
+                if refused || hour - s.hour >= SETTLE {
+                    let fk = format!("{gobj}|delete_fault:{id}");
+                    if !ledger.sent.contains_key(&fk) {
+                        ledger.sent.insert(fk, Sent { hour, cause: "fault".into(), state: SentState::Refused("fault".into()), order_id: String::new() });
+                        records.push(json!({"kind": "fault", "fault": "arrow_not_removed", "code": "arrow_not_removed", "operation": p.op, "group": g,
+                            "hour": hour, "order": id, "reason": "the arrow's removal was refused or the read still shows it a game day later"}));
+                    }
+                }
+                if refused && *divisions > 0 {
+                    blocked = true;
                 }
             }
-            Some(_) => {}
         }
     }
-    arrows.is_empty()
+    !blocked
 }
 
 /// The cause a group's new arrow is drawn under, once the field is clear: the cause itself the
 /// first time, `:redraw` the second (the first came back empty or went), then a fault row
 /// offensive_no_divisions and no further arrow for that cause.
 fn arrow_cause(ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, base: &str, records: &mut Vec<Value>) -> Option<String> {
+    // the drawing not yet judged (pending, or taken less than a game day ago): its own cause,
+    // which the send rule holds
+    let okey = format!("group:{}|offensive", p.group);
+    if ledger.sent.get(&okey).is_some_and(|s| s.cause.starts_with(base) && (s.state == SentState::Pending || (s.state == SentState::Applied && hour - s.hour < SETTLE))) {
+        return ledger.sent.get(&okey).map(|s| s.cause.clone());
+    }
     let e = ledger.arrow_draws.entry(p.group.clone()).or_insert_with(|| (base.to_string(), 0));
     if e.0 != base {
         *e = (base.to_string(), 0);
