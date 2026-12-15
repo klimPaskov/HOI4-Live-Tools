@@ -496,6 +496,8 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
     // AN OPERATION ENDS WITH ITS ENEMIES (a live bed: a capitulated enemy stayed in the wars
     // read's enemies, `at_war_with` held, and its operation restarted three times against
     // nothing while owning armies): every enemy capitulated, or at peace with us after its attack
+    // (in the lane, capitulation::end_operations ends a capitulated enemy's operation first; this
+    // covers a peace after the attack and any caller that steps without it)
     let over = |e: &String| w.capitulated.contains(e) || (op.attack_start.is_some() && !w.enemies.contains(e));
     if op.owns() && !op.enemies.is_empty() && op.enemies.iter().all(over) {
         let why = format!("every enemy it targets ({:?}) has capitulated or is at peace with us: its armies are free", op.enemies);

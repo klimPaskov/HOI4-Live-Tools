@@ -275,8 +275,12 @@ pub struct World {
     /// `adj` also links every border state of a country to every other)
     pub touch: HashMap<StateId, BTreeSet<StateId>>,
     pub borders: Vec<Border>,
-    /// countries at war with us
+    /// countries at war with us that have not capitulated (a capitulated enemy holds no land we
+    /// fight for: every land decision that asks "at war with X" asks this set)
     pub enemies: BTreeSet<String>,
+    /// enemies that have capitulated (the wars read's `capitulated` list and per-war flags); they
+    /// are in neither `enemies` nor `hostile`
+    pub capitulated: BTreeSet<String>,
     /// countries treated as hostile (war, occupation, or passed in the wars read's `enemies`)
     pub hostile: BTreeSet<String>,
     pub battles: Vec<Battle>,
@@ -284,8 +288,6 @@ pub struct World {
     pub battles_read: bool,
     /// enemy -> (its surrender progress, its limit), from the wars read
     pub surrender: BTreeMap<String, (f64, f64)>,
-    /// enemies the wars read lists as capitulated (they stay in `enemies`)
-    pub capitulated: BTreeSet<String>,
     pub provs: HashMap<ProvId, Prov>,
     pub state_provs: HashMap<StateId, Vec<ProvId>>,
     /// expected army attack factor from the weather per state (-0.4 = 40% less), when read
@@ -652,11 +654,6 @@ impl World {
                 self.enemies.insert(t);
             }
         }
-        for c in wars["capitulated"].as_array().into_iter().flatten() {
-            if let Some(t) = tag_of(c) {
-                self.capitulated.insert(t);
-            }
-        }
         for w in wars["wars"].as_array().into_iter().flatten() {
             if let Some(t) = tag_of(&w["enemy"]) {
                 if let (Some(p), Some(l)) = (w["enemy_surrender_progress"].as_f64(), w["enemy_surrender_progress_limit"].as_f64()) {
@@ -670,7 +667,33 @@ impl World {
                 self.hostile.insert(t);
             }
         }
+        // A CAPITULATED ENEMY IS NO LONGER FOUGHT (a live campaign: the first enemy capitulated
+        // and stayed in the enemies list, so its operation restarted three times against nothing,
+        // its border kept a front and its fallbacks, and the next front got nothing for months)
+        for t in wars["capitulated"].as_array().into_iter().flatten().filter_map(tag_of) {
+            self.capitulated.insert(t);
+        }
+        for w in wars["wars"].as_array().into_iter().flatten() {
+            if w["enemy_capitulated"] == json!(true) {
+                if let Some(t) = tag_of(&w["enemy"]) {
+                    self.capitulated.insert(t);
+                }
+            }
+        }
+        for pe in [&wars["per_enemy"], &b["per_enemy"]] {
+            let rows = pe.as_array().into_iter().flatten().filter_map(|r| Some((tag_of(&r["enemy"])?, r)));
+            let keyed = pe.as_object().into_iter().flatten().map(|(t, r)| (t.clone(), r));
+            for (t, r) in rows.chain(keyed) {
+                if r["capitulated"] == json!(true) {
+                    self.capitulated.insert(t);
+                }
+            }
+        }
         self.hostile.extend(self.enemies.iter().cloned());
+        for t in &self.capitulated {
+            self.enemies.remove(t);
+            self.hostile.remove(t);
+        }
         let player = self.player.clone();
         for row in b["borders"].as_array().into_iter().flatten() {
             let tag = row["neighbour_tag"].as_str().unwrap_or("").to_string();
@@ -692,7 +715,7 @@ impl World {
                 }
             }
             self.borders.push(Border {
-                hostile: row["hostile"].as_bool().unwrap_or(false),
+                hostile: row["hostile"].as_bool().unwrap_or(false) && !self.capitulated.contains(&tag),
                 their_divs: row["hostile_divisions_in_border_states"]
                     .as_f64()
                     .or_else(|| row["neighbour_divisions_in_border_states"].as_f64()),

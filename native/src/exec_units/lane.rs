@@ -126,6 +126,10 @@ pub struct UnitsMemory {
     pub creates: Vec<(GameHour, super::world::StateId)>,
     /// states whose waiting divisions were reported (once each)
     pub layout_waits: BTreeSet<super::world::StateId>,
+    /// capitulations answered, operations ended by them, groups released ([`super::capitulation`])
+    pub cap: super::capitulation::CapState,
+    /// the hour the structure was last rebuilt after `structure_not_formed` stood its rebuild days
+    pub structure_rebuilt: Option<GameHour>,
 }
 
 /// One hour's report (one `[units]` row in native.stderr and the live feed's groups).
@@ -440,6 +444,15 @@ impl UnitsLane {
         }
     }
 
+    /// The group facts the guard and the lines decide on: a group released by a capitulation
+    /// (its plan being deleted) is not a standing plan.
+    fn group_facts(&self, pic: &Picture) -> super::emit_guard::GroupFacts {
+        let mut f = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let released = super::capitulation::released_groups(&self.mem.cap);
+        f.planned.retain(|g| !released.contains(g));
+        f
+    }
+
     /// One game hour.
     /// The lane's one exit: every order the hour's rules made passes the group-plan guard
     /// ([`super::emit_guard`]) here and nowhere else.
@@ -464,7 +477,7 @@ impl UnitsLane {
             }
             rep.orders = go;
         }
-        let mut facts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let mut facts = self.group_facts(pic);
         facts.pocket_claimed = self.mem.pocket_claimed.clone();
         let orders = std::mem::take(&mut rep.orders);
         rep.orders = super::emit_guard::guard(orders, &facts, &mut self.mem.ledger, pic.hour, &mut rep.records);
@@ -603,6 +616,8 @@ impl UnitsLane {
         let t_front = t0.elapsed().as_secs_f64() * 1e3;
         // operations: plan rows, then a computed one for an uncovered war front
         ops::from_plan(plan, &mut self.mem.ops, hour);
+        // an operation whose every enemy capitulated ends (once) and is not re-created
+        super::capitulation::end_operations(&mut self.mem.cap, &mut self.mem.ops, &w, hour);
         // a plan operation owns armies only once it is due: its prepare_from holds and its war
         // exists (not capitulated) or its dated declaration is within the planning lead (ops::wake)
         {
@@ -921,7 +936,7 @@ impl UnitsLane {
             let running = self.mem.ops.iter().any(|o| o.owns() && o.kind == Kind::Land && o.phase >= Phase::Breakthrough);
             let mut lines: Vec<Vec<super::world::StateId>> = Vec::new();
             if offered("fallback", &caps).is_ok() {
-                let facts0 = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+                let facts0 = self.group_facts(pic);
                 for (army, states, _) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
                     if super::emit_guard::blocked("hoi4_army_fallback", &json!({"army": army}), &facts0).is_some() {
                         lines.push(states);
@@ -944,6 +959,14 @@ impl UnitsLane {
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
         let mut gp = super::lines::group_plans(&self.mem.ops, &w, &m, &self.mem.ledger.group_objective);
         self.mem.ledger.group_objective = gp.iter().filter_map(|p| p.objective.map(|o| (p.group.clone(), o))).collect();
+        // A CAPITULATION RELEASES ITS PLANS: the group plans drawn against an enemy that has
+        // capitulated are deleted and their armies pass the guard to the allocator's tasks
+        super::capitulation::note_groups(&mut self.mem.cap, gp.iter().map(|p| (p.group.as_str(), p.enemies.as_slice())));
+        let live_groups: BTreeSet<String> = gp.iter().map(|p| p.group.clone()).collect();
+        let (cap_orders, cap_rows) = super::capitulation::release(&mut self.mem.cap, &w, &live_groups, &mut self.mem.ledger, hour);
+        rep.war_path.extend(cap_orders.iter().map(|o| o.id.clone()));
+        let mut cap_orders = cap_orders;
+        rep.records.extend(cap_rows);
         // the stretches held apart are out of their operation's group front
         for p in gp.iter_mut() {
             for (_, states) in apart.iter().filter(|(op, _)| *op == p.op) {
@@ -1054,7 +1077,7 @@ impl UnitsLane {
         // the armies of a group whose plan stands (its front read, or ours sent and not refused):
         // no rule of this lane moves or re-plans them; the group's own orders do (the emit guard
         // refuses whatever still names them)
-        let gfacts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let gfacts = self.group_facts(pic);
         let planned_armies: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
         cp.never_stop.extend(planned_armies.iter().cloned());
         cp.never_stop.extend(holders.iter().cloned());
@@ -1126,6 +1149,7 @@ impl UnitsLane {
         let c = control::control_with(&w, &m, &a, &intents, &out.armies_want, &cp, &mut self.mem.ledger, &mut hops, hour);
         let t_control = t0.elapsed().as_secs_f64() * 1e3;
         rep.orders = c.orders.clone();
+        rep.orders.append(&mut cap_orders);
         // (the holder's sizing is the war path's before the war; at war a transfer is not)
         let at_war_now = !w.enemies.is_empty();
         rep.at_war = at_war_now;
@@ -1474,6 +1498,25 @@ impl UnitsLane {
                     "structure_orders": waits, "unsettled": unsettled,
                     "reason": "at war in a land operation with no army group on its border for a game day: the structure orders and what they wait for"}));
             }
+            // THE FAULT HAS A RESPONDER (a live campaign: raised 334 times, answered never; the
+            // group order stood refused from before the war): once the fault is as old as the
+            // structure's rebuild days (the plan's `units.structure_rebuild_days`; else two of
+            // the structure's daily passes: one to send, one to re-send a refused order) the
+            // structure's sent orders are forgotten and it is decided again from this read's fronts
+            let rebuild = plan["units"]["structure_rebuild_days"].as_i64().filter(|d| *d > 0).unwrap_or(2);
+            if days >= rebuild && self.mem.structure_rebuilt.is_none_or(|r| hour - r >= rebuild * DAY) {
+                let dropped: Vec<String> = self.mem.ledger.sent.keys()
+                    .filter(|k| k.ends_with("|group") || k.contains("|join|") || k.contains("|merge|") || k.contains("|spill|"))
+                    .cloned()
+                    .collect();
+                self.mem.ledger.sent.retain(|k, _| !dropped.contains(k));
+                self.mem.structure_day = None;
+                self.mem.structure_armies.clear();
+                self.mem.structure_rebuilt = Some(hour);
+                rep.records.push(json!({"kind": "structure_rebuilt", "hour": hour, "since": since, "days": days, "rebuild_days": rebuild,
+                    "forgotten": dropped, "fronts": m.segments.iter().filter(|s| s.relation == super::front::Relation::War).map(|s| s.key.clone()).collect::<Vec<_>>(),
+                    "reason": "structure_not_formed stood its rebuild days: the structure orders are forgotten and the structure is decided again from the current fronts"}));
+            }
         } else {
             self.mem.ungrouped_since = None;
             self.mem.ledger.gate.remove("structure_not_formed");
@@ -1517,7 +1560,7 @@ impl UnitsLane {
             "open": faults + gates + lost, "faults": faults, "gates": gates, "own_states_lost": lost})));
         // (an army of a group whose plan stands draws no line of its own: skipped like one reshaped)
         // (taken again after the group orders of this hour: a group front sent this hour stands)
-        let gfacts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let gfacts = self.group_facts(pic);
         let planned_now: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
         let mut skip: BTreeSet<String> = reshaped.union(&planned_now).cloned().collect();
         // A STRETCH'S HOLDER ATTACKS WHEN ITS OWN ODDS SAY SO (live beds: a 24-division holder cut
