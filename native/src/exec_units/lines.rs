@@ -971,10 +971,10 @@ fn group_arrows<'a>(w: &'a World, g: &str) -> Vec<&'a super::world::PlanOrder> {
 /// new arrow went onto a front whose divisions an older arrow still held, the game made the new
 /// one empty and the older one, to go "once it stands", never went). Every arrow of the group goes
 /// in the one pass, its removals ordered ahead of the new arrow: when `all` (a new arrow is about
-/// to be drawn) the empty ones and those no longer live, else only the empty ones. The orders of a pass run in sequence, so the
-/// new arrow follows on a clear field in the same pass and the next objective loses no game hour
-/// to the clearing. True when no arrow is left that blocks a drawing (a removal from an earlier
-/// pass not yet answered, or one the game refused while the arrow holds divisions); nothing is
+/// to be drawn) the empty ones and those no longer live, else only the empty ones. The core takes
+/// one order per army group a pass, so the new arrow follows on a clear field once the removals
+/// are answered. True when no arrow is left that blocks a drawing (a removal not yet answered,
+/// or one the game refused while the arrow holds divisions); nothing is
 /// judged while the group's last arrow is still fresh.
 fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, all: bool, orders: &mut Vec<Order>, records: &mut Vec<Value>) -> bool {
     let g = &p.group;
@@ -993,10 +993,13 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, al
     for (id, divisions) in &arrows {
         let key = format!("{gobj}|delete:{id}");
         match ledger.sent.get(&key) {
-            // sent in this pass (ahead of any drawing in the same orders); an earlier pass's
-            // removal not yet answered holds the drawing
-            Some(s) if s.state == SentState::Pending => blocked |= s.hour != hour,
+            // a removal not yet answered holds the drawing, also one sent in this pass: the core
+            // takes one order per army group a pass and defers the rest (a live campaign: 495 of
+            // 496 re-drawn arrows held "object army_group taken" by the removal ahead of them;
+            // each deferred drawing counted as drawn)
+            Some(s) if s.state == SentState::Pending => blocked = true,
             None => {
+                blocked = true;
                 let cause = format!("{}:arrow:remove:{id}", p.op);
                 let oid = format!("u:{hour}:{:016x}", control::fxhash(&key));
                 ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: oid.clone() });
@@ -1606,14 +1609,26 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         if let Some(rp) = ledger.replan.get(g).cloned() {
             let okey = format!("{gobj}|offensive");
             let posted = ledger.sent.get(&okey).filter(|sv| sv.cause.starts_with(&format!("{}:replan{}:", p.op, rp.n)));
-            match posted.map(|sv| sv.state.clone()) {
+            // THE SUCCESSOR STANDS WHEN THE READ SHOWS IT, whatever the answer said (a live
+            // campaign: 629 re-planned group arrows answered Diverged, each the game's new arrow
+            // with no division beside the stalled one holding the front's 62; the answer was
+            // taken as a refusal, the empty successor cleared and drawn again every few hours for
+            // 230 days, and the stalled arrow never went): a live arrow that was not among the
+            // stalled ones is the re-plan's drawing, and the stalled ones go so it takes their
+            // divisions. Only an answer still pending waits.
+            let stands = group_arrows(w, g).iter().any(|o| !rp.stalled.contains(&o.id) && arrow_live(w, p, o));
+            let state = match posted.map(|sv| sv.state.clone()) {
+                Some(SentState::Pending) => Some(SentState::Pending),
+                _ if stands => Some(SentState::Applied),
+                s => s,
+            };
+            match state {
                 Some(SentState::Applied) => {
                     // the stalled offensives go once their successor stands in the read (the game
                     // hands a new arrow the divisions only when the arrow holding them goes: a live
                     // Poland bed's new arrow read 0 beside the manned one and 39 once it went), one
                     // a pass; then the re-plan is complete. A successor the read never shows within
                     // a game day: the attack stands as it is, the stalled arrows keep their divisions
-                    let stands = group_arrows(w, g).iter().any(|o| !rp.stalled.contains(&o.id) && arrow_live(w, p, o));
                     let since = posted.map_or(hour, |sv| sv.hour);
                     let next_del = rp.stalled.iter().find(|id| !ledger.sent.contains_key(&format!("{gobj}|delete:{id}")));
                     match next_del {
@@ -1636,10 +1651,20 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                                 objects: vec![format!("army_group:{g}")], cause, value: 3.5, expect: None, undoes: vec![] });
                         }
                         None => {
-                            ledger.replan.remove(g);
-                            ledger.replanned.insert(g.clone(), (hour, rp.n));
-                            records.push(json!({"kind": "replan_done", "operation": p.op, "group": g, "hour": hour, "replan": rp.n,
-                                "reason": "the re-planned offensive stands and the stalled ones are removed: the next stall is judged on a day after this"}));
+                            // the stalled ones are gone: the re-plan ends once the successor holds
+                            // divisions in the read, or a game day after the last removal (the read
+                            // of the hand-over lags the removal; an empty successor cleared at once
+                            // would undo the re-plan)
+                            let manned = group_arrows(w, g).iter().any(|o| !rp.stalled.contains(&o.id) && arrow_live(w, p, o) && o.divisions > 0);
+                            let last = rp.stalled.iter().filter_map(|id| ledger.sent.get(&format!("{gobj}|delete:{id}")).map(|s| s.hour)).max().unwrap_or(rp.hour);
+                            if manned || hour - last >= SETTLE {
+                                ledger.replan.remove(g);
+                                ledger.replanned.insert(g.clone(), (hour, rp.n));
+                                records.push(json!({"kind": "replan_done", "operation": p.op, "group": g, "hour": hour, "replan": rp.n, "successor_manned": manned,
+                                    "arrows_read": arrows_read(w, p),
+                                    "reason": if manned { "the re-planned offensive stands with the divisions and the stalled ones are removed: the next stall is judged on a day after this" }
+                                        else { "the stalled ones are removed and the re-planned offensive still holds no division a game day later: the group's own drawing takes over" }}));
+                            }
                         }
                     }
                 }
@@ -1697,7 +1722,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                             // stay until the new one stands: the Applied arm above)
                             let base = format!("{}:replan{}:{name}", p.op, rp.n);
                             if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) {
-                                match arrow_cause(ledger, p, hour, &base, &line, group_arrows(w, g).iter().any(|a| a.divisions > 0), &mut records) {
+                                // (manned = an arrow drawn since the stall holds divisions; the
+                                // stalled ones always do, and counting them restarted the drawing
+                                // count on every re-plan: 496 arrows from one front in a campaign)
+                                let manned = group_arrows(w, g).iter().any(|a| a.divisions > 0 && !rp.stalled.contains(&a.id));
+                                match arrow_cause(ledger, p, hour, &base, &line, manned, &mut records) {
                                     Some(cause) => {
                                         if let Some((o, r)) = push(ledger, &gobj, "offensive", "hoi4_army_offensive", args, cause, 3.0, SETTLE,
                                             format!("{}: the attack stalled (re-plan {}): {why}; the stalled offensives {:?} go once it stands", p.op, rp.n, rp.stalled)) {
@@ -2078,8 +2107,9 @@ mod arrow_tests {
     fn no_arrow_is_drawn_beside_one_holding_the_front_and_draws_stay_within_objective_changes() {
         let (posts, removals, beside, records, lag) = run(false);
         eprintln!("posts {posts} removals {removals} beside {beside} lag {lag:?}");
-        // the holder's removal and the next objective's arrow go in the same pass: no hour lost
-        assert_eq!(lag, vec![0, 0], "the new arrow is drawn in the pass the objective changed");
+        // the holder's removal goes in the pass the objective changed, the next objective's arrow
+        // in the pass after it is answered (the core takes one order per army group a pass)
+        assert_eq!(lag, vec![2, 2], "the new arrow is drawn in the pass after the clearing");
         assert_eq!(beside, 0, "an arrow drawn beside one that holds the front's divisions");
         assert_eq!(posts, 2, "one arrow per objective change (the first objective is carried by the holder)");
         assert!(removals >= 3, "the empty arrows and the holders went first: {removals}");
