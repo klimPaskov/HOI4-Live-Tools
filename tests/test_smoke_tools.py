@@ -60,6 +60,7 @@ class World:
         self.leaves = leaves or {}
         self.take_fails = set(take_fails)
         self.row_missing = {}                         # decision id -> how many takes answer 'no decision row named'
+        self.row_names = {}                           # decision id -> its localised name (default: none, the id)
         self.late = set(late)                # events whose window shows up one detection late
         self.handle_raises = set(handle_raises)
         self.no_window_again = set(no_window_again)       # a re-firing shows no window (fire_only_once)
@@ -131,7 +132,7 @@ class World:
             raise ToolError("the decision panel did not open")
         if self.row_missing.get(did, 0) > 0:
             self.row_missing[did] -= 1
-            return {"content": [{"type": "text", "text": "no decision row named '%s' in the panel" % did}],
+            return {"content": [{"type": "text", "text": "no decision row named '%s' in the panel" % self.row_names.get(did, did)}],
                     "isError": True}
         self.taken.append(did)
         failed = did in self.take_fails
@@ -422,6 +423,24 @@ class DecisionTests(Base):
         by_id = {r["id"]: r for r in res.data["decisions"]}
         self.assertNotEqual(by_id["my_mod_take_it"]["status"], "ok")
         self.assertEqual(99 - w.row_missing["my_mod_take_it"], 1 + st.TAKE_ROW_RETRIES)
+
+    def test_a_decision_without_localisation_whose_row_is_never_read_is_text_missing(self):
+        # the take searched the panel for the id itself (no localised name): issue #67
+        w = World(self.tmp.name, leaves=self.LEAVES)
+        w.row_missing = {"my_mod_take_it": 99}
+        res = self.run_tool(w, what="decisions", decision_category="my_mod_decisions")
+        rec = {r["id"]: r for r in res.data["decisions"]}["my_mod_take_it"]
+        self.assertEqual(rec["status"], "text_missing")
+        self.assertIn("no localisation", rec["reason"])
+        self.assertIn("'my_mod_take_it'", rec["reason"])
+        self.assertFalse(res.data["ok"])                                       # a problem of the mod, reported
+
+    def test_a_localised_decision_whose_row_is_never_read_stays_not_taken(self):
+        w = World(self.tmp.name, leaves=self.LEAVES)
+        w.row_missing, w.row_names = {"my_mod_take_it": 99}, {"my_mod_take_it": "Take It"}
+        res = self.run_tool(w, what="decisions", decision_category="my_mod_decisions")
+        rec = {r["id"]: r for r in res.data["decisions"]}["my_mod_take_it"]
+        self.assertIn(rec["status"], ("not_taken", "take_failed"))
 
     def test_a_decision_the_panel_refuses_is_not_taken_with_the_message(self):
         w, res, by_id = self.run_decisions(take_fails=("my_mod_take_fails",))

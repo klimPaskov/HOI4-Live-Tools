@@ -42,6 +42,11 @@ def _mode_title(session, x, y):
 
 def layout_for(session):
     """The map mode panel's layout from the active playset's interface files, or None (vanilla constants)."""
+    return layout_status(session)[0]
+
+
+def layout_status(session):
+    """(layout or None, reason the layout is unknown or None)."""
     cfg = session.cfg
     game_dir = getattr(cfg, "game_dir", None)
     user_dir = getattr(cfg, "user_dir", None)
@@ -53,11 +58,13 @@ def layout_for(session):
         except Exception:                                 # an unreadable playset is not worth a failed call
             mods = []
     try:
-        layout = mapmodes_layout.read(game_dir if isinstance(game_dir, str) else None, mods)
-    except Exception:
-        return None
+        layout, reason = mapmodes_layout.read_status(game_dir if isinstance(game_dir, str) else None, mods)
+    except Exception as e:
+        return None, "the interface files could not be read: %s" % e
     # an orientation we cannot place: drop the whole layout, never mix its button offsets with the vanilla origin
-    return layout if layout and mapmodes_layout.origin(layout, 0, 0) else None
+    if layout and not mapmodes_layout.origin(layout, 0, 0):
+        return None, "%s anchors the panel at '%s', which is not handled" % (layout["source"], layout["orientation"])
+    return layout, reason
 
 
 def origin_for(layout, w, h):
@@ -85,9 +92,10 @@ def calibrate_modes(session, force=False):
 
     The big buttons (F1-F3) move: vanilla shows three (y 48, 95, 143), a game with the strategic air mode shows four
     (y about 40, 76, 111, 149; the fourth, Operatives, has no key). The big column is scanned top to bottom and the
-    first three distinct modes get F1-F3; keyless big buttons are kept with their click position ('extra')."""
+    first three distinct modes get F1-F3; keyless big buttons are kept with their click position ('extra'). With an
+    interface file, the keys go by the file's shortcuts in their top-to-bottom order (a mod may put F3 on top)."""
     p = _cache_path(session)
-    layout = layout_for(session)
+    layout, unknown = layout_status(session)
     if not force:
         data = _cached(session, layout)
         if data:
@@ -106,16 +114,18 @@ def calibrate_modes(session, force=False):
                 modes[key] = name
                 xy[key] = list(pos)
     elif main:
+        main.sort(key=lambda kp: kp[1][1])
         fx, fy = main[0][1]
         for dy in range(fy - 4, fy + 152, 12):         # the big-button column, top to bottom (vanilla: 44..196)
             x, y = ox + fx + 18, oy + dy
             name = _mode_title(session, x, y)
             if name and name not in [b[0] for b in big]:
                 big.append((name, (x, y)))
+    order = [k for k, _ in main] if layout else ["F1", "F2", "F3"]
     for i, (name, pos) in enumerate(big):
-        if i < 3:
-            modes[f"F{i + 1}"] = name
-            xy[f"F{i + 1}"] = list(pos)
+        if i < len(order):
+            modes[order[i]] = name
+            xy[order[i]] = list(pos)
         else:
             extra[name] = list(pos)
     for key, _, _, size in BUTTONS[3:]:
@@ -128,8 +138,13 @@ def calibrate_modes(session, force=False):
             xy[key] = [ox + x + size // 2, oy + y + size // 2]
     with open(p, "w", encoding="utf-8") as f:
         json.dump({"size": [w, h], "modes": modes, "extra": extra, "xy": xy, "time": time.time(), "version": 4,
-                   "layout": _signature(layout)}, f, indent=1)
+                   "layout": _signature(layout), "layout_unknown": unknown}, f, indent=1)
     return modes
+
+
+def layout_unknown(session):
+    """Why the playset's map mode panel could not be read (the vanilla positions are probed instead), or None."""
+    return layout_status(session)[1]
 
 
 def _extra_modes(session):
@@ -278,6 +293,15 @@ def go_to(session, name, attempts=2, check=None):
                 break
             tried += 1
             continue
+        if check is None and len(hits) > 1:
+            # two rows that both read as the name (a state and a province, or a row read twice): clicking the first
+            # once centred on the wrong state with a success reply, so ask for the state id (exact, by_id) instead
+            if _find_open(session)[0]:
+                _close_find(session)
+            raise ToolError(f"ambiguous_target: the Find view lists {len(hits)} results named '{name}'; "
+                            "pass the state id instead", {"code": "ambiguous_target", "name": name,
+                                                          "candidates": [{"text": l.text, "y": l.box[1]}
+                                                                         for l in hits]})
         index = min(tried, len(hits) - 1) if check else 0
         target = hits[index]
         session.input.click(*target.center)

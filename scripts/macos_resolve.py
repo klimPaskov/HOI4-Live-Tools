@@ -14,7 +14,7 @@ import bisect, collections, difflib, json, pathlib, sys
 
 args = [a for a in sys.argv[1:]]
 scripts = str(pathlib.Path(__file__).resolve().parent)
-cache = args[args.index('--cache') + 1] if '--cache' in args else str(pathlib.Path.home() / 'Projects/_scratch/xmap-cache')
+cache = args[args.index('--cache') + 1] if '--cache' in args else str(pathlib.Path.home() / '.cache/hoi4-xmap')
 sys.path.insert(0, scripts)
 import cross_platform_map as X  # noqa: E402
 

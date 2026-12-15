@@ -15,6 +15,18 @@
 - `hoi4_launch` refuses to start (or restart) the game, on every OS, when the user folder the game would use (a
   `-userdir=` launch argument, else `gameDataPath` in `launcher-settings.json`) is not the one the server reads.
   `allow_user_dir_mismatch` launches anyway.
+- Map mode panel read from a mod (#633): when the last mod that ships `interface/mapmodes_interface.gui` has a file
+  that does not define the panel, the layout is reported as unknown with the file named (`hoi4_map modes` says so)
+  instead of silently using the game's own file; in a single-column panel the F-keys follow each button's
+  `shortcut` from the file in top-to-bottom order, so a mod that puts F3 on top no longer mixes up the keys.
+- `hoi4_map view` by name (#310): when the Find view lists more than one result named like the target, the call
+  fails with `ambiguous_target` and the candidates instead of clicking the first one and reporting success; a state
+  id goes straight to the state.
+- `hoi4_sweep_loc` (#66): a decision row whose raw key and cost OCR reads as one line (`my_decision 25`,
+  `my_decision (25)`) is flagged as `raw_key`.
+- `hoi4_smoke_namespace` (#67): a decision without localisation whose raw-key row is not read back from the panel
+  is reported as `text_missing` with the reason, not as `not_taken`.
+- `scripts/macos_resolve.py` caches its index in `~/.cache/hoi4-xmap`, the folder the cross-platform map guide names.
 - Map mode buttons are found where the playset's `interface/mapmodes_interface.gui` puts them, the vanilla places
   as before when it cannot be read (#619). Written and unit-tested on invented files; not yet checked in the game.
 - Windows input (`SendInput` backend, not bound to any tool yet; probed live in development builds for bind, activate, click, key and scroll): each action runs the ownership census once and the

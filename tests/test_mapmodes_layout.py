@@ -89,6 +89,13 @@ class LayoutTests(unittest.TestCase):
         bad = write(os.path.join(self.tmp.name, "bad"), "guiTypes = { containerWindowType = { name = \"x\" } }")
         self.assertIsNone(mapmodes_layout.read(bad))
 
+    def test_an_unparsable_mod_file_gives_no_layout_and_names_the_file(self):
+        bad = write(os.path.join(self.tmp.name, "bad"), "guiTypes = { containerWindowType = { name = \"x\" } }")
+        lay, reason = mapmodes_layout.read_status(self.game, [{"path": bad, "replace_path": []}])
+        self.assertIsNone(lay)                                    # not the game's file: the game shows the mod's
+        self.assertIn(os.path.join(bad, "interface", "mapmodes_interface.gui"), reason)
+        self.assertEqual(mapmodes_layout.read_status(self.game), (mapmodes_layout.read(self.game), None))
+
 
 class CalibrateTests(unittest.TestCase):
     def session(self, tmp, game, user_dir):
@@ -141,6 +148,44 @@ class CalibrateTests(unittest.TestCase):
             seen, modes = self.probe(s)
             self.assertEqual(seen, [(48, 323), (108, 323)])
             self.assertEqual(set(modes), {"F1", "F2"})
+
+    def test_a_column_maps_each_title_to_its_own_shortcut(self):
+        reordered = VANILLA_LIKE.replace('shortcut = "F1"', 'shortcut = "X1"').replace(
+            'shortcut = "F2"', 'shortcut = "F1"').replace('shortcut = "F3"', 'shortcut = "F2"').replace(
+            'shortcut = "X1"', 'shortcut = "F3"')                 # top to bottom: F3, F1, F2
+        titles = {40: "Terrain", 90: "State", 140: "Resources"}
+        with tempfile.TemporaryDirectory(prefix="hoi4live_mm_") as tmp:
+            s = self.session(tmp, None, self.playset(tmp, reordered))
+
+            def title(session, x, y):
+                if x != 1320 + 500 + 18:
+                    return None
+                return next((t for by, t in titles.items() if 880 + by <= y < 880 + by + 36), None)
+            with mock.patch.object(mapview, "_mode_title", side_effect=title):
+                modes = mapview.calibrate_modes(s, force=True)
+            self.assertEqual(modes, {"F3": "Terrain", "F1": "State", "F2": "Resources"})
+            self.assertIsNone(mapview.layout_unknown(s))
+
+    def test_the_vanilla_column_keeps_scan_order(self):
+        titles = {40: "Terrain", 90: "State", 140: "Resources"}
+        with tempfile.TemporaryDirectory(prefix="hoi4live_mm_") as tmp:
+            game = write(os.path.join(tmp, "game"), VANILLA_LIKE)
+            s = self.session(tmp, game, os.path.join(tmp, "user"))
+
+            def title(session, x, y):
+                if x != 1320 + 500 + 18:
+                    return None
+                return next((t for by, t in titles.items() if 880 + by <= y < 880 + by + 36), None)
+            with mock.patch.object(mapview, "_mode_title", side_effect=title):
+                modes = mapview.calibrate_modes(s, force=True)
+            self.assertEqual(modes, {"F1": "Terrain", "F2": "State", "F3": "Resources"})
+
+    def test_an_unparsable_enabled_mod_file_is_reported(self):
+        with tempfile.TemporaryDirectory(prefix="hoi4live_mm_") as tmp:
+            game = write(os.path.join(tmp, "game"), VANILLA_LIKE)
+            s = self.session(tmp, game, self.playset(tmp, "guiTypes = { broken"))
+            self.assertIsNone(mapview.layout_for(s))
+            self.assertIn("mapmodes_interface.gui", mapview.layout_unknown(s))
 
     def test_an_unknown_orientation_keeps_every_vanilla_constant(self):
         with tempfile.TemporaryDirectory(prefix="hoi4live_mm_") as tmp:

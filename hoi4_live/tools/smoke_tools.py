@@ -286,6 +286,13 @@ def smoke_decision(session, did, d, tag, wait_s):
     elif rec.get("left_open"):
         rec["status"] = "stuck"
         rec["reason"] = "a window stayed open after the decision was taken"
+    elif not rec["take"]["ok"] and rec["take"]["message"].startswith(f"no decision row named '{did}'"):
+        # the panel was searched by the id itself: the decision has no localisation and its row shows the raw key,
+        # which OCR misreads (live 1.19.4.2: 'livetest_missing_loc' read as 'tivetest_missing_toc'). That is the mod's
+        # problem to report, not a decision that could not be taken.
+        rec["status"] = "text_missing"
+        rec["reason"] = (f"the decision has no localisation: its row shows the raw key '{did}', which was not read "
+                         f"back from the panel after {1 + TAKE_ROW_RETRIES} tries")
     elif not rec["take"]["ok"]:
         # conditions that held but a take that failed is a problem; with no conditions to go on it is only "not taken"
         rec["status"] = "take_failed" if rec.get("conditions") is True else "not_taken"

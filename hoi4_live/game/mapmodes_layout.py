@@ -136,9 +136,15 @@ def origin(layout, w, h):
 
 
 def read(game_dir, mods=()):
-    """The layout from the last mod that ships the file (and holds the window), else the game's file, else None.
-    mods are [{path, replace_path}] in load order (telemetry.modgen.mod_paths); a mod that replaces the interface
-    folder drops every file before it."""
+    """The layout from the last file of the playset that holds it, or None (see read_status for the reason)."""
+    return read_status(game_dir, mods)[0]
+
+
+def read_status(game_dir, mods=()):
+    """(layout, reason). The file of the last mod that ships one replaces every earlier one, so that file alone
+    decides: when it does not parse into the window, the layout is unknown (reason names the file) and the game's
+    own file is not used, because the running game shows the mod's panel. mods are [{path, replace_path}] in load
+    order (telemetry.modgen.mod_paths); a mod that replaces the interface folder drops every file before it."""
     candidates = [os.path.join(game_dir, *FILE)] if game_dir else []
     for mod in mods:
         if FILE[0] in mod.get("replace_path", ()):
@@ -151,5 +157,6 @@ def read(game_dir, mods=()):
         layout = parse(text)
         if layout:
             layout["source"] = path
-            return layout
-    return None
+            return layout, None
+        return None, "%s does not define the window MapmodesInterface_Ingame with its buttons" % path
+    return None, None
