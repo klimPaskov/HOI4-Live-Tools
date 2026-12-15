@@ -632,6 +632,9 @@ pub fn outputs(ops: &[Operation], w: &World, _m: &FrontModel) -> OpsOut {
                 }
             }
             let want = match (op.phase, role) {
+                // an army that executes an offensive keeps it: the operation takes it over when that
+                // offensive ends, and prepares with the armies that stand
+                (Phase::Prepare, _) if a.executing => None,
                 (Phase::Prepare, _) => Some((false, format!("{}:prepare", op.id))),
                 (Phase::Reduce, "wall") => Some((false, format!("{}:hold the ring", op.id))),
                 (Phase::Breakthrough | Phase::Exploit | Phase::Close, _) | (Phase::Reduce, _) => {
@@ -1379,6 +1382,26 @@ mod tests {
             {"group": "G3", "armies": ["A14"], "from_states": [12], "objectives": [1012]}]}]});
         from_plan(&multi, &mut known, 0);
         assert_eq!(known[1].axes.len(), 4);
+    }
+
+    #[test]
+    fn an_operation_in_prepare_never_stops_an_army_that_executes() {
+        let mut w = synth::line(3, 72, 2.0);
+        let m = model(&w);
+        let op = propose(&w, &m, &[], 0).unwrap();
+        assert_eq!(op.phase, Phase::Prepare);
+        let names: Vec<String> = op.armies().into_iter().collect();
+        assert!(!names.is_empty());
+        for a in w.armies.iter_mut() {
+            a.executing = false;
+        }
+        let standing = outputs(&[op.clone()], &w, &m);
+        assert!(names.iter().all(|n| matches!(standing.armies_want.get(n), Some((false, _)))), "armies that stand prepare");
+        for a in w.armies.iter_mut() {
+            a.executing = true;
+        }
+        let running = outputs(&[op], &w, &m);
+        assert!(running.armies_want.is_empty(), "an army that executes keeps its offensive: {:?}", running.armies_want);
     }
 
     #[test]

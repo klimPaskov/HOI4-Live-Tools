@@ -1341,8 +1341,7 @@ fn an_army_stopped_for_supply_resumes_when_standing_does_not_refill() {
             outcomes.clear();
             futile += r.records.iter().filter(|x| x["kind"] == "supply_stop_futile").count();
             for o in &r.orders {
-                // (the hold of an operation still preparing is not a stop for supply)
-                if o.tool == "hoi4_army_plan" && !o.cause.ends_with(":prepare") {
+                if o.tool == "hoi4_army_plan" {
                     let a = o.args["army"].as_str().unwrap_or("").to_string();
                     let go = o.args["execute"].as_bool().unwrap_or(true);
                     if !go {
