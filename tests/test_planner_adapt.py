@@ -109,13 +109,16 @@ class Dates(unittest.TestCase):
         self.assertTrue(patch["escalated"])
         out = gates.run_each(plan, patch, snap, [], {}, hz.Costs())[0]
         dip = {r["id"]: r for r in out["diplomacy"]}
-        self.assertEqual(dip["dip_declare_bbb"]["when"]["all"][0], "date >= 1940.10.02")
-        self.assertEqual(dip["dip_declare_bbb"]["expect"], "1940.10.02")               # F1: the prior in its field
-        self.assertTrue(dip["dip_declare_bbb"]["prior_source"].startswith("researched 1940.4.1, moved 184 days"))
-        again = adapt.shift(out, dict(snap, day=snap["day"] + 30), 10, "again")["ops"]
-        dip2 = {r["id"]: r for op in again if op["key"] == "diplomacy" for r in op["value"]}
-        self.assertTrue(dip2["dip_declare_bbb"]["prior_source"].startswith("researched 1940.4.1, moved 10"))
-        self.assertEqual(dip2["dip_declare_bbb"]["expect"], "1940.10.12")
+        # a declaration moves at most to its researched latest (no latest: the researched date + the window)
+        self.assertEqual(dip["dip_declare_bbb"]["when"]["all"][0], "date >= 1940.05.31")
+        self.assertEqual(dip["dip_declare_bbb"]["expect"], "1940.05.31")               # F1: the prior in its field
+        self.assertTrue(dip["dip_declare_bbb"]["prior_source"].startswith("researched 1940.4.1, moved 60 days"))
+        self.assertIn("held at its researched latest", dip["dip_declare_bbb"]["prior_source"])
+        self.assertEqual((patch["war_shifts"], patch["war_held"]), ({"dip_declare_bbb": 60}, ["dip_declare_bbb"]))
+        again = adapt.shift(out, dict(snap, day=snap["day"] + 30), 10, "again")
+        dip2 = {r["id"]: r for op in again["ops"] if op["key"] == "diplomacy" for r in op["value"]}
+        self.assertNotIn("dip_declare_bbb", again["war_shifts"])                     # at its latest: no further
+        self.assertEqual(dip2.get("dip_declare_bbb", dip["dip_declare_bbb"])["expect"], "1940.05.31")
         self.assertEqual(dip["dip_attache"]["when"], "date >= 1938.1.1")   # long past the plan's progress: stays
         cps = {c["id"]: c["by"] for c in out["checkpoints"]}
         self.assertEqual(cps["cp_army"], "1939.9.1")                       # met: stays
@@ -131,8 +134,9 @@ class Dates(unittest.TestCase):
         p = adapt.shift(plan, snap, 100, "late")
         row = p["ops"][0]["value"][0]
         self.assertEqual(row["when"], "focus_completed:AAA_iron_march")     # the gate is the condition alone
-        self.assertEqual((row["expect"], row["latest"]), ("1940.07.10", "1940.09.09"))
-        self.assertTrue(row["prior_source"].startswith("researched 1940.4.1, moved 100 days"))
+        # a declaration moves at most to its researched latest: 100 days asked, 61 taken (1940.4.1 -> 1940.6.1)
+        self.assertEqual((row["expect"], row["latest"]), ("1940.06.01", "1940.08.01"))
+        self.assertTrue(row["prior_source"].startswith("researched 1940.4.1, moved 61 days"))
 
     def test_on_time_nothing_moves(self):
         plan = load("plan.json")
@@ -175,6 +179,20 @@ class DriftSince(unittest.TestCase):
         again = dict(snap, day=snap["day"] + 10)
         self.assertEqual(adapt.drift(plan, again, pstate, since=snap["day"]), (0, []))
 
+    def test_a_drift_never_moves_a_declaration_past_its_researched_latest(self):
+        plan = self._plan()
+        snap = {"day": day_of("1939.09.20"), "date": "1939.09.20"}
+        first = adapt.shift(plan, snap, 135, "late")
+        row = [op for op in first["ops"] if op["key"] == "diplomacy"][0]["value"][0]
+        self.assertEqual(row["when"]["all"][0]["all"][0], "date >= 1939.10.31")    # 1939.9.1 + 60 = its latest
+        self.assertEqual((row["expect"], row["latest"]), ("1939.10.31", "1939.12.30"))
+        self.assertEqual(first["war_shifts"], {"dip_declare_bbb": 60})
+        later = {"diplomacy": [row]}
+        second = adapt.shift(later, dict(snap, day=snap["day"] + 40), 234, "late again")
+        self.assertTrue(second is None or "dip_declare_bbb" not in second["war_shifts"])
+        if second:
+            self.assertIn("dip_declare_bbb", second["war_held"])
+
     def test_the_updater_keeps_the_first_day_and_the_answered_shift(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
@@ -185,6 +203,9 @@ class DriftSince(unittest.TestCase):
         seen = u._expectations(self._plan(), {"day": 140}, drift_answered=140)
         self.assertEqual((seen["_first_day"], seen["_drift_answered"]), (100, 140))
         self.assertEqual(seen["diplomacy:dip_declare_bbb"], "1939.09.01")
+        seen = u._expectations(self._plan(), {"day": 150}, drift_answered=150, war_shifts={"dip_declare_bbb": 20})
+        seen = u._expectations(self._plan(), {"day": 160}, drift_answered=160, war_shifts={"dip_declare_bbb": 40})
+        self.assertEqual(seen["_war_date_shift_days"], {"dip_declare_bbb": 60})
 
 
 class NextGoals(unittest.TestCase):

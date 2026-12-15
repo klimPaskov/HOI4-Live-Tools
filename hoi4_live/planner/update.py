@@ -393,12 +393,15 @@ class Updater:
         patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers}, tree,
                                 broken, self.facts, since=since)
         if patch and any("dates moved" in str(n) for n in notes) and snap.get("day") is not None:
-            self._expectations(plan, snap, drift_answered=snap["day"])
+            self._expectations(plan, snap, drift_answered=snap["day"], war_shifts=patch.get("war_shifts"))
         entry["adapt"] = {"notes": notes, "refused_keys": [r["domain"] + ":" + r["key"] for r in refused][:20],
                           "offers": bool(offers), "defeated": ad.defeated(snap)}
         if not patch:
             return None
         record = {"proposer": "adapt", "summary": patch.get("summary"), "ops": len(patch["ops"])}
+        if patch.get("war_shifts") or patch.get("war_held"):
+            # a war moved by the drift is a measured decision: days per declaration, and those held at latest
+            record.update(war_shifts=patch.get("war_shifts") or {}, war_held=patch.get("war_held") or [])
         entry["proposals"].append(record)
         # the re-plan comes from what the game offers or refuses now: the game judges it (offers, refusals), with the
         # shape and the invariants; not the planning tools, whose simulation from the scenario start cannot judge a
@@ -450,10 +453,11 @@ class Updater:
         s = dict(snap, run_dir=self.run_dir, date=snap.get("date"))
         return kn.parts(packet, s, None if self.knowledge_sources is None else list(self.knowledge_sources))
 
-    def _expectations(self, plan, snap=None, drift_answered=None):
+    def _expectations(self, plan, snap=None, drift_answered=None, war_shifts=None):
         """RUN/planner/expectations.json: the researched date of every dated row, written once (first seen) and
         added to, never overwritten, so a moved date keeps its expectation. `_first_day`: the first game day this
-        run's planner saw; `_drift_answered`: the day of the last date shift. Returns the file's content."""
+        run's planner saw; `_drift_answered`: the day of the last date shift; `_war_date_shift_days`: days moved per
+        declaration. Returns the file's content."""
         from . import adapt as ad
         path = os.path.join(self.dir, "expectations.json")
         have = read_json(path) or {}
@@ -462,6 +466,13 @@ class Updater:
             new.setdefault("_first_day", snap["day"])
         if drift_answered is not None:
             new["_drift_answered"] = drift_answered
+        if war_shifts:
+            # `_war_date_shift_days`: the days each declaration has been moved by the drift in this run (a board
+            # measure); the sum is the run's war_date_shift_days
+            acc = dict(new.get("_war_date_shift_days") or {})
+            for k, v in war_shifts.items():
+                acc[k] = acc.get(k, 0) + int(v)
+            new["_war_date_shift_days"] = acc
         for key, fields in list(ad.DATED_LISTS.items()) + list(ad.COND_LISTS.items()):
             for r in plan.get(key) or []:
                 if isinstance(r, dict) and r.get("id"):
