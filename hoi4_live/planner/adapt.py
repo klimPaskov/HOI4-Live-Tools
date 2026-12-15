@@ -178,13 +178,17 @@ def _missed_checkpoints(plan, plan_state):
     return {k for k, v in unmet.items() if v}
 
 
-def drift(plan, snap, plan_state=None, window=400):
+def drift(plan, snap, plan_state=None, window=400, since=None):
     """(days, evidence): how many days the game runs behind the plan's researched expectations, the median lateness
     of the expectations due in the last `window` days that are not met (focus deadlines not done, checkpoints the
-    executor judged unmet). 0 when on time or unknown."""
+    executor judged unmet). 0 when on time or unknown. `since`: the first day whose expectations count: a run that
+    starts from a save is not late for what fell due before it played, and a lateness one shift has answered is not
+    counted again (else every update moves the same lateness once more and the dated rows never come due)."""
     today = snap.get("day")
     if today is None:
         return 0, []
+    if since is not None:
+        window = min(window, today - since)
     done = set(snap.get("focuses_done") or [])
     late = []
     for key, date in (plan.get("focus_deadlines") or {}).items():
@@ -449,7 +453,8 @@ def mark_broken(plan, broken, snap):
 
 
 # ---------------------------------------------------------------------------------------------- all of it
-def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree=None, broken=None, facts=None):
+def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree=None, broken=None, facts=None,
+          since=None):
     """(patch or None, notes): what the plan needs now that the state differs from it. `kinds`: the trigger kinds
     of this update (regime_changed, key_refused, slot_idle, expectation_missed, goal_impossible, goals_met)."""
     notes, patches = [], []
@@ -465,7 +470,7 @@ def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree
             patches.append(p)
             notes.append(p["summary"])
     if not is_def:
-        days, evidence = drift(plan, snap, plan_state)
+        days, evidence = drift(plan, snap, plan_state, since=since)
         if days >= MIN_DRIFT:
             p = shift(plan, snap, days, "the state runs %d days behind the researched expectations (%s)"
                       % (days, "; ".join(evidence[:3])), _missed_checkpoints(plan, plan_state))

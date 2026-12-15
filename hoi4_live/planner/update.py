@@ -379,7 +379,7 @@ class Updater:
         from .keys import refused as refused_keys
         t0 = self.clock()
         plan, sha = self.store.read()
-        self._expectations(plan)
+        seen = self._expectations(plan, snap)
         refused = refused_keys(plan, plan_state, done=done)
         offers = self._offers_now(snap)
         tree = None
@@ -387,8 +387,13 @@ class Updater:
             from .horizon import planned_focuses
             tree = self.facts.focus_tree(planned_focuses(plan) + sorted(snap.get("focuses_done") or []))
         broken = [t.get("evidence") or {} for t in triggers if t.get("kind") == "assumption_broken"]
+        # the drift counts only what fell due while this run played and after the last shift answered it
+        since = max([d for d in (seen.get("_first_day"), seen.get("_drift_answered")) if isinstance(d, int)],
+                    default=None)
         patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers}, tree,
-                                broken, self.facts)
+                                broken, self.facts, since=since)
+        if patch and any("dates moved" in str(n) for n in notes) and snap.get("day") is not None:
+            self._expectations(plan, snap, drift_answered=snap["day"])
         entry["adapt"] = {"notes": notes, "refused_keys": [r["domain"] + ":" + r["key"] for r in refused][:20],
                           "offers": bool(offers), "defeated": ad.defeated(snap)}
         if not patch:
@@ -445,13 +450,18 @@ class Updater:
         s = dict(snap, run_dir=self.run_dir, date=snap.get("date"))
         return kn.parts(packet, s, None if self.knowledge_sources is None else list(self.knowledge_sources))
 
-    def _expectations(self, plan):
+    def _expectations(self, plan, snap=None, drift_answered=None):
         """RUN/planner/expectations.json: the researched date of every dated row, written once (first seen) and
-        added to, never overwritten, so a moved date keeps its expectation."""
+        added to, never overwritten, so a moved date keeps its expectation. `_first_day`: the first game day this
+        run's planner saw; `_drift_answered`: the day of the last date shift. Returns the file's content."""
         from . import adapt as ad
         path = os.path.join(self.dir, "expectations.json")
         have = read_json(path) or {}
         new = dict(have)
+        if snap is not None and isinstance(snap.get("day"), int):
+            new.setdefault("_first_day", snap["day"])
+        if drift_answered is not None:
+            new["_drift_answered"] = drift_answered
         for key, fields in list(ad.DATED_LISTS.items()) + list(ad.COND_LISTS.items()):
             for r in plan.get(key) or []:
                 if isinstance(r, dict) and r.get("id"):
@@ -462,6 +472,7 @@ class Updater:
             new.setdefault("focus_deadlines:%s" % k, v)
         if new != have:
             write_json(path, new)
+        return new
 
     def _repair_prompt(self, results, report, patch):
         norm = pt.normalize(patch)

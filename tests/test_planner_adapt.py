@@ -142,6 +142,51 @@ class Dates(unittest.TestCase):
         self.assertIsNone(adapt.adapt(plan, snap, None, [], {})[0])
 
 
+class DriftSince(unittest.TestCase):
+    """A run cut from a mid-game save: checkpoints that fell due before it played are not lateness, and a lateness a
+    shift answered is not moved again (a declaration row was pushed 1939.9.1 -> 1941.10.4 over four updates and its
+    war was never declared)."""
+
+    def _plan(self):
+        return {"diplomacy": [{"id": "dip_declare_bbb", "action": "declare", "target": "BBB",
+                               "when": {"all": [{"all": ["date >= 1939.9.1", "focus_completed:AAA_war_goal",
+                                                         "wargoal_against:BBB"]}, {"all": ["controls_state:1"]}]},
+                               "expect": "1939.09.01", "latest": "1939.10.31", "justify_days": 0}],
+                "checkpoints": [{"id": "cp_q_1939_7_1", "by": "1939.7.1", "must": ["factories:AAA >= 200"]},
+                                {"id": "cp_q_1938_10_1", "by": "1938.10.1", "must": ["factories:AAA >= 180"]},
+                                {"id": "cp_q_1940_1_1", "by": "1940.1.1", "must": ["factories:AAA >= 220"]}]}
+
+    def test_expectations_before_the_run_started_are_not_lateness(self):
+        plan, start = self._plan(), day_of("1939.08.14")
+        pstate = {"strategy": {"checkpoint_unmet": {"cp_q_1939_7_1": True, "cp_q_1938_10_1": True}}}
+        snap = {"day": start, "date": "1939.08.14"}
+        self.assertGreaterEqual(adapt.drift(plan, snap, pstate)[0], 30)     # unbounded: the old fault
+        self.assertEqual(adapt.drift(plan, snap, pstate, since=start), (0, []))
+        self.assertIsNone(adapt.adapt(plan, snap, None, [], pstate, since=start)[0])
+        later = dict(snap, day=start + 80)
+        self.assertIsNone(adapt.adapt(plan, later, None, [], pstate, since=start)[0])   # still not counted
+
+    def test_a_shift_answers_its_lateness_once(self):
+        plan, start = self._plan(), day_of("1939.08.14")
+        pstate = {"strategy": {"checkpoint_unmet": {"cp_q_1940_1_1": True}}}
+        snap = {"day": day_of("1940.03.01"), "date": "1940.03.01"}
+        patch = adapt.adapt(plan, snap, None, [], pstate, since=start)[0]
+        self.assertIsNotNone(patch)                                          # due while the run played: counts
+        again = dict(snap, day=snap["day"] + 10)
+        self.assertEqual(adapt.drift(plan, again, pstate, since=snap["day"]), (0, []))
+
+    def test_the_updater_keeps_the_first_day_and_the_answered_shift(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        u = update.Updater.__new__(update.Updater)
+        u.dir = d
+        seen = u._expectations(self._plan(), {"day": 100})
+        self.assertEqual(seen["_first_day"], 100)
+        seen = u._expectations(self._plan(), {"day": 140}, drift_answered=140)
+        self.assertEqual((seen["_first_day"], seen["_drift_answered"]), (100, 140))
+        self.assertEqual(seen["diplomacy:dip_declare_bbb"], "1939.09.01")
+
+
 class NextGoals(unittest.TestCase):
     def test_goals_met_give_a_build_up_goal_towards_the_standing_goal(self):
         plan = load("plan.json")
