@@ -330,7 +330,7 @@ fn the_core_fills_every_research_slot_on_the_first_day_and_resends_no_refusal() 
     let set: Vec<Value> = g.sent.borrow().iter().filter(|o| o["tool"] == "hoi4_production_set").map(|o| o["args"].clone()).collect();
     assert_eq!(set, vec![json!({"line": 1, "equipment": "eq_gun_1", "factories": 17})], "{set:?}");
     assert!(owned_by_core(&plan, "factories"));
-    assert!(!owned_by_core(&json!({"executor": {"core": true}, "production": [{"equipment": "x"}]}), "factories"));
+    assert!(owned_by_core(&json!({"executor": {"core": true}, "production": [{"equipment": "x"}]}), "factories"));
     // the plan's construction rows are a prior of the core's lane, never a hand-back to the tick
     assert!(owned_by_core(&json!({"executor": {"core": true}, "construction": [{"building": "x"}]}), "construction"));
     let sent = g.sent.borrow();
@@ -414,7 +414,7 @@ fn every_pool_has_exactly_one_writer_on_the_full_and_the_skeleton_plan() {
             // after a listing, never every hour
             assert!(g.calls("hoi4_economy") <= 2, "{label}: {} economy reads", g.calls("hoi4_economy"));
         }
-        // military factories: the core's only on a plan without production rows, never a free one
+        // military factories: the core's (rows or not), never a free one
         let set = g.sent.borrow().iter().filter(|o| o["tool"] == "hoi4_production_set").count();
         assert_eq!(set, usize::from(owned_by_core(&plan, "factories")), "{label}");
         // officer corps: one spirit on the first day, from the read alone (no window read); the
@@ -969,10 +969,10 @@ fn idle_military_factories_go_to_what_the_fielded_and_queued_divisions_lack() {
     let mut lane = FactoriesLane::default();
     let d = lane.decide(&pic(h0, 1), &mem, &plan, &[], &[]);
     assert!(d.orders.iter().all(|o| !o.args["equipment"].as_str().unwrap_or("").starts_with("motorized_equipment")), "no hub need, no trucks");
-    // with a production row the tick keeps the pool: the core lane writes nothing
+    // a production row is a prior need, not a second writer: the core lane still places the idle
     let rows_plan = json!({"executor": {"core": true}, "production": [{"equipment": "infantry_equipment", "factories": 10}]});
     let mut lane = FactoriesLane::default();
-    assert!(lane.decide(&pic(h0, 1), &mem, &rows_plan, &[], &[]).orders.is_empty());
+    assert!(!lane.decide(&pic(h0, 1), &mem, &rows_plan, &[], &[]).orders.is_empty());
 }
 
 /// A decision whose priced part is a cost (factories it occupies) and whose gain the value model

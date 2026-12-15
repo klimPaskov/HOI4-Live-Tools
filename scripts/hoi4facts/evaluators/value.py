@@ -1,7 +1,8 @@
 """Country modifiers in factory-years: the pick_value model (native/src/pick_value.rs WEIGHTS) in Python.
 
 WEIGHTS is a copy of the Rust table: factory-years per +1.0 of a modifier held a year, as a share of a base of the
-country's own (military, civilian or all factories, dockyards, research slots). The shares are the value model (a
+country's own (military, civilian or both, dockyards, research slots; One for a modifier already counted in
+factories, such as civilian_factory_use). The shares are the value model (a
 judgement, not game data); tests/test_evaluators_value.py parses the Rust table so the two cannot drift. A plan
 overrides a weight the same way as for pick_value (value.weights).
 
@@ -21,6 +22,7 @@ WEIGHTS = {
     "production_factory_start_efficiency_factor": ("Military", 0.1),
     "line_change_production_efficiency_factor": ("Military", 0.05),
     "consumer_goods_factor": ("All", -1.0),
+    "civilian_factory_use": ("One", -1.0),
     "production_speed_buildings_factor": ("Civilian", 0.9),
     "production_speed_industrial_complex_factor": ("Civilian", 0.4),
     "production_speed_arms_factory_factor": ("Civilian", 0.3),
@@ -45,8 +47,8 @@ HORIZON_DAYS = 365.0
 
 def bases(sit):
     f = sit.factories()
-    return {"Military": f["military"], "Civilian": f["civilian"], "All": f["military"] + f["civilian"] + f["naval"],
-            "Dockyards": f["naval"], "Slots": float(sit.research_slots())}
+    return {"Military": f["military"], "Civilian": f["civilian"], "All": f["military"] + f["civilian"],
+            "Dockyards": f["naval"], "Slots": float(sit.research_slots()), "One": 1.0}
 
 
 def weight(key, base, overrides=None):
