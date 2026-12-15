@@ -91,7 +91,7 @@ rule) and prints the rest by source file; `--write` stores the fills, `--unmappe
 ## Windows
 
 Two runtimes exist:
-- The Python runtime (`hoi4_live/`, 52 tools) reads the screen with Windows OCR and drives the game
+- The Python runtime (`hoi4_live/`, 56 tools) reads the screen with Windows OCR and drives the game
   with ordinary input. It is the supported Windows path for mod testing and was last run on
   Windows HOI4 1.19.4.2. It has no memory reads and is not a campaign runtime.
 - The native runtime has a read-only Windows process reader (`native/src/platform/windows/`) with

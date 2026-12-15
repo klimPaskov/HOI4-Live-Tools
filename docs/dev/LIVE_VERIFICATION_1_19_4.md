@@ -6,8 +6,8 @@ HOI4 1.19.4.1 (f584), and what must be run before the campaigns. Written from do
 only; the game was not touched for this inventory. `[?]` marks a result recorded only in the session notes of a test
 round, with no commit message or document that states it.
 
-Newer count (23 November 2026, from the receipts of every recorded run since 31 October): see the proof table
-at the top of `LIVE_VALIDATION_QUEUE.md`, which also holds the ordered probes still to run.
+The later count from the receipts of every recorded run on this build, and what is verified on newer builds, are in
+[What is verified live, on which build](LIVE_VERIFICATION.md).
 
 Active content now: No Step Back (NSB), By Blood Alone (BBA), Arms Against Tyranny (AAT), No Compromise No Surrender
 (NCNS), La Resistance (LaR), Gotterdammerung, Anniversary Pack, Poland United and Ready, Rocket Launcher, Historical
@@ -21,10 +21,10 @@ plane module designers, MIOs, the intelligence agency and BBA air were mostly ne
 |---|---|---|
 | **1 Nov, 10 DLC** | Run live on 1.19.4.1 with the 10 DLCs | Caller report for this inventory (1 Nov 2026) |
 | **1 Nov, gate** | Used live in the first 1.19.4 two-year Germany gate (3 DLCs: "The first 1.19.4 gate ran without By Blood Alone", `plans/germany-fair-1936-1938.md` "1.19.4 gate notes") | Commits 1aad8fb, 9bf0049, 862a375, 90b3ce3, c2a8475 |
-| **31 Oct, 3 DLC** | Named in the live table of `docs/dev/HOI4_1_19_4_UPDATE.md` ("Verified with real actions (journal receipt + memory readback)") | `HOI4_1_19_4_UPDATE.md` |
-| **31 Oct, 3 DLC, blanket** | A read covered only by "All read tools pass" in `HOI4_1_19_4_UPDATE.md`; no per-tool record, and at peace only | `HOI4_1_19_4_UPDATE.md` |
-| **1.19.3 only (date)** | Live evidence exists only on the old build (Mach-O 089EA519); not re-run on 1.19.4 | `PLAYBOOK_TOOL_GAPS.md` sections 6c, 11-14, commits of 18-26 Oct |
-| **never** | No live run recorded; descriptor or doc says so (`UNVALIDATED (no live test yet)`, `validated:false`) | descriptors, `LIVE_VALIDATION_QUEUE.md` |
+| **31 Oct, 3 DLC** | Named in the table of actions verified with a journal receipt and a memory read-back in the first check after the move to 1.19.4.1 | that check, summarised in [LIVE_VERIFICATION.md](LIVE_VERIFICATION.md) |
+| **31 Oct, 3 DLC, blanket** | A read covered only by the blanket "all read tools pass" of that first check; no per-tool record, and at peace only | that check |
+| **1.19.3 only (date)** | Live evidence exists only on the old build (Mach-O 089EA519); not re-run on 1.19.4 | commits of 18-26 Oct |
+| **never** | No live run recorded; descriptor or doc says so (`UNVALIDATED (no live test yet)`, `validated:false`) | descriptors |
 | **unknown** | Nothing documented either way for 1.19.4 | |
 | **5-8 Nov** (commit) | Live result stated in a commit message of 5-8 November (test beds Italy 1936/1937 with 10 DLCs, rounds w8 and w12-w17, the Ethiopia training wars and the speed-3 work) | the commit named in the row |
 | **round notes [?]** | Stated only in the round's session notes (rounds w12-w14, 6 Nov), not in a commit or a document | session notes |
@@ -36,7 +36,7 @@ Priority: **P1** needed for the Germany, China or Poland campaign; **P2** useful
 
 ## 1. Every macOS tool
 
-The macOS server lists 151 tools: 123 from `native/src/launch/macos*.rs` (the 122 in `docs/dev/TOOLS_MACOS.md` plus
+The macOS server lists 151 tools: 123 from `native/src/launch/macos*.rs` (122 action and read tools plus
 `hoi4_save`) and 28 common ones from `native/src/protocol.rs` and the construction and production preview modules
 (`hoi4_capabilities`, `hoi4_overview`, `hoi4_economy`, research, focus and construction diagnostics, ...). Table 1a
 holds the 126 player and plumbing tools, table 1b the 25 diagnostic, staged-primitive and debug tools.
@@ -124,7 +124,7 @@ holds the 126 player and plumbing tools, table 1b the 25 diagnostic, staged-prim
 | `hoi4_wars` | R | 31 Oct, 3 DLC, blanket at peace; war output 1.19.3 only (26 Oct) | a war | P1 |
 | `hoi4_war_risk` | R | never (added 1 Nov, 90b3ce3) | target with guarantors or a faction | P1 |
 | `hoi4_war_goal_targets` | R | 31 Oct, 3 DLC, blanket | named enemy | P1 |
-| `hoi4_front_plan` | R | 31 Oct, 3 DLC, blanket ("No live validation against a running game yet" for the plan output, `PLAYBOOK_TOOL_GAPS.md` 10) | border with an enemy, own divisions | P1 |
+| `hoi4_front_plan` | R | 31 Oct, 3 DLC, blanket (the plan output itself was not checked against a running game) | border with an enemy, own divisions | P1 |
 | `hoi4_encirclement_candidates` | R | as front_plan | war with a land enemy | P1 |
 | `hoi4_states` | R | 31 Oct, 3 DLC, blanket; 8 Nov: VP provinces with controllers and the surrender estimate (2d0d660), province controllers read live (4f8d4b6) | any | P1 |
 
@@ -242,7 +242,7 @@ None of these is listed for 1.19.4 by name; the blanket read statement may cover
 | `hoi4_navy_ui` | A | unknown | "DEBUG ONLY (never listed to a player)" |
 | `hoi4_input_geometry` | R | unknown | engineering |
 | `hoi4_research_slot_control`, `hoi4_research_category`, `hoi4_research_ui`, `hoi4_research_node_detail` | R | unknown | support `research_start` |
-| `hoi4_research_nodes` | R | refuses on macOS (`capability_unavailable`, `HOI4_1_19_4_UPDATE.md`) | Linux only |
+| `hoi4_research_nodes` | R | refuses on macOS (`capability_unavailable`) | Linux only |
 | `hoi4_research_folders` | R | refuses on macOS (`unsupported_platform`) | Linux only |
 | `hoi4_focus_search_state`, `hoi4_focus_node_detail`, `hoi4_focus_selected_detail`, `hoi4_focus_input_probe` | R | unknown | support `focus_start` |
 | `hoi4_construction_controls`, `hoi4_construction_find_view`, `hoi4_construction_target`, `hoi4_construction_ui_probe`, `hoi4_construction_panel_probe` | R | unknown | probes |
@@ -329,7 +329,7 @@ a garrison-template action.
 ## 2. Missing capabilities a strong player needs
 
 No tool covers these. Sources are the playbook references (`skills/hoi4-campaign-playbook/references/`), descriptor
-limits and `HOI4_1_19_4_UPDATE.md`.
+limits and the first check after the move to 1.19.4.1.
 
 | Gap | Evidence | Needed by | P |
 |---|---|---|---|
@@ -340,28 +340,28 @@ limits and `HOI4_1_19_4_UPDATE.md`.
 | Equipment stockpile read (stock, daily output and use per type) | `templates-equipment-production.md` 9(c) item 6 `hoi4_stockpile`; rule "rebalance when stock ... exceeds 60 days ... or falls below 15 days (needs a stockpile read)"; no tool reads it | all three | **P1** |
 | War goal justification progress and expiry | `hoi4_diplomacy_state`: "justification timers ... null"; `generic-playbook.md`: "A war goal completes and then expires (about two months)". Only the Cancel Justification dialog shows progress | Germany | **P1** |
 | Defensive battle-plan orders: fallback line, area defence, deleting orders | `war-air-naval-peace.md` 2: "Area defense ... No tool yet"; Poland "pivot defence behind the Vistula, San and Narew"; China "river lines" | Poland, China | **P1** |
-| Automatic diplomatic responses (1.19.4) | `HOI4_1_19_4_UPDATE.md`: "would remove request pop-ups during long campaigns"; `generic-playbook.md` 8: pop-ups covering panels make "army actions silently fail" | all three | **P1** |
-| Peace conference demand kinds other than take, puppet, liberate; blind-bid rounds | `hoi4_peace_take` offers only those three; `PLAYBOOK_TOOL_GAPS.md` 14: "The blind-bid rules ... are not modelled"; window has force government, take navy, resource rights, reparations, dismantle industry | Germany (Poland, France), China | P2 |
+| Automatic diplomatic responses (1.19.4) | the 1.19.4 option would remove request pop-ups during long campaigns; `generic-playbook.md` 8: pop-ups covering panels make "army actions silently fail" | all three | **P1** |
+| Peace conference demand kinds other than take, puppet, liberate; blind-bid rounds | `hoi4_peace_take` offers only those three; the blind-bid rules are not modelled; window has force government, take navy, resource rights, reparations, dismantle industry | Germany (Poland, France), China | P2 |
 | Spearhead order and execute mode (careful, balanced, rush) | `war-air-naval-peace.md` 2: "Spearhead ... no tool yet", "the UI mode switch has no tool" | Germany | P2 |
-| Construction queue priority and 1.19.4 repair priority | `PLAYBOOK_TOOL_GAPS.md` 3.11.1: "Priority of that line is not controllable by any tool yet"; 1.19.4 repair priority "not yet driven" | Poland (bunkers first), Germany under bombing | P2 |
+| Construction queue priority and 1.19.4 repair priority | the priority of a queued line is not controllable by any tool yet; 1.19.4 repair priority is not driven | Poland (bunkers first), Germany under bombing | P2 |
 | Import priority window (1.19.4: order, accepted shortage, oil for fuel) | `hoi4_auto_import`: "Import priority order and accepted shortages are left at the game's settings" | Germany (oil, rubber) | P2 |
 | Lend-lease, volunteers, licence production, expeditionary forces | `diplomacy_act` cancels dialogs that need choices (`dialog_unsupported`); `china-fair.md` expects "Soviet or Western lend-lease flowing"; volunteers give experience | China, Germany | P2 |
 | Garrison template (occupation laws and the resistance read exist since 5 Nov: `hoi4_occupation_law`, `hoi4_occupation`) | `countryoccupationview.gui` `garrison_template_button`; no action | Italy 1936 (colonies resist from day 1), Germany, China | P1 |
 | Faction goals, rules, initiative and influence | `politics-diplomacy-espionage.md` 7; `china-fair.md`: warlord integration needs "own influence ratio more than twice the target's", faction goals define "subjugated" | China | P2 |
 | Recruiting new generals and assigning earned commander traits | `hoi4_commanders` lists "not-yet-recruited" leaders but no tool recruits; `army_commander` only assigns and promotes | China (85 divisions), all | P2 |
 | Division template change and upgrade of existing divisions, reinforcement priority, training cancel | `templates-equipment-production.md` 9(c) items 3 and 7 | all three | P2 |
-| Special project reward choices | `PLAYBOOK_TOOL_GAPS.md` 3.11: "Reward choices ... are not driven"; the game picks the default after a timeout | all three | P2 |
-| Theatre creation and theatre commanders | `PLAYBOOK_TOOL_GAPS.md` 3.7: "Theatres: none" | Germany vs USSR | P2 |
+| Special project reward choices | reward choices are not driven; the game picks the default after a timeout | all three | P2 |
+| Theatre creation and theatre commanders | no theatre tool | Germany vs USSR | P2 |
 | Operations that pick a state or region (coup, coordinated strike, sabotage), boost ideology mission, an operation's phase, progress and collaboration value | `hoi4_operation_start` refuses `operation_picks_location`; `hoi4_operative_assign` refuses `mission_not_built`; phase and collaboration not mapped | Germany | P3 |
-| Per-wing air aggressiveness, day/night, reinforcement preference | `LIVE_VALIDATION_QUEUE.md` "Not built": no memory field found | all | P3 |
-| Paradrop and air landings | `poland-meta.md`: "Airborne VP/port seizure ... candidate"; `PLAYBOOK_TOOL_GAPS.md` 6c: paradrop "not driven" | Poland (optional) | P3 |
+| Per-wing air aggressiveness, day/night, reinforcement preference | not built: no memory field found | all | P3 |
+| Paradrop and air landings | `poland-meta.md`: "Airborne VP/port seizure ... candidate"; paradrop was not driven | Poland (optional) | P3 |
 | Subject management (autonomy, release, annex subject) | `politics-diplomacy-espionage.md` (c): "only through `hoi4_diplomacy` actions ... not specifically supported" | Poland (Lithuania union) | P3 |
-| 1.19.4 QoL: agency upgrade queue, recall volunteers, research keyboard shortcuts, saved fleet compositions, G / Shift+G merges | `HOI4_1_19_4_UPDATE.md` "Not yet driven" | speed only | P3 |
+| 1.19.4 QoL: agency upgrade queue, recall volunteers, research keyboard shortcuts, saved fleet compositions, G / Shift+G merges | not yet driven | speed only | P3 |
 
 ## 3. Suggested verification order
 
 Each scenario uses an owned, paused game and one tool at a time with a screenshot next to every result
-(`LIVE_VALIDATION_QUEUE.md` common checks: refusals before input, one dispatch per request_id, windows closed after,
+(common checks: refusals before input, one dispatch per request_id, windows closed after,
 a retry returns the stored receipt). Save before any destructive step and reload after it.
 
 ### A. 1936 Germany start, 10 DLCs, at peace (re-run the 3-DLC evidence)
@@ -411,7 +411,7 @@ for a grand doctrine and a subdoctrine (this also validates `doctrines` track ma
 `air_mission` with BBA fighters and CAS over the front, `supply` during the advance, `wars` and `diplomacy_state` war
 fields, `plan_run` war steps. At capitulation: `peace_status`, `peace_options`, `peace_take` (states and one
 puppet), `peace_submit`, `peace_exit`. If the USSR is also a victor, this tests the multi-round case. A cheaper
-single-round rehearsal is the documented Luxembourg route (justify 250 days, 3 divisions, `PLAYBOOK_TOOL_GAPS.md` 13a).
+single-round rehearsal is the documented Luxembourg route (justify 250 days, 3 divisions; recorded by hand on 1.19.3).
 
 ### E. Naval invasion test (Germany at war with a coastal enemy)
 
@@ -440,7 +440,7 @@ Each needs its own live pass in A, D or G before the campaigns start.
 ## Documentation mismatches found
 
 - `fleetops.rs` still prefixes `hoi4_fleet_split`, `_merge`, `_assign` and `_reserve` with `UNVALIDATED (no live
-  test yet)`, though `HOI4_1_19_4_UPDATE.md` lists them as verified on 31 Oct. The same holds after 5-8 November for
+  test yet)`, though the first check after the move to 1.19.4.1 verified them on 31 Oct. The same holds after 5-8 November for
   `hoi4_mio_trait`, `hoi4_agency_create`, `hoi4_operative_recruit`, `hoi4_operative_assign` and `hoi4_faction_create`
   (live per the rows above) and `hoi4_naval_invasion` (round notes only). These are descriptor texts in code; this
   inventory records the mismatch and does not change code.
@@ -450,16 +450,15 @@ Each needs its own live pass in A, D or G before the campaigns start.
   `hoi4_naval_invasion`, `hoi4_faction_create`, `hoi4_diplomacy_incoming` and the `format!`-built fleet tools
   (`hoi4_fleet_split` ...), and empty argument lists for `hoi4_army_move` and `hoi4_plan`, so `check_calls.py`
   reports the first group as unknown and accepts any arguments for the second.
-- `docs/dev/TOOLS_MACOS.md` was regenerated on 9 November (it gained `hoi4_construction_order`, `hoi4_army_attack` and
-  `hoi4_railway_build`). The generator still marks lease-taking tools whose `lease_token` comes late in the schema as
+- The generated macOS tool index (9 November) gained `hoi4_construction_order`, `hoi4_army_attack` and
+  `hoi4_railway_build`. Its generator still marked lease-taking tools whose `lease_token` comes late in the schema as
   `R` (it looks only at the first 1500 characters after the description), misses `hoi4_occupation_law` (its
   description is built with `format!` without the `{}` prefix the generator expects) and lists none of the common
   tools of `protocol.rs` (`hoi4_autopilot`, `hoi4_capabilities`, ...). Fixing that is a change to
   `scripts/gen_tool_index.py`, outside this inventory.
-- `LIVE_VALIDATION_QUEUE.md` expects `mio_system_absent` "in a game without Arms Against Tyranny" and the agency
+- The probes expected `mio_system_absent` "in a game without Arms Against Tyranny" and the agency
   refusal for an inactive LaR; both DLCs are now active, so the real flows can be tested.
 - `skills/hoi4-campaign-playbook/references/*.md` still list as missing several tools that now exist (doctrine
   purchase, MIO actions, designers, template editor, naval tools, peace tools, air rebase, faction creation,
   occupation law, railway build, construction order, disband). Their "(c) Tools" sections are out of date, and several
   titles still say "HOI4 1.19.3".
-- `docs/dev/MANAGEMENT_MATRIX.md` dated from 21 October; refreshed on 9 November from the coverage audit.

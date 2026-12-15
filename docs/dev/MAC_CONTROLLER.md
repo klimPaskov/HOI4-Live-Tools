@@ -291,7 +291,7 @@ There is no input retry or later settlement. Historical Verified replays report
 movement; the last guard follows allocation and release needs no allocation
 following possible down.
 
-The recorded Luna-medium test passed with one ordinary move/click, no screenshots,
+A recorded test passed with one ordinary move/click, no screenshots,
 clock calls or observation pauses. Its selection RPC took 240.087 ms at native
 1920×1080. Same-attempt readback verified the original template with the full queue
 unchanged. An already-selected zero-input path has fixture coverage but has not
@@ -328,7 +328,7 @@ reconnects. Later camera/query observations cannot certify that attempt.
 A successful same-ID replay is historical and reports
 `current_camera_verified: false`; it appends nothing and sends no input.
 
-The recorded Luna-medium native 1920×1080 component test typed `64` and Return,
+A recorded native 1920×1080 component test typed `64` and Return,
 verified Brandenburg's original camera anchor and replayed the same request.
 The action RPC took 549.335 ms and the full 17-call driver took 2.172 seconds.
 No cursor movement, screenshots, activation, observation pauses or construction
@@ -527,6 +527,4 @@ batches, the two-year run and full campaign qualification remain required.
 
 Generated tests cover persistence, ownership, chronology, slot waits, typed
 proofs, unchanged allocations, original deadlines, cancellation and shutdown.
-Live results belong in [CLAUSEWITZ_VALIDATION.md](CLAUSEWITZ_VALIDATION.md).
-The two-year Luna run, broader plan domains and full recorded campaigns remain
-required; a bounded worker test does not establish campaign acceptance.
+A bounded worker test does not establish campaign acceptance.

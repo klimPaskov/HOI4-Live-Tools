@@ -1,9 +1,55 @@
 HOI4 Live Tools
-Copyright 2026 Klim Pashkov
+Required Notice: Copyright 2026 Klim Pashkov (https://github.com/klimPaskov/HOI4-Live-Tools)
 
-Licensed under the Apache License, Version 2.0 (see LICENSE).
+Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE, or
+https://polyformproject.org/licenses/noncommercial/1.0.0). Anyone who passes on a copy of any part of this software
+must pass on these terms or their URL, together with the Required Notice line above.
 
-The installer fetches these packages from PyPI into a private virtual environment; each keeps its own license:
+Releases published before this licence was adopted (up to and including 1.5.0-beta.2) keep the licence they were
+published with.
+
+Hearts of Iron IV
+-----------------
+HOI4 Live Tools reads and drives Hearts of Iron IV, a trademark of Paradox Interactive AB. It is an independent tool:
+no game file is copied or redistributed, and it is not affiliated with or endorsed by Paradox Interactive.
+Windows.Media.Ocr, used for screen text on Windows, is part of Windows.
+
+Credits
+-------
+IC Graphs by zVSciy and contributors (https://github.com/zVSciy/Hoi4_IC_Graphs), MIT: the campaign analytics follow
+its CSV export format. Copyright (c) 2026 zVSciy and contributors. Permission is hereby granted, free of charge, to
+any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the
+Software without restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to
+do so, subject to the following conditions: The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Rust crates compiled into the native runtime
+--------------------------------------------
+The native runtime (the hoi4-live-native binary in the macOS and Linux archives) is built from crates.io packages,
+each under its own licence; the licence texts and copyright notices are in each package's source at crates.io. The
+versions are pinned in native/Cargo.lock.
+
+  bitflags, block-buffer, cfg-if, cpufeatures, crypto-common, digest, errno, fs2,
+  itoa, libc, proc-macro2, quote, serde, serde_core, serde_derive, serde_json, sha2,
+  syn, typenum, version_check, winapi (with its i686/x86_64 gnu helpers),
+  windows-link, windows-sys, x11rb, x11rb-protocol    MIT OR Apache-2.0
+  rustix, linux-raw-sys                               Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+  unicode-ident                                       (MIT OR Apache-2.0) AND Unicode-3.0
+  memchr                                              Unlicense OR MIT
+  generic-array, zmij                                 MIT
+  gethostname                                         Apache-2.0
+
+proc-macro2, quote, serde_derive, syn, unicode-ident and version_check run only while the runtime is compiled.
+
+Python packages the installer fetches
+-------------------------------------
+The installer fetches these packages from PyPI into a private virtual environment; they are not part of a release
+archive, and each keeps its own licence:
 
   numpy                    BSD-3-Clause
   Pillow                   MIT-CMU (HPND)
@@ -11,12 +57,9 @@ The installer fetches these packages from PyPI into a private virtual environmen
   opencv-python-headless   Apache-2.0 (OpenCV); the wheel bundles FFmpeg under LGPL-2.1 and other components, see
                            the license files shipped in the wheel
 
-HOI4 Live Tools reads and drives Hearts of Iron IV, a trademark of Paradox Interactive AB. It is an independent
-tool: no game file is copied or redistributed, and it is not affiliated with or endorsed by Paradox Interactive.
-Windows.Media.Ocr, used for screen text, is part of Windows.
-
-FEX translation research:
-  FEX-Emu/FEX — https://github.com/FEX-Emu/FEX (MIT), tag FEX-2610.
+FEX translation research
+------------------------
+  FEX-Emu/FEX - https://github.com/FEX-Emu/FEX (MIT), tag FEX-2610.
   LinuxSyscalls/Syscalls.cpp, LinuxSyscalls/x64/Thread.cpp and
   FEXInterpreter/ELFCodeLoader.h were consulted for guest exec and auxiliary
   vector semantics. The explicit translated-process ownership checks are new
