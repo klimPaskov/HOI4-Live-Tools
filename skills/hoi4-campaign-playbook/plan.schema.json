@@ -1110,11 +1110,15 @@
     },
     "strategy": {
       "type": "object",
-      "x-owner": "planner",
-      "description": "the planning model's strategic directives kept as priors (hoi4_live/planner/strategic.py): directives [{id, kind (intent, operation, concentration, reserve, invasion, production_shift, research_emphasis, template_change, posture, react, query), intent, rationale, when, unless, until, ...}] read by the operation layer where a reader exists; queries the evaluators answer into RUN/planner/strategy/answers.jsonl",
+      "x-owner": "executor",
+      "description": "the planning model's strategic directives kept as priors (written by hoi4_live/planner/strategic.py, read by native/src/exec_units/directives.rs): directives [{id, kind (intent, operation, concentration, reserve, invasion, production_shift, research_emphasis, template_change, posture, react, query), intent, rationale, when, unless, until, ...}] read by the operation layer where a reader exists; queries the evaluators answer into RUN/planner/strategy/answers.jsonl",
       "properties": {
         "directives": {"type": "array", "description": "the model's standing directives: priors for the operation layer (operation shape, objectives, not_before; concentration; posture per theatre; template change; react), conditional ones applied by the planner when their condition holds", "items": {"type": "object", "required": ["id", "kind"]}},
-        "queries": {"type": "array", "description": "the model's open questions to the evaluators (compare_shapes, landing_needs, switch_cost, odds), answered into RUN/planner/strategy/answers.jsonl", "items": {"type": "object", "required": ["id", "ask"]}}
+        "queries": {"type": "array", "description": "the model's open questions to the evaluators (compare_shapes, landing_needs, switch_cost, odds), answered into RUN/planner/strategy/answers.jsonl", "items": {"type": "object", "required": ["id", "ask"]}},
+        "prior": {"type": "object", "x-owner": "executor", "description": "how far the strategist's directives pull against the runtime's evaluators (native/src/exec_units/directives.rs): a directive is a prior; past the tolerated gap the computation is followed and the directive is acknowledged overruled with both values", "properties": {
+          "weight": {"type": "number", "minimum": 0, "x-owner": "executor", "description": "default weight of a directive (its own `weight` wins): the tolerated gap is overrule_margin x weight (default 1.0)"},
+          "overrule_margin": {"type": "number", "minimum": 0, "x-owner": "executor", "description": "attack odds points a directive may stand under the front's attack line before the runtime follows the computation (default 0.15)"}
+        }, "additionalProperties": false}
       },
       "additionalProperties": false
     },
@@ -2267,6 +2271,7 @@
         "diagnostic_group_only": {"type": "boolean", "default": false, "description": "DIAGNOSTIC, off by default (the full lane is the war path): when true the units lane sends only the group's war path (the structure that forms the one army group, its group front, whole-group offensive and execute, the disconnected stretch's holder) and every other rule's order becomes a silenced row counting what it wanted; for running one bed both ways from one build and attributing the difference"},
         "planning_cap": {"type": "number", "description": "the planning bonus cap the declared war is prepared ahead for (default the game define PLANNING_MAX 0.3; the lead is the cap over PLANNING_GAIN a day)"},
         "assess": {"type": "object", "description": "the units lane's assessment of an operation", "properties": {"deadline_days": {"type": "number", "exclusiveMinimum": 0, "description": "the game days within which an operation is expected to reach its objective, used by the units lane's assessment and by the air lane's fuel planning for training"}}, "additionalProperties": false},
+        "layout": {"type": "object", "description": "the army layout (native/src/exec_units/layout.rs, LayoutParams::from_plan): divisions outside every army join an army standing where they are; a new army only while the armies are fewer than the own divisions over divisions_per_army; each key optional", "properties": {"creates_per_day": {"type": "integer", "minimum": 0, "default": 2, "description": "army creations posted in one game day at most"}, "divisions_per_army": {"type": "integer", "minimum": 1, "default": 24, "description": "divisions one army is planned to lead: the armies wanted are the own divisions over it, rounded up"}, "recreate_days": {"type": "number", "minimum": 0, "default": 7, "description": "game days a settled army creation waits before the read's lack of an army in its state may create again"}, "keep_planned_armies": {"type": "boolean", "default": true, "description": "no merge or detach names an army whose battle plan is drawn or executing (its divisions keep their planning)"}}, "additionalProperties": false},
         "control": {"type": "object", "description": "the units lane's control parameters (ControlParams::from_plan in native/src/exec_units/control.rs); each key is optional and falls back to the lane's default", "properties": {
           "withdraw_org": {"type": "number", "minimum": 0, "default": 0.2, "description": "a division in a losing battle leaves the line below this organisation share (about to break: the game removes it from the line at 0 and it retreats with losses)"},
           "withdraw_strength": {"type": "number", "minimum": 0, "default": 0.4, "description": "the strength share below which a division in a losing battle is withdrawn"},
@@ -2626,6 +2631,22 @@
           "maximum": 1,
           "default": 0.5,
           "description": "the air lane (exec_air.rs): the share of the fighter planes it gives each sea landing that names air_regions, over those regions from the landing's start until its war ends (and the same share of the close support over the beachhead once the target is ours); split over the landing's regions"
+        },
+        "sea_axis": {
+          "type": "object",
+          "default": {},
+          "description": "the air lane without a land front (exec_air_sea.rs): candidate missions from the theatre row (exec_theatre.rs) and the reads, each with a value; the planes of each kind are split between the land axis (its contact states and attacking divisions times land_weight) and the best max_regions candidates by value; a bomber mission flies only where fighters fly too or our share is at least escort_min_pct",
+          "properties": {
+            "landing": {"type": "number", "minimum": 0, "default": 3.0, "description": "value of air superiority over each air region of a sea enemy's landing zone"},
+            "defend": {"type": "number", "minimum": 0, "default": 2.0, "description": "value of air superiority over an own region where the enemy holds the air (times twice the enemy's share)"},
+            "naval": {"type": "number", "minimum": 0, "default": 2.0, "description": "value of naval strike in a sea region where enemy fleets hold dominance (times their share)"},
+            "port": {"type": "number", "minimum": 0, "default": 1.0, "description": "value of port strike over an enemy port region in reach"},
+            "strategic": {"type": "number", "minimum": 0, "default": 1.0, "description": "value of strategic bombing per enemy state in a region in reach"},
+            "land_weight": {"type": "number", "minimum": 0, "default": 1.0, "description": "weight of the land axis's value against the candidates"},
+            "contest_pct": {"type": "number", "minimum": 0, "default": 50.0, "description": "our share (percent) below which an own region counts as held by the enemy"},
+            "escort_min_pct": {"type": "number", "minimum": 0, "default": 40.0, "description": "our share (percent) at which a bomber mission needs no fighter escort"},
+            "max_regions": {"type": "integer", "minimum": 1, "default": 3, "description": "the candidates a kind of plane (fighters, bombers) is split over at most, the highest values first"}
+          }
         },
         "why": {
           "type": "string",
@@ -5988,7 +6009,7 @@
           "type": "array",
           "default": [],
           "items": {"type": "string", "enum": ["all", "production_chords", "air_base_select", "mio_queue_many", "construction_fill", "-production_chords", "-air_base_select", "-mio_queue_many", "-construction_fill"]},
-          "description": "the game's bulk paths the executor uses (one input for many elements, one read-back at the end; the single-element path stays the fallback when the read-back fails). A path is off until its live probe passes (docs/dev/LIVE_VALIDATION_QUEUE.md, BATCHING PROBES); production_chords and air_base_select passed and are on unless listed as \"-name\" (e.g. \"-air_base_select\"): production_chords (Ctrl +5 / Shift +10 factories), air_base_select (a click on an air base selects all its wings: one mission or rebase order for every wing of a base whose wings are all asked for), mio_queue_many (every listed trait of an organisation queued in one visit of its tree window; an auto organisation listed and kept two traits deep in one visit), construction_fill (a state's every free slot of a building queued by one Shift+Click)"
+          "description": "the game's bulk paths the executor uses (one input for many elements, one read-back at the end; the single-element path stays the fallback when the read-back fails). A path is off until its live probe passes; production_chords and air_base_select passed and are on unless listed as \"-name\" (e.g. \"-air_base_select\"): production_chords (Ctrl +5 / Shift +10 factories), air_base_select (a click on an air base selects all its wings: one mission or rebase order for every wing of a base whose wings are all asked for), mio_queue_many (every listed trait of an organisation queued in one visit of its tree window; an auto organisation listed and kept two traits deep in one visit), construction_fill (a state's every free slot of a building queued by one Shift+Click)"
         },
         "alert_persist_days": {
           "type": "integer",

@@ -1,49 +1,160 @@
 <h1 align="center">HOI4 Live Tools</h1>
 
 <p align="center">
-  An <a href="https://modelcontextprotocol.io/">MCP</a> server that lets an AI agent play and test <em>Hearts of Iron IV</em> live.
+  An <a href="https://modelcontextprotocol.io/">MCP</a> server that lets your coding agent test your <em>Hearts of Iron IV</em> mods and play the game live.
 </p>
 
 <p align="center">
-  <a href="https://github.com/klimPaskov/HOI4-Live-Tools/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/klimPaskov/HOI4-Live-Tools?include_prereleases&label=Release&logo=github&color=2ea44f"></a>
+  <a href="https://github.com/klimPaskov/HOI4-Live-Tools/releases"><img alt="Download" src="https://img.shields.io/github/v/release/klimPaskov/HOI4-Live-Tools?include_prereleases&label=Download&logo=github&color=2ea44f"></a>
   <a href="https://discord.gg/rAXesGcT2t"><img alt="Discord" src="https://img.shields.io/badge/Discord-Join%20Community-7289da?logo=discord&logoColor=white"></a>
   <a href="https://www.youtube.com/@ChaosRedux"><img alt="YouTube" src="https://img.shields.io/badge/YouTube-Chaos%20Redux-ff0000?logo=youtube&logoColor=white"></a>
   <a href="https://ko-fi.com/klimpaskov"><img alt="Ko-fi" src="https://img.shields.io/badge/Ko--fi-Support%20the%20Project-ff5e5b?logo=kofi&logoColor=white"></a>
   <a href="https://github.com/klimPaskov/HOI4-Live-Tools/issues"><img alt="Issues" src="https://img.shields.io/badge/Bugs%20%26%20Ideas-Issues-24292f?logo=github&logoColor=white"></a>
 </p>
 
-HOI4 Live Tools connects a coding agent (Claude Code, Codex, Cursor, OpenCode or any MCP client) to a running game of
-Hearts of Iron IV. Its main use is **testing mods**: your agent loads the mod, sets up a situation with the console,
-effects and events, plays it to a date, looks at the screen and the logs, and reports what broke. The same tools can
-also play a whole campaign from a written plan.
+<p align="center">
+  <a href="#test-my-mod">Test my mod</a> ·
+  <a href="#what-it-can-do">What it can do</a> ·
+  <a href="#part-of-the-agentic-hoi4-modding-workflow">Workflow</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#play-a-campaign">Campaigns</a> ·
+  <a href="docs/TOOL_REFERENCE.md">Tool reference</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
 
-> **Status: under active development.** Things change from week to week, some tools are not live-tested yet, and no
-> campaign has been accepted as finished. Please try it, and tell us what breaks.
+Your agent can test mods without you sitting at the keyboard: it launches the game, loads a save, fires events,
+answers pop-ups, runs time forward and reads the error log. It can also play campaigns through the real game
+interface, from focuses, research and production to construction, politics, diplomacy, armies, navies and air
+forces. In a mod it has never seen, even a total conversion, it learns: it reads what the mod adds, inspects the
+mod's own panels, tries a button, sees what changed and keeps what worked as a skill for later games.
 
-> **Releases.** This page describes the pre-release
-> [1.5.0-beta.2](https://github.com/klimPaskov/HOI4-Live-Tools/releases/tag/v1.5.0-beta.2) (4 December 2026): the
-> native runtime for HOI4 1.20.1, testing mode by default with its test tools, and the in-game command module. The
-> latest stable release is [1.4.2](https://github.com/klimPaskov/HOI4-Live-Tools/releases/tag/v1.4.2), which does not
-> read HOI4 1.20.1 on macOS and Linux. [Install](docs/INSTALL.md) covers both.
+It works with Claude Code, Codex, Cursor, OpenCode and any other MCP client whose model uses tools. The agent reads
+the running game without pausing it and acts through the same input a player uses, checking every result.
 
-Part of the HOI4 modding toolkit: [HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) installs it for you,
-[Agentic HOI4 Modding](https://github.com/klimPaskov/Agentic-HOI4-Modding) gives your agent modding skills, and
-[HOI4 Agent Tools](https://github.com/klimPaskov/hoi4-agent-tools) builds and previews mod content.
+> [!TIP]
+> The easiest way in is **[HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup/releases/latest)**:
+> tick **HOI4 Live Tools** when you set up your mod and the app installs it, registers it with your coding client
+> and adds the playtest skill that teaches your agent how to use it.
 
-## What works today
+## Test my mod
 
-| | macOS (Apple silicon) | Windows | Linux (x86_64) |
-| --- | --- | --- | --- |
-| What you get | The native runtime: **203 tools** that read the game's memory and act with ordinary input, test tools included (console, effects, events, trigger checks, screenshots, logs); `hoi4-live play` campaigns with a plan and an executor; the experimental in-game command module | The Python server: **52 tools** that read the screen; the mod-testing toolkit (launch with your mods, console, events, trigger and focus checks, `error.log`) | The native runtime |
-| Game version | **1.20.1.0** from Steam (the runtime reads exactly this build) | Any version; last live run on 1.19.4.2 | 1.20.1.0 |
-| How far it is tested | **The tested platform.** The test tools ran in the game on 1.20.1.0 (4 December, with a development build of this release). Campaigns are played live (Italy against Ethiopia won on 1.19.4.1; on 1.20.1.0 Germany took Poland in 19 and 26 days from a 1939 save; the West and a full 1936 campaign are not there yet) | Mod-testing tools live-tested on 1.19.4.2; not tested on 1.20.1. There is no native runtime for Windows in this release | A layout table for 1.20.1.0 ships; the runtime only reads a game its own launcher started, and no MCP client is registered yet. For developers |
+Open your mod in your coding client and say:
 
-The [status page](docs/STATUS.md) keeps the details, and [Game versions](docs/GAME_VERSIONS.md) says what happens when
-Steam updates the game.
+> **Test my mod.**
+
+That is the whole instruction. The agent works out the rest:
+
+| | What the agent does |
+| --- | --- |
+| **Finds what changed** | Reads your mod and its recent changes (events, focuses, decisions, ideas, interface windows, localisation, scripted effects and triggers) and turns them into claims to check. |
+| **Checks the files first** | Missing localisation in every language the mod ships, undefined sprites, missing textures, unknown event ids, flags read but never set. |
+| **Gets into the game** | Launches the game with your mod in debug mode, or attaches to the game you started, then starts or loads a game as the right country. |
+| **Exercises the content** | Fires your events and answers every option, takes focuses and decisions, checks triggers and `available` blocks, opens your interface windows and sets up situations with effects and the console. |
+| **Plays through time** | Runs the game forward to the dates that matter while it watches `error.log`, `game.log` and the screen. |
+| **Reports with evidence** | A report your modding agent can act on without seeing the game: verdict per claim, each finding with file and line or panel and element, the log line, a screenshot, the game date and the steps to reproduce. |
+
+You can be as specific as you like ("Test the new Irish civil war events", "Check that `my_mod.12` fires on
+1 March 1936 and every option works"), but you never have to be. A tester never edits your mod: it reports, and
+your modding agent fixes.
+
+> [!NOTE]
+> Every session starts in **testing mode**: the console, effects, events and every other tool are open and no
+> campaign rule applies. On macOS, start the game with your mods first; the agent attaches to it.
+> [Testing a mod](docs/MOD_TESTING.md) has the details, test plans and the report format.
+
+## What it can do
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Test mods</h3>
+      Derives a test plan from what changed, or follows one your modding agent sends. Console, effects, events,
+      trigger and focus checks, screenshots, <code>error.log</code> and <code>game.log</code>, run as one test plan
+      by <code>hoi4_test</code>, with a structured report. On Windows it also launches the game with your playset,
+      sweeps the screen for missing localisation and fires a whole event namespace.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Read the game live</h3>
+      The clock, economy, research, focus, production, construction, armies, fronts, battles, fleets, air wings,
+      diplomacy, intelligence, supply, weather and the interface itself, read while the game keeps running. Reads
+      never pause the game or move the cursor.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h3>Act like a player</h3>
+      Over 100 typed action tools use ordinary player input: research and focuses, factories and railways,
+      production lines and designs, laws, advisers, decisions and diplomacy, templates, armies, fronts and battle
+      plans, encirclements, naval invasions, air missions, peace conferences. Each action is checked against the
+      game afterwards and returns a receipt.
+    </td>
+    <td valign="top">
+      <h3>Play whole campaigns</h3>
+      <code>hoi4-live play</code> runs a country from a plan: an executor carries out the routine every game day,
+      and the agent takes the decisions no rule covers. Plans ship for Italy, Ethiopia, Germany, China and Poland;
+      for any other country the agent writes its own.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h3>Learn any mod</h3>
+      Lists what a mod adds against the plain game (resources, buildings, decisions, focus trees, scripted
+      interfaces and their buttons), inspects the mod's own panels, tries a button, sees what changed and saves
+      what worked as a skill it can run again in later sessions and campaign plans.
+    </td>
+    <td valign="top">
+      <h3>Campaign analytics</h3>
+      Every campaign records its metrics and events: factories, divisions, equipment, losses, decisions and outcomes.
+      The agent and you query them as time series and event logs while the game runs, in the export format of
+      <a href="https://github.com/zVSciy/Hoi4_IC_Graphs">IC Graphs</a>.
+    </td>
+  </tr>
+</table>
+
+The native runtime's tools by family; every tool, with its arguments, is in the [tool reference](docs/TOOL_REFERENCE.md):
+
+| Family | Covers |
+| --- | --- |
+| Testing | sessions, console, effects, events, trigger checks, screenshots, logs, test plans and reports |
+| Session, time and plans | game speed, waiting for a date or an event, the standing plan and its executor, saves, alerts |
+| Economy, construction and production | factories, resources, trade, the construction queue, railways, production lines, military industrial organisations |
+| Research, focus and special projects | research slots, national focus, doctrines, special projects |
+| Politics, diplomacy and intelligence | laws, advisers, decisions, diplomacy, factions, war goals, peace conferences, the intelligence agency |
+| Army | divisions, armies and commanders, templates, training, fronts, battle plans, encirclements, orders |
+| Navy and air | fleets, naval missions and invasions, convoys, air wings, air missions and bases |
+| Map, supply, designs and equipment | states and provinces, supply, weather, war statistics, the tank, ship and plane designers, stockpiles |
+| Mod panels and skills | inspecting and acting on any panel, saving and running learned skills |
+
+## Part of the Agentic HOI4 Modding workflow
+
+HOI4 Live Tools is the live-testing piece of **[Agentic HOI4 Modding](https://github.com/klimPaskov/Agentic-HOI4-Modding)**,
+the full workflow for building HOI4 mods with a coding agent. Your agent writes the mod with the kit and the
+modding tools, then tests it in the running game with HOI4 Live Tools, and the report goes straight back into the
+next fix.
+
+| Project | Its part |
+| --- | --- |
+| **[HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup)** | The desktop app for Windows, macOS and Linux that prepares your mod and installs everything below, HOI4 Live Tools included, and registers it with your coding clients. |
+| **[Agentic HOI4 Modding](https://github.com/klimPaskov/Agentic-HOI4-Modding)** | The kit: project instructions, skills, specialist agents and an offline wiki. Its `hoi4-live-playtest` skill routes "test my mod" to HOI4 Live Tools. |
+| **[HOI4 Agent Tools](https://github.com/klimPaskov/hoi4-agent-tools)** | Builds and previews focus trees, events, decisions, interfaces and maps, and checks script before the game ever starts. |
+| **[HOI4 Imagegen](https://github.com/klimPaskov/hoi4-imagegen-mcp)** | Makes focus icons, event pictures, portraits and flags at the exact size and format the game expects. |
+| **HOI4 Live Tools** | Tests the result in the running game and plays it like a player. |
+
+How the setup app and the kit install and call HOI4 Live Tools: [Integration](docs/integration.md).
 
 ## Install
 
-You need Python 3.9 or newer and an MCP client with a model that uses tools. macOS and Linux:
+### With HOI4 Agentic Setup (recommended)
+
+1. Download **[HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup/releases/latest)** and create a
+   mod or import an existing one.
+2. Tick **HOI4 Live Tools** among the optional workflows. The app installs it, registers it with your coding
+   clients and shows **ready** on the project page.
+3. Restart your coding client, open your mod and say **"Test my mod."**
+
+### From the command line
+
+You need Python 3.9 or newer and an MCP client. macOS and Linux:
 
 ```sh
 curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.2/install.sh | sh
@@ -55,168 +166,138 @@ Windows (PowerShell):
 irm https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.2/install.ps1 | iex
 ```
 
-The installer checks every file against the release's `SHA256SUMS.txt`, installs per user (macOS:
-`~/Library/Application Support/hoi4-live-tools`), links the `hoi4-live` command into `~/.local/bin` when that folder
-is on your `PATH`, and registers the servers with the MCP clients it finds. Restart your client afterwards, then run:
+The installer checks every file against the release checksums, installs for your user and registers the servers
+with the MCP clients it finds (Claude Code, Codex, Cursor, OpenCode). Restart your client, then run:
 
 ```sh
 hoi4-live doctor
 ```
 
-It checks the install, the game and its version, memory access, the input and screen permissions, the game's display
-settings, Steam and your mods, and prints the one step that fixes each missing item. It only reads; it never changes a
-system setting. The first time, macOS memory access needs Developer mode and your user in the `_developer` group: the
-doctor prints both commands. Requirements per system, manual install and every client: [Install](docs/INSTALL.md).
+It checks the install, the game and its version, memory access, the input and screen permissions, the game's
+display settings, Steam and your mods, and prints the one step that fixes each missing item. It only reads and never
+changes a system setting.
 
-## Quick start: test a mod
+> [!IMPORTANT]
+> On macOS, the first run needs memory access: Developer mode and your user in the `_developer` group. The doctor
+> prints both commands for you to run. In the game, choose Options > Graphics: Windowed, 1920x1080, UI scaling 1.0.
 
-Every session starts in **testing mode**, the default: every tool is open, the console and the other test tools
-included, and no FAIR or META rule is checked. Your client passes nothing to get it. The rules switch on only when a
-campaign is started from a plan; in a campaign every test tool is refused and changes nothing.
+<details>
+<summary><b>Manual install, updates and uninstalling</b></summary>
 
-- **Windows** (the Python server, registered as `hoi4-live`): ask your agent, for example:
+<br>
 
-  > Launch the game in debug mode with my playset, start a new game as GER on 1 January 1936, fire event
-  > `my_mod.1`, run 60 days answering every pop-up with the first option, then report every new line in `error.log`
-  > and the state of Germany.
+Download `hoi4-live-tools-1.5.0-beta.2.zip` from the
+[releases](https://github.com/klimPaskov/HOI4-Live-Tools/releases), unpack it and run `python3 install.py`
+(Windows: `python install.py`) in that folder. On macOS and Linux it also downloads the native runtime of the same
+release.
 
-- **macOS** (the native runtime): start the game yourself with your mods (Windowed, 1920x1080, UI scale 1.0), start or
-  load a game, then attach the runtime with no plan, which makes a testing session. A run folder of your own (here
-  `~/hoi4-tests/run1`, with the tag of the country you play) and a server entry for your client:
+To register the server by hand, the macOS entry for Claude Code is:
 
-  ```sh
-  NATIVE="$HOME/Library/Application Support/hoi4-live-tools/native/hoi4-live-native"
-  RUN="$HOME/hoi4-tests/run1"
-  mkdir -p -m 700 "$RUN"
-  "$NATIVE" --attach "$(pgrep -x hoi4)" "$RUN"
-  printf '{"controller": "hoi4-live-play", "player": "GER"}\n' > "$RUN/input.json"
-  claude mcp add hoi4-live-test -- "$NATIVE" --session "$RUN/session.json" --mac-input "$RUN"
-  ```
+```sh
+claude mcp add hoi4-live-play -- "$HOME/Library/Application Support/hoi4-live-tools/hoi4-live" mcp
+```
 
-  The agent then uses `hoi4_session` (says it is a testing session), `hoi4_console`, `hoi4_eval_effect`,
-  `hoi4_fire_event`, `hoi4_check_trigger`, `hoi4_screenshot`, `hoi4_logs` and every read tool. A one-command start
-  through the registered server is not in this release yet.
+Other clients take the same command and argument. `hoi4-live update` installs the newest release;
+`hoi4-live uninstall` removes the program, the native runtime, the command and the client registrations.
 
-[Testing a mod or scenario](docs/MOD_TESTING.md) has the recipes and says what is proven in the game.
+Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage and configuration:
+[Windows: the Python server](docs/LEGACY_WINDOWS_USAGE.md).
 
-## Quick start: play a campaign (macOS)
+</details>
 
-You need a Mac with Apple silicon, Hearts of Iron IV 1.20.1.0 from Steam and a display that can show a 1920x1080
-window. Start the game from Steam (Options > Graphics: Windowed, 1920x1080, UI scaling 1.0), start a new game as the
-country (Normal difficulty, historical AI) and leave it paused on the first day. Then:
+### Platforms
+
+| | macOS (Apple silicon) | Windows | Linux (x86_64) |
+| --- | --- | --- | --- |
+| Runtime | native: reads the game's memory, over 200 tools | Python server: reads the screen, 56 tools | native, for developers ([launcher](docs/OWNED_LINUX_LAUNCHER.md)) |
+| Mod testing | yes | yes, including launching with your playset | no |
+| Campaigns (`hoi4-live play`) | yes | through the Python server | no |
+| Game version | 1.20.1.0 | any | 1.20.1.0 |
+
+> [!NOTE]
+> The native runtime reads exactly the game builds it has a table for and refuses any other build by name, so a
+> Steam update never feeds it wrong data. [Game versions](docs/GAME_VERSIONS.md) explains how to keep a supported
+> build and how a new one is brought up. [Status](docs/STATUS.md) keeps what is tested on each system.
+
+## Usage examples
+
+> **Test my mod.**
+
+The agent finds what changed, checks the files, gets into the game, exercises the content, plays through time and
+reports with evidence.
+
+> **Start a new game as GER on 1 January 1936, fire event `my_mod.1`, run 60 days taking the first option of every
+> pop-up, then report every new line in `error.log` and the state of Germany.**
+
+A precise scenario when you already know what to look at.
+
+> **Play Italy and conquer Ethiopia before 1937.**
+
+A campaign: on macOS, `hoi4-live play ITA "conquer Ethiopia before 1937"` attaches to your game and prints the one
+line to give your agent.
+
+## Play a campaign
+
+Start a new game as the country (Normal difficulty, historical AI), leave it paused on the first day and run:
 
 ```sh
 hoi4-live play ITA "conquer Ethiopia before 1937"
 ```
 
-The command attaches to your game, switches the plan's executor on, starts a supervisor in the background and prints
-one line to give your MCP client: `Read <run folder>/BRIEF.txt and follow it word for word.` Plans ship for Italy,
-Ethiopia, Germany and China (FAIR rules) and Poland (META rules). `hoi4-live report` shows where the run stands;
-`hoi4-live stop` ends it. The full walk-through: [Play a campaign](docs/CAMPAIGN_GUIDE.md).
+The command attaches to your game, switches on the plan's executor, starts a supervisor and prints one line to give
+your agent. The game keeps running while the agent plays: the executor does the daily routine and the agent decides
+the rest, from research and production to fronts, encirclements and peace deals. `hoi4-live report` shows where the
+run stands; `hoi4-live stop` ends it. A long campaign continues in segments from the game's own saves.
+[Play a campaign](docs/CAMPAIGN_GUIDE.md) walks through it, and [Plans and the executor](docs/PLAYING.md) explains how
+the agent plays.
 
-## MCP client configuration
+> [!IMPORTANT]
+> Campaigns are played fair. **FAIR** (the default) follows common multiplayer house rules; **META** allows the
+> tricks a human player can use through the interface. Neither uses console commands, save editing, reload-to-undo
+> or hidden enemy information. A test tool used during a campaign marks the run, which then no longer counts as a
+> clean FAIR or META run.
 
-The installer writes this for you. To add it by hand, the macOS entry for Claude Code (`~/.claude.json`) is:
-
-```json
-{
-  "mcpServers": {
-    "hoi4-live-play": {
-      "type": "stdio",
-      "command": "/Users/YOU/Library/Application Support/hoi4-live-tools/hoi4-live",
-      "args": ["mcp"],
-      "env": {}
-    }
-  }
-}
-```
-
-or, from a terminal: `claude mcp add hoi4-live-play -- "$HOME/Library/Application Support/hoi4-live-tools/hoi4-live" mcp`.
-Other clients take the same command and argument. `hoi4-live-play` serves the native runtime's tools for the campaign
-started with `hoi4-live play`. The installer also registers `hoi4-live`, the Python server (`app/hoi4-live-tools`):
-the main server on Windows; on macOS it is not live-tested. Details for every client: [Install](docs/INSTALL.md#mcp-clients).
-
-## The tools
-
-The native runtime serves 203 tools, listed with their arguments in the [tool reference](docs/TOOL_REFERENCE.md)
-(generated from the runtime's own schema). Reads never pause the game or move the cursor; actions use ordinary player
-input, verify the effect from memory and return a receipt.
-
-| Family | Tools | Examples |
-| --- | ---: | --- |
-| Testing | 7 | `hoi4_session`, `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger`, `hoi4_screenshot`, `hoi4_logs` |
-| Session, time and plans | 27 | `hoi4_overview`, `hoi4_time`, `hoi4_wait_for`, `hoi4_plan`, `hoi4_plan_run`, `hoi4_events`, `hoi4_alerts`, `hoi4_save`, learning a mod's panels (`hoi4_ui_inspect`, `hoi4_skill_save`) |
-| Economy, construction and production | 36 | `hoi4_economy`, `hoi4_construction_add`, `hoi4_railway_build`, `hoi4_production_add`, `hoi4_trade_set`, `hoi4_mio_trait` |
-| Research, focus and special projects | 26 | `hoi4_research_start`, `hoi4_focus_start`, `hoi4_doctrine_adopt`, `hoi4_special_project_assign` |
-| Politics, diplomacy and intelligence | 27 | `hoi4_politics_choose`, `hoi4_decision_take`, `hoi4_diplomacy_act`, `hoi4_peace_submit`, `hoi4_operative_assign` |
-| Army | 42 | `hoi4_army_create`, `hoi4_army_front`, `hoi4_army_offensive`, `hoi4_template_edit`, `hoi4_train`, `hoi4_encirclement_candidates` |
-| Navy and air | 26 | `hoi4_fleet_mission`, `hoi4_naval_invasion`, `hoi4_convoys`, `hoi4_air_mission`, `hoi4_air_rebase` |
-| Map, states, supply and war | 7 | `hoi4_states`, `hoi4_supply`, `hoi4_weather`, `hoi4_war_stats` |
-| Designs and equipment | 5 | `hoi4_design_create`, `hoi4_designs`, `hoi4_stockpile` |
-
-A campaign runs on a **plan** (a JSON file: phases, research and production orders, operations, checkpoints) and an
-**executor** in the runtime that carries the routine part out every game day, so the agent decides only what no rule
-covers. [Plans and the executor](docs/PLAYING.md) explains both.
-
-## The in-game command module (experimental, macOS)
-
-The macOS download includes an optional module that is loaded into the game when you start it from a terminal. Instead
-of moving the mouse, it posts the same commands a player's click posts, through the game's own checks, which is faster
-and more precise. It is **experimental**, works in **single player only** (it refuses in multiplayer), never edits the
-game's files or saves, and posts only commands a player could give. It is off unless you start the game with it, and
-like the rest of this project it is not affiliated with or endorsed by Paradox Interactive.
-[The in-game command module](docs/IN_GAME_MODULE.md) explains what it does and how to use it.
-
-## Fair play and safety
-
-- **Single player.** The tools are made for your own single-player games. Do not use them in multiplayer.
-- **No cheats in a campaign.** Campaigns run without console commands, save editing, reload-to-undo or hidden enemy
-  information. FAIR (the default) follows multiplayer-style house rules; META allows single-player tricks a human
-  could use. The executor never uses console tools by itself; if the agent asks for one during a campaign, the run is
-  marked and no longer counts as a clean FAIR or META run.
-- **Your files.** The tools never change your game's files, settings or mods. A campaign writes its own run folder and
-  the game's own saves.
-- **Your system.** Nothing changes a system security setting or asks for a password; the doctor prints the commands
-  for you to run.
-- **Not affiliated.** This is an independent fan project. It is not affiliated with, endorsed by or supported by
-  Paradox Interactive. "Hearts of Iron IV" and "Hearts of Iron" are trademarks of Paradox Interactive AB.
-
-## Feedback and issues
-
-Bugs, questions and ideas: [GitHub Issues](https://github.com/klimPaskov/HOI4-Live-Tools/issues) or the
-[Discord](https://discord.gg/rAXesGcT2t). A useful report names your system, the game version, the output of
-`hoi4-live doctor`, the tool call and its reply, and for a campaign the run folder's `report.md`. Before reporting,
-[Troubleshooting](docs/TROUBLESHOOTING.md) covers the common problems.
-
-## Roadmap
-
-- Win a full 1936 campaign with Germany under FAIR rules, then Japan and a META run.
-- Bring the remaining tool families through their live tests (events, training, special projects and others marked
-  "not live-tested" in the reference) and the in-game module through a multiplayer-safety review.
-- The native runtime on Windows, and campaigns and client registration on Linux.
-- Testing: one command that starts a testing session through the registered server, test plans with a structured
-  report, and on macOS the focus check, the namespace smoke test and the localisation sweep; then an interface review
-  report and balance runs.
-- Support for each new game patch soon after it ships.
+On macOS an optional in-game command module posts the same commands a player's click posts, through the game's own
+checks, which is faster and more precise than moving the mouse. It works in single player only, never edits the
+game's files or saves, and is off unless you start the game with it: [The in-game command module](docs/IN_GAME_MODULE.md).
 
 ## Documentation
 
-[docs/README.md](docs/README.md) is the index: install per platform, the tool reference, plans and the executor, mod
-testing, the in-game module, game versions, troubleshooting, and the [changelog](CHANGELOG.md).
+| Page | For |
+| --- | --- |
+| [Install](docs/INSTALL.md) and [Troubleshooting](docs/TROUBLESHOOTING.md) | installing on every system, MCP clients, common problems |
+| [Testing a mod or scenario](docs/MOD_TESTING.md) | the testing workflow, test plans and the report |
+| [Playing a mod the tools have never seen](docs/LEARNING.md) | reading what a mod adds, learning its panels, saving skills |
+| [Play a campaign](docs/CAMPAIGN_GUIDE.md) and [Plans and the executor](docs/PLAYING.md) | `hoi4-live play` from the first command to the report |
+| [Campaign playbook](skills/hoi4-campaign-playbook/SKILL.md) | the strategy and the FAIR and META rules the agent plays by |
+| [Tool reference](docs/TOOL_REFERENCE.md) and [Windows tools](docs/tools.md) | every tool with its arguments |
+| [Status](docs/STATUS.md) and [Game versions](docs/GAME_VERSIONS.md) | what works where, and what happens when the game updates |
+| [Integration](docs/integration.md) | the installer contract used by HOI4 Agentic Setup and Agentic HOI4 Modding |
+| [Every page](docs/README.md) and the [changelog](CHANGELOG.md) | the full index |
 
-## Contributing
+## Fair play and safety
+
+- **Your own game, on your own computer.** The tools drive the game running on your machine, in single player.
+- **Your files.** Nothing changes your game files, settings or mods. A campaign writes its own run folder and the
+  game's own saves.
+- **Your system.** Nothing changes a system security setting or asks for a password; the doctor prints the commands
+  for you to run.
+- **Not affiliated.** This is an independent fan project, not affiliated with or endorsed by Paradox Interactive.
+  "Hearts of Iron IV" is a trademark of Paradox Interactive AB.
+
+## Community and contributing
+
+Bugs, questions and ideas: [GitHub Issues](https://github.com/klimPaskov/HOI4-Live-Tools/issues) or the
+[Discord](https://discord.gg/rAXesGcT2t). A useful report names your system, the game version, the output of
+`hoi4-live doctor`, the tool call and its reply. Support the project on [Ko-fi](https://ko-fi.com/klimpaskov).
 
 Pull requests are welcome. Python 3.9+: `python -m pip install -e .` and `python -m unittest discover -s tests`.
-Rust (the native runtime): `cargo test --manifest-path native/Cargo.toml --locked`. Read [AGENTS.md](AGENTS.md) for
-the conventions; development notes are under [docs/dev/](docs/dev/README.md). Game files, saves, recordings,
-credentials and personal paths never go into this repository.
+Rust (the native runtime): `cargo test --manifest-path native/Cargo.toml --locked`. The conventions are in
+[AGENTS.md](AGENTS.md).
 
-## License
+## Licence
 
-Apache-2.0 ([LICENSE](LICENSE)). Third-party components keep their own licences; see [NOTICE](NOTICE).
-
-## A roleplay companion (in development)
-
-A roleplay companion built on this MCP server is in development: an AI that plays its own country beside you, with
-personas, voice, and goals you set in plain words ("no war with Britain", "navy first"). It uses the same engine and
-tools as the campaigns described here. It is not released yet.
+HOI4 Live Tools is free for non-commercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE): you may
+use it, change it and share it for any non-commercial purpose. Commercial use, including selling it or a version of
+it, running a paid service on it, or monetised videos and streams made with it, needs the author's permission.
+Third-party notices are in [NOTICE](NOTICE).

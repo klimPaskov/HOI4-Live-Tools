@@ -1,15 +1,14 @@
 # Status
 
-HOI4 Live Tools is **under active development**. This page says what is in the current pre-release (1.5.0-beta.2,
-4 December 2026; the latest stable release is 1.4.2, see [Install](INSTALL.md)), what has been tested live and what
-has not. Nothing here is a finished, accepted product.
+This page says what the current pre-release (1.5.0-beta.2, 4 December 2026; the latest stable release is 1.4.2, see
+[Install](INSTALL.md)) does on each system, what has been tested live and what has not.
 
 ## Platforms
 
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |
 | Runtime | Native runtime (reads the game's memory) | Python server (reads the screen) | Native runtime |
-| Tools | 203 ([reference](TOOL_REFERENCE.md)) | 52 ([reference](tools.md)) | the same 203 as macOS |
+| Tools | over 200 ([reference](TOOL_REFERENCE.md)) | 56 ([reference](tools.md)) | the same as macOS |
 | Game build | 1.20.1.0 (checksum 724a) exactly | no build check; last live run on 1.19.4.2 | 1.20.1.0 (layout table) |
 | Registered with MCP clients | yes: `hoi4-live-play` (native) and `hoi4-live` (Python) | yes: `hoi4-live` | not yet |
 | `hoi4-live play` (a campaign from a plan) | yes | hands the campaign to the Python server | not yet: the runtime reads only a game its own launcher started |
@@ -19,15 +18,15 @@ has not. Nothing here is a finished, accepted product.
 macOS is the platform everything is developed and tested on. The native runtime's Windows reader passed a first live
 read check on 1.20.0.0; it cannot act yet and is not part of this release. On Linux the 1.20.1.0 table was generated
 from the macOS build and the previous Linux table, and its reads were checked live on 1.20.0.0; no campaign has been
-played on Linux on the current game version.
+played on Linux on 1.20.1.0.
 
 ## What has been tested live (macOS, 1.20.1.0)
 
-- **Testing mode** (4 December, a development build of 1.5.0-beta.2): a session with no plan is a testing session;
+- **Testing mode**: a session with no plan is a testing session;
   `hoi4_logs` (with `system_debug.log`), `hoi4_screenshot` (window and rectangle), `hoi4_console` with its reply
   image, `hoi4_eval_effect` (the effect read back from memory), `hoi4_fire_event` (an event opened and answered),
   `hoi4_check_trigger` (true, false, the failing condition named), and the run mark of a test tool used in a FAIR
-  campaign. The fixes for what that session found are in the release and not run in the game yet; the release build
+  campaign. The fixes for what this testing found are in the release and not run in the game yet; the release build
   itself has not been run against the game.
 - **Reads**: the clock, the economy, research, focus, production, construction, armies, fronts, battles, fleets, air
   wings, diplomacy, intelligence, supply, weather and the interface tree, without pausing the game.
@@ -38,18 +37,22 @@ played on Linux on the current game version.
   promotions and railways). 11 more (events, training, special projects, naval headquarters, raids, leaders,
   factions, occupation, general abilities and two further diplomacy and faction families) are built and not
   live-passed: they are used only when you ask for them explicitly.
-- **Campaigns** (played live through the developer test setup, not yet through a fresh install end to end): Italy
+- **Campaigns** (played live; not yet run from a fresh install end to end): Italy
   against Ethiopia was won repeatedly on 1.19.4.1. On 1.20.1.0, Germany's war on Poland from a 1939 save built by the
   tools ended in 19 and 26 days. The western campaign (the Low Countries and France) is not won yet, and no full
   1936-1945 campaign has been finished.
 
+The record by platform and game build, with the tools not yet verified live, is in
+[What is verified live](dev/LIVE_VERIFICATION.md).
+
 ## Known gaps
 
 - Tools marked "not live-tested" in the [tool reference](TOOL_REFERENCE.md) have passed only offline tests.
-- Army headquarters (a DLC this project's test copy does not own) are not supported.
+- Army headquarters (a DLC feature) are not supported.
 - A testing session on macOS is started by hand (attach, then the runtime as the MCP server; see
   [Testing a mod](MOD_TESTING.md)); one command through the registered `hoi4-live-play` server does not exist yet.
-- On macOS, `hoi4_check_focus`, the namespace smoke test, scenarios and the localisation sweep are not built yet.
+- On macOS, mod checks run through `hoi4_test` (test plans, file and localisation sweeps; [Testing a mod](MOD_TESTING.md));
+  `hoi4_check_focus` and the namespace smoke test exist only in the Windows Python server.
 - The Windows Python server's testing-mode default and run mark are unit-tested, not yet run in the game.
 - The Windows Python server's console-based mod checks (`hoi4_smoke_namespace`, `hoi4_check_trigger`,
   `hoi4_check_focus`, `hoi4_sweep_loc`) were run live once, on 1.19.4.2.

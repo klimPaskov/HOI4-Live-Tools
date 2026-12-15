@@ -7827,6 +7827,39 @@ mod tests {
         assert!(state.done.contains_key("dip:id:dip_declare_pol"), "Poland's row is closed");
     }
 
+    /// The campaign bed (CAMP39, the saturday plan): dip_declare_pol never came due and nothing
+    /// said so for 73 game days. Each game day the row names its unmet atoms with their readings
+    /// (the date atom that holds is not named); past its `latest` it is a declaration_overdue
+    /// fault once, with a planner wake.
+    #[test]
+    fn camp39_a_declaration_that_never_comes_due_names_its_unmet_atoms_daily_and_faults_when_late() {
+        let at = crate::plan_predicate::date_hour("1939.09.05").unwrap();
+        let plan = json!({"diplomacy": [{"accept_widening": true, "action": "declare", "id": "dip_declare_pol",
+            "target": "POL", "latest": "1939.10.31", "when": {"all": [{"all": ["date >= 1939.9.1",
+            "focus_completed:GER_danzig_or_war", "wargoal_against:POL"]}]}}]});
+        let tools = fake(vec![]);
+        let mut state = State::default();
+        let rows = super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], at);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["kind"], "waits");
+        let atoms: Vec<&str> = rows[0]["unmet"].as_array().unwrap().iter().map(|u| u["atom"].as_str().unwrap()).collect();
+        assert!(atoms.contains(&"focus_completed:GER_danzig_or_war"), "{atoms:?}");
+        assert!(!atoms.iter().any(|a| a.starts_with("date")), "{atoms:?}");
+        // once a game day
+        assert!(super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], at + 3).is_empty());
+        assert_eq!(super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], at + DAY).len(), 1);
+        // past its latest: the fault, once, and the planner is woken
+        let late = crate::plan_predicate::date_hour("1939.11.02").unwrap();
+        let rows = super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], late);
+        assert!(rows.iter().any(|r| r["fault"] == "declaration_overdue"), "{rows:?}");
+        assert!(state.gave_up.iter().any(|g| g["rule"] == "declaration_overdue"));
+        let again = super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], late + DAY);
+        assert!(again.iter().all(|r| r["kind"] != "fault"), "{again:?}");
+        // done: silent
+        state.done.insert("dip:id:dip_declare_pol".into(), late);
+        assert!(super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], late + 2 * DAY).is_empty());
+    }
+
     fn weak_rows() -> Value {
         json!({"country": "POL", "would_join": ["ENG", "FRA"],
             "borders_not_held": ["FRA: 0 divisions in 6 border states, 6 empty"]})

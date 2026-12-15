@@ -100,7 +100,7 @@ FORCE_RULES |= {"force.bombers", "force.design_cost", "force.decisive", "force.s
 FORCE_RULES |= {"army.width_stack"}
 THIS_PASS |= FORCE_RULES
 RULE_LINE = re.compile(r"^  ([a-z]+\.[a-z0-9_]+)\s", re.M)  # a rule line of the lint_plan docstring
-EXECUTOR_RULES = {"planning_wait", "supply_floor", "pocket_threshold", "advance_in_bounds",
+EXECUTOR_RULES = {"planning_wait", "sea_theatre", "supply_floor", "pocket_threshold", "advance_in_bounds",
                   "factory_rebalance_steps", "domain_turns", "politics_auto", "command_concentration",
                   "move_commitment", "action_receipts", "construction_give_up", "supply_relief",
                   "focus_availability",

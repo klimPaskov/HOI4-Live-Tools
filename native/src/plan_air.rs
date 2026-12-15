@@ -45,8 +45,7 @@
 //! Plan key: `air_situation` {} (all defaults) or {"enabled":true,"fighter_ratio":1.5,"min_coverage":0.5,
 //! "every_days":3,"probe_regions":2,"probe_days":7,"stay_out":true,"roles":["fighter","cas"]}; a
 //! roleplay goal can switch it off (`enabled:false`) or bias it (`fighter_ratio`, `stay_out:false`).
-//! Off unless the plan names it: the live session in LIVE_VALIDATION_QUEUE (air-situation) gates the
-//! strategist's default.
+//! Off unless the plan names it: its live test gates the strategist's default.
 
 use std::collections::{BTreeMap, HashMap};
 
