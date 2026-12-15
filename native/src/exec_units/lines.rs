@@ -947,8 +947,9 @@ fn group_arrows<'a>(w: &'a World, g: &str) -> Vec<&'a super::world::PlanOrder> {
 /// removal a pass: every one when `all` (a new arrow is about to be drawn), else only the empty
 /// ones. True when no arrow of the group is left to remove; nothing is judged while the group's
 /// last arrow is still fresh.
-fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, gobj: &str, hour: GameHour, all: bool, orders: &mut Vec<Order>, records: &mut Vec<Value>) -> bool {
+fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, all: bool, orders: &mut Vec<Order>, records: &mut Vec<Value>) -> bool {
     let g = &p.group;
+    let gobj = format!("group:{g}");
     if ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Pending || hour - s.hour < ARROW_READ) {
         return false;
     }
@@ -975,9 +976,8 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, gobj: &str, hour: 
                 // one still shown a game day after, is a fault row once
                 let refused = matches!(s.state, SentState::Refused(_));
                 if refused || hour - s.hour >= SETTLE {
-                    let fk = format!("{gobj}|delete_fault:{id}");
-                    if !ledger.sent.contains_key(&fk) {
-                        ledger.sent.insert(fk, Sent { hour, cause: "fault".into(), state: SentState::Refused("fault".into()), order_id: String::new() });
+                    if let std::collections::btree_map::Entry::Vacant(e) = ledger.sent.entry(format!("{gobj}|delete_fault:{id}")) {
+                        e.insert(Sent { hour, cause: "fault".into(), state: SentState::Refused("fault".into()), order_id: String::new() });
                         records.push(json!({"kind": "fault", "fault": "arrow_not_removed", "code": "arrow_not_removed", "operation": p.op, "group": g,
                             "hour": hour, "order": id, "reason": "the arrow's removal was refused or the read still shows it a game day later"}));
                     }
@@ -1333,7 +1333,7 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // an arrow the game left without divisions is removed when seen (a live bed's group front
         // carried 30 of them)
         if !ledger.replan.contains_key(g) {
-            arrow_clear(w, ledger, p, &gobj, hour, false, &mut orders, &mut records);
+            arrow_clear(w, ledger, p, hour, false, &mut orders, &mut records);
         }
         // the game's answer to our last offensive: objective_on_front / objective_held take that
         // state out for this group and the next candidate goes in the same hour (not a failure)
@@ -1370,7 +1370,7 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             }
             if !per_army_off {
                 let base = format!("{}:offensive:{obj}", p.op);
-                let cause = if arrow_clear(w, ledger, p, &gobj, hour, true, &mut orders, &mut records) { arrow_cause(ledger, p, hour, &base, &mut records) } else { None };
+                let cause = if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) { arrow_cause(ledger, p, hour, &base, &mut records) } else { None };
                 if let Some((o, r)) = cause.and_then(|cause| push(
                     ledger,
                     &gobj,
@@ -1615,7 +1615,7 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                             // (break before make: the stalled arrows go first, the new one is drawn
                             // on a clear field)
                             let base = format!("{}:replan{}:{name}", p.op, rp.n);
-                            if arrow_clear(w, ledger, p, &gobj, hour, true, &mut orders, &mut records) {
+                            if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) {
                                 match arrow_cause(ledger, p, hour, &base, &mut records) {
                                     Some(cause) => {
                                         if let Some((o, r)) = push(ledger, &gobj, "offensive", "hoi4_army_offensive", args, cause, 3.0, SETTLE,
@@ -1942,10 +1942,10 @@ mod arrow_tests {
                 s.state = if s.cause.contains(":remove:") { SentState::Applied } else { SentState::Refused(control::JUDGED.into()) };
             }
             let mut orders = Vec::new();
-            arrow_clear(&w, &mut ledger, &p, gobj, hour, false, &mut orders, &mut records);
+            arrow_clear(&w, &mut ledger, &p, hour, false, &mut orders, &mut records);
             // the lane wants a new arrow whenever the objective is not the one the arrows carry
             let carried = arrows.iter().any(|a| a.divisions > 0 && a.states == vec![objective]);
-            if !carried && orders.is_empty() && arrow_clear(&w, &mut ledger, &p, gobj, hour, true, &mut orders, &mut records) {
+            if !carried && orders.is_empty() && arrow_clear(&w, &mut ledger, &p, hour, true, &mut orders, &mut records) {
                 if let Some(cause) = arrow_cause(&mut ledger, &p, hour, &format!("op:offensive:{objective}"), &mut records) {
                     let key = format!("{gobj}|offensive");
                     ledger.sent.insert(key, Sent { hour, cause, state: SentState::Pending, order_id: format!("o{hour}") });
