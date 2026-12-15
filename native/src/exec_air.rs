@@ -606,7 +606,8 @@ fn fits(w: &Wing, row: &PlanRow) -> bool {
         Some(f) => family(&w.kind) == f,
         None => match row.mission {
             "air_superiority" | "interception" => w.role == Some("air_superiority"),
-            "naval_strike" | "port_strike" | "naval_mines" | "naval_patrol" => w.kind.contains("naval_bomber"),
+            "naval_mines" | "naval_patrol" => w.kind.contains("naval_bomber"),
+            "naval_strike" | "port_strike" | "strategic_bombing" => sea::flies(w, row.mission),
             "air_supply" => w.kind.contains("transport"),
             m => w.role == Some(m),
         },
@@ -717,7 +718,7 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
     }
     if s.axis.is_empty() {
         for w in wings.iter().filter(|w| free(w) && w.standing_by && w.role.is_some()) {
-            out.faults.push(json!({"wing": w.name, "reason": "no axis: no operation of the units lane and no hostile land border"}));
+            out.faults.push(json!({"wing": w.name, "reason": "no axis: no operation of the units lane, no hostile land border and no sea or air mission of value its kind flies"}));
         }
         return out;
     }
@@ -847,6 +848,10 @@ pub struct AirLane {
     own: BTreeSet<i64>,
     states_day: Option<GameHour>,
     sup: BTreeMap<i64, f64>,
+    /// the last hoi4_air_regions body (the air without a land front reads both sides' power)
+    regions_body: Option<Value>,
+    /// the last choice of missions without a land front (its record is written on change)
+    sea_seen: String,
     regions_day: Option<GameHour>,
     sent: BTreeMap<String, Sent>,
     /// (wing, region or NO_REGION, base id) -> (hour, the refusal stands while the base does)
@@ -959,6 +964,7 @@ impl AirLane {
                 read = true;
             } else if k.starts_with(REGIONS) {
                 self.sup = superiority_of(v);
+                self.regions_body = Some((**v).clone());
                 self.regions_day = Some(pic.hour);
             }
         }
@@ -1039,7 +1045,7 @@ impl Lane for AirLane {
     }
 
     fn sections(&self) -> &[&'static str] {
-        &["air", "wars", "battles"]
+        &["air", "wars", "battles", "fleets"]
     }
 
     fn extra_reads(&self, pic: &Picture, mem: &dyn Memory) -> Vec<(String, Value)> {
@@ -1157,6 +1163,26 @@ impl Lane for AirLane {
                 self.landing_states.extend(all.iter().map(|b| b.state).filter(|st| !self.geo.contains_key(st)).take(BATCH / 3));
             }
             rows.extend(landing);
+            // without a land front too: the sea theatres' landing zones, our regions the enemy
+            // holds the air over, enemy fleets, ports and industry in reach, by value
+            if phase == Phase::War {
+                let weights = sea::Weights::from_plan(plan);
+                let inputs = sea::Inputs { theatre: mem.get(crate::exec_theatre::THEATRE_ROW), air_regions: self.regions_body.as_ref(),
+                    fleets: pic.get("fleets"), geo: &self.geo, own: &self.own, sup: &self.sup };
+                let cands = sea::candidates(&inputs, &weights);
+                let land_value: f64 = axis.iter().map(|a| (a.contact + a.fight) as f64).sum();
+                let (extra, record) = sea::rows(&cands, &wings, &rows, land_value, &self.sup, &weights);
+                let sig = record["chosen"].to_string();
+                if sig != self.sea_seen && !cands.is_empty() {
+                    self.sea_seen = sig;
+                    let mut r = record;
+                    r["kind"] = json!("air_sea_axis");
+                    r["by"] = json!("lane:air");
+                    r["candidates"] = json!(cands.len());
+                    d.records.push(r);
+                }
+                rows.extend(extra);
+            }
         }
         let row_ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         if row_ids.join(",") != self.rows_seen || unread_rows.len() != self.rows_unread {
@@ -1237,6 +1263,10 @@ impl Lane for AirLane {
         d
     }
 }
+
+/// Air missions without a land front (exec_air_sea.rs).
+#[path = "exec_air_sea.rs"]
+pub mod sea;
 
 #[cfg(test)]
 #[path = "exec_air_tests.rs"]
