@@ -240,7 +240,11 @@ def main(argv=None):
     ap.add_argument("out")
     ap.add_argument("--tools", action="store_true", help="run validate_plan and lint (slow: about 20 s a plan)")
     ap.add_argument("--game", help="the game's content folder for the tools")
+    ap.add_argument("--wake", action="store_true", help="only the decision wake and the delta packet sizes")
     args = ap.parse_args(argv)
+    if args.wake:
+        print(json.dumps(replay_wake(args.run, args.out), indent=1))
+        return 0
     tools = None
     if args.tools:
         from . import facts as pf
@@ -248,6 +252,66 @@ def main(argv=None):
     summary = replay(args.run, args.out, tools, log=lambda s: print(s, file=sys.stderr, flush=True))
     print(json.dumps(summary, indent=1))
     return 0
+
+
+
+def replay_wake(run, out_dir=None):
+    """The decision wake (wake.py) and the delta packet (packet.compact) over a recorded run: which updates would call
+    the strong model, which of them the calendar alone fired, whether every recorded update whose model answer had
+    ops is still called, and the packet sizes before and after. No model, no game."""
+    from . import packet as pk
+    from . import wake as wk
+    pdir = os.path.join(run, "planner")
+    journal = [json.loads(l) for l in open(os.path.join(pdir, "journal.jsonl"), encoding="utf-8")]
+    rows = [r for r in journal if r.get("update")]
+    mem = wk.fresh_memory()
+    last_sent = None
+    out, sizes_old, sizes_new = [], [], []
+    for r in sorted(rows, key=lambda x: x["update"]):
+        n = r["update"]
+        packet = read_json(os.path.join(pdir, "update-%d" % n, "packet.json")) or {}
+        trig = packet.get("triggers") or triggers_of(r.get("triggers"))
+        recs = [p for p in r.get("proposals") or [] if p.get("proposer") in ("model", "agent")]
+        was_called = any(p.get("seconds") is not None and not str(p.get("result", "")).startswith("skipped")
+                         for p in recs)
+        had_ops = any((p.get("ops") or 0) > 0 for p in recs)
+        applied = any(str(p.get("result", "")).startswith("applied") for p in recs)
+        call, why, events = wk.decide(trig, r.get("day"), mem, packet)
+        row = {"update": n, "date": r.get("date"), "time_only": wk.time_only(trig), "was_called": was_called,
+               "had_ops": had_ops, "call": call, "why": why}
+        if call:
+            wk.called(mem, r.get("day"), events, closed=applied or None)
+            if packet:
+                sizes_old.append(len(json.dumps(packet)))
+                sizes_new.append(len(json.dumps(pk.compact(packet, last_sent))))
+                last_sent = packet
+        out.append(row)
+
+    def med(xs):
+        return sorted(xs)[len(xs) // 2] if xs else 0
+    kept = [x["update"] for x in out if x["time_only"] and x["had_ops"]]
+    summary = {
+        "updates": len(out),
+        "model_calls_before": sum(1 for x in out if x["was_called"]),
+        "model_calls_after": sum(1 for x in out if x["call"]),
+        "time_only_calls_before": sum(1 for x in out if x["time_only"] and x["was_called"]),
+        "time_only_updates_before": sum(1 for x in out if x["time_only"]),
+        "time_only_calls_after": sum(1 for x in out if x["time_only"] and x["call"]),
+        "time_only_with_ops": kept,
+        "time_only_with_ops_still_called": [u for u in kept if any(x["update"] == u and x["call"] for x in out)],
+        "with_ops_before": sum(1 for x in out if x["had_ops"]),
+        "with_ops_still_called": sum(1 for x in out if x["had_ops"] and x["call"]),
+        "packet_bytes_median_before": med(sizes_old), "packet_bytes_median_after": med(sizes_new),
+        "packet_bytes_max_after": max(sizes_new or [0]),
+    }
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, "wake.jsonl"), "w", encoding="utf-8") as f:
+            for x in out:
+                f.write(json.dumps(x, ensure_ascii=False) + "\n")
+        with open(os.path.join(out_dir, "wake_summary.json"), "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=1)
+    return summary
 
 
 if __name__ == "__main__":

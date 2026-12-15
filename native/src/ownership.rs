@@ -259,6 +259,34 @@ pub const DOMAINS: &[Domain] = &[
         gap: "unused templates deleted or renamed" },
 ];
 
+/// A core lane that decides the lines of one KIND of a tool another family names: the tool is
+/// shared (production lines), the owner is the line's kind (a naval line is the dockyards'
+/// whatever the tool is called).
+pub struct LineKind {
+    pub lane: &'static str,
+    pub tools: &'static [&'static str],
+    /// the family whose owner decides these lines
+    pub family: &'static str,
+}
+
+/// THE LINE KINDS of the shared tools.
+pub const LINE_KINDS: &[LineKind] = &[LineKind {
+    lane: "dockyards",
+    tools: &["hoi4_production_add", "hoi4_production_set", "hoi4_production_remove"],
+    family: "dockyards",
+}];
+
+/// The owner of one ORDER: by its lane's line kind where the lane has one for the tool, else by
+/// the tool's family ([`owner_of`]).
+pub fn owner_of_order(lane: &str, tool: &str, facts: Facts) -> Option<String> {
+    if let Some(k) = LINE_KINDS.iter().find(|k| k.lane == lane && k.tools.contains(&tool)) {
+        if let Some(f) = FAMILIES.iter().find(|f| f.name == k.family) {
+            return Some(owner(f, facts));
+        }
+    }
+    owner_of(tool, facts)
+}
+
 /// The engine that owns a family under `facts`.
 fn owner(f: &Family, facts: Facts) -> String {
     if f.when.holds(facts) {
@@ -514,5 +542,58 @@ mod tests {
             assert_eq!(owner_of(t, HOSTED).as_deref(), Some("tick:navy"), "{t}");
             assert!(check("tick:navy", t, HOSTED).is_ok());
         }
+    }
+    /// The posters of the core's lanes: every (lane, tool) an `Order::new("<lane>", .., "hoi4_..")`
+    /// in the lane sources names must be owned by that lane (by its tool family or by its line
+    /// kind) or delegated explicitly, under the facts that hand the core its pools. A lane that
+    /// could post a tool it neither owns nor is delegated fails the build.
+    #[test]
+    fn every_core_lane_posts_only_what_it_owns_or_is_delegated() {
+        let sources = [
+            include_str!("exec_owner_lanes.rs"),
+            include_str!("exec_air.rs"),
+            include_str!("owners.rs"),
+            include_str!("exec_pool.rs"),
+            include_str!("exec_units/core_lane.rs"),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for src in sources {
+            let src = src.split("#[cfg(test)]").next().unwrap_or(src);
+            let mut rest = src;
+            while let Some(i) = rest.find("Order::new(") {
+                rest = &rest[i + "Order::new(".len()..];
+                let head: String = rest.chars().take(400).collect();
+                let head = head.trim_start();
+                let Some(lane) = head.strip_prefix('"').and_then(|h| h.split('"').next()) else { continue };
+                let window = head.split("Order::new(").next().unwrap_or(head);
+                let Some(t) = window.find("\"hoi4_") else { continue };
+                let tool: String = window[t + 1..].chars().take_while(|c| *c != '"').collect();
+                seen.insert((lane.to_string(), tool));
+            }
+        }
+        assert!(seen.len() >= 5, "the posters were found: {seen:?}");
+        let facts = Facts { core: true, units_hosted: true, production_rows: false };
+        for (lane, tool) in &seen {
+            // `owners` is the tick's pool label (doctrines, focus): its orders leave through the
+            // tick's own exit (`check`), not the core's gate
+            if lane == "owners" {
+                continue;
+            }
+            let Some(own) = owner_of_order(lane, tool, facts) else { continue };
+            let mine = own == format!("core:{lane}");
+            let delegated = DOMAINS.iter().any(|d| d.lane == lane.as_str() && d.ruling == Delegate && d.owner == own && d.sends.contains(&tool.as_str()));
+            assert!(mine || delegated, "core lane {lane} posts {tool}, owned by {own}: neither its own nor delegated");
+        }
+        assert!(seen.contains(&("dockyards".to_string(), "hoi4_production_add".to_string())), "{seen:?}");
+    }
+
+    /// The measured fault's shape: the dockyards lane's convoy line is its own by the line's kind.
+    #[test]
+    fn a_naval_line_is_the_dockyards_by_its_kind_not_the_tools_name() {
+        assert_eq!(owner_of("hoi4_production_add", HOSTED).as_deref(), Some("core:factories"));
+        assert_eq!(owner_of_order("dockyards", "hoi4_production_add", HOSTED).as_deref(), Some("core:dockyards"));
+        assert_eq!(owner_of_order("factories", "hoi4_production_add", HOSTED).as_deref(), Some("core:factories"));
+        let rows = Facts { production_rows: true, ..HOSTED };
+        assert_eq!(owner_of_order("dockyards", "hoi4_production_set", rows).as_deref(), Some("tick:naval_queue"));
     }
 }
