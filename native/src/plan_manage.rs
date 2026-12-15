@@ -3086,6 +3086,23 @@ fn template_cleanup_step(
     Ok(None)
 }
 
+/// The state the occupation law is set through: the most resisting state the player occupies
+/// (controls, another owns), else the most resisting owned non-core state. An owned state shows
+/// no occupation law in its view (a war bed: "State 7 shows no occupation law" while occupied
+/// states of the same war stood at 28% resistance). Pure.
+fn occupation_via(states: &[&Value]) -> Option<i64> {
+    let resistance = |s: &Value| s["resistance"].as_f64().unwrap_or(0.0);
+    let hottest = |role: &str| {
+        states
+            .iter()
+            .copied()
+            .filter(|s| text(&s["role"]) == role)
+            .max_by(|a, b| resistance(a).total_cmp(&resistance(b)))
+            .and_then(|s| s["state_id"].as_i64())
+    };
+    hottest("occupied_by_player").or_else(|| hottest("owned_non_core_or_resisting"))
+}
+
 fn occupation_step(
     state: &mut State,
     tools: &dyn Tools,
@@ -3141,7 +3158,7 @@ fn occupation_step(
         .iter()
         .copied()
         .max_by(|a, b| resistance(a).total_cmp(&resistance(b)));
-    let via = hottest.and_then(|s| s["state_id"].as_i64());
+    let via = occupation_via(&states);
     let tail = extra.join("; ");
     let Some(via) = via else {
         note(
@@ -3331,10 +3348,12 @@ fn conference_losers(tools: &dyn Tools) -> Option<(BTreeSet<String>, BTreeMap<St
 }
 
 /// The plan's demands when it has no `peace` (seat 294): computed from the conference, never a
-/// stop. Every state a capitulated (or beaten) enemy owns and no longer controls is taken, in the
-/// read's order; with nothing readable the list is empty and the runner leaves the conference.
+/// stop. Every state a capitulated (or beaten) enemy owns and no longer controls is taken, the
+/// most valuable first (see [`peace_rank`]): the conference's points run out before the list
+/// does, so the order is the choice. With nothing readable the list is empty and the runner
+/// leaves the conference.
 fn computed_peace(tools: &dyn Tools, losers: &BTreeSet<String>) -> Value {
-    let mut take = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
     for tag in losers {
         let Ok(read) = tools.call("hoi4_states", &json!({"query": tag})) else {
             continue;
@@ -3342,14 +3361,37 @@ fn computed_peace(tools: &dyn Tools, losers: &BTreeSet<String>) -> Value {
         for r in list(&read, "states") {
             if r["owner"].as_str() == Some(tag.as_str())
                 && r["controller"].as_str().is_some_and(|c| c != tag)
+                && r["state_id"].as_i64().is_some()
             {
-                if let Some(id) = r["state_id"].as_i64() {
-                    take.push(json!(id));
-                }
+                rows.push(r.clone());
             }
         }
     }
-    json!({"take": take, "why": "computed: the plan has no `peace`; the states the beaten enemies own and no longer control"})
+    let take: Vec<Value> = peace_rank(&rows).into_iter().map(|id| json!(id)).collect();
+    json!({"take": take, "why": "computed: the plan has no `peace`; the states the beaten enemies own and no longer control, by value: factories, then resources, then victory points (hoi4_states)"})
+}
+
+/// The state ids of `rows` (hoi4_states rows) by value, highest first: the factories built
+/// (civilian, military and naval), then the resources the state yields, then its victory
+/// points; the read's order breaks ties. Only quantities the read gives, no weights. Pure.
+fn peace_rank(rows: &[Value]) -> Vec<i64> {
+    let worth = |r: &Value| {
+        let factories = r["factories"]["total"].as_f64().unwrap_or(0.0);
+        let resources: f64 = r["resources"]
+            .as_object()
+            .map_or(0.0, |m| m.values().filter_map(Value::as_f64).sum());
+        let points = r["victory_points_total"].as_f64().unwrap_or(0.0);
+        (factories, resources, points)
+    };
+    let mut ranked: Vec<(usize, &Value)> = rows.iter().enumerate().collect();
+    ranked.sort_by(|(i, a), (j, b)| {
+        let (a, b) = (worth(a), worth(b));
+        b.0.total_cmp(&a.0)
+            .then(b.1.total_cmp(&a.1))
+            .then(b.2.total_cmp(&a.2))
+            .then(i.cmp(j))
+    });
+    ranked.into_iter().filter_map(|(_, r)| r["state_id"].as_i64()).collect()
 }
 
 /// The conference's result in plain words for the panel and the narrator (seat 294), e.g.
@@ -16887,6 +16929,23 @@ mod tests {
                 "resistance": r, "compliance": c})).collect::<Vec<_>>()})
     }
 
+    /// A war bed: the law went through the most resisting state, an owned non-core one whose view
+    /// shows no occupation law (invalid_target), while occupied states stood at 28%: the law goes
+    /// through an occupied state first.
+    #[test]
+    fn the_occupation_law_goes_through_an_occupied_state_before_an_owned_one() {
+        let row = |id: i64, role: &str, r: f64| json!({"state_id": id, "role": role, "resistance": r});
+        let rows = [
+            row(7, "owned_non_core_or_resisting", 40.0),
+            row(16, "occupied_by_player", 28.0),
+            row(29, "occupied_by_player", 12.0),
+        ];
+        let refs: Vec<&Value> = rows.iter().collect();
+        assert_eq!(occupation_via(&refs), Some(16));
+        assert_eq!(occupation_via(&refs[..1]), Some(7));
+        assert_eq!(occupation_via(&[]), None);
+    }
+
     #[test]
     fn the_default_occupation_ladder_is_the_shown_laws_by_their_resistance_target() {
         let ladder = occupation_ladder(&occupation_read("x", &[]));
@@ -17146,6 +17205,22 @@ mod tests {
         );
         let sent: Vec<String> = actions(&tools).into_iter().map(|a| a.0).collect();
         assert_eq!(sent, ["hoi4_peace_take", "hoi4_peace_exit"]);
+    }
+
+    /// No bed has reached a conference yet: the rows are the shape hoi4_states gives for a beaten
+    /// country (factories, resources, victory points): the conference's points go to the
+    /// industrial and resource states first, a bare state last, ties in the read's order.
+    #[test]
+    fn computed_peace_demands_the_most_valuable_states_first() {
+        let rows = vec![
+            json!({"state_id": 1, "factories": {"total": 0}, "victory_points_total": 1.0}),
+            json!({"state_id": 2, "factories": {"total": 6}, "resources": {"steel": 4.0}}),
+            json!({"state_id": 3, "factories": {"total": 0}, "resources": {"oil": 8.0, "rubber": 2.0}}),
+            json!({"state_id": 4, "factories": {"total": 6}, "resources": {"steel": 12.0}}),
+            json!({"state_id": 5}),
+            json!({"state_id": 6, "factories": {"total": 0}, "victory_points_total": 1.0}),
+        ];
+        assert_eq!(peace_rank(&rows), vec![4, 2, 3, 1, 6, 5]);
     }
 
     /// The plan's one list serves every enemy; a state of a country outside this conference (a
