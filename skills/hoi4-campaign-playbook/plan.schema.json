@@ -1108,6 +1108,16 @@
       "x-owner": "executor",
       "description": "false pauses the runner"
     },
+    "strategy": {
+      "type": "object",
+      "x-owner": "planner",
+      "description": "the planning model's strategic directives kept as priors (hoi4_live/planner/strategic.py): directives [{id, kind (intent, operation, concentration, reserve, invasion, production_shift, research_emphasis, template_change, posture, react, query), intent, rationale, when, unless, until, ...}] read by the operation layer where a reader exists; queries the evaluators answer into RUN/planner/strategy/answers.jsonl",
+      "properties": {
+        "directives": {"type": "array", "items": {"type": "object", "required": ["id", "kind"]}},
+        "queries": {"type": "array", "items": {"type": "object", "required": ["id", "ask"]}}
+      },
+      "additionalProperties": false
+    },
     "stop_on_date": {
       "$ref": "#/definitions/date_or_ymd",
       "x-owner": "executor",

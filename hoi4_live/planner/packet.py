@@ -12,10 +12,10 @@ from .state import date_text, day_of
 PROMPT = """You update a running Hearts of Iron IV campaign plan. The game keeps running; the executor follows
 the plan in force until your patch is applied. Answer quickly.
 
-Read `{packet}` (JSON). It holds the triggers, the game state now, the queues' horizons, a menu per domain with
+Read the packet (JSON; its path is the last line of this text). It holds the triggers, the game state now, the queues' horizons, a menu per domain with
 the calculators' numbers and a default pick, the ledger of what was tried and failed, and the plan's strategy.
 
-Write `{answer}`: one JSON object, the patch:
+Write the answer file (its path is the last line of this text): one JSON object, the patch:
   {{"summary": "<one line>", "reason": "<why>", "escalated": {escalated}, "ops": [...]}}
 Operations: {ops}. Every op has "op" and "key" (the plan key, dotted for a sub-key) and exactly the field shown:
   {{"op": "extend", "key": "research_path", "items": [{{"year": 1939, "techs": ["<tech>"], "why": "<why>"}}]}}
@@ -181,7 +181,127 @@ assumptions it rests on. The computed default is in force until your answer is a
 def prompt(packet_path, answer_path, escalated, request=None):
     text = PROMPT.format(packet=packet_path, answer=answer_path, escalated=json.dumps(bool(escalated)),
                          ops="|".join(OPS), strategy=STRATEGY_ALLOWED if escalated else "")
+    from .strategic import PROMPT as STRATEGIC
+    text += STRATEGIC
+    tail = "\nPacket: `%s`\nAnswer file: `%s`\n" % (packet_path, answer_path)
     if request and request.get("type") == "new_goals":
         text += NEW_GOALS.format(why=request.get("why", "")[:300], deadline=request.get("deadline_date") or
                                  "the deadline")
-    return text
+    # the paths change every update: last, so the text before them is the same every time (a prompt cache holds it)
+    return text + tail
+
+
+# ------------------------------------------------------------------------------------------ delta and the picture
+# A rehearsal record: 177 planner updates, each packet 40-51 KB, about 31 KB of it (the whole plan, the menus, the
+# principles, the politics view) sent unchanged every time. Each model call is a fresh process, so nothing can be
+# left out: an unchanged large part is sent as a compact standing summary (ids kept, so an op can still name them),
+# a changed part whole, the new ledger rows only, and the stable parts first so a prompt cache can hold them.
+STABLE_FIRST = ("principles", "strategy", "strategic")
+SUMMARIZED = ("plan_now", "menus", "politics", "principles", "strategy", "knowledge", "offers")
+
+
+def _short(v, n=160):
+    if isinstance(v, dict):
+        idv = v.get("id") or v.get("name") or v.get("equipment") or v.get("decision")
+        rest = [str(v.get(k)) for k in ("equipment", "factories", "count", "default", "need", "state") if
+                v.get(k) is not None and v.get(k) != idv][:2]
+        return ":".join([str(idv)] + rest)[:n] if idv is not None else json.dumps(v, ensure_ascii=False)[:n]
+    return v if isinstance(v, (int, float, bool)) or v is None else str(v)[:n]
+
+
+def summarize(v, items=24):
+    """A compact standing summary of a packet part: lists as short id strings (first `items`, then the count),
+    dicts key by key one level down, text cut."""
+    if isinstance(v, list):
+        out = [_short(x) for x in v[:items]]
+        return out + (["... %d in all" % len(v)] if len(v) > items else [])
+    if isinstance(v, dict):
+        return {k: (summarize(x, 8) if isinstance(x, (list, dict)) else _short(x)) for k, x in v.items()}
+    return _short(v, 400)
+
+
+def compact(packet, previous):
+    """The packet the model reads: stable parts first; a large part unchanged since `previous` (the last packet a
+    model answered) as its summary, listed in "unchanged"; plan_now sub-key by sub-key; the ledger's new rows."""
+    prev = previous if isinstance(previous, dict) else {}
+    out, unchanged = {}, []
+    keys = [k for k in STABLE_FIRST if k in packet] + [k for k in packet if k not in STABLE_FIRST]
+    for k in keys:
+        v = packet[k]
+        if k == "plan_now" and isinstance(v, dict) and isinstance(prev.get(k), dict):
+            part = {}
+            for sk, sv in v.items():
+                if prev[k].get(sk) == sv:
+                    part[sk] = summarize(sv)
+                    unchanged.append("plan_now.%s" % sk)
+                else:
+                    part[sk] = sv
+            out[k] = part
+        elif k == "ledger" and isinstance(v, list) and isinstance(prev.get(k), list):
+            seen = {json.dumps(x, sort_keys=True) for x in prev[k]}
+            new = [x for x in v if json.dumps(x, sort_keys=True) not in seen]
+            out[k] = new
+            if len(new) < len(v):
+                unchanged.append("ledger (%d rows already shown)" % (len(v) - len(new)))
+        elif k in SUMMARIZED and k in prev and prev[k] == v:
+            out[k] = summarize(v)
+            unchanged.append(k)
+        else:
+            out[k] = v
+    if unchanged:
+        out["unchanged"] = {"since": prev.get("date"), "parts": unchanged,
+                            "note": "summarized: unchanged since the last packet answered; ids are kept"}
+    return out
+
+
+MILITARY_SNAP = ("wars", "fronts", "operations", "invasions", "losses", "loss_ratio", "casualty_ratio",
+                 "enemy_surrender", "surrender", "odds", "planning", "armies", "enemies", "enemy", "threats",
+                 "enemies_by_sea", "theatres")
+ECONOMY_SNAP = ("factories", "civ", "mil", "dockyards", "civ_idle", "mil_idle", "construction_queue", "construction",
+                "deficits", "shortages", "stockpile", "fuel", "resources", "research_slots", "researching", "slots")
+MILITARY_ROWS = ("shape", "operation", "invasion", "invasion_assess", "odds", "overrule", "overruled", "stall",
+                 "encirclement", "front")
+
+
+def military_view(snap, run_dir=None, rows=8):
+    """The military picture, compact: the snapshot's war parts, the last decision rows of the operation layer
+    (shape chosen with value and runner-up, invasion assessments, odds, overrules) from RUN/full/decision_record.jsonl,
+    and the scorecard gaps from the benchmark file HOI4_BENCHMARKS names. Absent parts are absent, never invented."""
+    out = {k: snap[k] for k in MILITARY_SNAP if snap.get(k) not in (None, [], {})}
+    econ = {k: snap[k] for k in ECONOMY_SNAP if snap.get(k) not in (None, [], {})}
+    if econ:
+        out["economy"] = econ
+    if run_dir:
+        path = os.path.join(run_dir, "full", "decision_record.jsonl")
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 200000))
+                tail = f.read().decode("utf-8", "replace").splitlines()[1:]
+            got = []
+            for line in reversed(tail):
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                kind = str(r.get("kind") or r.get("by") or "")
+                if any(m in kind for m in MILITARY_ROWS):
+                    got.append({k: r.get(k) for k in ("day", "date", "by", "kind", "object", "rule", "choice", "value",
+                                                       "runner_up", "why") if r.get(k) is not None})
+                if len(got) >= rows:
+                    break
+            if got:
+                out["decisions"] = list(reversed(got))
+        except OSError:
+            pass
+    bench = os.environ.get("HOI4_BENCHMARKS")
+    if bench:
+        try:
+            with open(bench, encoding="utf-8") as f:
+                b = json.load(f)
+            gaps = b.get("gaps") if isinstance(b, dict) else None
+            if gaps:
+                out["scorecard_gaps"] = summarize(gaps, 12)
+        except (OSError, ValueError):
+            pass
+    return out
