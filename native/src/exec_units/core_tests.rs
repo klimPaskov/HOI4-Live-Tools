@@ -701,7 +701,9 @@ fn at_war_every_border_army_gets_a_front_an_offensive_and_executes_within_two_da
     core.add_lane(Box::new(UnitsCoreLane::default()));
     let plan = json!({});
     let mut judged = 0;
-    for k in 0..48 {
+    // an operation prepares until the planning bound or its latest date, then executes
+    let prepare_hours = 24 * super::ops::OpParams::default().prepare_max_days;
+    for k in 0..prepare_hours + 48 {
         *game.hour.borrow_mut() = 60_791_157 + k;
         let rep = core.hour(&game, &plan, "L").unwrap().expect("a new hour");
         assert!(rep.faults.is_empty(), "hour {k}: {:?}", rep.faults);
@@ -720,7 +722,7 @@ fn at_war_every_border_army_gets_a_front_an_offensive_and_executes_within_two_da
     // shown within its settle, its attacking armies attack by fronts of their own, the cover stays
     let settle = 24;
     assert!(first("hoi4_army_offensive").is_some_and(|h| h <= settle + 2), "offensives once the split is not shown within its settle");
-    assert!(first("hoi4_army_plan").is_some_and(|h| h <= settle + 2), "the plan executes within the first day's wait");
+    assert!(first("hoi4_army_plan").is_some_and(|h| h <= prepare_hours + settle + 2), "the plan executes at the latest when the prepare wait ends");
     let armies = game.armies.borrow();
     let g = &armies["army_groups"][0];
     assert!(g["plan"].as_array().unwrap().is_empty(), "no group front on a group holding a cover: {:?}", g["plan"]);
@@ -757,7 +759,8 @@ fn receipts_final_at_the_post_are_judged_from_their_at_send_verdicts() {
     let mut core = Core::new("t", None);
     core.add_lane(Box::new(UnitsCoreLane::default()));
     let (mut sent, mut settled, mut judged) = (0, 0, 0);
-    for k in 0..30 {
+    let prepare_hours = 24 * super::ops::OpParams::default().prepare_max_days;
+    for k in 0..prepare_hours + 30 {
         *game.hour.borrow_mut() = 60_791_157 + k;
         let rep = core.hour(&game, &json!({}), "L").unwrap().expect("a new hour");
         assert!(rep.faults.is_empty(), "hour {k}: {:?}", rep.faults);

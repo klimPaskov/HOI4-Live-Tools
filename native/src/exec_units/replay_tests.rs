@@ -1341,7 +1341,8 @@ fn an_army_stopped_for_supply_resumes_when_standing_does_not_refill() {
             outcomes.clear();
             futile += r.records.iter().filter(|x| x["kind"] == "supply_stop_futile").count();
             for o in &r.orders {
-                if o.tool == "hoi4_army_plan" {
+                // (the hold of an operation still preparing is not a stop for supply)
+                if o.tool == "hoi4_army_plan" && !o.cause.ends_with(":prepare") {
                     let a = o.args["army"].as_str().unwrap_or("").to_string();
                     let go = o.args["execute"].as_bool().unwrap_or(true);
                     if !go {
@@ -2667,7 +2668,7 @@ fn an_army_on_the_attacking_side_outside_every_group_plan_attacks_and_executes()
         let (oh, args) = off.unwrap_or_else(|| panic!("{} gets an offensive", a.name));
         assert!(oh - war < DAY_H, "{}: offensive within the war's first day ({oh})", a.name);
         assert!(!w.is_own(args["state_id"].as_u64().unwrap() as u32), "the offensive aims at enemy land: {args}");
-        assert!(ex.is_some_and(|h| h >= oh && h - war < DAY_H), "{}: executes after its offensive in the first day: {ex:?}", a.name);
+        assert!(ex.is_some_and(|h| h >= oh && h - war < DAY_H * super::ops::OpParams::default().prepare_max_days + DAY_H), "{}: executes after its offensive, at the latest when the prepare wait ends: {ex:?}", a.name);
     }
     // a cover of another border is never made an attacker
     for (h, o) in run.sent.iter().filter(|(h, o)| *h >= war && o.cause.ends_with(":attacker_execute")) {
