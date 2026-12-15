@@ -135,7 +135,7 @@ fn an_attack_prior_against_low_odds_is_overruled_with_both_values() {
     let h = hour_of_date("1940.5.10").unwrap();
     let w = world(&["ENE"], h);
     let m = model("ENE", 0.3);
-    let mut ops = vec![op("ENE", h)];
+    let mut ops = [op("ENE", h)];
     let plan = json!({"strategy": {"directives": [{"id": "west", "kind": "operation", "enemy": "ENE", "shape": "broad", "intent": "push"}]}});
     let mut s = Steer::default();
     let mut out = Vec::new();
@@ -176,7 +176,7 @@ fn an_operation_prior_with_good_odds_sets_shape_objectives_and_not_before() {
     let h = hour_of_date("1940.5.1").unwrap();
     let w = world(&["ENE"], h);
     let m = model("ENE", 0.8);
-    let mut ops = vec![op("ENE", h)];
+    let mut ops = [op("ENE", h)];
     let plan = json!({"strategy": {"directives": [{"id": "west", "kind": "operation", "enemy": "ENE", "shape": "broad",
         "objectives": [103, 999], "not_before": "1940.5.10"}]}});
     let mut s = Steer::default();
@@ -257,7 +257,7 @@ fn posture_hold_and_withdraw_hold_operations_and_withdraw_says_what_it_lacks() {
         relation: Relation::War,
         segments: vec![1],
     });
-    let mut ops = vec![op("ENE", h), op("TWO", h)];
+    let mut ops = [op("ENE", h), op("TWO", h)];
     let plan = json!({"strategy": {"directives": [
         {"id": "h", "kind": "posture", "posture": "hold", "enemy": "ENE"},
         {"id": "x", "kind": "posture", "posture": "withdraw", "enemy": "TWO", "line": [5, 6]}]}});
@@ -349,7 +349,7 @@ fn the_picture_carries_fronts_operations_and_surrender() {
         relation: Relation::Peace,
         segments: vec![1],
     });
-    let ops = vec![op("ENE", h)];
+    let ops = [op("ENE", h)];
     let plan = json!({"diplomacy": [{"action": "declare", "target": "NEI"}, {"action": "declare", "target": "FAR"}]});
     let p = picture(&w, &m, &ops, &Picture::default(), &plan, h);
     let pic = &p["picture"];
@@ -386,7 +386,7 @@ fn mirror_writes_the_files_the_planner_reads() {
     let h = hour_of_date("1940.5.10").unwrap();
     let w = world(&["ENE"], h);
     let m = model("ENE", 0.3);
-    let mut ops = vec![op("ENE", h)];
+    let mut ops = [op("ENE", h)];
     let plan = json!({"strategy": {"directives": [
         {"id": "west", "kind": "operation", "enemy": "ENE", "shape": "broad", "intent": "push"},
         {"id": "r", "kind": "reserve", "share": 0.2}],

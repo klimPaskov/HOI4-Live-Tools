@@ -1173,7 +1173,7 @@ pub fn mirror(record: &Path, rows: &[Value]) {
         "answers.jsonl",
         mine("query_answer").map(|r| &r["answer"]).collect(),
     );
-    if let Some(p) = mine("strategy_picture").last() {
+    if let Some(p) = mine("strategy_picture").next_back() {
         let body = json!({"day": p["day"], "date": p["date"], "picture": p["picture"]});
         let tmp = dir.join("picture.json.tmp");
         if std::fs::write(&tmp, body.to_string()).is_ok() {
