@@ -165,6 +165,9 @@ pub struct Operation {
     /// the attack as it stood when the operation was aborted (its armies' lowest planning, the
     /// own states its axes started from): a war is fought again only when that cause changed
     pub at_abort: Option<AbortCause>,
+    /// the running operation this one displaces (its war's cause changed and it is worth more):
+    /// the lane releases that one when this one starts
+    pub displaces: Option<String>,
 }
 
 /// What an aborted attack stood on: a new operation on the same enemy needs a change of it.
@@ -202,6 +205,7 @@ impl Operation {
             log: Vec::new(),
             ahead: false,
             at_abort: None,
+            displaces: None,
         }
     }
 
@@ -275,6 +279,13 @@ impl Operation {
         let kept = if self.no_return { " (past the point of no return: the ground taken is held)" } else { "" };
         self.outcome = Some(format!("aborted: {why}{kept}"));
         self.to(Phase::Release, hour, format!("abort: {why}"));
+    }
+
+    /// Released for a war worth more (`Operation::displaces`): its war is held on its border and
+    /// may be fought again when no land operation runs (not an abort: no cause is held).
+    pub fn displace(&mut self, hour: GameHour, by: &str) {
+        self.outcome = Some(format!("displaced by {by}"));
+        self.to(Phase::Release, hour, format!("displaced by {by}"));
     }
 
     /// A pocket given up: after `pocket_failures_max` the operation changes approach by rule to a
@@ -774,8 +785,12 @@ fn axes_facing(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>, a
 /// axis of it. A war that exists is fought from its first day: the prepare wait is one day (the
 /// lines are drawn and planning builds under them), not the planned operations' two weeks.
 pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -> Option<Operation> {
-    propose_for(w, m, known, hour, &[])
+    propose_for(w, m, known, hour, &[], DISPLACE_RATIO)
 }
+
+/// The border gain over the running war's that a held war needs to displace it, and the gain per
+/// enemy division a war never fought needs to start beside it (`units.war_displace_ratio`).
+pub const DISPLACE_RATIO: f64 = 2.0;
 
 /// The enemies the plan declares war on, in the order of their dated rows (`diplomacy[]` rows
 /// with action `declare`, by `expect`): the plan's own wars.
@@ -952,19 +967,22 @@ pub fn propose_ahead(w: &World, m: &FrontModel, known: &[Operation], hour: GameH
 /// operation fights, with our divisions on its border, is the operation; every other enemy is
 /// held by the armies on its border. The plan is a prior: the row says when the choice departs
 /// from it and why (the declared enemy has no border we stand on).
-pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String]) -> Option<Operation> {
+pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String], displace_ratio: f64) -> Option<Operation> {
     // ONE OFFENSIVE WAR AT A TIME: while a land operation runs, every other war's border is held
-    // (a front, no offensive) by the armies standing on it; the next war is proposed when no
-    // land operation runs (live beds: a computed operation against France started one hour
-    // after Poland's and drew offensives at Alsace-Lorraine with the Polish group)
-    if known.iter().any(|o| o.owns() && o.kind == Kind::Land) {
-        return None;
-    }
+    // (a front, no offensive) by the armies standing on it (live beds: a computed operation
+    // against France started one hour after Poland's and drew offensives at Alsace-Lorraine with
+    // the Polish group); A HELD WAR WHOSE CAUSE CHANGED DISPLACES A RUNNING ONE OF FAR LOWER VALUE
+    // (a live bed: Poland's operation aborted at day 31, France's started at border gain 1.04
+    // against Poland's 232, and one-war-at-a-time then kept Poland from being fought again):
+    // only a war aborted before, its cause changed, at `displace_ratio` times the running war's
+    // border gain or more
+    let running = known.iter().find(|o| o.owns() && o.kind == Kind::Land);
     let covered: BTreeSet<&str> = known.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
-    let mut gain: BTreeMap<&str, f64> = BTreeMap::new();
-    for s in m.segments.iter().filter(|s| s.relation == Relation::War && !covered.contains(s.tag.as_str()) && !s.own.is_empty()) {
-        *gain.entry(s.tag.as_str()).or_default() += s.value * s.attack.p;
+    let mut all_gain: BTreeMap<&str, f64> = BTreeMap::new();
+    for s in m.segments.iter().filter(|s| s.relation == Relation::War && !s.own.is_empty()) {
+        *all_gain.entry(s.tag.as_str()).or_default() += s.value * s.attack.p;
     }
+    let mut gain: BTreeMap<&str, f64> = all_gain.iter().filter(|(t, _)| !covered.contains(**t)).map(|(t, g)| (*t, *g)).collect();
     // AN ABORTED WAR IS FOUGHT AGAIN ONLY ON A CHANGED CAUSE (live beds: a computed war restarted
     // at once seven and eleven times, each after a one-day prepare at planning 0.00-0.07, and each
     // aborted again; the other enemy with a land border was never proposed): its armies' planning
@@ -987,6 +1005,31 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
             held.push(format!("{tag}: aborted at hour {} ({}); planning {:.2} of {:.2} ready, same axes, no broken line", cause.hour,
                 last.outcome.clone().unwrap_or_default(), if planning.is_finite() { planning } else { 0.0 }, last.params.planning_ready));
             gain.remove(tag);
+        }
+    }
+    // A NEW WAR'S FRONT GETS AN OFFENSIVE BY ITS VALUE AGAINST THE STANDING ONE (a live bed: a
+    // small neighbour declared on mid-war got only holding lines for its whole war while the main
+    // operation ran): a war never fought yet starts beside the running one, with the armies on
+    // its own border only, when its border gain per enemy division facing it is `displace_ratio`
+    // times the running war's or more
+    let mut displaces: Option<(String, f64)> = None;
+    if let Some(run) = running {
+        let run_gain: f64 = run.enemies.iter().filter_map(|e| all_gain.get(e.as_str())).sum();
+        let facing = |t: &str| m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == t).filter_map(|s| s.enemy).sum::<f64>();
+        let run_density = run_gain / (1.0 + run.enemies.iter().map(|e| facing(e)).sum::<f64>());
+        let aborted_before = |t: &str| known.iter().any(|o| !o.owns() && o.at_abort.is_some() && o.enemies.iter().any(|e| e == t));
+        let fought = |t: &str| known.iter().any(|o| o.enemies.iter().any(|e| e == t));
+        let beside: BTreeMap<&str, f64> =
+            gain.iter().filter(|(t, g)| !fought(t) && **g / (1.0 + facing(t)) >= displace_ratio * run_density.max(f64::MIN_POSITIVE)).map(|(t, g)| (*t, *g)).collect();
+        let displacing: BTreeMap<&str, f64> =
+            gain.iter().filter(|(t, g)| aborted_before(t) && **g >= displace_ratio * run_gain.max(f64::MIN_POSITIVE)).map(|(t, g)| (*t, *g)).collect();
+        if !displacing.is_empty() {
+            gain = displacing;
+            displaces = Some((run.id.clone(), run_gain));
+        } else if !beside.is_empty() {
+            gain = beside;
+        } else {
+            return None;
         }
     }
     let at_war_declared: Vec<&String> = declared.iter().filter(|t| gain.contains_key(t.as_str()) && m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *t) && !covered.contains(t.as_str())).collect();
@@ -1013,6 +1056,10 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
     };
     if !held.is_empty() {
         op.source = format!("{}; held until their cause changes: {}", op.source, held.join("; "));
+    }
+    if let Some((id, rg)) = displaces {
+        op.source = format!("{}; its cause changed since its abort and it displaces {id} (border gain {rg:.2}, under {displace_ratio} times this war's)", op.source);
+        op.displaces = Some(id);
     }
     Some(op)
 }
@@ -1354,5 +1401,44 @@ mod tests {
         }
         let again = propose(&w, &m, &known, DAY).expect("planning regained: fought again");
         assert_eq!(again.id, "computed:E");
+    }
+
+    /// A held war whose cause changed displaces a running war of far lower value (a live bed:
+    /// the aborted war's border gain 232 against the running one's 1.04 never got it fought
+    /// again); a running war of comparable value is never displaced, and a war never aborted
+    /// never displaces one.
+    #[test]
+    fn a_held_war_whose_cause_changed_displaces_a_running_war_of_far_lower_value() {
+        let mut w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        let mut low = m.segments[0].clone();
+        low.tag = "F".into();
+        let e_gain: f64 = m.segments.iter().map(|s| s.value * s.attack.p).sum();
+        low.value = e_gain / (10.0 * low.attack.p.max(1e-9));
+        m.segments.push(low);
+        let mut aborted = propose(&w, &m, &[], 0).unwrap();
+        assert_eq!(aborted.id, "computed:E");
+        aborted.outcome = Some("aborted: casualties".into());
+        aborted.phase = Phase::Done;
+        aborted.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: aborted.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
+        let mut running = Operation::new("computed:F", vec!["F".into()], vec![], 0);
+        running.phase = Phase::Breakthrough;
+        for a in w.armies.iter_mut() {
+            a.planning = OpParams::default().planning_ready;
+        }
+        let known = vec![aborted.clone(), running.clone()];
+        let op = propose_for(&w, &m, &known, DAY, &[], DISPLACE_RATIO).expect("ten times the running war's gain: displaces it");
+        assert_eq!((op.id.as_str(), op.displaces.as_deref()), ("computed:E", Some("computed:F")));
+        // comparable value: held
+        m.segments.last_mut().unwrap().value *= 10.0;
+        assert!(propose_for(&w, &m, &known, DAY, &[], DISPLACE_RATIO).is_none(), "a running war of comparable value stands");
+        // never aborted: no displacement
+        m.segments.last_mut().unwrap().value /= 10.0;
+        aborted.at_abort = None;
+        assert!(propose_for(&w, &m, &[aborted, running.clone()], DAY, &[], DISPLACE_RATIO).is_none(), "only a held war whose cause changed displaces");
+        // a war never fought, worth far more per enemy division than the running one: it starts
+        // beside it (nothing displaced)
+        let beside = propose_for(&w, &m, &[running], DAY, &[], DISPLACE_RATIO).expect("a new war of far higher value starts beside the running one");
+        assert_eq!((beside.id.as_str(), beside.displaces.as_deref()), ("computed:E", None));
     }
 }

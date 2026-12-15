@@ -2246,6 +2246,7 @@
         "guard_coasts": {},
         "guard_ports": {},
         "propose_operations": {},
+        "war_displace_ratio": {"type": "number", "exclusiveMinimum": 0, "default": 2.0, "description": "a war aborted before whose cause has changed displaces the running land operation when its border gain is at least this many times the running war's; a war never fought starts beside the running one when its border gain per enemy division facing it is at least this many times the running war's"},
         "threat": {},
         "why": {"type": "string"}
       },

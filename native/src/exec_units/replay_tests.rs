@@ -2055,8 +2055,8 @@ fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
 /// the exclave's army holding 3 of its divisions (the other 8 in the largest army elsewhere): its
 /// need is met in the first lead hour from armies outside any group, each donor keeping one; a
 /// read two days later showing those divisions in the holder sends nothing more. With its
-/// general's limit at 4 it is short: by the odds a line that thin over the whole stretch breaks,
-/// so its front holds the coastal state and the row names the state left.
+/// general's limit at 4 it is short: the row names the shortage and its front still covers every
+/// state of the stretch; a front standing over part of the stretch is drawn again over all of it.
 #[test]
 fn a_stretch_holder_is_sized_in_the_lead_and_never_sent_a_transfer_twice() {
     let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
@@ -2133,9 +2133,22 @@ fn a_stretch_holder_is_sized_in_the_lead_and_never_sent_a_transfer_twice() {
     let s3 = rec3.iter().find(|r| r["kind"] == "stretch_sized").unwrap();
     eprintln!("[short] {s3}");
     assert_eq!(s3["short"].as_u64().unwrap(), need - 4);
-    assert_eq!(s3["front_states"], json!([5]), "the coastal state held");
-    assert_eq!(s3["left"], json!([763]), "the state left is named");
-    assert!(all3.iter().any(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == "Army 1" && o.args["own_states"] == json!([5])));
+    assert_eq!(s3["front_states"], json!([5, 763]), "short, the front still covers every state of the stretch");
+    assert_eq!(s3["left"], json!([]), "no state is left unlined");
+    assert!(all3.iter().any(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == "Army 1" && o.args["own_states"] == json!([5, 763])));
+    // a live bed: the holder stood on a one-province front over one state of the stretch for 20
+    // days; a front over part of the stretch is drawn again over all of it
+    let mut part = bed.clone();
+    for r in part["reads"].as_array_mut().unwrap() {
+        for a in r["armies"]["armies"].as_array_mut().unwrap() {
+            if a["army"] == "Army 1" {
+                a["plan"] = json!([{"id": 3, "kind": "front", "line": {"states": [763], "ids": [3384]}}]);
+            }
+        }
+    }
+    let (_, _, all4, _) = run_war_bed(&part);
+    let fronts: Vec<&Value> = all4.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == "Army 1").map(|(_, o)| &o.args["own_states"]).collect();
+    assert!(!fronts.is_empty() && fronts.iter().all(|s| **s == json!([5, 763])), "the partial front is redrawn over the whole stretch: {fronts:?}");
 }
 
 /// THE ATTRIBUTION ROWS AND THE DIAGNOSTIC PLAIN WAR PATH, on both recorded war beds' full read
