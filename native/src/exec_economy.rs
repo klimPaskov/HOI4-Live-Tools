@@ -10,6 +10,26 @@ use std::collections::BTreeMap;
 type GameHour = i64;
 
 const ECONOMY: &str = "hoi4_economy";
+/// the factory counts validated against the top bar (preferred over the economy's trigger counts)
+const INDUSTRY: &str = "hoi4_industry";
+/// the strategic resources per day (memory read)
+const RESOURCES: &str = "hoi4_resources";
+
+/// One `resource_need` row per strategic resource the production lines lack (available below
+/// needed), for the operation layer, the planner picture and the trade decision. `states` (the
+/// states that hold it within reach) is null until a state resource read is wired: never guessed.
+pub fn resource_needs(hour: GameHour, resources: &Value) -> Vec<Value> {
+    let (y, m) = year_month(hour);
+    resources["resources"].as_array().into_iter().flatten().filter_map(|r| {
+        let id = r["id"].as_str().or(r["name"].as_str())?;
+        let need = r["needed_by_production"].as_f64()?;
+        let have = r["available_for_production"].as_f64().unwrap_or(0.0);
+        (need - have > 0.0).then(|| json!({"kind": "resource_need", "by": "pool:economy", "chose": {"id": id},
+            "date": format!("{y}.{m}"), "resource": id, "deficit": need - have, "needed": need, "available": have,
+            "states": Value::Null,
+            "why": format!("{id}: the lines need {need:.0} a day, {have:.0} available: production output is cut")}))
+    }).collect()
+}
 
 /// (year, month) of a game hour (the calendar of `plan_predicate::date_hour`: 365-day years).
 pub fn year_month(hour: GameHour) -> (i64, i64) {
@@ -42,9 +62,10 @@ pub fn economy_row(
     construction: Option<&Value>,
 ) -> Value {
     let c = &economy["factory_trigger_count"];
-    let civ = c["civilian"].as_i64();
-    let mil = c["military"].as_i64();
-    let dock = c["naval"].as_i64();
+    let f = &economy["factories"];
+    let civ = f["civilian"].as_i64().or(c["civilian"].as_i64());
+    let mil = f["military"].as_i64().or(c["military"].as_i64());
+    let dock = f["dockyards"].as_i64().or(c["naval"].as_i64());
     let lines: Vec<Value> = production.and_then(|p| p["lines"].as_array().cloned()).unwrap_or_default();
     let on = |kind: &str| lines.iter().filter(|l| l["line_kind"] == json!(kind)).map(requested).sum::<i64>();
     let idle_of = |total: Option<i64>, kind: &str| match (total, production) {
@@ -103,7 +124,7 @@ impl Lane for EconomyLane {
     }
     fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
         if self.written != Some(year_month(pic.hour)) {
-            vec![(ECONOMY.to_string(), json!({}))]
+            [ECONOMY, INDUSTRY, RESOURCES].iter().map(|t| (t.to_string(), json!({}))).collect()
         } else {
             Vec::new()
         }
@@ -122,7 +143,15 @@ impl Lane for EconomyLane {
             return d;
         }
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
-            d.records.push(economy_row(pic.hour, e, pic.get("production"), pic.get("stockpile"), pic.get("construction")));
+            // the industry read's validated counts over the economy's trigger counts
+            let mut e = e.clone();
+            if let Some(f) = pic.extra(INDUSTRY, &json!({})).map(|i| i["factories"].clone()).filter(|f| f.is_object()) {
+                e["factories"] = f;
+            }
+            d.records.push(economy_row(pic.hour, &e, pic.get("production"), pic.get("stockpile"), pic.get("construction")));
+            if let Some(r) = pic.extra(RESOURCES, &json!({})) {
+                d.records.extend(resource_needs(pic.hour, r));
+            }
             self.written = Some(now);
         }
         d
@@ -163,6 +192,15 @@ mod tests {
         assert_eq!(r["deficits"]["infantry_equipment"]["deficit"], 800.0);
         assert_eq!(r["deficit_families"], 1);
         assert_eq!(r["stockpile_total"], 400.0);
+        // the industry read's validated counts win
+        let mut both = economy.clone();
+        both["factories"] = json!({"civilian": 36, "military": 45, "dockyards": 10});
+        assert_eq!(economy_row(h, &both, None, None, None)["civilian"], 36);
+        let res = json!({"resources": [{"id": "steel", "needed_by_production": 90.0, "available_for_production": 60.0},
+            {"id": "oil", "needed_by_production": 10.0, "available_for_production": 40.0}]});
+        let n = resource_needs(h, &res);
+        assert_eq!(n.len(), 1);
+        assert_eq!((n[0]["resource"].clone(), n[0]["deficit"].clone()), (json!("steel"), json!(30.0)));
         // without a lines read the idle counts are unknown, never zero
         let r = economy_row(h, &economy, None, None, None);
         assert!(r["idle"]["military"].is_null());
