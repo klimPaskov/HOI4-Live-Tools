@@ -39,7 +39,7 @@ pub struct GroupFacts {
 }
 
 /// The tools that reshape an army (its divisions change army or group).
-const RESHAPE: [&str; 3] = ["hoi4_army_merge", "hoi4_army_detach", "hoi4_army_group_create"];
+const RESHAPE: [&str; 2] = ["hoi4_army_merge", "hoi4_army_detach"];
 
 impl GroupFacts {
     /// From an armies read body (`hoi4_armies`), and the groups whose front we sent (not refused).
@@ -109,8 +109,8 @@ pub fn blocked(tool: &str, args: &Value, f: &GroupFacts) -> Option<(String, Stri
     // AN ARMY WHOSE OWN PLAN STANDS IS NOT RESHAPED (a live bed: 9 detaches and 8 merges inside
     // the attacking armies between their execute and two days later, planning at execution
     // 0.08-0.26), unless an army the order names is in a computed emergency
-    if RESHAPE.contains(&tool) && !names.iter().any(|a| f.emergency.contains(a)) {
-        if let Some(a) = names.iter().find(|a| f.army_planned.contains(*a)) {
+    if RESHAPE.contains(&tool) {
+        if let Some(a) = names.iter().find(|a| f.army_planned.contains(*a) && !f.emergency.contains(*a)) {
             return Some((a.clone(), "its own plan".to_string()));
         }
     }
@@ -217,7 +217,6 @@ mod tests {
             ("hoi4_army_merge", json!({"source": "C1", "target": "D1"})),
             ("hoi4_army_detach", json!({"army": "C1", "into": "D1", "divisions": ["x"]})),
             ("hoi4_army_detach", json!({"army": "D1", "into": "C1", "divisions": ["x"]})),
-            ("hoi4_army_group_create", json!({"armies": ["C1"], "group": "G2"})),
         ] {
             assert!(blocked(tool, &args, &f).is_some(), "{tool} {args}");
         }
@@ -230,8 +229,11 @@ mod tests {
         ] {
             assert!(blocked(tool, &args, &f).is_none(), "{tool} {args}");
         }
-        // a computed emergency on the receiving army lets the reinforcement through
+        // a computed emergency on the planned army itself lets its reshaping through; a planned
+        // donor to an army in emergency keeps its divisions
         f.emergency.insert("D1".into());
+        assert!(blocked("hoi4_army_detach", &json!({"army": "C1", "into": "D1", "divisions": ["x"]}), &f).is_some());
+        f.emergency.insert("C1".into());
         assert!(blocked("hoi4_army_detach", &json!({"army": "C1", "into": "D1", "divisions": ["x"]}), &f).is_none());
     }
 }
