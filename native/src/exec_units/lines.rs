@@ -1258,8 +1258,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         }
         let line: BTreeSet<super::world::ProvId> = w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter())
             .filter(|o| o.kind == "front").flat_map(|o| o.provinces.iter().copied()).collect();
-        let next = if off.is_none() { next_objective(w, p, &line, ledger.objective_out.get(g), &others) } else { None };
-        if off.is_none() {
+        // (while a re-plan is under way it owns the group's offensive: the objective path and the
+        // re-plan sending in turn made each other's cause new and both went every hour on a bed)
+        let replanning = ledger.replan.contains_key(g);
+        let next = if off.is_none() && !replanning { next_objective(w, p, &line, ledger.objective_out.get(g), &others) } else { None };
+        if off.is_none() && !replanning {
             let Some(obj) = next.as_ref().map(|n| n.0).or(p.objective) else {
                 records.push(json!({"kind": "fault", "fault": "group_without_objective", "code": "group_without_objective", "operation": p.op,
                     "group": g, "hour": hour, "reason": "at war with a group front and no enemy state to attack"}));
