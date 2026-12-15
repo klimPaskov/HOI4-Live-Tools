@@ -625,6 +625,15 @@ class Updater:
         mil = pk.military_view(snap, self.run_dir)
         if mil:
             packet["military"] = mil
+        # the war as it is now: capitulations with their date, own and enemy surrender, fronts, idle divisions at war,
+        # the plan's operations with their phase and due state (warfacts.view)
+        from . import warfacts as wf
+        if getattr(self, "_phases", None) is None:
+            self._phases = wf.PhaseReader()
+        war = wf.view(plan, snap, self._phases.read(pk.record_path(self.run_dir)))
+        if war:
+            packet["war"] = war
+            write_json(os.path.join(self.dir, "war.json"), war)    # the strategist's stage packet reads it
         packet["strategic"] = sg.view(self.run_dir, plan)
         write_json(os.path.join(folder, "packet.full.json"), packet)
         self._full_packet = packet

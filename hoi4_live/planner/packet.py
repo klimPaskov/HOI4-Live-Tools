@@ -31,6 +31,10 @@ construction_fallback_any_own_state, vp_targets, training_rules, stockpile_targe
 Rules:
 * choose from the menus; every number you write comes from a menu or the state, never from memory;
 * fix what the triggers name first; keep the default pick unless you can say why another option is better;
+* "war" is the war as read now: an enemy listed capitulated is beaten (never plan to finish it), "idle" counts the
+  divisions at war standing next to no enemy and in no executing plan, "fronts" the own and enemy divisions per
+  hostile neighbour, "operations" each plan operation's phase and due state; own_surrender near its limit loses
+  the war;
 * never list again what the state shows done; keep the ids of items you do not change;
 * never re-propose what the ledger shows failed or refused: its "why" holds the validator's error lines; answer
   them or choose another way;

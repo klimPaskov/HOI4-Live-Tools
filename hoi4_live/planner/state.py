@@ -21,6 +21,10 @@ replay); `snapshot()` returns the compact state:
     fill_low           {army: {"day", "fill"}} from the feed's equipment_fill_low
     signals            {reason: last day} for every other feed reason the triggers use
     phase              the executor's current phase id
+    capitulated        enemy tags hoi4_wars reports capitulated (wars.capitulated or a war's enemy_capitulated)
+    war_facts          hoi4_wars, compact (warfacts.from_wars): per enemy capitulated / since / surrender progress, own
+                       surrender progress, fronts (own and enemy divisions per hostile neighbour), contact states
+    idle               divisions idle at war (warfacts.idle): not next to any enemy and not in an executing plan
     events             feed changes not yet taken by take_events()
 
 Nothing is guessed: a value no read has given stays None.
@@ -95,6 +99,8 @@ class StateBuilder:
         self.decisions_unplanned = None
         self.phase = None
         self.lines = {}
+        self.war_facts = None    # hoi4_wars, compact (warfacts.from_wars)
+        self.capitulated_on = {}   # {tag: the first game date a read showed it capitulated}
         self._seen = set()
         self._events = []
 
@@ -226,6 +232,7 @@ class StateBuilder:
             if not name:
                 continue
             planning = row.get("planning") or {}
+            # states: {state id: divisions of this army standing there} (the idle count needs where they stand)
             out[name] = {"divisions": row.get("division_count"), "planning": planning.get("mean"),
                          "executing": row.get("plan_executing"), "states": row.get("states")}
             old = self.armies.get(name) or {}
@@ -246,6 +253,12 @@ class StateBuilder:
         if body.get("wars") is not None:
             self.wars = enemies
             self.wars_known = True
+
+    def _wars(self, body, args):
+        from .warfacts import from_wars
+        facts = from_wars(body, self.date, self.capitulated_on)
+        if facts is not None:
+            self.war_facts = facts
 
     def _production_lines(self, body, args):
         lines = {}
@@ -337,4 +350,11 @@ class StateBuilder:
             "armies": self.armies, "shortages": self.shortages, "fill_low": self.fill_low,
             "signals": dict(self.signals), "phase": self.phase, "lines": dict(self.lines),
             "politics_report": self.politics_report, "decisions_unplanned": self.decisions_unplanned,
+            "capitulated": sorted((self.war_facts or {}).get("capitulated") or []),
+            "war_facts": self.war_facts, "idle": _idle(self.war_facts, self.armies),
         }
+
+
+def _idle(war_facts, armies):
+    from .warfacts import idle
+    return idle(war_facts, armies)

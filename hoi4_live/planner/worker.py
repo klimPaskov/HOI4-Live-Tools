@@ -40,7 +40,9 @@ FAILURE_REASONS = ("refused", "order_given_up")
 
 def _reads(plan, snap):
     enemies = sorted(set((plan.get("war") or {}).get("enemies") or []) | set(snap.get("wars") or []))
+    # hoi4_wars: capitulations, surrender progress, fronts and contact states (warfacts.from_wars)
     out = [("hoi4_overview", {}), ("hoi4_economy", {}), ("hoi4_armies", {"threat": False}), ("hoi4_war_stats", {}),
+           ("hoi4_wars", {}),
            ("hoi4_production_lines", {}), ("hoi4_technology_list", {"available": True, "limit": 100}),
            ("hoi4_research", {"limit": 100})]
     # the own country's states too: the next objective is picked from what borders them (adapt.next_objective)
