@@ -405,6 +405,15 @@ pub fn with_image_mark<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+thread_local! {
+    static MISS_READS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+/// This thread's reads an image did not hold (answered by the live process) since the last call: (count, ms).
+pub fn take_miss_reads() -> (u64, f64) {
+    let (n, ns) = MISS_READS.with(|c| c.replace((0, 0)));
+    (n, ns as f64 / 1e6)
+}
+
 /// A `Process` that answers reads from an image, a miss from the live process.
 pub struct ImageProcess<'a> {
     pub image: &'a Image,
@@ -431,7 +440,10 @@ impl<'a> ImageProcess<'a> {
 impl ReadMemory for ImageProcess<'_> {
     fn read(&self, address: u64, size: usize) -> Result<Vec<u8>> {
         if let Some(i) = self.image.index(address, size) {
-            self.image.hit[i].store(true, Ordering::Relaxed);
+            // a load first: readers on several threads keep the flag's line shared instead of writing it each read
+            if !self.image.hit[i].load(Ordering::Relaxed) {
+                self.image.hit[i].store(true, Ordering::Relaxed);
+            }
             if let Some(t) = self.trace.borrow_mut().as_mut() {
                 t.reads.insert((address, size as u32));
             }
@@ -442,7 +454,14 @@ impl ReadMemory for ImageProcess<'_> {
         if let Some(t) = self.trace.borrow_mut().as_mut() {
             t.incomplete = true;
         }
-        self.live.read(address, size)
+        let t = std::time::Instant::now();
+        let out = self.live.read(address, size);
+        let ns = u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        MISS_READS.with(|c| {
+            let (n, total) = c.get();
+            c.set((n + 1, total.saturating_add(ns)));
+        });
+        out
     }
     fn string_abi(&self) -> StringAbi {
         self.live.string_abi()
