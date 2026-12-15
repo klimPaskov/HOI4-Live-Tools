@@ -201,6 +201,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
+/// The launch rule of the invasion lane: whether a landing is advantageous now (pure).
+#[path = "plan_invasion_assess.rs"]
+pub(crate) mod assess;
+
 /// Losses per enemy tag: (own, enemy), in men.
 pub(super) type Losses = BTreeMap<String, (f64, f64)>;
 
@@ -1023,24 +1027,43 @@ fn invasion_fleet(
                 "invasion {id}: {fname} route region {region}: {ok} {why}"
             ));
         }
+        // the launch rule found the route's dominance short on a one-region route: the strongest
+        // task force engages there (strike force) while the others patrol (a strike force's
+        // dominance decays per extra region, so longer routes keep patrolling)
+        let contest = route.len() == 1
+            && note_of(state, &format!("invasion_assess:{id}"))
+            .is_some_and(|n| n.contains("dominance"));
+        let strongest = surface
+            .iter()
+            .max_by(|a, b| strength(a).unwrap_or(0.0).total_cmp(&strength(b).unwrap_or(0.0)))
+            .map(|tf| text(&tf["task_force"]).to_string());
         for tf in surface {
             let name = text(&tf["task_force"]).to_string();
             let mission = tf["mission"]["name"].as_str().unwrap_or("").to_string();
-            if name.is_empty()
-                || mission == "patrol"
-                || state.skipped(now, "navtf", &name)
-                || state.done.contains_key(&format!("inv:{id}:tf:{name}"))
-            {
+            let want = if contest && strongest.as_deref() == Some(name.as_str()) {
+                "strike_force"
+            } else {
+                "patrol"
+            };
+            let strike_key = format!("inv:{id}:tfs:{name}");
+            let given = state.done.contains_key(&format!("inv:{id}:tf:{name}"))
+                && state.done.contains_key(&strike_key) == (want == "strike_force");
+            if name.is_empty() || mission == want || state.skipped(now, "navtf", &name) || given {
                 continue;
             }
             let (ok, why) = state.act(
                 tools,
                 lease,
                 "hoi4_fleet_mission",
-                json!({"task_force": name, "mission": "patrol"}),
+                json!({"task_force": name, "mission": want}),
                 "ni",
             )?;
             if ok || code(&why) == "nothing_to_change" {
+                if want == "strike_force" {
+                    state.done.insert(strike_key, now);
+                } else {
+                    state.done.remove(&strike_key);
+                }
                 state.done.insert(format!("inv:{id}:tf:{name}"), now);
                 if !mission.is_empty() {
                     state
@@ -1304,6 +1327,7 @@ fn invasion_route(
 fn invasion_gates(
     state: &mut State,
     tools: &dyn Tools,
+    plan: &Value,
     id: &str,
     entry: &Value,
     divisions: i64,
@@ -1320,6 +1344,21 @@ fn invasion_gates(
             }
             t => return Some(format!("execute_when {}", t.label())),
         }
+    }
+    // THE LAUNCH RULE at the execution: the route's dominance, the air, the convoys and the beach
+    let verdict = assess_invasion(
+        state,
+        tools,
+        plan,
+        id,
+        entry,
+        None,
+        Some(divisions),
+        assess::Stage::Execute,
+        now,
+    );
+    if !verdict.go {
+        return Some(format!("not yet: {}", verdict.shortfall.join("; ")));
     }
     if gates.is_object() || !list(entry, "route_regions").is_empty() {
         let (need, per) = reserve_convoys(state, id, entry, divisions);
@@ -1372,6 +1411,198 @@ fn invasion_gates(
     None
 }
 
+/// The launch rule's inputs for one invasion entry, from the reads a player has (see `assess`):
+/// enemy divisions seen in the target state (hoi4_wars), the divisions the landing armies can
+/// carry (at START armies holding a front count for nothing; at EXECUTE the landing armies'
+/// `divisions`), the dominance of each `route_regions` region (hoi4_fleets), air superiority
+/// over `air_regions` (hoi4_air_regions, the lowest), free convoys (EXECUTE), the target's victory
+/// points and port (hoi4_states) and the plan's prior `prior_when`.
+#[allow(clippy::too_many_arguments)]
+fn assess_inputs(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    entry: &Value,
+    roster: Option<&Value>,
+    divisions: Option<i64>,
+    now: GameHour,
+) -> assess::Inputs {
+    let target = entry["target_state"].as_i64().unwrap_or(0);
+    let from = entry["from_state"].as_i64().unwrap_or(0);
+    let defenders_seen = match cached(state, tools, "hoi4_wars", &json!({}), now) {
+        Some(w) if w["enemy_divisions_by_province"].is_object() => {
+            Ok(assess::defenders_seen(&w, target))
+        }
+        Some(_) => Err("hoi4_wars reads no seen enemy divisions".to_string()),
+        None => Err("hoi4_wars unreadable".to_string()),
+    };
+    let mut on_front = Vec::new();
+    let landable = match (divisions, roster) {
+        (Some(d), _) => d,
+        (None, Some(roster)) => {
+            let (_, cap, _) = invasion_capacity(state, tools, plan, now);
+            let planned = strings(entry, "armies");
+            let mut n = 0;
+            for h in &planned {
+                let name = landing_army(state, id, h);
+                let row = army_row(roster, &name)
+                    .cloned()
+                    .or_else(|| fallback_landing_force(state, plan, roster, from, &planned));
+                let Some(row) = row else { continue };
+                // an army ATTACKING (its plan executing) is left out: the operation needs it; an
+                // army holding a line gives the landing its divisions (the start detaches them up
+                // to the cap into their own army, the line keeps the rest) and is named in the row
+                if row["plan_executing"] == json!(true) {
+                    on_front.push(text(&row["army"]).to_string());
+                    continue;
+                }
+                if row["battle_plan_orders"].as_i64().unwrap_or(0) > 0 {
+                    on_front.push(text(&row["army"]).to_string());
+                }
+                n += row["division_count"].as_i64().unwrap_or(0).min(cap.max(1));
+            }
+            n
+        }
+        (None, None) => 0,
+    };
+    let fleets = tools.call("hoi4_fleets", &json!({})).ok();
+    let dominance = list(entry, "route_regions")
+        .iter()
+        .map(|r| (assess::region_label(r), assess::dominance_of(fleets.as_ref(), r)))
+        .collect();
+    let regions: Vec<i64> = list(entry, "air_regions")
+        .iter()
+        .filter_map(Value::as_i64)
+        .collect();
+    let air = if regions.is_empty() {
+        Err("the row names no air_regions".to_string())
+    } else {
+        match tools.call("hoi4_air_regions", &json!({})) {
+            Ok(read) => regions
+                .iter()
+                .map(|r| crate::plan_predicate::air_superiority_of(&read, *r))
+                .try_fold(1.0f64, |m, v| v.map(|x| m.min(x))),
+            Err(e) => Err(format!("hoi4_air_regions unreadable: {}", e.message)),
+        }
+    };
+    let convoys = match divisions {
+        Some(d) => {
+            let (need, _) = reserve_convoys(state, id, entry, d);
+            tools
+                .call("hoi4_convoys", &json!({}))
+                .ok()
+                .and_then(|r| r["convoys"]["free"].as_f64())
+                .map(|free| (free, need))
+                .filter(|(_, need)| *need > 0.0)
+        }
+        None => None,
+    };
+    let worth = cached(state, tools, "hoi4_states", &json!({"query": target.to_string()}), now)
+        .and_then(|r| assess::worth(&r, target));
+    let prior = if entry["prior_when"].is_null() {
+        Truth::True
+    } else {
+        when_holds(state, tools, &entry["prior_when"], now)
+    };
+    assess::Inputs {
+        defenders_seen,
+        landable,
+        on_front,
+        dominance,
+        air,
+        convoys,
+        worth,
+        prior,
+    }
+}
+
+/// The launch rule for one entry at one stage: the verdict, its `invasion_assessment` feed row when
+/// the decision or its shortfall changed, and the lane's note.
+#[allow(clippy::too_many_arguments)]
+fn assess_invasion(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    entry: &Value,
+    roster: Option<&Value>,
+    divisions: Option<i64>,
+    stage: assess::Stage,
+    now: GameHour,
+) -> assess::Verdict {
+    let inputs = assess_inputs(state, tools, plan, id, entry, roster, divisions, now);
+    let verdict = assess::assess(&inputs, &assess::Thresholds::from_plan(plan), stage);
+    let target = entry["target_state"].as_i64().unwrap_or(0);
+    let row = assess::row(id, target, &inputs, &verdict, stage);
+    let key = format!("invasion_assess:{id}");
+    let sig = format!("{} {}", row["decision"], row["shortfall"]);
+    if note_of(state, &key) != Some(sig.as_str()) {
+        crate::watch::feed().note("invasion_assessment", false, row);
+        set_note(state, &key, sig);
+    }
+    verdict
+}
+
+/// After a landing, the port first: the first landing army moves on the target state's port
+/// another country still holds (hoi4_army_move with province_id), once; reinforcement and supply
+/// go through it. Done-memory `inv:<id>:port` (also when the state has no port to take).
+fn take_port(
+    state: &mut State,
+    tools: &dyn Tools,
+    entry: &Value,
+    id: &str,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let key = format!("inv:{id}:port");
+    if !state.done.contains_key(&format!("inv:{id}:landed"))
+        || state.done.contains_key(&key)
+        || state.skipped(now, "invport", id)
+    {
+        return Ok(None);
+    }
+    let Some(target) = entry["target_state"].as_i64() else {
+        return Ok(None);
+    };
+    let me = tools
+        .call("hoi4_overview", &json!({}))
+        .map(|o| text(&o["player"]).to_string())
+        .unwrap_or_default();
+    let read = cached(state, tools, "hoi4_states", &json!({"query": target.to_string()}), now);
+    let (Some(read), false) = (read, me.is_empty()) else {
+        state.skip(now, "invport", id, DAY);
+        return Ok(None);
+    };
+    let Some(port) = assess::port_to_take(&read, target, &me) else {
+        state.done.insert(key, now);
+        return Ok(None);
+    };
+    let Some(army) = strings(entry, "armies")
+        .first()
+        .map(|h| landing_army(state, id, h))
+    else {
+        state.done.insert(key, now);
+        return Ok(None);
+    };
+    let (ok, why) = state.act(
+        tools,
+        lease,
+        "hoi4_army_move",
+        json!({"army": army, "state_id": target, "province_id": port}),
+        "if",
+    )?;
+    if ok {
+        state.done.insert(key, now);
+    } else {
+        state.skip(now, "invport", id, DAY);
+    }
+    note(state, &format!("invasion:{id}"), format!("{army} takes the port {port}: {ok}"));
+    Ok(Some(format!(
+        "invasion {id}: {army} to the port {port} of state {target} first: {ok} {why}"
+    )))
+}
+
 /// After a landing (`follow_up`): `reinforce` armies cross to the taken state once
 /// (hoi4_army_move; with a port held the game ships them by convoy without dominance, research
 /// I9), and for `watch_days` (default 30) the beachhead is checked once a game day: lost (the
@@ -1389,11 +1620,14 @@ fn invasion_follow_up(
     now: GameHour,
 ) -> Result<Option<String>> {
     for (i, entry) in list(plan, "invasions").iter().enumerate() {
+        let id = invasion_key(entry, i);
+        if let Some(line) = take_port(state, tools, entry, &id, lease, now)? {
+            return Ok(Some(line));
+        }
         let follow = &entry["follow_up"];
         if !follow.is_object() {
             continue;
         }
-        let id = invasion_key(entry, i);
         let Some(&landed_at) = state.done.get(&format!("inv:{id}:landed")) else {
             continue;
         };
@@ -1673,6 +1907,8 @@ fn invasion_lane(
         Some(active) => active,
         None => {
             let mut start = None;
+            // read once for the launch rule of every entry whose `when` holds
+            let mut roster: Option<Option<Value>> = None;
             for (i, e) in entries.iter().enumerate() {
                 let id = invasion_key(e, i);
                 restart_aborted(state, &id, now);
@@ -1681,6 +1917,33 @@ fn invasion_lane(
                 }
                 match when_holds(state, tools, &e["when"], now) {
                     Truth::True => {
+                        // THE LAUNCH RULE: the force is committed only when the beach is weak
+                        // against what the free armies can land, whatever the date
+                        let read = roster
+                            .get_or_insert_with(|| {
+                                tools.call("hoi4_armies", &json!({"threat": false})).ok()
+                            })
+                            .clone();
+                        let v = assess_invasion(
+                            state,
+                            tools,
+                            plan,
+                            &id,
+                            e,
+                            read.as_ref(),
+                            None,
+                            assess::Stage::Start,
+                            now,
+                        );
+                        // a roster read without its army list is unread: the start goes on
+                        if read.as_ref().is_some_and(|r| r["armies"].is_array()) && !v.go {
+                            note(
+                                state,
+                                &format!("invasion:{id}"),
+                                format!("not yet: {}", v.shortfall.join("; ")),
+                            );
+                            continue;
+                        }
                         start = Some((id, e.clone()));
                         break;
                     }
@@ -2019,7 +2282,7 @@ fn invasion_lane(
                 .filter_map(|a| army_row(&roster, a))
                 .filter_map(|r| r["division_count"].as_i64())
                 .sum();
-            let hold = invasion_gates(state, tools, &id, &entry, divisions, now);
+            let hold = invasion_gates(state, tools, plan, &id, &entry, divisions, now);
             let declared = state.done.get(&format!("inv:{id}:declared")).copied();
             let ready_from = ready_at.max(declared.unwrap_or(0));
             if let Some(wait) = &hold {
@@ -2405,6 +2668,21 @@ fn invasion_lane(
                 .unwrap_or(0),
         );
         let mut args = json!({"state_id": beach, "army": army, "source_state_id": from});
+        // the landing goes by its NAMED DIVISIONS (the game's own command, no battle-plan bar):
+        // the army's divisions as hoi4_armies lists them, at the plan cap
+        let named: Vec<Value> = army_row(&roster, army)
+            .and_then(|r| r["divisions"].as_array())
+            .map(|d| {
+                d.iter()
+                    .filter(|x| x.as_str().is_some_and(|s| s.len() == 17))
+                    .take(cap.clamp(1, 40) as usize)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !named.is_empty() {
+            args["divisions"] = json!(named);
+        }
         // the plan's landing province is aimed at first (t297l3: the tool's own pick, the
         // coastal province nearest the screen centre, was not kept)
         if let Some(p) = province.filter(|_| beach == target) {
@@ -7981,7 +8259,8 @@ mod tests {
             invasion_step(clocked(state, now), &tools, &declared, "l", now).unwrap()
         };
         assert_eq!(at(&mut state, 201), None);
-        assert!(state.military.notes["invasion:weser"].contains("convoys 10 free of 24 needed"));
+        // the launch rule at the execution names the shortfall and its lane
+        assert!(state.military.notes["invasion:weser"].contains("convoys 10 free < 24 needed"));
         // convoys there; the route was patrolled long enough (route since day 0): execute
         tools.reply("hoi4_convoys", json!({"convoys": {"free": 30.0}}));
         assert_eq!(
@@ -9068,8 +9347,10 @@ mod tests {
             invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap(),
             None
         );
+        // the launch rule refuses the start: nothing on the map can land
         assert!(state.military.notes["invasion:x"]
-            .starts_with("waiting for Missing: not on the map and no free army"));
+            .starts_with("not yet: landable: no free division"));
+        assert!(!state.done.contains_key("inv:x:start"));
         assert!(actions(&tools).is_empty());
     }
 
