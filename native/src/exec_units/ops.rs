@@ -808,11 +808,14 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
 
 /// Operations from plan rows `operations[]` (the existing plan format: id, enemies, formations[]
 /// .army, front.own_states, offensive.axis / target_line, execute_on). Rows already known keep
-/// their state.
+/// their state; one not yet due takes the row's current `prepare_from` (an adapted plan moves it).
 pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
     for row in plan["operations"].as_array().into_iter().flatten() {
         let Some(id) = row["id"].as_str() else { continue };
-        if known.iter().any(|o| o.id == id) {
+        if let Some(o) = known.iter_mut().find(|o| o.id == id) {
+            if !o.due {
+                o.prepare_from = row["prepare_from"].clone();
+            }
             continue;
         }
         let states = |v: &Value| -> Vec<StateId> {
@@ -1604,6 +1607,63 @@ mod tests {
         let out = lane_hour(&mut known, &w, &m, &["F".to_string()]);
         assert!(known[2].due && !known[1].due, "south due (capitulated:E holds, F's declaration due); north waits for its date");
         assert!(of(&out, "op_later_south") > 0 && of(&out, "op_later_north") == 0);
+    }
+
+    #[test]
+    fn an_operation_whose_enemies_capitulated_never_restarts() {
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        known.truncate(1);
+        w.hour = start;
+        lane_hour(&mut known, &w, &m, &[]);
+        assert!(known[0].due && known[0].owns());
+        // E capitulated but stays among the enemies (the wars read keeps it): `at_war_with:E` holds
+        w.capitulated.insert("E".into());
+        for d in 1..200 {
+            w.hour = start + d * DAY;
+            let out = lane_hour(&mut known, &w, &m, &[]);
+            assert_eq!(known[0].phase, Phase::Done, "day {d}: {:?}", known[0].log);
+            assert!(out.claims.is_empty() && out.armies_want.is_empty(), "day {d}");
+            assert!(propose_for(&w, &m, &known, w.hour, &["E".to_string()], DISPLACE_RATIO).is_none(), "no computed war on a capitulated enemy, day {d}");
+        }
+        assert_eq!(known[0].records.iter().filter(|r| r["kind"] == "operation_ended").count(), 1);
+        // the lane drops a done operation after its record days; the plan row comes back not due
+        // and never wakes against a capitulated enemy
+        known.clear();
+        from_plan(&campaign_rows(), &mut known, w.hour);
+        known.truncate(1);
+        for d in 0..60 {
+            w.hour += DAY;
+            let out = lane_hour(&mut known, &w, &m, &[]);
+            assert!(!known[0].due && out.claims.is_empty() && out.armies_want.is_empty(), "day {d}");
+        }
+    }
+
+    #[test]
+    fn claims_of_an_operation_not_due_leave_its_divisions_free_for_the_allocator() {
+        use crate::exec_units::alloc::{allocate, AllocParams, Task};
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        known.remove(0);
+        w.hour = start;
+        let out = lane_hour(&mut known, &w, &m, &[]);
+        assert!(known.iter().all(|o| !o.due));
+        assert!(out.claims.is_empty());
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))), "no division is an operation's while none is due");
+        // the same rows due: their claims are what the allocator subtracts
+        let soon = vec!["F".to_string()];
+        w.capitulated.insert("E".into());
+        let out = lane_hour(&mut known, &w, &m, &soon);
+        assert!(known[1].due && !out.claims.is_empty());
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        assert_eq!(a.task.values().filter(|t| matches!(t, Task::Op(..))).count(), out.claims.len());
     }
 
     #[test]
