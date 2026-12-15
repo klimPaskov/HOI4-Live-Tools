@@ -3385,7 +3385,7 @@ fn peace_rank(rows: &[Value]) -> Vec<i64> {
     };
     let mut ranked: Vec<(usize, &Value)> = rows.iter().enumerate().collect();
     ranked.sort_by(|(i, a), (j, b)| {
-        let (a, b) = (worth(*a), worth(*b));
+        let (a, b) = (worth(a), worth(b));
         b.0.total_cmp(&a.0)
             .then(b.1.total_cmp(&a.1))
             .then(b.2.total_cmp(&a.2))
