@@ -268,6 +268,14 @@ def military_view(snap, run_dir=None, rows=8):
     (shape chosen with value and runner-up, invasion assessments, odds, overrules) from RUN/full/decision_record.jsonl,
     and the scorecard gaps from the benchmark file HOI4_BENCHMARKS names. Absent parts are absent, never invented."""
     out = {k: snap[k] for k in MILITARY_SNAP if snap.get(k) not in (None, [], {})}
+    if run_dir:
+        # the runtime's daily picture (fronts with odds, operations, losses, surrender) where the snapshot has none
+        try:
+            with open(os.path.join(run_dir, "planner", "strategy", "picture.json"), encoding="utf-8") as f:
+                rp = (json.load(f) or {}).get("picture") or {}
+            out.update({k: rp[k] for k in MILITARY_SNAP if k not in out and rp.get(k) not in (None, [], {})})
+        except (OSError, ValueError, AttributeError):
+            pass
     econ = {k: snap[k] for k in ECONOMY_SNAP if snap.get(k) not in (None, [], {})}
     if econ:
         out["economy"] = econ
