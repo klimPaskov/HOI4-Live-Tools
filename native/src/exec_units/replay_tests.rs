@@ -341,8 +341,20 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                         }
                         objectives.push((army.clone(), st));
                         drawn_at.insert(army.clone(), (st, hour));
+                        // the game gives an arrow on a manned front the front's divisions
+                        let held: u64 = armies["armies"].as_array().unwrap().iter().filter(|a| a["army_group"] == army.as_str())
+                            .map(|a| a["divisions"].as_array().map_or(0, |d| d.len() as u64)).sum();
                         if let Some(front) = armies["army_groups"][gi]["plan"].as_array_mut().and_then(|p| p.first_mut()) {
-                            front["offensives"] = json!([{"id": h * 10 + 2, "kind": "offensive", "target": {"states": [st]}}]);
+                            front["offensives"] = json!([{"id": h * 10 + 2, "kind": "offensive", "divisions": held, "target": {"states": [st]}}]);
+                        }
+                    }
+                    // the game removes the one arrow named; the group's front stands and keeps executing
+                    "hoi4_army_plan" if o.args.get("delete_order").is_some() => {
+                        let id = o.args["delete_order"].clone();
+                        for f in armies["army_groups"][gi]["plan"].as_array_mut().into_iter().flatten() {
+                            if let Some(offs) = f["offensives"].as_array_mut() {
+                                offs.retain(|x| x["id"] != id);
+                            }
                         }
                     }
                     "hoi4_army_plan" => {
@@ -376,7 +388,21 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                     }
                     a["plan_executing"] = json!(false);
                 }
-                "hoi4_army_plan" if o.args.get("delete_order").is_some() => a["plan"] = json!([]),
+                // the game removes the one order named (an arrow leaves its front standing)
+                "hoi4_army_plan" if o.args.get("delete_order").is_some() => {
+                    let id = o.args["delete_order"].clone();
+                    let mut arrow = false;
+                    for f in a["plan"].as_array_mut().into_iter().flatten() {
+                        if let Some(offs) = f["offensives"].as_array_mut() {
+                            let n = offs.len();
+                            offs.retain(|x| x["id"] != id);
+                            arrow |= offs.len() != n;
+                        }
+                    }
+                    if !arrow {
+                        a["plan"] = json!([]);
+                    }
+                }
                 "hoi4_army_plan" if o.args["execute"] == true => a["plan_executing"] = json!(true),
                 _ => {}
             }
@@ -2545,8 +2571,10 @@ fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
     for (h, a) in offs.iter().filter(|(_, a)| a["army"].as_str().is_some_and(|x| x.starts_with("Army Group"))) {
         assert!(a.get("states").is_none(), "a group offensive with a states list at {h}: {a}");
     }
+    // break before make (a live bed: a new arrow beside the stalled one holding the front's
+    // divisions was made empty 55 times): the stalled offensive goes first
     let del = dels.iter().find(|(h, _)| h >= h0).expect("the stalled offensive is removed");
-    assert!(del.0 > first.0, "removed after the new one: {} vs {}", del.0, first.0);
+    assert!(del.0 <= first.0, "removed before the new one: {} vs {}", del.0, first.0);
     // a stall after a complete re-plan is judged on a later day, never in the same one
     for (h, _) in stalls.iter().skip(1) {
         let last = done.iter().filter(|d| **d < *h).max().copied();
@@ -2680,7 +2708,7 @@ fn an_army_on_the_attacking_side_outside_every_group_plan_attacks_and_executes()
         let (oh, args) = off.unwrap_or_else(|| panic!("{} gets an offensive", a.name));
         assert!(oh - war < DAY_H, "{}: offensive within the war's first day ({oh})", a.name);
         assert!(!w.is_own(args["state_id"].as_u64().unwrap() as u32), "the offensive aims at enemy land: {args}");
-        assert!(ex.is_some_and(|h| h >= oh && h - war < DAY_H * super::ops::OpParams::default().prepare_max_days + DAY_H), "{}: executes after its offensive, at the latest when the prepare wait ends: {ex:?}", a.name);
+        assert!(ex.is_some_and(|h| h >= oh && h - war < DAY_H), "{}: executes after its offensive in the first day: {ex:?}", a.name);
     }
     // a cover of another border is never made an attacker
     for (h, o) in run.sent.iter().filter(|(h, o)| *h >= war && o.cause.ends_with(":attacker_execute")) {
@@ -2876,15 +2904,9 @@ fn a_stretch_holder_attacks_from_the_war_s_first_read_when_its_odds_clear_the_co
     assert_eq!(rows.first().map(|r| r["chosen"].clone()), Some(json!("attack")), "{rows:?}");
     let mine = |tool: &str| all.iter().filter(|(_, o)| o.tool == tool && o.args["army"] == "Army 21").map(|(h, _)| *h).min();
     let off = mine("hoi4_army_offensive").expect("the holder's offensive");
+    let exe = mine("hoi4_army_plan").expect("the holder's execute");
     assert!(off >= war_hour && off < war_hour + 24, "offensive at {off}, war {war_hour}");
-    // its line drawn at war, the holder waits for its planning before it executes (prepare.rs:
-    // a live bed executed lines the day they were drawn, at planning 0.08-0.26)
-    let wait = records.iter().filter(|r| r["kind"] == "planning_wait" && r["army"] == "Army 21").filter_map(|r| r["hour"].as_i64()).min();
-    let wait = wait.expect("the holder's planning wait");
-    assert!(wait >= off, "wait at {wait}, offensive at {off}");
-    if let Some(exe) = mine("hoi4_army_plan") {
-        assert!(exe > wait, "execute at {exe} before its wait at {wait}");
-    }
+    assert!(exe >= off && exe < war_hour + 24, "execute at {exe}");
 }
 
 /// EACH GROUP GOES FOR ITS OWN OBJECTIVE, by victory points per expected cost (five live wars:

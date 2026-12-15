@@ -89,6 +89,10 @@ pub struct OpParams {
     /// defence odds under which an army's war segment is an emergency: Prepare neither stops nor
     /// holds it (`units.prepare.emergency_defend`)
     pub emergency_defend: f64,
+    /// its armies stand in an army group (or it has one army): the group is part of the
+    /// operation, and an army that attacks is busy for the structure, so it starts grouped;
+    /// the latest date overrides it like its other gates
+    pub grouped: bool,
     pub breakthrough_max_days: i64,
     pub close_max_days: i64,
     pub reduce_max_days: i64,
@@ -123,6 +127,7 @@ impl Default for OpParams {
             planning_cap: planning_figure(None).max,
             planning_gain: planning_figure(None).gain,
             emergency_defend: super::prepare::EMERGENCY_DEFEND,
+            grouped: true,
             breakthrough_max_days: 30,
             close_max_days: 30,
             reduce_max_days: 30,
@@ -614,7 +619,7 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
                 Some(true) => {
                     let waited = op.days(hour) >= p.prepare_max_days && !p.decisive;
                     let left = (p.prepare_max_days - op.days(hour)).max(0) as f64;
-                    let gates = supply >= p.min_supply && air_ok;
+                    let gates = supply >= p.min_supply && air_ok && p.grouped;
                     match prepare_odds(&axis_segs, m, &p, left) {
                         // no war segment on its axes reads odds: nothing to wait for but its gates
                         None => {
@@ -630,6 +635,14 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
                                     "odds_now": o.now, "planning": o.planning, "line": p.attack_line, "segment": o.segment, "days_waited": op.days(hour), "reason": why,
                                     "rejected": [{"option": "wait", "why": "the odds already clear the line: waiting costs the war its tempo"}]}));
                                 op.to(Phase::Breakthrough, hour, why);
+                            } else {
+                                let day = hour.div_euclid(DAY);
+                                if !op.log.iter().any(|(h, l)| h.div_euclid(DAY) == day && l.starts_with("prepare gates")) {
+                                    let why = format!("prepare gates: odds {:.2} clear the line {:.2}; waits for supply {supply:.2} (min {:.2}), air {air_ok}, grouped {}", o.now, p.attack_line, p.min_supply, p.grouped);
+                                    op.log.push((hour, why.clone()));
+                                    op.records.push(json!({"kind": "prepare_wait", "operation": op.id, "hour": hour, "chosen": "wait", "odds_now": o.now,
+                                        "line": p.attack_line, "supply": supply, "air": air_ok, "grouped": p.grouped, "reason": why}));
+                                }
                             }
                         }
                         // the odds would not clear the line by the latest date (or planning stopped
@@ -1583,7 +1596,9 @@ mod tests {
         let mut known = Vec::new();
         from_plan(&campaign_rows(), &mut known, start);
         assert_eq!(known.len(), 3);
-        let of = |out: &OpsOut, id: &str| -> usize {
+        // the synthetic line never breaks: the due operation's breakthrough clock is not under test
+        known[0].params.breakthrough_max_days = 1000;
+        let of =|out: &OpsOut, id: &str| -> usize {
             out.claims.values().filter(|(o, _)| o == id).count() + out.armies_want.values().filter(|(_, why)| why.starts_with(&format!("{id}:"))).count()
         };
         // a simulated year at war with E: the later operations claim and stop nothing

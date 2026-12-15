@@ -701,6 +701,8 @@ impl UnitsLane {
             op.params.planning_gain = prep.gain;
             op.params.prepare_max_days = max_days;
             op.params.emergency_defend = prep.emergency_defend;
+            let present: Vec<&super::world::Army> = op.armies().iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
+            op.params.grouped = op.kind != Kind::Land || present.len() < 2 || present.iter().all(|a| a.group.is_some());
             if op.kind == Kind::Sea && op.owns() && !self.mem.sea.contains_key(&op.id) {
                 let row = plan["operations"].as_array().into_iter().flatten().find(|r| r["id"].as_str() == Some(op.id.as_str()));
                 self.mem.sea.insert(op.id.clone(), row.map(SeaOp::from_row).unwrap_or_default());
@@ -1613,7 +1615,9 @@ mod tests {
         assert_eq!(eval(&json!("at_war_with:E"), &w), Some(true));
         assert_eq!(eval(&json!("at_war_with:X"), &w), Some(false));
         assert_eq!(eval(&json!({"all": ["at_war_with:E", "controls_state:1"]}), &w), Some(true));
-        assert_eq!(eval(&json!({"any": ["controls_state:1001", "date >= 1940.1.1"]}), &w), None);
+        assert_eq!(eval(&json!({"any": ["controls_state:1001", "focus_completed:X"]}), &w), None);
+        assert_eq!(eval(&json!({"any": ["controls_state:1001", "date >= 1940.1.1"]}), &w), Some(false));
+        assert_eq!(eval(&json!("capitulated:E"), &w), Some(false));
         assert_eq!(go_of(&json!("date >= 1"), &w, &json!({"units": {"go": {"op": true}}}), "op"), Some(true));
     }
 
