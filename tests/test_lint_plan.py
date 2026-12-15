@@ -110,7 +110,7 @@ EXECUTOR_RULES = {"planning_wait", "supply_floor", "pocket_threshold", "advance_
                   # an operation's command (plan_structure.rs, plan_operation.rs prepare; L34)
                   "operation_command", "tick_read_once", "border_invariant", "still_game_hold",
                   "unmade_pause_resumed", "control_hold", "batch_budget", "guard_answered",
-                  "owed_turn", "newest_mission"}
+                  "owed_turn", "newest_mission", "invasion_assessment"}
 
 
 class Lessons(unittest.TestCase):
