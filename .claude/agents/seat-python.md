@@ -20,6 +20,8 @@ file current (branch, sha, proven, left, next command); at about 100k tokens com
 Never: touch the game or processes, `ps aux`, push, read the stream folder, run cargo outside cargo_locked.sh.
 
 Continuity (a later coordinator session cannot message you; it continues your work from files only):
+- Every time you write (STATE heading, COMMITTED/done stamps, SEAT-REPORTS, halt files) is a time you read with `date` in this session; never
+  write an estimated or planned time as a fact. <work>/c10/loop/timecheck.py fails on a time later than the file's own mtime or on out-of-order report lines.
 - Every report (done, RED, blocked, stopped) is also one line appended to <work>/c10/loop/SEAT-REPORTS.txt (read `date` first):
   `YYYY-MM-DD HH:MM | <seat id> | <branch> <sha or -> | <one-line result> | <handover file>`.
 - Your handover file is named after your branch or area (STATE-<branch-or-area>.md), never a seat letter; never write a STATE file you
