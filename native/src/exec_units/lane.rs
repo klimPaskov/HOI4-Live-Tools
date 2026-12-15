@@ -206,6 +206,27 @@ fn eval(c: &Value, w: &World) -> Option<bool> {
     }
 }
 
+/// The cause of a stretch holder's front order (its operation and the states it covers).
+fn stretch_front_cause(st: &super::stretch::Stretch, front: &[u32]) -> String {
+    format!("{}:stretch:{:?}", st.op, front)
+}
+
+/// A stretch holder's front stands: a front of the army over every state of the stretch, or a
+/// front over part of it after our order over the whole stretch was applied (the game draws the
+/// line where the border lets it; the same order is not sent again for that).
+fn stretch_fronted(army: &super::world::Army, st: &super::stretch::Stretch, ledger: &Ledger) -> bool {
+    let fronts = || army.orders.iter().filter(|o| o.kind == "front");
+    if fronts().any(|o| st.states.iter().all(|s| o.states.contains(s))) {
+        return true;
+    }
+    let whole: Vec<u32> = st.states.iter().copied().collect();
+    let applied = ledger
+        .sent
+        .get(&format!("army:{}|stretch_front", army.name))
+        .is_some_and(|s| s.state == control::SentState::Applied && s.cause == stretch_front_cause(st, &whole));
+    applied && fronts().any(|o| o.states.iter().any(|s| st.states.contains(s)))
+}
+
 fn all<'a>(it: impl Iterator<Item = &'a Value>, w: &World) -> Option<bool> {
     let v: Vec<Option<bool>> = it.map(|x| eval(x, w)).collect();
     if v.contains(&Some(false)) {
@@ -1342,7 +1363,7 @@ impl UnitsLane {
         for st in &stretches {
             let Some(a) = &st.army else { continue };
             let Some(army) = w.army_index.get(a).map(|i| &w.armies[*i]) else { continue };
-            let fronted = army.orders.iter().any(|o| o.kind == "front" && o.states.iter().any(|s| st.states.contains(s)));
+            let fronted = stretch_fronted(army, st, &self.mem.ledger);
             let best = m
                 .segments
                 .iter()
@@ -1365,13 +1386,15 @@ impl UnitsLane {
         for st in &stretches {
             let Some(a) = &st.army else { continue };
             let Some(army) = w.army_index.get(a).map(|i| &w.armies[*i]) else { continue };
-            if army.orders.iter().any(|o| o.kind == "front" && o.states.iter().any(|s| st.states.contains(s))) {
+            // a front over part of the stretch is drawn again over all of it (a one-province front
+            // left the rest unlined and the holder idle)
+            if stretch_fronted(army, st, &self.mem.ledger) {
                 continue;
             }
-            // its front covers what the divisions it will have can hold (all of it when the need is met)
+            // its front covers every state of the stretch
             let front: Vec<u32> = sized.get(a).map_or_else(|| st.states.iter().copied().collect(), |z| z.front_states.clone());
             let key = format!("army:{a}|stretch_front");
-            let cause = format!("{}:stretch:{:?}", st.op, front);
+            let cause = stretch_front_cause(st, &front);
             if !self.mem.ledger.may_send_after(&key, &cause, hour, DAY) {
                 continue;
             }
