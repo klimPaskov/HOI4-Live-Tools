@@ -940,6 +940,37 @@ fn daily_rows_count_game_days_on_reads_that_skip_hours() {
     assert_eq!(shares, days.len(), "one shares row a game day read");
 }
 
+/// THE STRUCTURE FAULT HAS A RESPONDER: once `structure_not_formed` stands the plan's rebuild
+/// days, the structure's sent orders are forgotten (a `structure_rebuilt` row) and the structure
+/// is proposed again from the current fronts; without the key the default is two days.
+#[test]
+fn structure_not_formed_is_answered_by_a_rebuild() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/decl_group_1939.json")).unwrap();
+    let t0 = 60_791_152i64;
+    for (plan, first_day) in [(json!({"units": {"structure_rebuild_days": 1}}), 1i64), (json!({}), 2)] {
+        let mut lane = UnitsLane::default();
+        let mut rebuilt: Vec<i64> = Vec::new();
+        let mut structure_after = 0;
+        for k in 0..15 {
+            let hour = t0 + 5 * k;
+            let pic = read_picture(hour, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+            let r = lane.decide(&pic, &plan, &[]);
+            for x in r.records.iter().filter(|x| x["kind"] == "structure_rebuilt") {
+                rebuilt.push(x["days"].as_i64().unwrap());
+                let forgotten = x["forgotten"].as_array().unwrap();
+                assert!(forgotten.iter().all(|k| !lane.mem.ledger.sent.contains_key(k.as_str().unwrap()) || lane.mem.ledger.sent[k.as_str().unwrap()].hour == hour),
+                    "a forgotten structure order is gone or sent again this hour: {x}");
+            }
+            if !rebuilt.is_empty() {
+                structure_after += r.orders.iter().filter(|o| matches!(o.tool.as_str(), "hoi4_army_group_create" | "hoi4_army_merge" | "hoi4_army_detach")).count();
+            }
+        }
+        eprintln!("[structure rebuild] plan {plan}: rebuilt at days {rebuilt:?}; structure orders after {structure_after}");
+        assert_eq!(rebuilt.first().copied(), Some(first_day), "the first rebuild comes at the rebuild days");
+        assert!(structure_after > 0, "the structure is proposed again after the rebuild");
+    }
+}
+
 /// A GROUP ARMY ON ITS OWN FRONT GETS NO ORDER OF ITS OWN while the group's plan stands (a live
 /// bed: per-army orders beside the group emptied its roots): no delete, front, offensive or
 /// execute names it; the group's own orders carry the war.
