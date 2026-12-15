@@ -112,7 +112,7 @@ EXECUTOR_RULES = {"planning_wait", "sea_theatre", "supply_floor", "pocket_thresh
                   "unmade_pause_resumed", "control_hold", "batch_budget", "guard_answered",
                   "owed_turn", "newest_mission", "invasion_assessment", "lane_turn_bound",
                   # an arrow's break before its make (exec_units/lines.rs arrow_clear; L45)
-                  "arrow_clear"}
+                  "arrow_clear", "arrow_cause", "offensive_no_divisions"}
 
 
 class Lessons(unittest.TestCase):
