@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 /// The plan's thresholds (`manage.invasion_assess`); the defaults are the schema's.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Thresholds {
+pub(crate) struct Thresholds {
     /// divisions landed per defending division seen (an amphibious attack fights at a penalty)
     pub landable_per_defender: f64,
     /// defending divisions assumed per state when none are seen (no vision is no empty beach)
@@ -53,7 +53,7 @@ impl Thresholds {
 
 /// What the player sees for one landing.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Inputs {
+pub(crate) struct Inputs {
     /// enemy divisions seen in the target state (Ok(None): the map read shows none there; Err: unread)
     pub defenders_seen: Result<Option<f64>, String>,
     /// divisions the landing can carry: per landing army min(its divisions, the plan cap), armies
@@ -74,13 +74,13 @@ pub(super) struct Inputs {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stage {
+pub(crate) enum Stage {
     Start,
     Execute,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Verdict {
+pub(crate) struct Verdict {
     pub go: bool,
     /// what is short, in the words a lane acts on (empty when `go`)
     pub shortfall: Vec<String>,
@@ -93,7 +93,7 @@ pub(super) struct Verdict {
 }
 
 /// The lane that removes each kind of shortfall.
-pub(super) const ACTS: [(&str, &str); 5] = [
+pub(crate) const ACTS: [(&str, &str); 5] = [
     ("landable", "units: free divisions or a landing force formed from the reserve; research: the invasion techs raise the plan cap"),
     ("value", "none: a target not worth a landing is left to the land war"),
     ("dominance", "invasion fleet: the task forces on the route regions (patrol, then naval superiority); dockyards"),
@@ -110,7 +110,7 @@ fn defenders(i: &Inputs, t: &Thresholds) -> (f64, &'static str) {
     }
 }
 
-pub(super) fn assess(i: &Inputs, t: &Thresholds, stage: Stage) -> Verdict {
+pub(crate) fn assess(i: &Inputs, t: &Thresholds, stage: Stage) -> Verdict {
     let mut short = Vec::new();
     let mut unread = Vec::new();
     let (def, basis) = defenders(i, t);
@@ -187,7 +187,7 @@ pub(super) fn assess(i: &Inputs, t: &Thresholds, stage: Stage) -> Verdict {
 }
 
 /// The feed row `invasion_assessment` (one per change of decision).
-pub(super) fn row(id: &str, target: i64, i: &Inputs, v: &Verdict, stage: Stage) -> Value {
+pub(crate) fn row(id: &str, target: i64, i: &Inputs, v: &Verdict, stage: Stage) -> Value {
     let dominance: serde_json::Map<String, Value> = i
         .dominance
         .iter()
@@ -214,12 +214,12 @@ pub(super) fn row(id: &str, target: i64, i: &Inputs, v: &Verdict, stage: Stage) 
 
 /// The read inputs from tool answers (pure): seen defenders from a hoi4_wars read, the worth from
 /// the target's hoi4_states row, dominance per route region from a hoi4_fleets read.
-pub(super) fn defenders_seen(wars: &Value, target: i64) -> Option<f64> {
+pub(crate) fn defenders_seen(wars: &Value, target: i64) -> Option<f64> {
     let per = wars["enemy_divisions_by_province"][target.to_string()].as_object()?;
     Some(per.values().filter_map(Value::as_f64).sum())
 }
 
-pub(super) fn worth(states: &Value, target: i64) -> Option<(f64, bool)> {
+pub(crate) fn worth(states: &Value, target: i64) -> Option<(f64, bool)> {
     let row = states["states"]
         .as_array()
         .and_then(|a| a.iter().find(|r| r["state_id"].as_i64() == Some(target)))?;
@@ -238,7 +238,7 @@ pub(super) fn worth(states: &Value, target: i64) -> Option<(f64, bool)> {
 /// After a landing, the port of the target state another country still controls (the one with
 /// the most victory points first): reinforcement and supply go through a port, so the landed
 /// armies take it before they expand. None when the state has no port or every port is ours.
-pub(super) fn port_to_take(states: &Value, target: i64, me: &str) -> Option<i64> {
+pub(crate) fn port_to_take(states: &Value, target: i64, me: &str) -> Option<i64> {
     let row = states["states"]
         .as_array()?
         .iter()
@@ -256,7 +256,7 @@ pub(super) fn port_to_take(states: &Value, target: i64, me: &str) -> Option<i64>
 }
 
 /// A route region as the plan names it (a name, an id, or {"region": ..}) -> its dominance share.
-pub(super) fn dominance_of(fleets: Option<&Value>, region: &Value) -> Result<f64, String> {
+pub(crate) fn dominance_of(fleets: Option<&Value>, region: &Value) -> Result<f64, String> {
     let key = match region {
         Value::Object(o) => o.get("region").cloned().unwrap_or(Value::Null),
         v => v.clone(),
@@ -289,7 +289,7 @@ pub(super) fn dominance_of(fleets: Option<&Value>, region: &Value) -> Result<f64
 }
 
 /// The name a route region is reported under.
-pub(super) fn region_label(region: &Value) -> String {
+pub(crate) fn region_label(region: &Value) -> String {
     match region {
         Value::String(s) => s.clone(),
         Value::Object(o) => o

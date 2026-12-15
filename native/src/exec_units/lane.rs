@@ -120,6 +120,12 @@ pub struct UnitsMemory {
     pub attribution: BTreeMap<String, (u64, u64, String)>,
     pub attribution_day: Option<GameHour>,
     pub ports: super::stretch::Ports,
+    /// the strategist's directives as priors, their acks, answers and the daily picture
+    pub directives: super::directives::Steer,
+    /// army creations posted (hour, state): the layout's day bound and its unsettled count
+    pub creates: Vec<(GameHour, super::world::StateId)>,
+    /// states whose waiting divisions were reported (once each)
+    pub layout_waits: BTreeSet<super::world::StateId>,
 }
 
 /// One hour's report (one `[units]` row in native.stderr and the live feed's groups).
@@ -709,6 +715,7 @@ impl UnitsLane {
         let stats = pic.extra_of("hoi4_war_stats").next();
         let me = w.player.clone().unwrap_or_default();
         let ap_assess = super::assess::AssessParams::default();
+        self.mem.directives.hour(plan, &w, &m, &mut self.mem.ops, pic, hour, fp.attack_confidence, &mut rep.records);
         for op in self.mem.ops.iter_mut() {
             if op.kind == Kind::Sea && op.owns() && !self.mem.sea.contains_key(&op.id) {
                 let row = plan["operations"].as_array().into_iter().flatten().find(|r| r["id"].as_str() == Some(op.id.as_str()));
@@ -723,6 +730,9 @@ impl UnitsLane {
                 }
             }
             let mut go = go_of(&op.go, &w, plan, &op.id);
+            if op.phase == Phase::Prepare && self.mem.directives.waits(&op.id) {
+                go = Some(false);
+            }
             if op.phase == Phase::Prepare && go == Some(true) {
                 if let Err(why) = theatre::ground_ready(op, &m, &tp) {
                     op.log.push((hour, format!("waits: {why}")));
@@ -844,6 +854,7 @@ impl UnitsLane {
         }
         ap.planned_war.extend(ops::declared_enemies(plan));
         ap.planned_war.extend(self.mem.ops.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().cloned()));
+        self.mem.directives.alloc(&mut ap);
         let rerun = match &self.mem.alloc {
             None => true,
             Some(a) => {
@@ -1183,6 +1194,20 @@ impl UnitsLane {
                 }
                 _ => true,
             });
+            // an army whose plan is drawn or executing is not reshaped: a merge or a detach from
+            // or into it resets its divisions' planning (live beds: attacks executed at planning
+            // 0.08-0.26 after detaches and merges inside the attacking armies)
+            if super::layout::LayoutParams::from_plan(plan).keep_planned_armies {
+                sp.orders.retain(|(o, why)| match o {
+                    StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. }
+                        if super::layout::planned(&w, from) || super::layout::planned(&w, into) =>
+                    {
+                        self.mem.held_structure.push(format!("{from} -> {into} held: an army of it has its plan drawn or executing: {why}"));
+                        false
+                    }
+                    _ => true,
+                });
+            }
             if !border.is_empty() {
                 let stands = |n: &str| w.army_index.get(n).map(|i| w.armies[*i].states.keys().copied().collect::<BTreeSet<u32>>()).unwrap_or_default();
                 sp.orders.retain(|(o, why)| {
@@ -1554,7 +1579,7 @@ impl UnitsLane {
         // fallback lines behind weak war segments, and divisions outside every army: once per cause
         // the ledger decides (pending never again; applied after a game week; never ran after a day)
         let settle = 7 * DAY;
-        let once = |rep: &mut HourReport, ledger: &mut Ledger, key: String, cause: String, tool: &str, args: Value, objects: Vec<String>| {
+        let once = |rep: &mut HourReport, ledger: &mut Ledger, key: String, cause: String, tool: &str, args: Value, objects: Vec<String>, settle: GameHour| {
             if !ledger.may_send(&key, &cause, hour, settle) {
                 return;
             }
@@ -1574,19 +1599,39 @@ impl UnitsLane {
                 if !w.army_index.get(&army).is_some_and(|i| w.armies[*i].commander.is_some()) {
                     continue;
                 }
-                once(&mut rep, &mut self.mem.ledger, format!("army:{army}|fallback"), cause, "hoi4_army_fallback", json!({"army": army, "states": states}), vec![format!("army:{army}")]);
+                once(&mut rep, &mut self.mem.ledger, format!("army:{army}|fallback"), cause, "hoi4_army_fallback", json!({"army": army, "states": states}), vec![format!("army:{army}")], settle);
             }
         }
         if offered("assign", &caps).is_ok() {
             // divisions outside every army: where an army stands in the state they are folded
-            // into it; where none does, an army is created from them (the game's own alert names
-            // hoi4_army_create; the 1939 start has no army at all)
-            for (state, n) in theatre::unassigned_states(&w) {
-                let army_here = w.armies.iter().any(|a| a.states.contains_key(&state) && !a.divs.is_empty());
-                let tool = if army_here { "hoi4_army_assign" } else { "hoi4_army_create" };
-                once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}"), tool,
-                    json!({"state_id": state}), vec![format!("state:{state}")]);
-                let _ = n;
+            // into it; where none does, an army is created only while the layout lacks one
+            // (super::layout: armies by the divisions they lead, a few a game day, the biggest
+            // stacks first; the game's own alert names hoi4_army_create; a start may have no army)
+            let lp = super::layout::LayoutParams::from_plan(plan);
+            let shown = |s: &super::world::StateId| w.armies.iter().any(|a| a.states.contains_key(s) && !a.divs.is_empty());
+            self.mem.creates.retain(|(h, _)| hour - *h < DAY.max(lp.recreate_hours()));
+            let today = self.mem.creates.iter().filter(|(h, _)| hour - *h < DAY).count();
+            let unsettled = self.mem.creates.iter().filter(|(h, s)| hour - *h < DAY && !shown(s)).count();
+            for fold in super::layout::unassigned(&w, &lp, unsettled, today) {
+                match fold {
+                    super::layout::Fold::Assign(state) => once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}"),
+                        "hoi4_army_assign", json!({"state_id": state}), vec![format!("state:{state}")], settle),
+                    super::layout::Fold::Join(state, army) => once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}:{army}"),
+                        "hoi4_army_assign", json!({"state_id": state, "army": army}), vec![format!("state:{state}"), format!("army:{army}")], settle),
+                    super::layout::Fold::Create(state) => {
+                        let key = format!("state:{state}|unassigned");
+                        if self.mem.ledger.may_send(&key, &format!("unassigned:{state}"), hour, lp.recreate_hours()) {
+                            self.mem.creates.push((hour, state));
+                        }
+                        once(&mut rep, &mut self.mem.ledger, key, format!("unassigned:{state}"),
+                            "hoi4_army_create", json!({"state_id": state}), vec![format!("state:{state}")], lp.recreate_hours());
+                    }
+                    super::layout::Fold::Wait(state, why) => {
+                        if self.mem.layout_waits.insert(state) {
+                            rep.records.push(json!({"kind": "army_layout", "hour": hour, "chosen": "wait", "state": state, "reason": why}));
+                        }
+                    }
+                }
             }
         }
         let t_end = t0.elapsed().as_secs_f64() * 1e3;
