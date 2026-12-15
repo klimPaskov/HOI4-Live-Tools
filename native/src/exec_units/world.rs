@@ -190,11 +190,18 @@ pub struct TemplateFacts {
     pub marines: bool,
     /// march speed [km/h] (the template's maximum_speed, from the sim or plan rows), when known
     pub speed: Option<f64>,
+    /// the template's hardness (0..1, from the sim), when known
+    pub hardness: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct TemplateBook {
     pub by_name: HashMap<String, TemplateFacts>,
+    /// the exact statistics of own templates (`hoi4_sim op=division` stats) with the hour read:
+    /// what mobile.rs classes the templates by
+    pub real: HashMap<String, (GameHour, Value)>,
+    /// the hour of the last mobile rows (mobile.rs, once a game day)
+    pub mobile_row_hour: Option<GameHour>,
 }
 
 impl TemplateBook {
@@ -211,6 +218,7 @@ impl TemplateBook {
                 paratroopers: false,
                 marines: false,
                 speed: None,
+                hardness: None,
             })
     }
 
@@ -231,6 +239,7 @@ impl TemplateBook {
                         paratroopers: v["paratroopers"].as_bool().unwrap_or(false),
                         marines: v["marines"].as_bool().unwrap_or(false),
                         speed: v["speed"].as_f64().or(v["maximum_speed"].as_f64()).filter(|x| *x > 0.0),
+                        hardness: v["hardness"].as_f64(),
                     },
                 );
             }
@@ -776,7 +785,9 @@ impl World {
                     .filter_map(|d| Some((d["id"].as_str()?.to_string(), d["org"].as_f64().unwrap_or(0.0))))
                     .collect(),
                 org_mean: s["org_engaged_mean"].as_f64(),
-                hours_until_broken: s["hours_until_broken"].as_f64(),
+                // the recent loss rate (the last two reads) before the battle's average: a battle
+                // turning shows in it first (hoi4_battles hours_until_broken_recent)
+                hours_until_broken: s["hours_until_broken_recent"].as_f64().or(s["hours_until_broken"].as_f64()),
                 engaged: s["engaged"].as_u64().unwrap_or(0) as u32,
                 reserve: s["reserve"].as_u64().unwrap_or(0) as u32,
             };

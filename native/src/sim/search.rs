@@ -614,6 +614,9 @@ pub fn call(host: &dyn Host, g: &Game, args: &Map<String, Value>, live: bool) ->
         "record": record,
         "cite": format!("templates[].why of the plan row that takes the layout: \"hoi4_sim {record}\" (the record holds the operation, the frontier and the files' hashes)"),
     });
+    if let Some((n, r, ic, w)) = &incumbent {
+        out["incumbent"] = json!({"template": n, "r": r, "frontage_ic": ic, "width": w});
+    }
     if args.get("detail").and_then(Value::as_bool).unwrap_or(false) {
         out["candidates"] = json!(shown
             .iter()

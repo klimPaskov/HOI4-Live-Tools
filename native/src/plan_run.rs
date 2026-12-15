@@ -481,6 +481,8 @@ pub use plan_speed::note_agent_speed;
 // One spending order per experience pool (plan key `xp_budget`).
 #[path = "plan_xp.rs"]
 mod plan_xp;
+#[path = "plan_template_gain.rs"]
+mod plan_template_gain;
 // Idle sinks spent by the evaluators' ranking unless the plan saves with a date (`idle_sinks`).
 #[path = "plan_sinks.rs"]
 mod plan_sinks;

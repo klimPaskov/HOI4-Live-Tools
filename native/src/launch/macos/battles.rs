@@ -17,9 +17,16 @@
 //!   `+0xe0` the divisions in the combat line, `+0xf8` the reserves waiting
 //!   for width (23 = 4 + 19 for an attack of 23 divisions into a forest);
 //!   `+0x128` `CCombatTactic` (`+0x10` key, e.g. tactic_shock); `+0x170` and
-//!   `+0x178` the organisation and strength damage the side has TAKEN since the
-//!   battle began (both grew every hour; the opponent's `+0x218` repeats this
-//!   side's `+0x170`).
+//!   `+0x178` the strength and organisation damage the side has TAKEN since the
+//!   battle began (labels corrected on 1.20.x, see SIDE_ORG_TAKEN). CUMULATIVE,
+//!   not per hour: on the recorded day reads of tests/replay/live-w18b every
+//!   counter of seven battles only grows over five reads (e.g. 7.7, 21.1, 36.4,
+//!   52.8, 67.6 over 35..198 hours) and its growth between two reads equals the
+//!   organisation and strength the side's divisions lost in that interval (the
+//!   per-interval identity of `counters_hold`). `org_damage_per_hour` is the
+//!   average over the battle; `org_damage_per_hour_recent` (battle_ends.rs) the
+//!   growth between the last two reads per hour. (The opponent's `+0x218`
+//!   repeats this side's `+0x170`.)
 //! - `CArmy` (division): `+0x1d8` i32 owner tag index, `+0x418` strength,
 //!   `+0x420` organisation (units.rs), `+0x468` planning (armies.rs), `+0x40`
 //!   supply ratio (supplymem.rs), `+0x1f0` location.
@@ -704,6 +711,7 @@ pub(super) fn battles(process: &dyn Process, args: &Map<String, Value>) -> Resul
         &map,
         rows,
     );
+    super::battle_ends::annotate(&mut out, &list, date, &country);
     out["counter_check"] = counter_check(&list);
     Ok(out)
 }

@@ -2410,6 +2410,19 @@ pub(super) struct EditWait {
     pub need: HashMap<String, f64>,
 }
 
+/// Game hours before an order refused by a window over the screen is tried again.
+const TRANSIENT_RETRY_HOURS: GameHour = 6;
+
+/// A refusal that says nothing about the order itself: an open event, another order's panel or
+/// the shared input in use, or a window that did not answer its first step. It is gone within
+/// hours.
+fn transient_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        "events_open" | "input_busy" | "ui_blocked" | "selection_lost" | "input_readback_failed"
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn edit_stock_short(
     state: &mut State,
@@ -2640,6 +2653,10 @@ fn templates_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // the fielded templates' improvement by army experience (computed layouts, plan_template_gain.rs)
+    if let Some(done) = super::plan_template_gain::step(state, tools, plan, lease, now)? {
+        return Ok(Some(done));
+    }
     let entries = list(plan, "templates");
     if entries.is_empty() {
         return Ok(None);
@@ -2927,7 +2944,13 @@ fn templates_step(
                     state.done.insert(format!("tplbusy:{near}"), now);
                 }
             }
-            let days = match super::plan_military::code(&why) {
+            let code = super::plan_military::code(&why);
+            // A window over the screen (an open event, another order's panel) refuses before any
+            // input: nothing about the template is wrong, so it is tried again within hours, not
+            // a week (LW-SEALION 1940: 5 of 5 edits refused events_open / a selection window and
+            // each one rested 7 days, so no template changed in the whole bed).
+            let days = match code {
+                _ if transient_refusal(code) => 0,
                 // short of army experience: the designer is not opened again for 30 game days
                 // (live 6 Dec 2026: t_fj at 67 of 120 opened it every round)
                 "insufficient_experience" => 30,
@@ -2939,7 +2962,12 @@ fn templates_step(
                 }
                 _ => 7,
             };
-            state.skip(now, "tpl", &key, days * DAY);
+            let rest = if days == 0 {
+                TRANSIENT_RETRY_HOURS
+            } else {
+                days * DAY
+            };
+            state.skip(now, "tpl", &key, rest);
         }
         if !extra.is_empty() {
             note(state, "templates", format!("{name}: {}", extra.join("; ")));
