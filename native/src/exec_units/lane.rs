@@ -910,7 +910,7 @@ impl UnitsLane {
                 "moved": a.moved, "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
                 "assumptions": {"hold_confidence": fp.hold_confidence, "quota_hysteresis": ap.quota_hysteresis,
                 "threat_from_enemy_reader": !w.threat.is_empty(), "caps": caps.as_ref().map(|c| c.len())}}));
-            for f in &a.faults {
+            for f in a.faults.iter().chain(&a.decisions) {
                 let mut f = f.clone();
                 f["hour"] = json!(hour);
                 rep.records.push(f);
