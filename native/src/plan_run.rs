@@ -6263,6 +6263,107 @@ fn dated_urgency(day: GameHour, latest: Option<GameHour>, now: GameHour) -> (u8,
     }
 }
 
+/// The plan rows the watch follows: every declaration of the diplomacy lane (dated or dated
+/// only by its condition) and every dated row of the other lanes (operations, landings); pure.
+fn watched_rows<'a>(plan: &'a Value, lanes: &[&'static str]) -> Vec<(&'static str, &'a Value)> {
+    let mut out: Vec<(&'static str, &'a Value)> = Vec::new();
+    for &name in lanes {
+        for row in lane_dated_rows(plan, name) {
+            out.push((name, row));
+        }
+        if name == "diplomacy" {
+            for row in plan["diplomacy"].as_array().into_iter().flatten() {
+                let declares = row["action"].as_str().is_some_and(|a| a.starts_with("declare"));
+                if declares && !out.iter().any(|(_, r)| std::ptr::eq(*r, row)) {
+                    out.push((name, row));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// THE ROW THAT NEVER COMES DUE SAYS WHY: once a game day, every watched plan row (see
+/// [`watched_rows`]) that is not done and whose `when` does not hold gets ONE decision row naming
+/// its unmet condition atoms with their readings now; a row past its `latest` that is not done is
+/// a fault row (`declaration_overdue` for a declaration, `row_overdue` otherwise), once per row,
+/// and wakes the planner. A campaign bed: the plan's first declaration never came due and nothing
+/// said so for 73 game days (no diplomacy row in the whole game). Returns the records to append.
+fn row_watch(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lanes: &[&'static str],
+    now: GameHour,
+) -> Vec<Value> {
+    let mut records = Vec::new();
+    for (name, row) in watched_rows(plan, lanes) {
+        let id = text(&row["id"]).to_string();
+        let key = format!("watch:{name}:{id}");
+        if state.sched.dated_held.get(&key).is_some_and(|at| at.div_euclid(DAY) == now.div_euclid(DAY)) {
+            continue;
+        }
+        let done = plan_affairs::row_done(state, name, row);
+        if done == Some(true) {
+            continue;
+        }
+        let when = &row["when"];
+        let holds = when.is_null() || judge(state, tools, when, now) == Truth::True;
+        let declares = row["action"].as_str().is_some_and(|a| a.starts_with("declare"));
+        let latest = plan_affairs::row_latest_day(row);
+        // a lane that keeps no done record: past its latest only while its condition still
+        // holds it back (an operation that ran is not overdue)
+        let overdue = latest.is_some_and(|l| now > l) && (done == Some(false) || !holds);
+        // judged once a game day per row, whatever it found
+        state.sched.dated_held.insert(key.clone(), now);
+        if holds && !overdue {
+            continue;
+        }
+        let unmet = if holds {
+            Vec::new()
+        } else {
+            let mut ctx = crate::plan_predicate::Ctx::new(tools, now);
+            ctx.phase = state.strategy.phase_id();
+            crate::plan_predicate::unmet_atoms(when, &mut ctx)
+        };
+        let planned = plan_affairs::row_planned_day(row);
+        let base = json!({"v": 1, "hour": now, "by": format!("lane:{name}"), "row": id,
+            "action": row["action"], "target": row["target"].as_str().or(row["country"].as_str()),
+            "expect": row["expect"], "latest": row["latest"], "planned": planned.map(hour_ymd),
+            "days_to_latest": latest.map(|l| (l - now) / DAY), "unmet": unmet});
+        let mut wait = base.clone();
+        wait["kind"] = json!("waits");
+        wait["why"] = json!(if unmet.is_empty() {
+            "its condition holds; the lane has not posted it".to_string()
+        } else {
+            format!(
+                "waits for {}",
+                unmet.iter().map(|u| format!("{} (now {})", text(&u["atom"]), u["now"])).collect::<Vec<_>>().join(", ")
+            )
+        });
+        let wait_why = text(&wait["why"]).to_string();
+        records.push(wait);
+        let fault_key = format!("overdue:{name}:{id}");
+        if overdue && !state.done.contains_key(&fault_key) {
+            state.done.insert(fault_key, now);
+            let fault = if declares { "declaration_overdue" } else { "row_overdue" };
+            let why = format!(
+                "{name} row {id} is past its latest ({}) and not done; {}",
+                text(&row["latest"]),
+                wait_why
+            );
+            let mut f = base.clone();
+            f["kind"] = json!("fault");
+            f["fault"] = json!(fault);
+            f["why"] = json!(why);
+            records.push(f.clone());
+            state.gave_up.push(json!({"code": "wake_player", "rule": fault,
+                "reason": format!("{fault}:{name}:{id}"), "message": why, "evidence": f}));
+        }
+    }
+    records
+}
+
 /// THE DATED ROW GOES FIRST: a lane holding a plan row whose planned day (its `when` date, its
 /// `war_day`, else the route's `expect`) has come, whose condition holds and that is not done
 /// (where its lane's memory says) takes the tick's first lane turn, input allowed, ahead of the
@@ -6282,10 +6383,13 @@ fn dated_turn(
     let war_first = plan["war"].is_object()
         && plan["war"]["enabled"] != json!(false)
         && plan["war"]["first"] != json!(false);
+    let all = lanes(plan, war_first);
+    let names: Vec<&'static str> = all.iter().map(|(n, _)| *n).collect();
+    let records = row_watch(state, tools, plan, &names, now);
+    crate::owners::append_records(state.issues.run_dir(), &records);
     if state.sched.events_blocked {
         return Ok(None);
     }
-    let all = lanes(plan, war_first);
     let mut due: Vec<((u8, GameHour), &'static str, String, Value)> = Vec::new();
     for &(name, _) in &all {
         if state.sched.tick_turned.contains(name) {

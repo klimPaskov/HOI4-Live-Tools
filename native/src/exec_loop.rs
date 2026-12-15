@@ -2474,6 +2474,7 @@ impl Core {
         if records.is_empty() {
             return;
         }
+        crate::exec_units::directives::mirror(path, records);
         let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
             return;
         };
