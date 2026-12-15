@@ -1632,6 +1632,44 @@ pub(super) fn plan_assign(
     })
 }
 
+/// As `plan_assign`, for a named army that stands elsewhere when the order goes by command (the
+/// in-process transfer moves the state's unassigned divisions into any own army; no selection on
+/// the map): the divisions join that army up to its room, never a new army.
+pub(super) fn plan_assign_remote(view: &Value, state: i32, target: &str, cap: usize) -> Result<AssignPlan> {
+    match plan_assign(view, state, Some(target), cap) {
+        Err(e) if e.code == "target_not_in_state" => {
+            let army = view["armies"].as_array().into_iter().flatten().find(|a| a["army"].as_str() == Some(target));
+            let total = army
+                .and_then(|a| a["division_count"].as_u64().map(|n| n as usize).or_else(|| a["divisions"].as_array().map(Vec::len)))
+                .unwrap_or(0);
+            let unassigned = view["unassigned_by_state"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["state_id"].as_i64() == Some(state as i64))
+                .filter_map(|row| row["divisions"].as_u64())
+                .sum::<u64>() as usize;
+            let room = cap.saturating_sub(total);
+            if room == 0 {
+                return Err(Error::new("army_full", format!("{target} already holds {total} divisions (cap {cap}). Nothing was sent.")));
+            }
+            let take = unassigned.min(room);
+            Ok(AssignPlan {
+                state,
+                mode: AssignMode::Absorb { army: target.to_string() },
+                unassigned,
+                take,
+                overflow: unassigned - take,
+                army_after: Some(total + take),
+                then_split: 0,
+                target_here: 0,
+                others_here: 0,
+            })
+        }
+        other => other,
+    }
+}
+
 /// How many of `state`'s unassigned divisions stand in a province where `army` stands too
 /// (`hoi4_armies` unassigned_by_state shared_with).
 pub(super) fn shared_with(view: &Value, state: i32, army: &str) -> usize {
