@@ -509,3 +509,76 @@ fn close_support_over_a_region_without_attacks_moves_to_one_with_them() {
     weigh(&mut axis, &BTreeMap::from([(4000, 3)]), &BTreeMap::new(), &BTreeMap::new());
     assert_eq!(axis[1], AxisRegion { region: -4000, target: 4000, contact: 0, our_pct: None, fight: 3 });
 }
+
+const LANDING: &str = include_str!("exec_air_fixtures/q81_sealion_landing.json");
+
+/// The Sea Lion bed's picture: England's landing states, France's bases ours, Germany's states.
+fn landing_geo(f: &Value) -> BTreeMap<i64, Geo> {
+    let mut g = geo_all(&fx());
+    g.extend(geo_of(&json!({"states": f["enemy"]})));
+    g.extend(geo_of(&json!({"states": f["occupied"]})));
+    g
+}
+
+/// q81 LW-SEALION-1940-07: a landing on England names its air region; the air lane flew nothing
+/// over it (its axis is the land front alone). Before the landing: fighters over the landing
+/// zone, from bases in range by the computed distance (none named), the rest on the front; a
+/// row whose condition is shown false takes nothing; after the landing: close support over the
+/// beachhead beside the fighters.
+#[test]
+fn a_landing_takes_fighters_over_its_zone_first_and_close_support_once_ashore() {
+    let f: Value = serde_json::from_str(LANDING).unwrap();
+    let mut geo = landing_geo(&f);
+    let now = crate::plan_predicate::date_hour("1940.7.10").unwrap();
+    let wings = wings_of(&f["air"]);
+    let fighters: i64 = wings.iter().filter(|w| w.role == Some("air_superiority")).map(|w| w.planes).sum();
+    // the plan's condition names a war not fought (shown false): no cover
+    let (rows, _) = invasion_rows(&f["plan"], &f["wars"], &geo, "GER", now, (fighters, 0), 0.5);
+    assert!(rows.is_empty(), "{rows:?}");
+    // its condition met (or one the picture cannot tell): the landing zone's air, once for both rows
+    let mut plan = f["plan"].clone();
+    for r in plan["invasions"].as_array_mut().unwrap() {
+        r["when"] = Value::Null;
+    }
+    let (rows, unread) = invasion_rows(&plan, &f["wars"], &geo, "GER", now, (fighters, 0), 0.5);
+    assert!(unread.is_empty());
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0].mission, rows[0].region, rows[0].base_state, rows[0].near), ("air_superiority", 1, None, Some(127)));
+    assert_eq!(rows[0].planes, (fighters as f64 * 0.5).ceil() as i64);
+    let usable: BTreeSet<i64> = own(&fx()).into_iter().chain(geo.iter().filter(|(_, g)| g.controller == "GER").map(|(s, _)| *s)).collect();
+    let bases = bases_of(&f["air"], &usable);
+    let axis = vec![AxisRegion { region: 19, target: 28, contact: 1, ..Default::default() }];
+    let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let km = f["air"]["km_per_pixel"].as_f64();
+    let plan_with = |rows: &[PlanRow], geo: &BTreeMap<i64, Geo>| {
+        let s = Situation { phase: Phase::War, axis: &axis, geo, km_per_unit: km, pending: &pending, refused: &refused,
+            base_refused: &base_refused, fuel_ok: true, rows };
+        plan_wings(&s, &wings, &bases)
+    };
+    let p = plan_with(&rows, &geo);
+    let landing: Vec<&Want> = p.wants.iter().filter(|w| w.why.starts_with("plan row invasion")).collect();
+    let sent: i64 = landing.iter().flat_map(|w| w.wings.iter()).map(|n| wings.iter().find(|w| &w.name == n).unwrap().planes).sum();
+    assert!(sent >= rows[0].planes, "{sent} of {} planes: {:?} {:?}", rows[0].planes, landing, p.faults);
+    // a wing out of range moves to the nearest base in range by the computed distance, never one named
+    for w in landing.iter().filter(|w| w.tool == REBASE) {
+        let st = w.state.unwrap();
+        let d = (geo[&st].x - geo[&127].x).hypot(geo[&st].z - geo[&127].z) * km.unwrap();
+        assert!(d <= 550.0, "base {st} at {d} km");
+    }
+    assert!(landing.iter().any(|w| w.tool == REBASE), "the German bases are out of range of England: {landing:?}");
+    assert!(p.wants.iter().any(|w| w.region == Some(19)), "the front keeps the rest");
+    // ashore: the target ours, the war on: the fighters stay and close support takes the beachhead
+    geo.get_mut(&127).unwrap().controller = "GER".into();
+    let cas: i64 = wings.iter().filter(|w| w.role == Some("cas")).map(|w| w.planes).sum();
+    let (rows, _) = invasion_rows(&plan, &f["wars"], &geo, "GER", now, (fighters, cas), 0.5);
+    assert!(rows.iter().any(|r| r.mission == "cas" && r.region == 1), "{rows:?}");
+    assert!(rows.iter().any(|r| r.mission == "air_superiority" && r.region == 1));
+    // no base in range at all: the wings stay on the front and the row says why
+    let far: BTreeMap<i64, Geo> = geo.iter().filter(|(s, _)| !f["occupied"].as_array().unwrap().iter().any(|o| o["state_id"] == json!(s))).map(|(k, v)| (*k, v.clone())).collect();
+    let bases_far: Vec<Base> = bases.iter().filter(|b| far.contains_key(&b.state)).cloned().collect();
+    let s = Situation { phase: Phase::War, axis: &axis, geo: &far, km_per_unit: km, pending: &pending, refused: &refused,
+        base_refused: &base_refused, fuel_ok: true, rows: &rows[..1] };
+    let p = plan_wings(&s, &wings, &bases_far);
+    assert!(!p.wants.iter().any(|w| w.why.starts_with("plan row invasion")), "{:?}", p.wants);
+    assert!(p.faults.iter().any(|x| x["reason"].as_str().is_some_and(|r| r.contains("none of"))), "{:?}", p.faults);
+}
