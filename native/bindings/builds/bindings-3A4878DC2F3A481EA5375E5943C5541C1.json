@@ -19,13 +19,13 @@
  "stage2": "not run (no hook given)",
  "summary": {
   "pinned": 1203,
-  "missing": 2,
+  "not_applicable": 95,
   "ambiguous": 44,
-  "not_applicable": 93,
   "unpinned": 4,
-  "total": 1346,
+  "missing": 16,
+  "total": 1362,
   "tools_supported": 184,
-  "tools_total": 230
+  "tools_total": 232
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -134,6 +134,31 @@
    "verdict": "pinned",
    "evidence": "rtti 32CActivateActiveDecryptionBonuses: 0x142aac380; pins rtti_at:32CActivateActiveDecryptionBonuses, vtable_size_at_least",
    "offset": "0x2aac380",
+   "kind": "vtable"
+  },
+  "cmd.CAddAdvisorCommand.auth": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "function"
+  },
+  "cmd.CAddAdvisorCommand.factory": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "function"
+  },
+  "cmd.CAddAdvisorCommand.type_id": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "type_id"
+  },
+  "cmd.CAddAdvisorCommand.valid": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "function"
+  },
+  "cmd.CAddAdvisorCommand.vtable": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
    "kind": "vtable"
   },
   "cmd.CAddConstructionCommand.auth": {
@@ -2942,6 +2967,31 @@
    "offset": "0x2a30868",
    "kind": "vtable"
   },
+  "cmd.CReplaceAdvisorCommand.auth": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "function"
+  },
+  "cmd.CReplaceAdvisorCommand.factory": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "function"
+  },
+  "cmd.CReplaceAdvisorCommand.type_id": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "type_id"
+  },
+  "cmd.CReplaceAdvisorCommand.valid": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "function"
+  },
+  "cmd.CReplaceAdvisorCommand.vtable": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "vtable"
+  },
   "cmd.CReplaceIdeaCommand.auth": {
    "value": "0x1411c4c30",
    "verdict": "pinned",
@@ -5409,6 +5459,36 @@
    "evidence": "callee(function=cmd.CTriggerAbilityCommand.auth,nth=0): 0x1411f03e0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CUnitLeader, calls:rt.dynamic_cast",
    "offset": "0x11f03e0",
    "contract": "is_live_bool",
+   "kind": "function"
+  },
+  "cmd.advisors.add.owner": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on macho/elf images",
+   "kind": "function"
+  },
+  "cmd.advisors.add.owner_check": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "function"
+  },
+  "cmd.advisors.add.resolver": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "function"
+  },
+  "cmd.advisors.replace.owner": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on macho/elf images",
+   "kind": "function"
+  },
+  "cmd.advisors.replace.owner_check": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
+   "kind": "function"
+  },
+  "cmd.advisors.replace.resolver": {
+   "verdict": "missing",
+   "evidence": "not resolved on this build: the id was added after this result and the windows-1.20.0.0 binary was not on the resolving machine; re-run scripts/bindings/resolve.py on it",
    "kind": "function"
   },
   "cmd.air.enable_mission.ctor": {
@@ -13546,6 +13626,32 @@
    "supported": true,
    "ids": 8,
    "not_pinned": []
+  },
+  "command:advisors.add": {
+   "supported": false,
+   "ids": 8,
+   "not_pinned": [
+    "cmd.CAddAdvisorCommand.vtable",
+    "cmd.CAddAdvisorCommand.factory",
+    "cmd.CAddAdvisorCommand.valid",
+    "cmd.CAddAdvisorCommand.auth",
+    "cmd.CAddAdvisorCommand.type_id",
+    "cmd.advisors.add.resolver",
+    "cmd.advisors.add.owner_check"
+   ]
+  },
+  "command:advisors.replace": {
+   "supported": false,
+   "ids": 8,
+   "not_pinned": [
+    "cmd.CReplaceAdvisorCommand.vtable",
+    "cmd.CReplaceAdvisorCommand.factory",
+    "cmd.CReplaceAdvisorCommand.valid",
+    "cmd.CReplaceAdvisorCommand.auth",
+    "cmd.CReplaceAdvisorCommand.type_id",
+    "cmd.advisors.replace.resolver",
+    "cmd.advisors.replace.owner_check"
+   ]
   },
   "command:air.enable_mission": {
    "supported": false,
