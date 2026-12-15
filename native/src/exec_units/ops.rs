@@ -782,8 +782,8 @@ fn axes_facing(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>, a
 
 /// A computed operation for a war that exists and that no operation fights yet: the enemy whose
 /// border segments promise the most (value x attack odds), every army standing on that border an
-/// axis of it. A war that exists is fought from its first day: the prepare wait is one day (the
-/// lines are drawn and planning builds under them), not the planned operations' two weeks.
+/// axis of it. The lines are drawn and planning builds under them: the operation executes when its
+/// armies' planning reaches the bound, and the prepare clock is only the latest date.
 pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -> Option<Operation> {
     propose_for(w, m, known, hour, &[], DISPLACE_RATIO)
 }
@@ -952,7 +952,6 @@ pub fn propose_ahead(w: &World, m: &FrontModel, known: &[Operation], hour: GameH
         return None;
     }
     let mut op = Operation::new(&format!("computed:{tag}"), vec![tag.to_string()], axes, hour);
-    op.params.prepare_max_days = 1;
     op.ahead = true;
     // its execute condition: the war (the prepare clock stands at zero until then)
     op.go = json!(format!("at_war_with:{tag}"));
@@ -1048,7 +1047,6 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
         return None;
     }
     let mut op = Operation::new(&format!("computed:{tag}"), vec![tag.to_string()], axes, hour);
-    op.params.prepare_max_days = 1;
     op.source = match (planned.is_some(), departs) {
         (true, _) => format!("the plan's declared war on {tag}: border gain {g:.2}; every other enemy is held on its border"),
         (false, Some(why)) => format!("computed: the war with {tag} exists; border gain {g:.2}; departs from the plan: {why}"),
@@ -1284,6 +1282,34 @@ mod tests {
         assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
     }
 
+    /// An operation below the planning bound with no emergency stays in Prepare past the first day
+    /// (the prepare clock is only the latest date); at the bound it goes, and at the latest date it goes.
+    #[test]
+    fn an_operation_below_the_planning_bound_does_not_enter_breakthrough() {
+        let mut w = synth::line(3, 72, 2.0);
+        let m = model(&w);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        for a in w.armies.iter_mut() {
+            a.planning = 0.0;
+        }
+        for d in 0..5 {
+            step(&mut op, &w, &m, Some(true), &[], d * 24);
+        }
+        assert_eq!(op.phase, Phase::Prepare, "{:?}", op.log);
+        for a in w.armies.iter_mut() {
+            a.planning = op.params.planning_ready;
+        }
+        step(&mut op, &w, &m, Some(true), &[], 5 * 24);
+        assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
+        let mut late = propose(&w, &m, &[], 0).unwrap();
+        for a in w.armies.iter_mut() {
+            a.planning = 0.0;
+        }
+        let latest = 24 * late.params.prepare_max_days;
+        step(&mut late, &w, &m, Some(true), &[], latest);
+        assert_eq!(late.phase, Phase::Breakthrough, "the latest date forces it: {:?}", late.log);
+    }
+
     #[test]
     fn failed_pockets_change_the_method_by_rule() {
         let w = synth::line(3, 72, 2.0);
@@ -1362,10 +1388,10 @@ mod tests {
         let op = propose(&w, &m, &[], 0).unwrap();
         assert_eq!(op.id, "computed:E");
         assert!(!op.axes[0].objectives.is_empty());
-        // every army on the war border is an axis of it, and the war is fought within a day
+        // every army on the war border is an axis of it; the prepare wait is the default latest date
         let on_border: BTreeSet<&str> = m.segments.iter().flat_map(|s| s.own.iter()).filter_map(|i| w.divs[*i].army.as_deref()).collect();
         assert_eq!(op.armies().len(), on_border.len());
-        assert_eq!(op.params.prepare_max_days, 1);
+        assert_eq!(op.params.prepare_max_days, OpParams::default().prepare_max_days, "the clock is only the latest date");
         assert!(propose(&w, &m, &[op], 0).is_none(), "one front, one operation");
     }
 
