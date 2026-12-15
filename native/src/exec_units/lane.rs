@@ -81,6 +81,8 @@ pub struct UnitsMemory {
     /// the diplomacy read's sides (never screened; our war goals' targets) and its hour
     pub sides: Option<(BTreeSet<String>, BTreeSet<String>)>,
     pub sides_day: Option<GameHour>,
+    /// each standing defence event (kind, state) and the hour it was first seen
+    pub defend_seen: BTreeMap<(String, super::world::StateId), GameHour>,
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
@@ -883,6 +885,19 @@ impl UnitsLane {
                 .map(|(d, _)| d.clone())
                 .collect();
             intents.extend(theatre::port_guards(&w, &m, &reserve, plan));
+        }
+        // THE DEFENCE ANSWERS (below the operations' intents): undefended and lost own states
+        if plan["units"]["defend"]["enabled"].as_bool() != Some(false) {
+            let running = self.mem.ops.iter().any(|o| o.owns() && o.kind == Kind::Land && o.phase >= Phase::Breakthrough);
+            let ans = super::defend::answer(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour);
+            self.mem.pocket_claimed.extend(ans.intents.keys().cloned());
+            intents.extend(ans.intents);
+            for r in ans.records {
+                // one row an answer a game day (the ledger keeps the orders from repeating)
+                if self.mem.stretch_rows.insert(format!("defend|{}|{}|{}|{}", r["event"], r["state"], r["chosen"], hour.div_euclid(DAY))) {
+                    rep.records.push(r);
+                }
+            }
         }
         intents.extend(out.intents.clone());
         // the active operations' group plans (one group front, one group offensive, executed);

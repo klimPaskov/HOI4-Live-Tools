@@ -2298,6 +2298,7 @@
         "propose_operations": {},
         "war_displace_ratio": {"type": "number", "exclusiveMinimum": 0, "default": 2.0, "description": "a war aborted before whose cause has changed displaces the running land operation when its border gain is at least this many times the running war's; a war never fought starts beside the running one when its border gain per enemy division facing it is at least this many times the running war's"},
         "side_min_odds": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.6, "description": "a side operation on another war beside the running one starts only when the attack odds on its front, with what already stands there, reach this; it never draws divisions from the main operation"},
+        "defend": {"type": "object", "description": "the defence answers (native/src/exec_units/defend.rs DefendParams::from_plan): undefended threatened and lost own states get the nearest least-needed divisions the same hour", "properties": {"enabled": {"type": "boolean", "default": true}, "guard_max": {"type": "integer", "minimum": 0, "default": 2, "description": "divisions sent at most to one undefended state"}, "retake_max": {"type": "integer", "minimum": 0, "default": 4, "description": "divisions sent at most to retake one lost state"}, "min_org": {"type": "number", "minimum": 0, "default": 0.5, "description": "organisation share a division needs to be sent"}}, "additionalProperties": false},
         "threat": {},
         "why": {"type": "string"}
       },

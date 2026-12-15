@@ -28,6 +28,7 @@ pub mod assess;
 pub mod control;
 pub mod core_lane;
 pub mod core_draft;
+pub mod defend;
 pub mod emit_guard;
 pub mod front;
 pub mod lane;
