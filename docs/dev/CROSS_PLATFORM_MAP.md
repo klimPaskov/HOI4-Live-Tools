@@ -238,8 +238,8 @@ class-wide fields from one Linux build to the next (used for 1.19.3 to 1.19.4.1)
 Install capstone in a private venv, then:
 
 ```
-python3 -m venv ~/Projects/_scratch/xmap-venv && ~/Projects/_scratch/xmap-venv/bin/pip install capstone
-~/Projects/_scratch/xmap-venv/bin/python scripts/cross_platform_map.py MACHO ELF scripts/data/xmap-1.19.3-groundtruth.json --out result.json
+python3 -m venv ~/.venvs/hoi4-xmap && ~/.venvs/hoi4-xmap/bin/pip install capstone
+~/.venvs/hoi4-xmap/bin/python scripts/cross_platform_map.py MACHO ELF scripts/data/xmap-1.19.3-groundtruth.json --out result.json
 ```
 
 The first run disassembles both binaries, about two minutes each, and pairs
