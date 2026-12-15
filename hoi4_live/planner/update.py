@@ -404,6 +404,16 @@ class Updater:
         if patch.get("war_shifts") or patch.get("war_held"):
             # a war moved by the drift is a measured decision: days per declaration, and those held at latest
             record.update(war_shifts=patch.get("war_shifts") or {}, war_held=patch.get("war_held") or [])
+        if patch.get("reasons"):
+            # every moved declaration with its reason row: which checkpoint or focus ran late, required vs measured
+            # (RUN/planner/date_moves.jsonl; adapt.shift moves none without one)
+            record["declaration_moves"] = patch["reasons"]
+            try:
+                with open(os.path.join(self.dir, "date_moves.jsonl"), "a", encoding="utf-8") as f:
+                    for r in patch["reasons"]:
+                        f.write(json.dumps(dict(r, update=entry.get("update")), ensure_ascii=False) + "\n")
+            except OSError:
+                pass
         entry["proposals"].append(record)
         # the re-plan comes from what the game offers or refuses now: the game judges it (offers, refusals), with the
         # shape and the invariants; not the planning tools, whose simulation from the scenario start cannot judge a

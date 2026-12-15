@@ -2903,6 +2903,30 @@
       "x-owner": "executor",
       "description": "judged once their date is reached: a false must -> checkpoint_missed and `else`; an unknown must waits"
     },
+    "planner_rules": {
+      "type": "object",
+      "x-owner": "planner",
+      "additionalProperties": false,
+      "description": "the rolling planner's own thresholds (hoi4_live/planner/warfacts.py rules): when a model answer is too old to apply, and when an idle army at war asks the model",
+      "properties": {
+        "stale_answer_days": {
+          "type": "number",
+          "minimum": 0,
+          "description": "game days between a model packet and its apply after which the answer is not applied but asked again (update.Updater._stale); unset: the trigger schedule's period, war or peace"
+        },
+        "idle_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "share of the divisions idle at war (next to no enemy, in no executing plan; warfacts.idle) above which the army counts idle; unset: 0.5"
+        },
+        "idle_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "game days the army stays idle at war before the army_idle trigger asks the model (triggers.py); unset: 14"
+        }
+      }
+    },
     "horizons": {
       "type": "array",
       "x-owner": "planner",
