@@ -5,7 +5,7 @@ description: Procedure for the private full rehearsal (Thursday night, local rec
 # Rehearsal or stream
 
 Sources: memory stream-3-2026-12-19.md, deepseek-fallback-and-stream-end.md, record-only-clean-runs.md, macos-run-setup-
-decisions.md, launch-hoi4-without-steam.md; STATE-COORD.md. **Never read, list or search `<work>/stream1205`** (keys).
+decisions.md, launch-hoi4-without-steam.md; STATE-COORD.md. **Never read, list or search the stream folder** (keys; `forbidden_paths` in `.claude/local.json`).
 
 Preconditions (report each with its record; failures first):
 1. The whole campaign proven dynamic in unrecorded runs, not a leg (stream-3 bar: Poland, France, Barbarossa, Sea Lion;

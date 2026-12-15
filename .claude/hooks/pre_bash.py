@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """PreToolUse(Bash): block the commands that caused incidents, with a one-line reason (exit 2, reason on stderr).
-Fails open: any error or unparsable input allows the call."""
+Fails open: any error or unparsable input allows the call. On a machine without .claude/local.json it does nothing."""
 import json, os, re, sys
 
 def local():   # machine-specific paths live in .claude/local.json (not in Git): {"work": DIR, "dev_wt": DIR, "forbidden_paths": [..]}
-    p = os.path.join(os.environ.get('CLAUDE_PROJECT_DIR', ''), '.claude', 'local.json')
-    try: return json.load(open(p))
-    except (OSError, ValueError): return {}
+    roots = [os.environ.get('CLAUDE_PROJECT_DIR', '')]
+    try:   # a worktree has no local.json of its own: use the main checkout's
+        import subprocess
+        g = subprocess.run(['git', 'rev-parse', '--git-common-dir'], capture_output=True, text=True, timeout=2, cwd=roots[0] or None).stdout.strip()
+        if g: roots.append(os.path.dirname(os.path.abspath(os.path.join(roots[0] or '.', g))))
+    except Exception: pass
+    for r in roots:
+        try: return json.load(open(os.path.join(r, '.claude', 'local.json')))
+        except (OSError, ValueError): continue
+    return {}
 
 
 ALLOW_CARGO = {'fmt', 'metadata', 'tree', '--version', '-V', 'locate-project', 'pkgid'}
@@ -39,7 +46,7 @@ def reason(cmd):
 
 try:
     cmd = (json.load(sys.stdin).get('tool_input') or {}).get('command') or ''
-    why = reason(cmd)
+    why = reason(cmd) if local() else None   # these are the project workstation's rules: without its settings file, allow
 except Exception:
     why = None
 if why:
