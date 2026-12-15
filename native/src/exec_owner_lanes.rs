@@ -1684,6 +1684,14 @@ pub struct TrainingLane {
     waiting: Option<GameHour>,
     /// the hour ready lines were last given a location
     deployed: Option<GameHour>,
+    /// the hour of the last decision made while the game's no-training alert was down: the lane
+    /// decides once a game day against the force goal, the stock and the manpower whether or not
+    /// the queue is empty (a queue refilled only when empty left a 1940 campaign at 128 divisions
+    /// for eight months with 27,000 rifles and 1.4M men in stock)
+    decided: Option<GameHour>,
+    /// the hour a train order's outcome came back: no next order until a template read made after
+    /// it (a read from before the order still shows its lines unqueued)
+    reread_after: Option<GameHour>,
     told: Option<GameHour>,
     gate: Gate,
     watch: IdleWatch,
@@ -1807,6 +1815,9 @@ fn land_goals(plan: &Value, now: GameHour) -> (Vec<(u64, GameHour)>, Option<u64>
 pub struct TrainingNeed {
     pub lines: u64,
     pub why: String,
+    /// the divisions short of the land force goal a line started now can reach (fielded and
+    /// queued counted); None without a goal
+    pub short: Option<u64>,
 }
 
 /// The lines of `template` (its hoi4_template_get row) to open now. `stock`: hoi4_stockpile rows;
@@ -1846,13 +1857,14 @@ pub fn training_need(
                     return TrainingNeed {
                         lines: 0,
                         why: format!("{name}: {}; nothing started now is ready by a theatre's date", said.join("; ")),
+                        short: None,
                     };
                 }
                 None => (largest, t),
             }
         }
         None => {
-            return TrainingNeed { lines: 0, why: format!("{name}: its training time is not read") };
+            return TrainingNeed { lines: 0, why: format!("{name}: its training time is not read"), short: None };
         }
     };
     let gap = goal.map(|g| g.saturating_sub(fielded + queued));
@@ -1936,10 +1948,50 @@ pub fn training_need(
     TrainingNeed {
         lines,
         why: format!("{name}: {lines} lines; bound by {binding}; {}", said.join("; ")),
+        short: gap,
     }
 }
 
+/// What a template's plan rows allow the "by need" fallback: nothing while no row's `when`
+/// holds (the plan said not now), else at most the room under the holding rows' cap.
+#[derive(Debug, PartialEq)]
+enum RowLimit {
+    Not(String),
+    Room(Option<u64>),
+}
+
 impl TrainingLane {
+    /// The once-a-game-day decision with the alert down is due.
+    fn daily_due(&self, hour: GameHour) -> bool {
+        self.decided.is_none_or(|t| hour - t >= DAY)
+    }
+    /// Per template named by a plan training row: what the fallback may train of it.
+    fn row_limits(&self, mem: &dyn Memory, rows: &[&Value], hour: GameHour) -> HashMap<String, RowLimit> {
+        let mut by: HashMap<String, (Vec<String>, Vec<Option<u64>>)> = HashMap::new();
+        for row in rows {
+            let Some(template) = row["template"].as_str() else { continue };
+            let e = by.entry(template.to_string()).or_default();
+            match plan_when(mem, &row["when"], hour) {
+                Some(true) => e.1.push(row["cap"].as_u64()),
+                Some(false) => e.0.push("its row's when does not hold".into()),
+                None => e.0.push("its row's when is unjudged".into()),
+            }
+        }
+        by.into_iter()
+            .map(|(t, (not, caps))| {
+                let limit = if caps.is_empty() {
+                    RowLimit::Not(not.join(", "))
+                } else if caps.contains(&None) {
+                    RowLimit::Room(None)
+                } else {
+                    let cap = caps.iter().flatten().copied().max().unwrap_or(0);
+                    let used = self.fielded(&t) + self.queued(&t).unwrap_or(0);
+                    RowLimit::Room(Some(cap.saturating_sub(used)))
+                };
+                (t, limit)
+            })
+            .collect()
+    }
     fn stale(r: &Option<(GameHour, Value)>, hour: GameHour, after: Option<GameHour>) -> bool {
         r.as_ref()
             .is_none_or(|(at, _)| hour - *at >= DAY || after.is_some_and(|w| *at <= w && hour > w))
@@ -2092,14 +2144,17 @@ impl Lane for TrainingLane {
     fn due(&self, pic: &Picture, _mem: &dyn Memory) -> bool {
         self.gate.asking(pic.hour)
             || (self.gate.owns()
-                && (alert_up(pic, TRAIN_ALERT) || alert_up(pic, DEPLOY_ALERT) || self.waiting.is_some()))
+                && (alert_up(pic, TRAIN_ALERT)
+                    || alert_up(pic, DEPLOY_ALERT)
+                    || self.waiting.is_some()
+                    || self.daily_due(pic.hour)))
     }
     fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
         let mut out = Vec::new();
-        if !self.gate.owns() || !alert_up(pic, TRAIN_ALERT) {
+        if !self.gate.owns() || !(alert_up(pic, TRAIN_ALERT) || self.daily_due(pic.hour)) {
             return out;
         }
-        if Self::stale(&self.templates, pic.hour, self.waiting) {
+        if Self::stale(&self.templates, pic.hour, self.waiting.or(self.reread_after)) {
             out.push((TEMPLATES_READ.to_string(), json!({})));
         }
         if Self::stale(&self.details, pic.hour, None) {
@@ -2164,6 +2219,18 @@ impl Lane for TrainingLane {
                     self.route_block = Some(h);
                     d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
                         "why": "the in-process training route refused it (ui_route_only: its family is not switched on): no input fallback, asked again in a game day"}));
+                } else if why.contains("already_stands") {
+                    // the executor's own rule: an equal order was read back applied within the day
+                    // (the lane decided again on a template read from before it): not the game's
+                    // word on the template, so nothing is held; the next order waits for a read
+                    // made after it
+                    self.reread_after = Some(h);
+                    d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
+                        "why": "an equal train order stands (already_stands): not a refusal of the template; the next order waits for a template read made after it"}));
+                    if o.id.starts_with("train:") {
+                        self.waiting = None;
+                    }
+                    continue;
                 } else if why == "events_open" {
                     // the template is not at fault: an event window stands; wait for it to close
                     self.events_block = true;
@@ -2182,6 +2249,10 @@ impl Lane for TrainingLane {
             }
             if !matches!(o.result, Result_::Pending) && o.id.starts_with("train:") {
                 self.waiting = None;
+                if o.result == Result_::Applied {
+                    // the game took some or all of the lines: the next decision counts them
+                    self.reread_after = Some(h);
+                }
             }
         }
         if let Some(e) = pic.extra(EVENTS_READ, &json!({})) {
@@ -2212,8 +2283,18 @@ impl Lane for TrainingLane {
         if self.waiting.is_some() {
             self.watch.judged(Verdict::Acted);
         }
-        if !alert_up(pic, TRAIN_ALERT) || self.waiting.is_some() {
+        let alert = alert_up(pic, TRAIN_ALERT);
+        if self.waiting.is_some() || (!alert && !self.daily_due(h)) {
             return d;
+        }
+        if let Some(after) = self.reread_after {
+            if self.templates.as_ref().is_none_or(|(at, _)| *at <= after) {
+                return d;
+            }
+            self.reread_after = None;
+        }
+        if !alert {
+            self.decided = Some(h);
         }
         if self.events_block {
             self.quiet(&mut d, h, "nothing trains while an event window stands (the last order was refused events_open)".into());
@@ -2242,6 +2323,7 @@ impl Lane for TrainingLane {
         let mut why_not: Vec<String> = Vec::new();
         let mut pick: Option<(String, u64, Option<i64>, String)> = None;
         let rows_empty = rows.is_empty();
+        let limits = self.row_limits(mem, &rows, h);
         if !rows.is_empty() {
             // several rows of one template add up (the game counts queued lines per template)
             let mut before: HashMap<String, u64> = HashMap::new();
@@ -2324,9 +2406,37 @@ impl Lane for TrainingLane {
             // every template the game has, most fielded first: one the equipment or the
             // manpower does not bind (a template of other equipment) trains when the usual do not
             for (_, template) in names.iter() {
+                // a template the plan's rows name trains by need only within those rows: never
+                // while no row's when holds, never past the holding rows' cap
+                let room = match limits.get(template) {
+                    Some(RowLimit::Not(why)) => {
+                        why_not.push(format!("{template}: by need only within its plan rows: {why}"));
+                        continue;
+                    }
+                    Some(RowLimit::Room(Some(0))) => {
+                        why_not.push(format!("{template}: by need only within its plan rows: at its rows' cap"));
+                        continue;
+                    }
+                    Some(RowLimit::Room(r)) => *r,
+                    None => None,
+                };
                 match self.need(pic, plan, template, None) {
+                    // the queue is not empty (the alert is down): a new line only for the
+                    // divisions the force goal still lacks, never the spare equipment alone
+                    Some(need) if !alert && need.short.is_none_or(|n| n == 0) => {
+                        why_not.push(format!("{template}: lines are queued and the force goal lacks no division ({})", need.why));
+                    }
                     Some(need) if need.lines > 0 => {
-                        pick = Some((template.clone(), need.lines, deploy_default, format!("by need; {}", need.why)));
+                        let mut lines = need.lines;
+                        let mut why = format!("by need; {}", need.why);
+                        if let Some(r) = room.filter(|r| *r < lines) {
+                            lines = r;
+                            why = format!("{why}; its plan rows' cap leaves room for {r}");
+                        }
+                        if !alert {
+                            why = format!("{why}; decided with lines queued (the daily decision, not the empty-queue alert)");
+                        }
+                        pick = Some((template.clone(), lines, deploy_default, why));
                         break;
                     }
                     Some(need) => why_not.push(need.why),
@@ -2364,8 +2474,10 @@ impl Lane for TrainingLane {
         o.max_age = DAY;
         self.sent.insert(id, template.clone());
         self.waiting = Some(h);
+        let (fielded, queued) = (self.fielded_all(), self.queued_all());
         d.records.push(json!({"kind": "choose", "by": "pool:training",
             "chose": {"id": template, "order": "hoi4_train", "count": count, "deploy_state": deploy},
+            "facts": {"no_training_alert": alert, "fielded": fielded, "queued": queued},
             "why": why}));
         d.orders.push(o);
         self.watch.judged(Verdict::Acted);
