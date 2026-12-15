@@ -1390,7 +1390,7 @@ impl FactoriesLane {
                 "rejected": rejected}));
             return;
         };
-        let horizon = r["horizon_days"].as_f64().unwrap_or(180.0);
+        let horizon = rules["horizon_days"].as_f64().unwrap_or(180.0);
         let asked = target.want.or_else(|| target.factory_days.map(|fd| (fd / horizon).ceil() as i64)).unwrap_or(from.2 - 1);
         let n = asked.clamp(1, from.2 - 1);
         let to_eff = target.line.as_ref().and_then(|t| lines.iter().find(|l| l.0 == t.0)).map(|l| eff(l.3));
