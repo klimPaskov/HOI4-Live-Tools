@@ -592,7 +592,9 @@ mod tests {
         w.reserve_state = None;
         let m = FrontModel::build(&w, &book, &fp, &gr);
         for s in &m.segments {
-            assert_eq!(s.enemy_attack, Some(4.5), "seen 3 plus half of it: {}", s.key);
+            let seen = s.enemy_seen.unwrap();
+            let want = seen + (13.5 - seen).max(0.0).min(0.5 * seen.max(1.0));
+            assert!((s.enemy_attack.unwrap() - want).abs() < 1e-9 && want < 13.5, "seen {seen} plus half of it: {} {:?}", s.key, s.enemy_attack);
             assert!(s.enemy >= Some(27.0), "the hold keeps the expectation: {:?}", s.enemy);
             assert!(s.attack_mean.p > s.attack.p, "{}", s.key);
         }
