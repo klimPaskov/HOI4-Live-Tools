@@ -1,0 +1,91 @@
+{
+ "operations": [
+  {
+   "enemies": [
+    "POL"
+   ],
+   "execute_on": "at_war_with:POL",
+   "expect": "1940.10.19",
+   "id": "op_poland",
+   "latest": "1940.12.18"
+  },
+  {
+   "enemies": [
+    "DEN"
+   ],
+   "execute_on": "at_war_with:DEN",
+   "expect": "1941.06.14",
+   "id": "op_weser_den",
+   "latest": "1941.08.13"
+  },
+  {
+   "enemies": [
+    "NOR"
+   ],
+   "execute_on": {
+    "all": [
+     "at_war_with:NOR",
+     {
+      "any": [
+       "controls_state:110",
+       "controls_state:142"
+      ]
+     }
+    ]
+   },
+   "expect": "1941.06.14",
+   "id": "op_weser_nor",
+   "latest": "1941.08.13"
+  },
+  {
+   "enemies": [
+    "BEL",
+    "HOL",
+    "LUX"
+   ],
+   "execute_on": "at_war_with:HOL",
+   "expect": "1941.07.12",
+   "id": "op_lowlands",
+   "latest": "1941.09.10"
+  },
+  {
+   "enemies": [
+    "FRA",
+    "LUX",
+    "BEL",
+    "HOL"
+   ],
+   "execute_on": "at_war_with:HOL",
+   "expect": "1941.07.12",
+   "id": "op_france",
+   "latest": "1941.09.10"
+  },
+  {
+   "enemies": [
+    "SOV"
+   ],
+   "execute_on": "at_war_with:SOV",
+   "expect": "1942.08.10",
+   "id": "op_sov",
+   "latest": "1942.10.09"
+  },
+  {
+   "enemies": [
+    "SOV"
+   ],
+   "execute_on": "at_war_with:SOV",
+   "expect": "1942.08.10",
+   "id": "op_sov_nord",
+   "latest": "1942.10.09"
+  },
+  {
+   "enemies": [
+    "SOV"
+   ],
+   "execute_on": "at_war_with:SOV",
+   "expect": "1942.08.10",
+   "id": "op_sov_sued",
+   "latest": "1942.10.09"
+  }
+ ]
+}

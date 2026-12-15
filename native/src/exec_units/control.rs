@@ -39,6 +39,9 @@ pub const CORE_RULES: &[&str] = &["unchanged_cause", "stale_fact", "undo_pair", 
 
 /// How often a game day one order the core or the route did not deliver is decided again.
 pub const RETRIES_A_DAY: u32 = 3;
+/// A post judged diverged on a newer picture with no code from the game: delivered, its effect
+/// differs; the same cause goes again only a game day later, never on the retry bound.
+pub const JUDGED: &str = "diverged:judged";
 
 /// Whether an answer came from the game itself (its refusal, a verified not-applied or diverged
 /// with the game's reason, the game's own "cannot here") or names a route that cannot carry the
@@ -233,6 +236,9 @@ pub struct Ledger {
     /// group -> the hour its last re-plan was complete (a stall is judged on a day after it) and
     /// its re-plans so far
     pub replanned: BTreeMap<String, (GameHour, u32)>,
+    /// group -> the cause its last arrow was drawn under and the arrows drawn under it (one
+    /// drawing, one redraw, then a fault row and no more arrows for that cause)
+    pub arrow_draws: BTreeMap<String, (String, u32)>,
 }
 
 /// A group's re-plan after a stalled attack day: the new offensive goes first, the stalled
@@ -282,9 +288,14 @@ impl Ledger {
                 // the core's own gate held it (its rule, not the game's answer): no answer about
                 // it, it goes again the next hour (live beds: the war's group front refused
                 // input_busy once, never re-sent; then the core's same-cause rule held it four months)
+                // the core's same-cause rule answers for an earlier refusal of the game: held by the
+                // cause like that answer (a live bed: a group offensive refused army_group_not_army
+                // was proposed again every hour, 1,480 times, each refused unchanged_cause)
+                // (a day later it goes again: the earlier refusal may have been a lock, never the game)
+                SentState::Refused(c) if c == "unchanged_cause" => s.cause != cause || hour - s.hour >= 24,
                 SentState::Refused(c) if crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => hour > s.hour,
                 // not delivered past the day's bound: again a game day later
-                SentState::Refused(c) if c.starts_with("undelivered:") => s.cause != cause || hour - s.hour >= 24,
+                SentState::Refused(c) if c.starts_with("undelivered:") || c == JUDGED => s.cause != cause || hour - s.hour >= 24,
                 SentState::Refused(_) => s.cause != cause,
             },
         }
@@ -459,6 +470,10 @@ impl Ledger {
                         // the game's answer, or a route that cannot carry the form: held as it is
                         OutcomeResult::Refused(c) if from_game(c) || crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => SentState::Refused(c.clone()),
                         OutcomeResult::Diverged(c) if from_game(c) => SentState::Refused(format!("diverged:{c}")),
+                        // judged on a newer picture without a code: the post reached the game and
+                        // its effect differs (a live bed: 55 group offensives the game made without
+                        // divisions read as undelivered and went again three times a game day)
+                        OutcomeResult::Diverged(c) if c.is_empty() => SentState::Refused(JUDGED.into()),
                         // dropped, superseded or not delivered by the core or the route: decided again
                         OutcomeResult::Diverged(c) | OutcomeResult::Refused(c) => {
                             retry.push((k.clone(), c.clone()));
@@ -783,7 +798,10 @@ pub fn control_with(
             // ... and no division of such an army is moved, re-assigned or re-ordered by a
             // division intent, nor sent into one from outside: the group's own orders move them
             // (a live bed: transfers, moves and re-assignments emptied the group's roots)
-            if p.never_stop.contains(army) {
+            // ... except a pocket's own orders: the divisions an operation claims to close,
+            // wall or reduce its pocket move (its claim names them, nothing else of the group)
+            let pocket_claim = matches!(it, Intent::Close { .. } | Intent::Wall { .. }) && ops.get(id).is_some_and(|(o, _)| o == it);
+            if p.never_stop.contains(army) && !pocket_claim {
                 out.held.push((id.clone(), format!("{army} is in a group whose plan stands: no {} of its divisions", it.name())));
                 continue;
             }
