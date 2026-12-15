@@ -485,7 +485,9 @@ class CoverageKeys(unittest.TestCase):
                 # plan_manage.rs: equipment the missing-equipment response leaves without a line
                 "unproduced_ok": [], "unproduced_ok_why": {},
                 # plan_manage.rs: the balance meets a need further out than the donor horizon later
-                "balance_dated": True}
+                "balance_dated": True,
+                # plan_invasion_assess.rs: the invasion launch rule's thresholds
+                "invasion_assess": {}}
         for k, v in want.items():
             self.assertEqual(m[k]["default"], v, k)
         for k in ("casualty_ratio_max", "casualty_window_days", "casualty_min_losses", "casualty_rest_days"):
