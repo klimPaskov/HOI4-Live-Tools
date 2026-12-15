@@ -395,8 +395,8 @@ pub fn rows(
     let fast = w.divs.iter().filter(|d| d.fast).count();
     let classes: BTreeMap<&String, Value> = book
         .real
-        .iter()
-        .filter_map(|(n, _)| {
+        .keys()
+        .filter_map(|n| {
             let f = book.by_name.get(n)?;
             Some((n, json!({"mobile": f.fast, "family": family(f, &p), "speed": f.speed, "hardness": f.hardness,
                 "width": f.width, "attack": (f.attack * 100.0).round() / 100.0, "breakthrough": (f.breakthrough * 100.0).round() / 100.0})))
