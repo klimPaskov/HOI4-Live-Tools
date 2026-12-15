@@ -3086,6 +3086,23 @@ fn template_cleanup_step(
     Ok(None)
 }
 
+/// The state the occupation law is set through: the most resisting state the player occupies
+/// (controls, another owns), else the most resisting owned non-core state. An owned state shows
+/// no occupation law in its view (a war bed: "State 7 shows no occupation law" while occupied
+/// states of the same war stood at 28% resistance). Pure.
+fn occupation_via(states: &[&Value]) -> Option<i64> {
+    let resistance = |s: &Value| s["resistance"].as_f64().unwrap_or(0.0);
+    let hottest = |role: &str| {
+        states
+            .iter()
+            .copied()
+            .filter(|s| text(&s["role"]) == role)
+            .max_by(|a, b| resistance(a).total_cmp(&resistance(b)))
+            .and_then(|s| s["state_id"].as_i64())
+    };
+    hottest("occupied_by_player").or_else(|| hottest("owned_non_core_or_resisting"))
+}
+
 fn occupation_step(
     state: &mut State,
     tools: &dyn Tools,
@@ -3141,7 +3158,7 @@ fn occupation_step(
         .iter()
         .copied()
         .max_by(|a, b| resistance(a).total_cmp(&resistance(b)));
-    let via = hottest.and_then(|s| s["state_id"].as_i64());
+    let via = occupation_via(&states);
     let tail = extra.join("; ");
     let Some(via) = via else {
         note(
@@ -16885,6 +16902,23 @@ mod tests {
                 {"key": "forced_labor_occupation", "shown": true, "resistance_target": -0.4}],
             "states": states.iter().map(|(id, r, c)| json!({"state_id": id, "role": "occupied_by_player",
                 "resistance": r, "compliance": c})).collect::<Vec<_>>()})
+    }
+
+    /// A war bed: the law went through the most resisting state, an owned non-core one whose view
+    /// shows no occupation law (invalid_target), while occupied states stood at 28%: the law goes
+    /// through an occupied state first.
+    #[test]
+    fn the_occupation_law_goes_through_an_occupied_state_before_an_owned_one() {
+        let row = |id: i64, role: &str, r: f64| json!({"state_id": id, "role": role, "resistance": r});
+        let rows = [
+            row(7, "owned_non_core_or_resisting", 40.0),
+            row(16, "occupied_by_player", 28.0),
+            row(29, "occupied_by_player", 12.0),
+        ];
+        let refs: Vec<&Value> = rows.iter().collect();
+        assert_eq!(occupation_via(&refs), Some(16));
+        assert_eq!(occupation_via(&refs[..1]), Some(7));
+        assert_eq!(occupation_via(&[]), None);
     }
 
     #[test]
