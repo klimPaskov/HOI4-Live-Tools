@@ -1139,6 +1139,44 @@ pub(super) fn officer_call(
     }
     let id = super::string(args, "request_id")?;
     let token = super::string(args, "lease_token")?;
+    // a spirit by the module (family politics, under the spirit gate): the game's own AddIdea of the spirit's idea,
+    // read back from the country's active ideas; a key or name the catalog does not place goes by the mouse
+    if let (Some(want), Some((view, _))) = (&spirit, &slot) {
+        let trial = std::env::var("HOI4_INPROC_TRIAL").unwrap_or_default();
+        if !actions.receipt_exists(id) && super::inproc_politics::spirit_route_on(&trial) {
+            if let Some(ch) = super::inproc::route("politics") {
+                if let Some(key) = spirit_key(process, want, view) {
+                    if let Some(missing) = missing_doctrines(process, &key, "") {
+                        return Err(Error::new(
+                            "spirit_not_available",
+                            format!(
+                                "{key} needs the doctrine(s) {}, which the country does not hold; nothing sent",
+                                missing.join(", ")
+                            ),
+                        ));
+                    }
+                    let law = read(process, |r, i| super::inproc_politics::law(r, i, &key));
+                    match law {
+                        Ok(Some(law)) => {
+                            if let Some((_, held)) = &law.current {
+                                return Err(Error::new(
+                                    "slot_taken",
+                                    format!("The officer corps slot of {key} already holds {held}"),
+                                ));
+                            }
+                            return spirit_in_process(
+                                ch, law, &key, view, id, token, process, guard, authority, actions,
+                            );
+                        }
+                        Err(e) if e.code == "invalid_target" => {
+                            return Err(Error::new("slot_taken", e.message));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
     let pick = spirit.clone();
     let job = Job {
         kind: "officer_corps",
@@ -1343,6 +1381,101 @@ pub(super) fn officer_call(
     ui_action::run(job, id, token, process, keys, guard, authority, actions)
 }
 
+/// The spirit key `want` names in `view`'s spirit slots (its key, or the name its window shows), from the install.
+fn spirit_key(process: &dyn Process, want: &str, view: &str) -> Option<String> {
+    let dir = mgmt::game_dir(process).ok()?;
+    let cats = super::officer_state::spirits(&dir);
+    let names = super::officer_state::spirit_names(&dir, &cats);
+    spirit_key_in(&cats, &names, want, view)
+}
+
+/// Pure part of [`spirit_key`].
+fn spirit_key_in(
+    cats: &[super::officer_state::Category],
+    names: &std::collections::HashMap<String, String>,
+    want: &str,
+    view: &str,
+) -> Option<String> {
+    let want = want.trim();
+    let spirits = || {
+        cats.iter()
+            .filter(|c| c.branch == view)
+            .flat_map(|c| c.spirits.iter())
+    };
+    spirits()
+        .find(|s| s.key == want)
+        .or_else(|| {
+            spirits().find(|s| {
+                names
+                    .get(&s.key)
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(want) || loc::same(n, want))
+            })
+        })
+        .map(|s| s.key.clone())
+}
+
+/// The spirit by the module's post, read back from the country's active ideas after the settle window.
+#[allow(clippy::too_many_arguments)]
+fn spirit_in_process(
+    ch: super::inproc::Channel,
+    law: super::inproc_politics::Law,
+    key: &str,
+    view: &str,
+    id: &str,
+    token: &str,
+    process: &(dyn Process + Send + Sync),
+    guard: &mut Guard,
+    authority: &InputAuthority,
+    actions: &mut super::journal::GameJournal,
+) -> Result<Value> {
+    use super::inproc::{self, Routed};
+    guard.observe_context(process)?;
+    let epoch = guard.epoch.clone();
+    authority.authorize(token, &epoch)?;
+    let action = json!({"kind":"officer_corps","list":false,"slot":view,"spirit":key});
+    let ch = RefCell::new(ch);
+    let reply: RefCell<Option<Value>> = RefCell::new(None);
+    let posted_at: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+    let mut settle = || -> Result<Outcome> {
+        let active = read(process, super::inproc_politics::active)?;
+        let taken = active.iter().any(|(_, k)| k == key);
+        let detail = json!({"tool": "officer_corps", "spirit": key, "taken_after": taken, "backend": "inprocess"});
+        let early = posted_at
+            .get()
+            .is_some_and(|p| p.elapsed() < inproc::IPC_SETTLE);
+        Ok(spirit_verdict(taken, early, detail))
+    };
+    let mut dispatch = || -> Result<()> {
+        authority.authorize(token, &epoch)?;
+        match super::inproc_politics::take_spirit(&mut ch.borrow_mut(), &law) {
+            Routed::Done(v) => {
+                *reply.borrow_mut() = Some(v);
+                posted_at.set(Some(std::time::Instant::now()));
+                Ok(())
+            }
+            Routed::Refused(w) => Err(inproc::refused_error(&w)),
+            Routed::Gui => Err(Error::new(
+                "in_process_unavailable",
+                "The module did not take the spirit's post; nothing was sent",
+            )),
+        }
+    };
+    let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+    Ok(
+        json!({"receipt":receipt,"tool":"officer_corps","verification":"memory","in_process":reply.into_inner()}),
+    )
+}
+
+/// The module's spirit post read back: the spirit among the active ideas = Reached; not yet inside the settle window
+/// = Unknown; not after it = Diverged. Pure.
+fn spirit_verdict(taken: bool, early: bool, detail: Value) -> Outcome {
+    match (taken, early) {
+        (true, _) => Outcome::Reached(detail),
+        (false, true) => Outcome::Unknown,
+        (false, false) => Outcome::Diverged(detail),
+    }
+}
+
 pub(super) fn officer_tool() -> Value {
     json!({"name":"hoi4_officer_corps","description":"Live-verified read (pp18, pp23, 17 Nov 2026) and pick (fk1, 18 Nov 2026: army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot button's rect, selected, taken: a spirit shown in the slot) and closes it, changing nothing. With slot \"VIEW:INDEX\" (e.g. \"army:0\") it also opens that slot's spirit window and returns its title and the spirits offered (index, name, cost in the branch's experience, entry rect); the window closes with the view. With slot and spirit (a name the window shows) it picks that spirit: clicks its entry and verifies the slot shows a spirit it did not show before (taken_before/taken_after; Diverged otherwise, e.g. too little experience). Refusals while driving: slot_missing, spirit_unknown (lists the spirits offered), slot_taken (the slot already holds a spirit; before the click). Results carry verification gui_only.","inputSchema":{"type":"object","properties":{"list":{"type":"boolean"},"slot":{"type":"string","maxLength":16},"spirit":{"type":"string","maxLength":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}})
 }
@@ -1373,6 +1506,31 @@ mod tests {
     use super::super::doctrines::{RawFolder, RawReduction, RawTemplate, RawTrack};
     use super::super::script;
     use super::*;
+
+    #[test]
+    fn a_module_spirit_is_found_by_key_or_shown_name_in_its_branch_and_read_back_from_active_ideas() {
+        use super::super::officer_state::{Category, Spirit};
+        let spirit = |key: &str| Spirit {
+            key: key.into(),
+            cost: Some(35.0),
+            modifiers: Default::default(),
+            conditional: false,
+            needs_doctrines: vec![],
+        };
+        let cats = vec![
+            Category { key: "army_spirit".into(), branch: "army", cost: Some(35.0), spirits: vec![spirit("army_a")] },
+            Category { key: "navy_spirit".into(), branch: "navy", cost: Some(35.0), spirits: vec![spirit("navy_a")] },
+        ];
+        let names = std::collections::HashMap::from([("army_a".to_string(), "Political Loyalty".to_string())]);
+        assert_eq!(spirit_key_in(&cats, &names, "army_a", "army").as_deref(), Some("army_a"));
+        assert_eq!(spirit_key_in(&cats, &names, " political loyalty ", "army").as_deref(), Some("army_a"));
+        // another branch's spirit, or an unknown name: the mouse path decides
+        assert_eq!(spirit_key_in(&cats, &names, "navy_a", "army"), None);
+        assert_eq!(spirit_key_in(&cats, &names, "nothing", "army"), None);
+        assert!(matches!(spirit_verdict(true, true, json!({})), Outcome::Reached(_)));
+        assert!(matches!(spirit_verdict(false, true, json!({})), Outcome::Unknown));
+        assert!(matches!(spirit_verdict(false, false, json!({})), Outcome::Diverged(_)));
+    }
 
     #[test]
     fn officer_corps_slots_read_as_the_view_draws_them() {
