@@ -217,6 +217,10 @@ pub struct Ledger {
     /// it; objective_held: we control it), with the answer's code: the next candidate is taken
     /// in the same hour, never the same state again while the answer holds
     pub objective_out: BTreeMap<String, BTreeMap<StateId, String>>,
+    /// group -> its own objective as last chosen or sent: kept while the enemy still holds
+    /// points there, so no two groups go for one state and no offensive goes again for a choice
+    /// made again
+    pub group_objective: BTreeMap<String, StateId>,
     /// group -> the execute gate's last sample (hour, divisions on the line, own border states)
     pub gate: BTreeMap<String, (GameHour, u32, usize)>,
     /// group -> the attack's day (start hour, attacking battles seen, hours executing, hours

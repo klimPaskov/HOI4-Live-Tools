@@ -262,6 +262,11 @@ pub struct World {
     pub div_index: HashMap<String, usize>,
     pub armies: Vec<Army>,
     pub army_index: HashMap<String, usize>,
+    /// the divisions the armies read itself names outside every army (its `unassigned` rows):
+    /// only these are folded or made into armies; a division another read lists without an army
+    /// is not unassigned on that alone (a live bed's first picture named its divisions and none
+    /// of the armies' members: one army created per state, every one diverged)
+    pub unassigned: BTreeSet<usize>,
     pub groups: Vec<Group>,
     pub states: HashMap<StateId, StateInfo>,
     /// state adjacency (symmetric) as far as the reads give it
@@ -515,7 +520,20 @@ impl World {
         }
         for d in a["unassigned"].as_array().into_iter().flatten() {
             if let Some(id) = d.as_str().or(d["id"].as_str()) {
-                self.add_div(id);
+                let i = self.add_div(id);
+                self.unassigned.insert(i);
+            }
+        }
+        for row in a["unassigned_by_state"].as_array().into_iter().flatten() {
+            let st = u32_of(&row["state_id"]);
+            for d in row["division_ids"].as_array().into_iter().flatten() {
+                if let Some(id) = d.as_str().or(d["id"].as_str()) {
+                    let i = self.add_div(id);
+                    self.unassigned.insert(i);
+                    if self.divs[i].state.is_none() {
+                        self.divs[i].state = st;
+                    }
+                }
             }
         }
         for g in a["army_groups"].as_array().into_iter().flatten() {

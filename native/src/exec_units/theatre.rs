@@ -416,13 +416,13 @@ pub fn fallback_lines(w: &World, m: &FrontModel, fp: &FrontPlanRead, hold_confid
     out.into_iter().map(|(a, (s, c))| (a, s, c)).collect()
 }
 
-/// Divisions outside every army (no intent can reach them): one `hoi4_army_assign {state_id}` per
+/// Divisions outside every army as the armies read itself names them (no intent can reach them): one `hoi4_army_assign {state_id}` per
 /// state they stand in (the game folds them into an army there, or a new one). The preview read
 /// `hoi4_army_assign_plan` is not called: the order refuses with the same typed reasons before any
 /// input, so the read would add a call and change no decision.
 pub fn unassigned_states(w: &World) -> Vec<(StateId, usize)> {
     let mut n: BTreeMap<StateId, usize> = BTreeMap::new();
-    for d in w.divs.iter().filter(|d| d.army.is_none()) {
+    for d in w.unassigned.iter().filter_map(|i| w.divs.get(*i)).filter(|d| d.army.is_none()) {
         if let Some(s) = d.state {
             *n.entry(s).or_default() += 1;
         }
@@ -667,6 +667,10 @@ mod tests {
         let mut w = synth::line(2, 24, 2.0);
         w.divs[0].army = None;
         w.divs[1].army = None;
+        // a division another read lists without an army is not unassigned on that alone: only
+        // those the armies read names outside every army
+        assert!(unassigned_states(&w).is_empty());
+        w.unassigned.extend([0, 1]);
         let u = unassigned_states(&w);
         assert_eq!(u.iter().map(|x| x.1).sum::<usize>(), 2);
     }
