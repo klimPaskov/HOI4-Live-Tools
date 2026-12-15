@@ -287,11 +287,29 @@ def capability_rows(run, baseline=None, out_dir=None, timeout=300):
     return md, caps
 
 
+DECISION_FILES = ("decisions.jsonl", os.path.join("full", "decision_record.jsonl"), "decision_record.jsonl")
+
+
+def decision_path(run):
+    """The decision-record file of a run or a bed, wherever it is written: a run keeps RUN/decisions.jsonl, a bed
+    (and a run's full/ folder) RUN/full/decision_record.jsonl; a post-mortem started on a folder inside the run
+    (rec/) looks in its parent too. The first existing file wins; None when there is none."""
+    run = os.path.abspath(run)
+    for base in (run, os.path.dirname(run)):
+        for name in DECISION_FILES:
+            p = os.path.join(base, name)
+            if os.path.isfile(p):
+                return p
+    return None
+
+
 def decision_records(run):
-    """The executor's decision records (schema v 1) in RUN/decisions.jsonl: the lines with
+    """The executor's decision records (schema v 1) found by decision_path: the lines with
     "v": 1 and a "by" (the other kinds of that file are the runtime's events)."""
     recs = []
-    path = os.path.join(run, "decisions.jsonl")
+    path = decision_path(run)
+    if not path:
+        return recs
     try:
         f = open(path, encoding="utf-8", errors="replace")
     except OSError:
@@ -309,6 +327,15 @@ def decision_records(run):
     return recs
 
 
+def _d(x):
+    """A record's field as a dict: the writers give a name string where others give an object."""
+    return x if isinstance(x, dict) else ({"name": x, "id": x} if isinstance(x, str) else {})
+
+
+def _ids(xs):
+    return [_d(x).get("id") for x in xs] if isinstance(xs, list) else []
+
+
 def explain(c, recs, limit=3):
     """The decision records behind a class: the choices of the class's order (or rule) at or before its first
     occurrence, with what was rejected and the assumptions that did not hold."""
@@ -316,17 +343,17 @@ def explain(c, recs, limit=3):
     u0 = (c.get("unix") or [None])[0] if isinstance(c.get("unix"), list) else None
     hits = []
     for r in recs:
-        ch = r.get("chose") or {}
-        rule = (r.get("rule") or {}).get("name")
+        ch = _d(r.get("chose"))
+        rule = _d(r.get("rule")).get("name")
         if order not in (ch.get("order"), ch.get("id"), rule, r.get("by")) and order not in str(ch.get("order_id") or ""):
             continue
         if u0 and r.get("unix_ms") and r["unix_ms"] / 1000.0 > u0 + 1:
             continue
         hits.append(r)
     hits = hits[-limit:]
-    return [{"date": r.get("date"), "by": r.get("by"), "kind": r.get("kind"), "chose": (r.get("chose") or {}).get("id"),
-             "why": r.get("why"), "rejected": [x.get("id") for x in r.get("rejected") or []],
-             "assumptions_false": [a.get("id") for a in r.get("assumptions") or [] if a.get("holds") is False],
+    return [{"date": r.get("date"), "by": r.get("by"), "kind": r.get("kind"), "chose": _d(r.get("chose")).get("id"),
+             "why": r.get("why"), "rejected": _ids(r.get("rejected")),
+             "assumptions_false": [_d(a).get("id") for a in r.get("assumptions") or [] if isinstance(a, dict) and a.get("holds") is False],
              "rule": r.get("rule")} for r in hits]
 
 
@@ -505,3 +532,35 @@ def render(index, s):
         L.append(f"- knowledge: {r['knowledge']}")
         L.append("")
     return "\n".join(L)
+
+
+# ---------------------------------------------------------------- one summary beside a bed's score.out
+
+def bed_summary(bed, rerun=True):
+    """Runs the post-mortem on a finished bed (BED/rec, written to BED/postmortem) and writes
+    BED/postmortem_summary.json and .md beside score.out; returns the numbers a board row carries:
+    {"pm_records", "pm_classes", "pm_explained", "pm_top_unexplained"}. Never raises: a failure is
+    returned as {"pm_error": ...} so a board row is written anyway."""
+    bed = os.path.abspath(bed)
+    out = os.path.join(bed, "postmortem")
+    try:
+        run = os.path.join(bed, "rec") if os.path.isdir(os.path.join(bed, "rec")) else bed
+        if rerun or not os.path.isfile(os.path.join(out, "drafts", "INDEX.json")):
+            from .runscan import scan_run
+            scan_run(run, out, drafts=True, capabilities=False)
+        with open(os.path.join(out, "drafts", "INDEX.json"), encoding="utf-8") as f:
+            idx = json.load(f)
+        s = idx["summary"]
+        un = sorted((r for r in idx["drafts"] if not r.get("explained_by")), key=lambda r: -r["count"])[:5]
+        top = [{"class": r["class"], "what": str(r["what"])[:90], "count": r["count"]} for r in un]
+        res = {"pm_records": s["decision_records"], "pm_classes": s["classes"], "pm_explained": s["explained"],
+               "pm_top_unexplained": top}
+        with open(os.path.join(bed, "postmortem_summary.json"), "w", encoding="utf-8") as f:
+            json.dump(res, f, ensure_ascii=False, indent=1)
+        md = [f"# post-mortem: {s['decision_records']} decision records, {s['explained']} of {s['classes']} fault classes explained", ""]
+        md += [f"- {t['count']} x {t['class']}: {t['what']}" for t in top]
+        with open(os.path.join(bed, "postmortem_summary.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join(md) + "\n")
+        return res
+    except Exception as ex:  # recorded, never fatal
+        return {"pm_error": f"{type(ex).__name__}: {ex}"[:100]}

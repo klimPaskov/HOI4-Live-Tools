@@ -16,8 +16,17 @@
 //!     RIVER_CROSSING_PENALTY(_LARGE), BASE_FORT_PENALTY; [`GroundRules::from_defines`]);
 //!     planning from the army's read, air from the superiority share (ENEMY_AIR_SUPERIORITY
 //!     factor), weather from hoi4_weather's expected army attack factor.
-//!   - ratio r = A / D, A = Σ engaged attacker e × m, D = Σ engaged defender e × (1 + entrench);
-//!     odds p = r^k / (1 + r^k) with sharpness k (2: a 2:1 ratio gives 0.8, 1:1 gives 0.5).
+//!   - ratio r = A / D × (depth_A / depth_D)^j × exp((g - 1) × planning), A = Σ engaged attacker
+//!     e × m, D = Σ engaged defender e × (1 + entrench), depth = Σ all e / Σ engaged e (the
+//!     divisions behind the width that rotate in as the first line loses organisation: a battle
+//!     is won over hours by organisation and reinforcement, not by the first line alone);
+//!     odds p = r^k / (1 + r^k) with sharpness k.
+//!   - k, j and g are fitted ([`GroundRules::vanilla`]) by logistic regression on the battles the
+//!     beds read (hoi4_battles: each battle's first read against who was winning at its last
+//!     read; 1,078 battles, held-out half): k 1.25, j 1.6, planning's total weight g 4.8 per unit
+//!     of planning in log-ratio. Brier score 0.116 against 0.179 for the earlier k 2 with
+//!     neither term (the earlier form treated the first line as the whole battle and planning as
+//!     a 1 + planning multiplier, about a sixth of its recorded weight).
 //! - [`sim_odds`] (operation sizing, cached by the caller): hoi4_sim's expected-value hourly
 //!   battle (`sim::combat::run`) over the same divisions and multipliers, its winner and end hour
 //!   mapped to the same p.
@@ -43,8 +52,14 @@ pub struct GroundRules {
     /// the base combat width of a province and the extra per attacking direction
     pub width_per_province: f64,
     pub width_extra_direction: f64,
-    /// odds sharpness k
+    /// odds sharpness k (fitted)
     pub sharpness: f64,
+    /// exponent j on the attacker's depth over the defender's (fitted): divisions behind the
+    /// battle width count through it
+    pub depth_exponent: f64,
+    /// planning's total weight in log-ratio per unit of planning (fitted); the attack
+    /// multiplier's 1 + planning is part of it
+    pub planning_gain: f64,
     /// a defender's entrenchment bonus on a front that stood still (a modelling choice)
     pub entrench: f64,
 }
@@ -60,7 +75,9 @@ impl GroundRules {
             air_full: -0.35,
             width_per_province: 70.0,
             width_extra_direction: 35.0,
-            sharpness: 2.0,
+            sharpness: 1.25,
+            depth_exponent: 1.6,
+            planning_gain: 4.8,
             entrench: 0.1,
         }
     }
@@ -210,6 +227,15 @@ fn engaged(side: &[Fighter], frontage: f64, r: &GroundRules) -> f64 {
     sum
 }
 
+/// The attacker's depth over the defender's: each side's whole value over its engaged value.
+fn depth(att: &[Fighter], ae: f64, def: &[Fighter], de: f64) -> f64 {
+    if ae <= 0.0 || de <= 0.0 {
+        return 1.0;
+    }
+    let total = |s: &[Fighter]| s.iter().map(Fighter::value).sum::<f64>();
+    (total(att) / ae) / (total(def) / de)
+}
+
 pub fn p_of_ratio(ratio: f64, k: f64) -> f64 {
     if ratio <= 0.0 {
         return 0.0;
@@ -220,8 +246,11 @@ pub fn p_of_ratio(ratio: f64, k: f64) -> f64 {
 
 /// The attack odds of `att` into `def` over ground `g`.
 pub fn closed_form(att: &[Fighter], def: &[Fighter], g: &Ground, r: &GroundRules) -> Odds {
-    let a = engaged(att, g.frontage, r) * attack_mult(g, r);
-    let d = engaged(def, g.frontage, r) * if g.entrenched { 1.0 + r.entrench } else { 1.0 };
+    let (ae, de) = (engaged(att, g.frontage, r), engaged(def, g.frontage, r));
+    // the planning weight beyond the multiplier's 1 + planning
+    let planning = (r.planning_gain * g.planning.max(0.0)).exp() / (1.0 + g.planning.max(0.0));
+    let a = ae * attack_mult(g, r) * planning * depth(att, ae, def, de).powf(r.depth_exponent);
+    let d = de * if g.entrenched { 1.0 + r.entrench } else { 1.0 };
     if a <= 0.0 {
         return Odds::none();
     }
@@ -270,13 +299,14 @@ pub fn defenders_needed(att: &[Fighter], one: Fighter, g: &Ground, r: &GroundRul
         if p >= confidence {
             return n;
         }
-        // past the width the frontage takes, another defender adds nothing: the segment cannot
-        // be held at the confidence; the need is what still helps (the allocation's shortfall
-        // and the fallback line answer the rest)
-        if n > 1 && p - prev < 1e-3 {
+        // past the width the frontage takes, another defender only stands behind the line: a
+        // hold is sized on its first line (depth behind it is the reserve's work, and the
+        // allocation's shortfall and the fallback line answer the rest)
+        let line = engaged(&def, g.frontage, r);
+        if n > 1 && line - prev < 1e-9 {
             return n - 1;
         }
-        prev = p;
+        prev = line;
     }
     max
 }
@@ -386,10 +416,11 @@ mod tests {
     }
 
     #[test]
-    fn two_to_one_gives_four_fifths() {
+    fn two_to_one_follows_the_fitted_sharpness() {
         let r = GroundRules::vanilla();
         let o = closed_form(&[Fighter::infantry(); 4], &[Fighter::infantry(); 2], &g(3.0), &r);
-        assert!((o.p - 0.8).abs() < 1e-9, "{o:?}");
+        assert!((o.p - p_of_ratio(2.0, r.sharpness)).abs() < 1e-9, "{o:?}");
+        assert!(o.p > 0.65 && o.p < 0.75, "{o:?}");
     }
 
     #[test]
@@ -405,13 +436,108 @@ mod tests {
     }
 
     #[test]
-    fn width_caps_the_engaged_attackers() {
+    fn width_caps_the_first_line_and_depth_counts_behind_it() {
         let r = GroundRules::vanilla();
-        let d = vec![Fighter::infantry(); 1];
-        // one contact province holds about 5 divisions of width 20 (105 / 20)
-        let five = closed_form(&vec![Fighter::infantry(); 6], &d, &g(1.0), &r);
-        let fifty = closed_form(&vec![Fighter::infantry(); 50], &d, &g(1.0), &r);
-        assert_eq!(five.ratio, fifty.ratio);
+        // one contact province holds about 6 divisions of width 20 (105 / 20)
+        let d = vec![Fighter::infantry(); 6];
+        let six = closed_form(&vec![Fighter::infantry(); 6], &d, &g(1.0), &r);
+        let twelve = closed_form(&vec![Fighter::infantry(); 12], &d, &g(1.0), &r);
+        assert!((six.p - 0.5).abs() < 0.05, "{six:?}");
+        // a full line against a full line: the attacker with a second line behind it wins over
+        // time (it rotates in as the first loses organisation), which the width-capped first
+        // line alone could never show
+        assert!(twelve.p > 0.65, "{twelve:?}");
+        // the same depth on both sides cancels
+        let both = closed_form(&vec![Fighter::infantry(); 12], &vec![Fighter::infantry(); 12], &g(1.0), &r);
+        assert!((both.p - 0.5).abs() < 0.05, "{both:?}");
+    }
+
+    /// Battles the beds read (hoi4_battles; every 18th of 1,078, both sides' attacks): attacker
+    /// divisions, engaged, strength share, organisation share; the same for the defender; the
+    /// attacker's planning; 1 when the attacker was winning at the battle's last read.
+    const RECORDED: &[(usize, usize, f64, f64, usize, usize, f64, f64, f64, u8)] = &[
+        (5, 5, 0.88, 0.91, 2, 2, 0.78, 0.74, 0.26, 1),
+        (12, 4, 0.93, 1.00, 3, 1, 0.98, 0.34, 0.00, 0),
+        (1, 1, 0.98, 0.94, 2, 2, 0.65, 0.67, 0.24, 1),
+        (2, 2, 0.99, 0.92, 2, 2, 0.31, 0.61, 0.27, 1),
+        (1, 1, 0.99, 0.70, 1, 1, 0.98, 1.00, 0.00, 1),
+        (3, 2, 0.98, 0.76, 7, 6, 0.66, 0.21, 0.01, 0),
+        (2, 2, 0.92, 0.44, 7, 5, 0.91, 0.74, 0.16, 0),
+        (1, 1, 0.95, 0.36, 1, 1, 0.41, 0.43, 0.00, 0),
+        (3, 3, 0.65, 0.66, 2, 1, 0.44, 0.15, 0.00, 0),
+        (1, 1, 0.96, 0.87, 2, 2, 0.23, 0.19, 0.00, 1),
+        (4, 4, 0.99, 0.70, 1, 1, 0.97, 1.00, 0.00, 1),
+        (1, 1, 0.98, 0.91, 1, 1, 0.83, 0.40, 0.13, 1),
+        (2, 2, 1.02, 0.79, 2, 2, 0.85, 0.14, 0.06, 1),
+        (1, 1, 0.83, 0.24, 13, 4, 0.98, 0.72, 0.00, 0),
+        (2, 1, 0.93, 0.51, 2, 2, 0.57, 0.22, 0.11, 1),
+        (1, 1, 0.99, 1.00, 2, 2, 0.82, 0.72, 0.07, 1),
+        (1, 1, 0.98, 0.67, 2, 2, 0.92, 0.67, 0.00, 0),
+        (2, 2, 0.98, 0.84, 2, 1, 0.96, 0.48, 0.00, 1),
+        (2, 1, 0.43, 0.49, 3, 3, 0.64, 0.25, 0.20, 1),
+        (6, 6, 0.64, 0.59, 2, 2, 1.08, 0.91, 0.00, 0),
+        (3, 2, 0.94, 0.74, 1, 1, 0.97, 0.66, 0.11, 1),
+        (4, 4, 0.80, 0.65, 1, 1, 0.96, 0.89, 0.00, 1),
+        (1, 1, 0.99, 0.98, 1, 1, 0.33, 0.68, 0.30, 1),
+        (2, 2, 0.82, 0.06, 1, 1, 0.43, 0.44, 0.00, 0),
+        (4, 3, 0.99, 0.90, 1, 1, 0.30, 0.58, 0.19, 1),
+        (3, 3, 0.98, 1.00, 1, 1, 0.95, 0.54, 0.24, 1),
+        (1, 1, 0.92, 0.42, 1, 1, 0.98, 0.61, 0.00, 0),
+        (2, 1, 0.98, 0.81, 3, 3, 0.72, 0.52, 0.31, 1),
+        (1, 1, 0.99, 1.00, 1, 1, 0.99, 0.69, 0.29, 1),
+        (2, 1, 1.09, 0.74, 3, 3, 0.55, 0.25, 0.16, 1),
+        (1, 1, 0.44, 0.56, 2, 2, 0.60, 0.46, 0.28, 1),
+        (4, 4, 0.97, 0.53, 2, 2, 0.70, 0.73, 0.00, 0),
+        (1, 1, 0.36, 0.55, 1, 1, 0.22, 0.24, 0.34, 1),
+        (1, 1, 0.44, 0.56, 2, 2, 0.60, 0.46, 0.28, 1),
+        (1, 1, 0.93, 0.45, 1, 1, 0.98, 0.99, 0.00, 0),
+        (2, 2, 1.03, 0.87, 1, 1, 0.98, 0.65, 0.35, 1),
+        (3, 1, 0.98, 0.80, 3, 3, 0.35, 0.25, 0.30, 1),
+        (1, 1, 0.99, 1.00, 6, 6, 0.58, 0.24, 0.00, 1),
+        (2, 2, 1.04, 0.97, 2, 2, 0.81, 0.69, 0.36, 1),
+        (3, 3, 0.84, 0.75, 3, 2, 0.75, 0.31, 0.31, 1),
+        (3, 3, 0.99, 0.94, 3, 3, 0.42, 0.63, 0.28, 1),
+        (2, 1, 0.98, 0.91, 5, 4, 0.43, 0.22, 0.15, 0),
+        (1, 1, 0.44, 0.40, 2, 2, 0.65, 0.67, 0.06, 1),
+        (5, 5, 0.83, 0.48, 8, 8, 0.96, 0.74, 0.00, 0),
+        (1, 1, 0.96, 0.74, 5, 4, 0.59, 0.32, 0.20, 1),
+        (3, 3, 0.99, 0.96, 2, 2, 0.25, 0.44, 0.28, 1),
+        (3, 1, 0.99, 0.81, 2, 1, 0.55, 0.20, 0.08, 1),
+        (3, 1, 0.44, 0.55, 3, 3, 0.55, 0.49, 0.30, 1),
+        (4, 2, 0.75, 0.72, 2, 2, 0.95, 0.33, 0.10, 1),
+        (2, 2, 0.61, 0.38, 1, 1, 0.51, 0.63, 0.00, 0),
+        (1, 1, 0.98, 0.99, 2, 2, 0.91, 0.14, 0.08, 0),
+        (2, 1, 0.99, 0.61, 1, 1, 0.53, 0.31, 0.27, 1),
+        (1, 1, 0.99, 1.00, 5, 4, 0.88, 0.42, 0.25, 1),
+        (1, 1, 0.99, 1.00, 2, 2, 0.93, 0.43, 0.40, 1),
+        (2, 2, 0.69, 0.58, 8, 4, 0.99, 0.61, 0.14, 0),
+        (3, 3, 0.99, 1.00, 2, 2, 0.63, 0.56, 0.25, 1),
+        (1, 1, 0.64, 0.58, 3, 2, 0.75, 0.50, 0.00, 0),
+        (4, 1, 0.98, 0.83, 5, 3, 0.43, 0.19, 0.26, 1),
+        (3, 3, 1.02, 1.00, 3, 3, 0.42, 0.64, 0.29, 1),
+        (2, 2, 0.98, 0.80, 1, 1, 0.63, 0.49, 0.19, 1),
+    ];
+
+    fn brier(r: &GroundRules) -> f64 {
+        let mut sum = 0.0;
+        for &(ad, ae, ast, ao, dd, de, dst, dor, pl, won) in RECORDED {
+            let side = |n: usize, st: f64, o: f64| vec![Fighter { strength: st, org: o, ..Fighter::infantry() }; n];
+            // the frontage whose width holds the larger engaged line; the rest stand behind it
+            let fr = (ae.max(de) as f64 * 20.0 / (r.width_per_province + r.width_extra_direction)).max(1.0);
+            let ground = Ground { frontage: fr, planning: pl, ..Default::default() };
+            let p = closed_form(&side(ad, ast, ao), &side(dd, dst, dor), &ground, r).p;
+            sum += (p - won as f64).powi(2);
+        }
+        sum / RECORDED.len() as f64
+    }
+
+    #[test]
+    fn the_fitted_odds_predict_recorded_battles_better_than_the_first_line_alone() {
+        let fitted = GroundRules::vanilla();
+        let first_line = GroundRules { sharpness: 2.0, depth_exponent: 0.0, planning_gain: 1.0, ..fitted.clone() };
+        let (bf, bl) = (brier(&fitted), brier(&first_line));
+        assert!(bf < bl, "fitted {bf:.3} first line only {bl:.3}");
+        assert!(bf < 0.2, "fitted {bf:.3}");
     }
 
     #[test]

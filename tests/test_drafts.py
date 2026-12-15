@@ -145,3 +145,48 @@ class NewReturnedGone(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecisionRecordLocation(unittest.TestCase):
+    """A run keeps RUN/decisions.jsonl, a bed RUN/full/decision_record.jsonl (a cut of a real bed's rows)."""
+    FIX = os.path.join(os.path.dirname(__file__), "fixtures", "bed_cut")
+
+    def test_bed_layout(self):
+        recs = D.decision_records(self.FIX)
+        self.assertGreater(len(recs), 50)
+        self.assertTrue(all(r.get("v") == 1 and r.get("by") for r in recs))
+
+    def test_folder_inside_the_bed(self):
+        inner = tempfile.mkdtemp(dir=self.FIX)
+        try:
+            self.assertEqual(len(D.decision_records(inner)), len(D.decision_records(self.FIX)))
+        finally:
+            shutil.rmtree(inner)
+
+    def test_run_layout_and_none(self):
+        d = tempfile.mkdtemp()
+        try:
+            self.assertIsNone(D.decision_path(d))
+            with open(os.path.join(d, "decisions.jsonl"), "w") as f:
+                f.write(json.dumps({"v": 1, "by": "x", "kind": "k"}) + "\n")
+            self.assertEqual(len(D.decision_records(d)), 1)
+        finally:
+            shutil.rmtree(d)
+
+
+class BedSummary(unittest.TestCase):
+    def test_summary_written_beside_score(self):
+        d = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(d, "postmortem", "drafts"))
+            idx = {"summary": {"decision_records": 9, "classes": 2, "explained": 1},
+                   "drafts": [{"class": "a", "what": "w1", "count": 3, "explained_by": []},
+                              {"class": "b", "what": "w2", "count": 5, "explained_by": [1]}]}
+            with open(os.path.join(d, "postmortem", "drafts", "INDEX.json"), "w") as f:
+                json.dump(idx, f)
+            r = D.bed_summary(d, rerun=False)
+            self.assertEqual((r["pm_records"], r["pm_classes"], r["pm_explained"]), (9, 2, 1))
+            self.assertEqual(r["pm_top_unexplained"][0]["what"], "w1")
+            self.assertTrue(os.path.isfile(os.path.join(d, "postmortem_summary.md")))
+        finally:
+            shutil.rmtree(d)

@@ -2005,7 +2005,7 @@ fn stretch_bed(bed: &Value) -> Value {
 /// sequence with a synthetic province graph: one row names the stretch split off and its holding
 /// army (the army standing there, outside any group); its need is what the enemy next to it can
 /// attack with (the odds against the enemy read across: 10 against about 8 divisions, not the
-/// frontage floor's 32), so the 11 standing there need nothing more; that army takes its own
+/// frontage floor's 32), so the 11 standing there take at most a small top-up; that army takes its own
 /// front over the whole stretch and is never grouped; the group's front leaves the stretch out;
 /// a holder changes only when the read no longer shows it; the guard replay stays at 0 refused
 /// and 0 passed. Without the graph nothing is split.
@@ -2035,8 +2035,18 @@ fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
     }
     let war_hour = reads[1]["hour"].as_i64().unwrap();
     let sized: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_sized").collect();
-    assert!(sized[0]["hour"].as_i64().unwrap() < war_hour && sized[0]["taken"] == 0 && sized[0]["short"] == 0, "{}", sized[0]);
-    assert!(!all.iter().any(|(h, o)| *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == holder.as_str()), "nothing moved into a holder that meets its need");
+    // the holder is topped up by exactly what its war need asks over what stands there (with the
+    // fitted odds the 11 standing there need one more against the enemy across), never more
+    let s0 = sized[0];
+    let topped = s0["taken"].as_u64().unwrap();
+    assert!(s0["hour"].as_i64().unwrap() < war_hour && s0["short"] == 0, "{s0}");
+    assert!(topped <= 2, "a top-up, not a new army: {s0}");
+    // every division moved into the holder before the war is a top-up a sizing row asked for (a
+    // replay's reads never show the move, so the same order is re-sent: divisions are counted once)
+    let asked: u64 = sized.iter().filter(|r| r["hour"].as_i64().unwrap() < war_hour && r["army"] == holder.as_str()).map(|r| r["taken"].as_u64().unwrap_or(0)).sum();
+    let into: BTreeSet<String> = all.iter().filter(|(h, o)| *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == holder.as_str())
+        .flat_map(|(_, o)| o.args["divisions"].as_array().cloned().unwrap_or_default()).filter_map(|d| d.as_str().map(String::from)).collect();
+    assert!(into.len() as u64 <= asked, "nothing moved into the holder beyond its top-ups: {into:?} > {asked}");
     assert!(blocked.is_empty() && passed.is_empty(), "{blocked:?} {passed:?}");
     assert!(all.iter().any(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == holder.as_str() && o.args["own_states"] == json!([5, 763])), "its own front over the whole stretch");
     assert!(all.iter().all(|(_, o)| o.tool != "hoi4_army_group_create" || !o.args["armies"].as_array().unwrap().iter().any(|a| a == holder.as_str())), "never grouped");
