@@ -2376,6 +2376,10 @@ fn a_due_dated_row_takes_the_first_lane_turn_and_a_blocked_turn_does_not_count()
     let now = date_hour("1939.8.20").unwrap();
     let rows = lane_dated_rows(&plan, "diplomacy");
     assert_eq!(rows.len(), 1, "only the row with a route date is dated: {rows:?}");
+    let declare = json!({"diplomacy": [{"id": "d", "action": "declare", "target": "ZZE", "when": "date >= 1940.5.10"}]});
+    assert_eq!(lane_dated_rows(&declare, "diplomacy").len(), 1, "a declaration is dated by a date in its condition");
+    assert_eq!(lane_dated_rows(&json!({"production": [{"id": "p", "when": "date >= 1939.4.16"}]}), "production").len(), 0,
+        "outside diplomacy only a route date dates a row");
     assert_eq!(lane_dated_rows(&plan, "production").len(), 0);
     assert!(dated_urgency(0, Some(now - DAY), now) < dated_urgency(0, Some(now + DAY), now), "furthest past its latest first");
     assert!(dated_urgency(now, Some(now + 30 * DAY), now) < dated_urgency(now - 30 * DAY, None, now), "a latest date before none");
