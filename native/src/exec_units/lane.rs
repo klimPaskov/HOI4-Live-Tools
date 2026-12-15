@@ -75,6 +75,14 @@ pub struct UnitsMemory {
     /// the armies of the operations' groups in the last hour: an operation ended this hour (by
     /// its assessment) is fought again the next by a new one; no division leaves its group between
     pub group_armies: BTreeSet<String>,
+    /// the divisions the operations claim this hour to close, wall or reduce a pocket (their
+    /// moves pass the group-plan guard)
+    pub pocket_claimed: BTreeSet<String>,
+    /// the diplomacy read's sides (never screened; our war goals' targets) and its hour
+    pub sides: Option<(BTreeSet<String>, BTreeSet<String>)>,
+    pub sides_day: Option<GameHour>,
+    /// each standing defence event (kind, state) and the hour it was first seen
+    pub defend_seen: BTreeMap<(String, super::world::StateId), GameHour>,
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
@@ -320,6 +328,10 @@ impl UnitsLane {
         if !exploiting.is_empty() {
             out.push(("hoi4_encirclement_candidates".into(), json!({"enemy": exploiting, "max_gap": 2})));
         }
+        // the diplomacy read once a game day: who is never screened, whom a war is planned with
+        if self.mem.sides_day.is_none_or(|d| pic.hour - d >= DAY) {
+            out.push(("hoi4_diplomacy_state".into(), json!({})));
+        }
         // own states' centres and infrastructure for the march time, once a game day
         if self.mem.states_day.is_none_or(|d| pic.hour - d >= DAY) {
             if let Some(tag) = pic.body("clock").and_then(|c| c["player"].as_str().or(c["tag"].as_str())) {
@@ -406,6 +418,10 @@ impl UnitsLane {
             self.mem.states_bodies = bodies;
             self.mem.states_day = Some(pic.hour);
         }
+        if let Some(b) = pic.extra_of("hoi4_diplomacy_state").next() {
+            self.mem.sides = Some(alloc::diplomacy_sides(b));
+            self.mem.sides_day = Some(pic.hour);
+        }
         if pic.extra_of("hoi4_weather").next().is_some() {
             self.mem.weather_day = Some(pic.hour);
         }
@@ -444,9 +460,21 @@ impl UnitsLane {
             }
             rep.orders = go;
         }
-        let facts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let mut facts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        facts.pocket_claimed = self.mem.pocket_claimed.clone();
         let orders = std::mem::take(&mut rep.orders);
         rep.orders = super::emit_guard::guard(orders, &facts, &mut self.mem.ledger, pic.hour, &mut rep.records);
+        // the pocket's own orders this hour (close, wall, reduce): one row when any go
+        let pocket: Vec<Value> = rep
+            .orders
+            .iter()
+            .filter(|o| o.tool == "hoi4_army_move" && [":close:", ":reduce:", ":wall"].iter().any(|k| o.cause.contains(k)))
+            .map(|o| json!({"cause": o.cause, "army": o.args["army"], "province_id": o.args["province_id"], "divisions": o.args["divisions"].as_array().map_or(0, |a| a.len())}))
+            .collect();
+        if !pocket.is_empty() {
+            rep.records.push(json!({"kind": "pocket_orders", "hour": pic.hour, "chosen": "move", "orders": pocket,
+                "reason": "the divisions an operation claims for its pocket move (the group-plan guard passes exactly them)"}));
+        }
         // THE ATTRIBUTION ROWS: at war, every rule's orders sent are counted by rule (its tool and
         // the head of its cause), whether the group's war path or another rule; once a game day a
         // row gives the day's counts with a cause of each, so a bed shows which rules acted after
@@ -606,6 +634,35 @@ impl UnitsLane {
             let ratio = plan["units"]["war_displace_ratio"].as_f64().filter(|r| *r > 0.0).unwrap_or(ops::DISPLACE_RATIO);
             let proposed = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan), ratio)
                 .or_else(|| ops::propose_ahead(&w, &m, &self.mem.ops, hour, &due, &lead_why));
+            // A SIDE OPERATION NEEDS AN ADVANTAGE THERE AND TAKES NOTHING FROM THE MAIN ONE (a live
+            // bed: an offensive on a second enemy opened during the main operation and aborted at
+            // odds 0.22): beside a running land operation, it starts only when the attack odds on
+            // its own front, with the divisions already standing there, reach `units.side_min_odds`;
+            // it is fought by the armies on its border only and its border is no focus of the
+            // allocation (the main operation keeps every division the allocation gives it)
+            let main = self.mem.ops.iter().find(|o| o.owns() && o.kind == Kind::Land).map(|o| o.id.clone());
+            let proposed = match (proposed, main) {
+                (Some(op), Some(main)) if op.displaces.is_none() && op.id != main && op.kind == Kind::Land && !op.ahead && op.enemies.iter().any(|e| w.enemies.contains(e)) => {
+                    let min = plan["units"]["side_min_odds"].as_f64().unwrap_or(0.6);
+                    let odds = m.segments.iter().filter(|g| g.relation == super::front::Relation::War && op.enemies.contains(&g.tag)).map(|g| g.attack.p).fold(0.0, f64::max);
+                    let day = hour.div_euclid(DAY);
+                    if odds < min {
+                        if self.mem.stretch_rows.insert(format!("{}|side_refused|{day}", op.id)) {
+                            rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "side_refused", "main": main,
+                                "value": odds, "assumptions": {"side_min_odds": min},
+                                "reason": "a side operation beside the running one needs the attack odds there, with what already stands there, at side_min_odds: its border is held"}));
+                        }
+                        None
+                    } else {
+                        let mut op = op;
+                        op.side = true;
+                        rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "side", "main": main, "value": odds,
+                            "assumptions": {"side_min_odds": min}, "reason": "the odds on its own front reach side_min_odds: fought by the armies on its border, no division drawn from the main operation"}));
+                        Some(op)
+                    }
+                }
+                (p, _) => p,
+            };
             if let Some(mut op) = proposed {
                 // the front plan's best route from each axis's front gives its objectives in order
                 if let Some(routes) = self.mem.front_plan.routes.get(&op.enemies[0]) {
@@ -689,6 +746,7 @@ impl UnitsLane {
                     go = Some(false);
                 }
             }
+            op.params.apply_pockets(&plan["units"]["pockets"]);
             ops::step(op, &w, &m, go, &pockets, hour);
             if stats.is_some() {
                 let reads = super::assess::enemy_reads(pic.body("wars"), stats, &me, &op.enemies);
@@ -699,6 +757,7 @@ impl UnitsLane {
         // a done operation is kept 30 days for the record, then dropped
         self.mem.ops.retain(|o| o.phase != Phase::Done || hour - o.phase_since < 30 * DAY);
         let mut out = ops::outputs(&self.mem.ops, &w, &m);
+        self.mem.pocket_claimed = out.intents.iter().filter(|(_, (it, _))| matches!(it, control::Intent::Close { .. } | control::Intent::Wall { .. })).map(|(d, _)| d.clone()).collect();
         // THE DISCONNECTED STRETCH (before the group forms): each running land operation's border
         // stretch with no land link through our territory to the rest is held by one army outside
         // any group, kept apart from the structure (never grouped), out of the group's front
@@ -788,7 +847,13 @@ impl UnitsLane {
         // allocation: re-run on a material change, a changed claim set, new divisions or a day
         let mut ap = AllocParams::from_plan(plan);
         // the operation's enemies (preparing or running): their borders get what the objective needs
-        ap.focus = self.mem.ops.iter().filter(|o| o.owns() && o.kind == super::ops::Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
+        ap.focus = self.mem.ops.iter().filter(|o| o.owns() && o.kind == super::ops::Kind::Land && !o.side).flat_map(|o| o.enemies.iter().cloned()).collect();
+        if let Some((friendly, goals)) = &self.mem.sides {
+            ap.friendly = friendly.clone();
+            ap.planned_war = goals.clone();
+        }
+        ap.planned_war.extend(ops::declared_enemies(plan));
+        ap.planned_war.extend(self.mem.ops.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().cloned()));
         self.mem.directives.alloc(&mut ap);
         let rerun = match &self.mem.alloc {
             None => true,
@@ -831,6 +896,32 @@ impl UnitsLane {
                 .map(|(d, _)| d.clone())
                 .collect();
             intents.extend(theatre::port_guards(&w, &m, &reserve, plan));
+        }
+        // THE DEFENCE ANSWERS (below the operations' intents): undefended and lost own states
+        // a fallback line whose army's group plan stands would be refused at the emit (the army
+        // is the group's): the defence mans its states with divisions it claims instead
+        let mut fallback_by_defence: BTreeSet<String> = BTreeSet::new();
+        if plan["units"]["defend"]["enabled"].as_bool() != Some(false) {
+            let running = self.mem.ops.iter().any(|o| o.owns() && o.kind == Kind::Land && o.phase >= Phase::Breakthrough);
+            let mut lines: Vec<Vec<super::world::StateId>> = Vec::new();
+            if offered("fallback", &caps).is_ok() {
+                let facts0 = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+                for (army, states, _) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
+                    if super::emit_guard::blocked("hoi4_army_fallback", &json!({"army": army}), &facts0).is_some() {
+                        lines.push(states);
+                        fallback_by_defence.insert(army);
+                    }
+                }
+            }
+            let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour, &lines);
+            self.mem.pocket_claimed.extend(ans.intents.keys().cloned());
+            intents.extend(ans.intents);
+            for r in ans.records {
+                // one row an answer a game day (the ledger keeps the orders from repeating)
+                if self.mem.stretch_rows.insert(format!("defend|{}|{}|{}|{}", r["event"], r["state"], r["chosen"], hour.div_euclid(DAY))) {
+                    rep.records.push(r);
+                }
+            }
         }
         intents.extend(out.intents.clone());
         // the active operations' group plans (one group front, one group offensive, executed);
@@ -1499,6 +1590,10 @@ impl UnitsLane {
         };
         if offered("fallback", &caps).is_ok() {
             for (army, states, cause) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
+                // the defence mans this line (its army is its group's, the guard refuses it)
+                if fallback_by_defence.contains(&army) {
+                    continue;
+                }
                 // (the game refuses a battle plan for an army without a commander: 39 of 138
                 // fallback lines on six beds answered no_commander; the line waits for one)
                 if !w.army_index.get(&army).is_some_and(|i| w.armies[*i].commander.is_some()) {
