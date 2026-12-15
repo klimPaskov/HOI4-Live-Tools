@@ -11910,7 +11910,11 @@ impl MacClock {
             }
             let before = armies::armies(process)?;
             let before_roster = settle::Roster::from_view(&before);
-            let plan = armies::plan_assign(&before, state, target, armies::ARMY_CAP)?;
+            // a named army elsewhere is reached by command only (the in-process transfer)
+            let plan = match target {
+                Some(army) if inproc::route("units").is_some() => armies::plan_assign_remote(&before, state, army, armies::ARMY_CAP)?,
+                _ => armies::plan_assign(&before, state, target, armies::ARMY_CAP)?,
+            };
             armies::assign_preflight(&plan)?;
             armies::check_create(&before, state, false)?;
             // by command when the module serves units: the unassigned divisions of the state go into the army
