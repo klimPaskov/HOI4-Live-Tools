@@ -887,9 +887,22 @@ impl UnitsLane {
             intents.extend(theatre::port_guards(&w, &m, &reserve, plan));
         }
         // THE DEFENCE ANSWERS (below the operations' intents): undefended and lost own states
+        // a fallback line whose army's group plan stands would be refused at the emit (the army
+        // is the group's): the defence mans its states with divisions it claims instead
+        let mut fallback_by_defence: BTreeSet<String> = BTreeSet::new();
         if plan["units"]["defend"]["enabled"].as_bool() != Some(false) {
             let running = self.mem.ops.iter().any(|o| o.owns() && o.kind == Kind::Land && o.phase >= Phase::Breakthrough);
-            let ans = super::defend::answer(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour);
+            let mut lines: Vec<Vec<super::world::StateId>> = Vec::new();
+            if offered("fallback", &caps).is_ok() {
+                let facts0 = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+                for (army, states, _) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
+                    if super::emit_guard::blocked("hoi4_army_fallback", &json!({"army": army}), &facts0).is_some() {
+                        lines.push(states);
+                        fallback_by_defence.insert(army);
+                    }
+                }
+            }
+            let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour, &lines);
             self.mem.pocket_claimed.extend(ans.intents.keys().cloned());
             intents.extend(ans.intents);
             for r in ans.records {
@@ -1552,6 +1565,10 @@ impl UnitsLane {
         };
         if offered("fallback", &caps).is_ok() {
             for (army, states, cause) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
+                // the defence mans this line (its army is its group's, the guard refuses it)
+                if fallback_by_defence.contains(&army) {
+                    continue;
+                }
                 // (the game refuses a battle plan for an army without a commander: 39 of 138
                 // fallback lines on six beds answered no_commander; the line waits for one)
                 if !w.army_index.get(&army).is_some_and(|i| w.armies[*i].commander.is_some()) {

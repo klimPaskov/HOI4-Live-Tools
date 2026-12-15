@@ -345,7 +345,8 @@ pub fn allocate(
         let q = quota.get(&s.key).map_or(0, |q| q.0);
         out.hold_shortfall += need.saturating_sub(q);
         if focused && !focus(s) {
-            out.screens.push(json!({"key": s.key, "tag": s.tag, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
+            let side = if s.relation != Relation::Peace { "hostile" } else if ap.friendly.contains(&s.tag) { "friendly" } else { "neutral" };
+            out.screens.push(json!({"key": s.key, "tag": s.tag, "side": side, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
         }
     }
     // attack packages

@@ -26,11 +26,13 @@ pub struct DefendParams {
     pub retake_max: usize,
     /// organisation share a division needs to be sent
     pub min_org: f64,
+    /// states of one fallback line manned at most (a fallback line the group plan keeps its army from)
+    pub fallback_max: usize,
 }
 
 impl Default for DefendParams {
     fn default() -> Self {
-        DefendParams { guard_max: 2, retake_max: 4, min_org: 0.5 }
+        DefendParams { guard_max: 2, retake_max: 4, min_org: 0.5, fallback_max: 3 }
     }
 }
 
@@ -43,6 +45,7 @@ impl DefendParams {
             guard_max: v["guard_max"].as_u64().map_or(d.guard_max, |x| x as usize),
             retake_max: v["retake_max"].as_u64().map_or(d.retake_max, |x| x as usize),
             min_org: v["min_org"].as_f64().unwrap_or(d.min_org),
+            fallback_max: v["fallback_max"].as_u64().map_or(d.fallback_max, |x| x as usize),
         }
     }
 }
@@ -83,10 +86,30 @@ pub fn events(w: &World) -> Vec<(&'static str, StateId)> {
 /// The answers to this hour's events. `seen`: when each event was first seen (kept by the lane;
 /// the reaction time is the hours from it to the first order); `op_running`: a land operation
 /// runs (the holds of war fronts are then its business).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub fn answer(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<String, (String, String)>, op_running: bool, p: &DefendParams,
     seen: &mut BTreeMap<(String, StateId), GameHour>, hour: GameHour) -> Answer {
+    answer_with(w, m, a, claims, op_running, p, seen, hour, &[])
+}
+
+/// [`answer`] with fallback lines to man: `fallback` holds the states of each fallback line whose
+/// own army the emit guard keeps out (its group's plan stands); the line's empty states (at most
+/// `fallback_max` a line, nearest the front first as given) are walled by claimed divisions,
+/// which the guard passes like a pocket's.
+#[allow(clippy::too_many_arguments)]
+pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<String, (String, String)>, op_running: bool, p: &DefendParams,
+    seen: &mut BTreeMap<(String, StateId), GameHour>, hour: GameHour, fallback: &[Vec<StateId>]) -> Answer {
     let mut out = Answer::default();
-    let evs = events(w);
+    let mut evs = events(w);
+    for line in fallback {
+        let empty = line.iter().copied().filter(|s| w.is_own(*s) && !w.divs.iter().any(|d| d.state == Some(*s)));
+        for s in empty.take(p.fallback_max) {
+            if !evs.iter().any(|(_, x)| *x == s) {
+                evs.push(("fallback", s));
+            }
+        }
+    }
     let live: BTreeSet<(String, StateId)> = evs.iter().map(|(k, s)| (k.to_string(), *s)).collect();
     seen.retain(|k, _| live.contains(k));
     if evs.is_empty() {
@@ -120,6 +143,7 @@ pub fn answer(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<Strin
         let enemy_near: f64 = w.adj.get(&s).into_iter().flatten().filter_map(|n| w.states.get(n)).filter(|x| x.controller.as_deref().is_some_and(|c| w.hostile.contains(c))).filter_map(|x| x.enemy_divs).sum();
         let want = match kind {
             "undefended" => ((enemy_near / 2.0).ceil() as usize).clamp(1, p.guard_max.max(1)),
+            "fallback" => 1,
             _ => ((w.states.get(&s).and_then(|x| x.enemy_divs).unwrap_or(1.0) * 2.0).ceil() as usize).clamp(1, p.retake_max.max(1)),
         };
         let dist = hops.from(s).clone();
@@ -129,6 +153,8 @@ pub fn answer(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<Strin
             .filter_map(|(t, i)| Some((*t, *dist.get(&w.divs[*i].state?)?, *i)))
             // a retake attacks from next to the state
             .filter(|(_, h, _)| kind != "lost" || *h <= 1)
+            // a fallback line behind a front is never manned from that front's holds
+            .filter(|(t, _, _)| kind != "fallback" || *t < 2)
             .collect();
         cands.sort_by(|x, y| (x.0, x.1, &w.divs[x.2].id).cmp(&(y.0, y.1, &w.divs[y.2].id)));
         cands.truncate(want);
@@ -142,7 +168,7 @@ pub fn answer(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<Strin
             used.insert(c.2);
             let d = &w.divs[c.2];
             let it = if kind == "lost" { Intent::Close { to: prov } } else { Intent::Wall { at: prov } };
-            out.intents.insert(d.id.clone(), (it, format!("defend:{}:{s}", if kind == "lost" { "retake" } else { "guard" })));
+            out.intents.insert(d.id.clone(), (it, format!("defend:{}:{s}", match kind { "lost" => "retake", "fallback" => "fallback", _ => "guard" })));
         }
         out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": if kind == "lost" { "retake" } else { "man" },
             "divisions": ids, "want": want, "reaction_hours": hour - first, "province_id": prov,
@@ -189,5 +215,30 @@ mod tests {
         // an hour later the event stands: the reaction is counted from its first sight
         ans = answer(&w, &m, &a, &claims, false, &DefendParams::default(), &mut seen, 6);
         assert!(ans.records.iter().any(|r| r["reaction_hours"] == 1));
+    }
+
+    /// A fallback line the group plan keeps its army from is manned by claimed divisions from
+    /// behind (never the front's holds), one a state, up to fallback_max states.
+    #[test]
+    fn a_fallback_line_is_manned_from_behind_not_from_the_front() {
+        let mut w = synth::two_borders(&[(1, 6), (4, 0), (5, 2), (6, 0)], &[(11, "E", Some(2.0))], &[(1, 11), (1, 4), (4, 5), (4, 6), (5, 6)]);
+        for (s, p) in [(1, 100), (4, 400), (5, 500), (6, 600), (11, 1100)] {
+            w.state_provs.insert(s, vec![p]);
+        }
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 5);
+        let p = DefendParams { fallback_max: 1, ..DefendParams::default() };
+        let ans = answer_with(&w, &m, &a, &BTreeMap::new(), false, &p, &mut BTreeMap::new(), 5, &[vec![4, 6]]);
+        let manned: Vec<(&String, StateId)> = ans
+            .intents
+            .iter()
+            .filter(|(_, (_, c))| c.starts_with("defend:fallback:"))
+            .map(|(d, (i, _))| (d, match i { Intent::Wall { at } => *at, _ => 0 }))
+            .collect();
+        assert_eq!(manned.iter().map(|x| x.1).collect::<Vec<_>>(), vec![400], "one state of the line (fallback_max 1), walled: {:?}", ans.records);
+        let d = w.divs.iter().find(|d| &d.id == manned[0].0).unwrap();
+        assert_ne!(d.state, Some(1), "never a division of the front: {:?}", ans.records);
     }
 }
