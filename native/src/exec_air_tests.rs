@@ -268,3 +268,89 @@ fn the_region_of_a_state_is_learned_from_a_wing_flying_the_mission_sent_over_it(
     learn_regions(&mut geo, &mut learned, &[], &BTreeMap::new());
     assert_eq!(geo[&87].region, Some(38));
 }
+
+const BASES: &str = include_str!("exec_air_fixtures/q81_r39s_bases.json");
+
+/// q81 R39S: the operation was published with its enemy named while the lane's states read was a
+/// day old and held the own states only. Every contact state became a region of its own (-72, -85,
+/// ...): fighters already over region 38 were sent over -85, -86, ... and refused each time (50
+/// refusals by the game's check, 14 out of range from western bases, in 33 game hours). The enemy is
+/// read at once and nothing is planned over it before the read lands; then every mission names a
+/// region of the read.
+#[test]
+fn no_mission_goes_over_an_enemy_before_its_states_are_read_and_then_only_over_read_regions() {
+    let f = fx();
+    let mut lane = AirLane::default();
+    let mut mem: BTreeMap<String, Value> = BTreeMap::new();
+    // the own states are read, the enemy's are not
+    mem.insert(OPERATION_ROW.into(), json!({"hour": 110, "ops": [{"op": "computed:POL", "enemies": ["POL"], "border": []}]}));
+    let mut pic = picture(&f, PEACE, 110, &f["air"]);
+    pic.extra.remove(&crate::exec_core::extra_key(STATES, &enemy_args("POL")));
+    let reads = lane.extra_reads(&pic, &mem);
+    assert!(reads.iter().any(|(t, a)| t == STATES && a == &enemy_args("POL")), "the enemy is read the same hour: {reads:?}");
+    let d = lane.decide(&pic, &mem, &json!({}), &[], &[]);
+    assert!(d.orders.is_empty(), "{:?}", d.orders.iter().map(|o| &o.args).collect::<Vec<_>>());
+    assert!(d.records.iter().any(|r| r["kind"] == "wait"));
+    assert!(lane.due(&pic, &mem));
+    // the read lands: missions over read regions only, never a state taken for a region
+    let pic = picture(&f, PEACE, 111, &f["air"]);
+    let d = lane.decide(&pic, &mem, &json!({}), &[], &[]);
+    let missions: Vec<&Value> = d.records.iter().filter(|r| r["kind"] == "choose" && r["chose"]["order"] == MISSION).collect();
+    assert!(!missions.is_empty(), "{:?}", d.records.iter().map(|r| (r["kind"].clone(), r["chose"]["order"].clone(), r["why"].clone(), r["reason"].clone())).collect::<Vec<_>>());
+    assert!(missions.iter().all(|r| r["chose"]["region"].as_i64().is_some_and(|x| x > 0)), "{missions:?}");
+}
+
+/// q81 R39S: the transport LG 'Greifswald' was sent training 464 times in peace: the game's check
+/// refused it, a mission over no region left no refusal behind, and the core answered every copy
+/// `unchanged_cause`. The refusal now stands while the wing keeps its base; a module handback is
+/// asked again a game day on, not before; an order that already stands is taken as flown.
+#[test]
+fn a_refused_training_is_not_sent_again_and_a_handback_waits_a_day() {
+    let b: Value = serde_json::from_str(BASES).unwrap();
+    let air = json!({"wings": [b["transport"].clone()], "air_bases": b["air_bases"].clone(), "km_per_pixel": 7.114});
+    let f = fx();
+    let mem: BTreeMap<String, Value> = BTreeMap::new();
+    let mut lane = AirLane::default();
+    let d = lane.decide(&picture(&f, PEACE, 100, &air), &mem, &json!({}), &[], &[]);
+    let o = d.orders.iter().find(|o| o.args["mission"] == json!("training")).unwrap().clone();
+    let refused = |id: &str, code: &str, hour| vec![Outcome { id: id.into(), lane: "air", tool: MISSION.into(), hour, result: Result_::Refused(code.into()) }];
+    let d = lane.decide(&picture(&f, PEACE, 101, &air), &mem, &json!({}), &refused(&o.id, "refused_by_game_check", 101), &[]);
+    assert!(d.orders.is_empty());
+    for h in [102, 130, 200, 500] {
+        assert!(lane.decide(&picture(&f, PEACE, h, &air), &mem, &json!({}), &[], &[]).orders.is_empty(), "sent again at {h}");
+    }
+    // a handback from the module: not the same hour, again a day on
+    let mut lane = AirLane::default();
+    let d = lane.decide(&picture(&f, PEACE, 100, &air), &mem, &json!({}), &[], &[]);
+    let o = d.orders[0].clone();
+    assert!(lane.decide(&picture(&f, PEACE, 101, &air), &mem, &json!({}), &refused(&o.id, "mouse_declined", 101), &[]).orders.is_empty());
+    assert!(lane.decide(&picture(&f, PEACE, 110, &air), &mem, &json!({}), &[], &[]).orders.is_empty());
+    assert!(!lane.decide(&picture(&f, PEACE, 101 + DAY, &air), &mem, &json!({}), &[], &[]).orders.is_empty());
+    // an order the game says already stands is flown: no refusal is kept for it
+    let mut lane = AirLane::default();
+    let d = lane.decide(&picture(&f, PEACE, 100, &air), &mem, &json!({}), &[], &[]);
+    lane.decide(&picture(&f, PEACE, 101, &air), &mem, &json!({}), &refused(&d.orders[0].id, "already_stands", 101), &[]);
+    assert!(lane.refused.is_empty());
+}
+
+/// q81 R39S, the air read at the declaration: base 66 covers all of region 38 at 823 km. A wing of
+/// 900 km there reaches it whatever the lane's centre-to-centre estimate says.
+#[test]
+fn the_read_full_cover_range_of_a_base_is_reach_without_the_estimate() {
+    let b: Value = serde_json::from_str(BASES).unwrap();
+    let bases = bases_of(&json!({"air_bases": b["air_bases"]}), &BTreeSet::new());
+    let base = bases.iter().find(|x| x.state == 66).unwrap();
+    assert_eq!(base.full_km.get(&38), Some(&823.0));
+    let geo = BTreeMap::from([(66, Geo { x: 0.0, z: 0.0, ..Default::default() }), (98, Geo { x: 1000.0, z: 0.0, region: Some(38), ..Default::default() })]);
+    let axis = vec![AxisRegion { region: 38, target: 98, contact: 1, our_pct: None }];
+    let wing = |range_km: f64| Wing { name: "KG 1".into(), role: Some("cas"), planes: 84, base_id: 13, base_state: 66, range_km, region: None,
+        missions: vec![], standing_by: true, attached: false, transferring: false };
+    let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let s = Situation { phase: Phase::War, axis: &axis, geo: &geo, km_per_unit: Some(1.0), pending: &pending, refused: &refused,
+        base_refused: &base_refused, fuel_ok: true };
+    let p = plan_wings(&s, &[wing(900.0)], std::slice::from_ref(base));
+    assert!(p.wants.iter().any(|w| w.tool == MISSION && w.region == Some(38)), "{:?}", p.wants);
+    // 800 km: short of the full cover and of the estimate: no mission from there
+    let p = plan_wings(&s, &[wing(800.0)], std::slice::from_ref(base));
+    assert!(!p.wants.iter().any(|w| w.tool == MISSION), "{:?}", p.wants);
+}

@@ -17,6 +17,11 @@
 //!   axis region is held.
 //! - In peace with no operation, wings train while the fuel covers an operation's deadline.
 //! - A wing with a role left standing by is a fault row that says why.
+//! - An enemy's states are read the hour it enters the axis, and nothing is flown over it before:
+//!   without its regions every contact state is a region of its own, and the game refuses a wing
+//!   sent over a region it already flies. A base's read full-cover range is reach for certain.
+//! - The game's refusal of a wing over a region (training: no region) stands while the wing keeps
+//!   its base; a handback or a busy input is asked again a game day on; "already stands" is flown.
 //!
 //! Pure over the picture, its memory and its outcomes: no tool call, no pause, no speed.
 use crate::exec_core::{Decision, Lane, Memory, Order, Outcome, Picture, Result_};
@@ -35,6 +40,20 @@ const REBASE: &str = "hoi4_air_rebase";
 const HOLD: &str = "hoi4_air_hold";
 /// The most wings one order names (the air tools' bound).
 const BATCH: usize = 24;
+/// The region key of a refusal for a mission flown over no region (training).
+const NO_REGION: i64 = 0;
+
+/// A refusal that stands while the wing keeps its base: the game's own check, or the module's
+/// reading of the game (range, base room). Any other refusal (the module handing the order back,
+/// the input busy, the core's own guards) is asked again a game day on.
+fn standing_refusal(code: &str) -> bool {
+    ["refused_by_game_check", "region_out_of_range", "action_not_applied", "air_base_full"].iter().any(|c| code.contains(c))
+}
+
+/// The game answers that the order already stands: the wing flies it.
+fn already_flown(code: &str) -> bool {
+    ["already_stands", "nothing_to_change"].iter().any(|c| code.contains(c))
+}
 
 /// A state's map facts (hoi4_states rows).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -74,6 +93,8 @@ impl Wing {
 pub struct Base {
     pub state: i64,
     pub free: i64,
+    /// per region, the range that covers all of it from this base (the air read's `reach_full_km`)
+    pub full_km: BTreeMap<i64, f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +196,13 @@ pub fn bases_of(air: &Value, own: &BTreeSet<i64>) -> Vec<Base> {
         .flatten()
         .filter_map(|b| {
             let state = b["state_id"].as_i64()?;
-            (own.is_empty() || own.contains(&state)).then(|| Base { state, free: b["free"].as_i64().unwrap_or(0) })
+            let full_km = b["reach_full_km"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| Some((r["region_id"].as_i64()?, r["range_for_full_km"].as_f64()?)))
+                .collect();
+            (own.is_empty() || own.contains(&state)).then(|| Base { state, free: b["free"].as_i64().unwrap_or(0), full_km })
         })
         .collect()
 }
@@ -316,9 +343,13 @@ pub struct Situation<'a> {
     pub fuel_ok: bool,
 }
 
-/// Whether `w` reaches the region of axis row `r` from base state `base` by the lane's estimate
+/// Whether `w` reaches the region of axis row `r` from base state `base`: certain when the air
+/// read's full-cover range from that base is within the wing's range; else by the lane's estimate
 /// (the centres' distance against the wing's range; unknown geometry: the game answers).
-fn reaches(s: &Situation, w: &Wing, base: i64, r: &AxisRegion) -> bool {
+fn reaches(s: &Situation, full: &BTreeMap<i64, &BTreeMap<i64, f64>>, w: &Wing, base: i64, r: &AxisRegion) -> bool {
+    if full.get(&base).and_then(|m| m.get(&r.region)).is_some_and(|km| *km <= w.range_km) {
+        return true;
+    }
     let (Some(k), Some(a), Some(b)) = (s.km_per_unit, s.geo.get(&base), s.geo.get(&r.target)) else {
         return true;
     };
@@ -336,10 +367,12 @@ fn km(s: &Situation, a: i64, b: i64) -> f64 {
 pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
     let mut out = Planned::default();
     let free = |w: &Wing| !w.attached && !w.transferring && !s.pending.contains(&w.name);
+    let full: BTreeMap<i64, &BTreeMap<i64, f64>> = bases.iter().map(|b| (b.state, &b.full_km)).collect();
     if s.phase == Phase::Peace {
         if s.fuel_ok {
             let mut by_base: BTreeMap<i64, Vec<String>> = BTreeMap::new();
-            for w in wings.iter().filter(|w| free(w) && w.standing_by) {
+            // a wing the game refused training from this base is not asked again from it
+            for w in wings.iter().filter(|w| free(w) && w.standing_by && !s.refused.contains(&(w.name.clone(), NO_REGION, w.base_id))) {
                 by_base.entry(w.base_state).or_default().push(w.name.clone());
             }
             for (base, names) in by_base {
@@ -408,7 +441,7 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
         let reachable: Vec<usize> = order
             .iter()
             .copied()
-            .filter(|i| !s.refused.contains(&(w.name.clone(), s.axis[*i].region, w.base_id)) && reaches(s, w, w.base_state, &s.axis[*i]))
+            .filter(|i| !s.refused.contains(&(w.name.clone(), s.axis[*i].region, w.base_id)) && reaches(s, &full, w, w.base_state, &s.axis[*i]))
             .collect();
         if let Some(i) = reachable.first().copied() {
             let a = &s.axis[i];
@@ -425,7 +458,7 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
             let goal = &s.axis[*i];
             room.iter()
                 .filter(|(st, free)| **free >= w.planes && **st != w.base_state && !s.base_refused.contains(&(w.name.clone(), **st)))
-                .filter(|(st, _)| reaches(s, w, **st, goal))
+                .filter(|(st, _)| reaches(s, &full, w, **st, goal))
                 .min_by(|a, b| km(s, *a.0, goal.target).total_cmp(&km(s, *b.0, goal.target)).then(a.0.cmp(b.0)))
                 .map(|(st, _)| *st)
                 .filter(|st| refused_here || km(s, *st, goal.target) < km(s, w.base_state, goal.target))
@@ -477,7 +510,12 @@ pub struct AirLane {
     sup: BTreeMap<i64, f64>,
     regions_day: Option<GameHour>,
     sent: BTreeMap<String, Sent>,
-    refused: BTreeMap<(String, i64, i64), GameHour>,
+    /// (wing, region or NO_REGION, base id) -> (hour, the refusal stands while the base does)
+    refused: BTreeMap<(String, i64, i64), (GameHour, bool)>,
+    /// per country tag, the hour its states were last read (the map of the axis)
+    read_tags: BTreeMap<String, GameHour>,
+    /// the hour an enemy's states were first wanted and not read yet
+    awaiting_since: Option<GameHour>,
     base_refused: BTreeMap<(String, i64), GameHour>,
     /// the operations row's hour last decided on
     ops_seen: Option<i64>,
@@ -556,8 +594,12 @@ impl AirLane {
     fn take_reads(&mut self, pic: &Picture) {
         let mut read = false;
         for (k, v) in &pic.extra {
-            if k.starts_with(STATES) {
+            if let Some(rest) = k.strip_prefix(STATES) {
                 let own = k.contains("\"owned_only\":true");
+                let args: Value = serde_json::from_str(rest.trim()).unwrap_or(Value::Null);
+                if let Some(q) = args["query"].as_str() {
+                    self.read_tags.insert(q.to_string(), pic.hour);
+                }
                 for (id, g) in geo_of(v) {
                     if own {
                         self.own.insert(id);
@@ -575,6 +617,23 @@ impl AirLane {
         }
     }
 
+    /// The countries whose states the axis is drawn over: the operations' enemies (named, or the
+    /// owner of their objective) and the war's enemies with a land front.
+    fn wanted_tags(&self, pic: &Picture, ops: &[Operation]) -> BTreeSet<String> {
+        let mut tags: BTreeSet<String> = ops.iter().flat_map(|o| enemies_of(o, &self.geo)).collect();
+        if let Some(w) = pic.get("wars") {
+            let no_land = strs(&w["wars"]["no_land_front"]);
+            tags.extend(strs(&w["wars"]["enemies"]).into_iter().filter(|t| !no_land.contains(t)));
+        }
+        tags
+    }
+
+    /// The wanted countries whose states were never read: the axis over them would be drawn
+    /// without their regions or places (a mission per state, out of range unseen).
+    fn unread_tags(&self, pic: &Picture, ops: &[Operation]) -> BTreeSet<String> {
+        self.wanted_tags(pic, ops).into_iter().filter(|t| !self.read_tags.contains_key(t)).collect()
+    }
+
     fn judge(&mut self, outcomes: &[Outcome], hour: GameHour, d: &mut Decision) {
         for o in outcomes.iter().filter(|o| o.lane == "air") {
             let Some(sent) = self.sent.get(&o.id).cloned() else { continue };
@@ -588,12 +647,20 @@ impl AirLane {
                     }
                 }
                 Result_::Deferred(_) => {}
+                Result_::Refused(why) if already_flown(why) => {
+                    if let (MISSION, Some(st)) = (sent.want.tool, sent.want.state) {
+                        for w in &sent.want.wings {
+                            self.flown.insert(w.clone(), st);
+                        }
+                    }
+                }
                 Result_::Refused(why) | Result_::Diverged(why) => {
                     {
+                        let standing = standing_refusal(why);
                         for (wing, base) in &sent.bases {
                             match (sent.want.tool, sent.want.region, sent.want.state) {
-                                (MISSION, Some(r), _) => {
-                                    self.refused.insert((wing.clone(), r, *base), hour);
+                                (MISSION, r, _) => {
+                                    self.refused.insert((wing.clone(), r.unwrap_or(NO_REGION), *base), (hour, standing));
                                 }
                                 (REBASE, _, Some(st)) => {
                                     self.base_refused.insert((wing.clone(), st), hour);
@@ -637,7 +704,13 @@ impl Lane for AirLane {
             if let Some(w) = pic.get("wars") {
                 tags.extend(strs(&w["wars"]["enemies"]).into_iter().filter(|t| !strs(&w["wars"]["no_land_front"]).contains(t)));
             }
+            tags.extend(self.wanted_tags(pic, &ops));
             for t in tags {
+                out.push((STATES.to_string(), enemy_args(&t)));
+            }
+        } else {
+            // a country the axis now runs over is read at once, never a day late
+            for t in self.unread_tags(pic, &ops) {
                 out.push((STATES.to_string(), enemy_args(&t)));
             }
             // an objective whose owner is not known yet: that state alone
@@ -659,6 +732,7 @@ impl Lane for AirLane {
             || ["air", "wars"].iter().any(|s| pic.changed.contains(*s))
             || mem.get(OPERATION_ROW).and_then(|r| r["hour"].as_i64()) != self.ops_seen
             || !self.sent.is_empty()
+            || self.awaiting_since.is_some()
     }
 
     fn decide(&mut self, pic: &Picture, mem: &dyn Memory, plan: &Value, outcomes: &[Outcome], _broken: &[crate::exec_core::Assumption]) -> Decision {
@@ -676,6 +750,22 @@ impl Lane for AirLane {
         };
         let ops = operations(mem);
         let phase = self.phase(pic, &ops);
+        // before the first read of an enemy's states lands, no mission is planned over them (it
+        // would name each contact state as a region of its own and go out of range unseen); the
+        // read is asked this hour, and a read that never lands holds the lane a game day at most
+        let unread = if phase == Phase::Peace { BTreeSet::new() } else { self.unread_tags(pic, &ops) };
+        if unread.is_empty() {
+            self.awaiting_since = None;
+        } else {
+            let since = *self.awaiting_since.get_or_insert(hour);
+            if hour - since < DAY {
+                if since == hour {
+                    d.records.push(json!({"kind": "wait", "by": "lane:air", "phase": format!("{phase:?}"),
+                        "why": format!("the states of {} are read first: the axis is drawn over their regions", unread.into_iter().collect::<Vec<_>>().join(", "))}));
+                }
+                return d;
+            }
+        }
         let wings = wings_of(air);
         learn_regions(&mut self.geo, &mut self.learned, &wings, &self.flown);
         let axis = if phase == Phase::Peace { Vec::new() } else { axis(wars, &ops, &self.geo, &self.sup) };
@@ -684,7 +774,7 @@ impl Lane for AirLane {
         let pending: BTreeSet<String> = self.sent.values().flat_map(|s| s.want.wings.clone()).collect();
         // a refusal stands while the wing's base is the one it was refused from
         let bases_now: BTreeMap<&str, i64> = wings.iter().map(|w| (w.name.as_str(), w.base_id)).collect();
-        self.refused.retain(|(w, _, b), _| bases_now.get(w.as_str()) == Some(b));
+        self.refused.retain(|(w, _, b), (at, standing)| bases_now.get(w.as_str()) == Some(b) && (*standing || hour - *at < DAY));
         let refused: BTreeSet<(String, i64, i64)> = self.refused.keys().cloned().collect();
         let base_refused: BTreeSet<(String, i64)> = self.base_refused.keys().cloned().collect();
         let s = Situation {
