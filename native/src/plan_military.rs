@@ -203,7 +203,7 @@ use std::time::Duration;
 
 /// The launch rule of the invasion lane: whether a landing is advantageous now (pure).
 #[path = "plan_invasion_assess.rs"]
-mod assess;
+pub(crate) mod assess;
 
 /// Losses per enemy tag: (own, enemy), in men.
 pub(super) type Losses = BTreeMap<String, (f64, f64)>;
