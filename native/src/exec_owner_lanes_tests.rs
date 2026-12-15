@@ -1442,3 +1442,25 @@ fn a_new_line_names_the_nearest_existing_design_of_its_kind() {
     assert_eq!(FactoriesLane::design_for(&r, "light_tank_chassis"), Some(7));
     assert_eq!(FactoriesLane::design_for(&r, "infantry_equipment"), None);
 }
+
+/// The officer corps read of the install (army 3 categories; air: an academy category with no
+/// spirit, the air force spirits, the command spirits): the window indices skip the empty one,
+/// as the view draws two air slots (war beds: independent_air_force_spirit sent to air:1 refused
+/// spirit_unknown, home_defence_spirit sent to air:2 refused slot_missing).
+#[test]
+fn spirit_window_indices_skip_a_category_that_offers_no_spirit() {
+    let cat = |key: &str, branch: &str, offered: Value| json!({"slot": key, "branch": branch, "offered": offered, "taken": []});
+    let one = |k: &str| json!([{"spirit": k}]);
+    let slots = vec![
+        cat("academy_spirit", "army", one("a")),
+        cat("army_spirit", "army", one("b")),
+        cat("division_command_spirit", "army", one("c")),
+        cat("air_force_academy_spirit", "air", json!([])),
+        cat("air_force_spirit", "air", one("independent_air_force_spirit")),
+        cat("air_force_command_spirit", "air", one("home_defence_spirit")),
+    ];
+    assert_eq!(
+        super::spirit_window_indices(&slots),
+        vec![Some(0), Some(1), Some(2), None, Some(0), Some(1)]
+    );
+}
