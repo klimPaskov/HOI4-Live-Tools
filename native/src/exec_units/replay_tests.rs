@@ -467,7 +467,7 @@ fn the_border_is_held_whole_and_the_group_owns_its_armies() {
 /// once the execute went), and each new day the game's own reading of the armies decides
 /// whether the execution lapsed (any group army the real read shows not executing). Asserted for
 /// every war day: the operation's group has its front, its offensive at the single objective
-/// (Warsaw, the capital), and executes; a lapse is re-executed within the day; no offensive aims
+/// (a state of victory points by points per cost), and executes; a lapse is re-executed within the day; no offensive aims
 /// at a country we are not at war with; no division leaves the group for an army outside it.
 #[test]
 fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
@@ -622,7 +622,11 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
     }
     eprintln!("[war 30 days] group {group_name:?} objective {objective:?} lapses {lapses} re-executed within the day {reexecuted_within_day}");
     eprintln!("[war 30 days] failures {}: {:?}", failures.len(), failures.iter().take(20).collect::<Vec<_>>());
-    assert_eq!(objective, Some(10), "the single objective: Warsaw (state 10), the capital");
+    // the group's objective: a state of the target with victory points to take, chosen by points
+    // per hop of cost from the group's border (not the capital by its points alone)
+    let vp = |st: u64| days[1]["states"]["states"].as_array().unwrap().iter().filter(|s| s["state_id"] == st && s["owner"] == "POL")
+        .map(|s| s["victory_points"].as_f64().unwrap_or(0.0)).sum::<f64>();
+    assert!(objective.is_some_and(|o| vp(o) > 0.0), "the group's objective is a state of victory points: {objective:?}");
     assert!(lapses > 0, "the real reads show lapses to answer");
     assert_eq!(reexecuted_within_day, lapses, "every lapse re-executed within the day");
     assert!(failures.is_empty(), "{failures:?}");
@@ -1124,8 +1128,8 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
 /// "pending"; nine per-army lines at border states, none toward Warsaw: the states read gives
 /// victory points as rows, read as 0). The peace read's structure pass names a group's armies as
 /// the order's objects and never an army merged in the same pass; at war with no group the lane
-/// says so within a game day; Warsaw is read as the objective, every per-army offensive aims at
-/// the state of its line nearest it, and a state the game refuses is in no later line.
+/// says so within a game day; Warsaw's points are read, the per-army offensives aim by value per
+/// row of cost (some at a state of victory points), and a state the game refuses is in no later line.
 #[test]
 fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
     use crate::exec_units::core_draft::{Outcome, OutcomeResult};
@@ -1164,6 +1168,7 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
     let mut outcomes: Vec<Outcome> = Vec::new();
     let mut refused: std::collections::BTreeMap<String, u64> = Default::default();
     let mut offensives = 0;
+    let mut objs: Vec<u64> = Vec::new();
     let mut not_formed = false;
     let mut group_at: Option<i64> = None;
     for h in 0..48 {
@@ -1188,9 +1193,7 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
                 let line: Vec<u64> = o.args["states"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_else(|| vec![obj]);
                 eprintln!("[decl war h{h}] {army} -> {obj} line {line:?}");
                 offensives += 1;
-                for s in &line {
-                    assert!(dist(obj) <= dist(*s), "{army}: objective {obj} is not the state of its line nearest Warsaw ({s} is nearer)");
-                }
+                objs.push(obj);
                 if let Some(x) = refused.get(&army) {
                     assert!(!line.contains(x), "{army}: the refused state {x} is in a later line {line:?}");
                 } else {
@@ -1202,6 +1205,10 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
         }
     }
     assert!(offensives > 0, "offensives were drawn");
+    // the lines aim at the war's end: some objective is a state of victory points (the bed: none
+    // was, the points read as 0), each by value per row of cost (the capital's pull in the value)
+    let _ = dist;
+    assert!(objs.iter().any(|o| w.states.get(&(*o as u32)).is_some_and(|s| s.vp > 0.0)), "an objective of victory points: {objs:?}");
     assert!(group_at.is_some_and(|h| h < 24), "the group is created within the first war day: {group_at:?}");
     assert!(not_formed, "at war a day with no group is a fault row naming what the structure waits for");
 }
@@ -2480,8 +2487,8 @@ fn every_group_on_the_enemy_s_border_executes_its_offensive() {
 /// A STALLED ATTACK IS RE-PLANNED: a war's first 60 game days (the group's one offensive aimed
 /// at a far state of the target; its front line hardly moved and three of five roots held no
 /// offensive): a stalled day (executing, the pace short of the deadline, the line unmoved) is
-/// answered within a game day by a new group offensive, first the broad line across the facing
-/// states, and the stalled offensive is removed only after the new one is applied; the next
+/// answered within a game day by a new group offensive, first the nearest line (one facing state:
+/// a group's offensive takes one objective), and the stalled offensive is removed only after the new one is applied; the next
 /// re-plan is judged on a day after the last one was complete.
 #[test]
 fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
@@ -2500,7 +2507,12 @@ fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
     let (h0, g) = &stalls[0];
     let first = offs.iter().find(|(h, a)| h >= h0 && a["army"] == g.as_str()).expect("a re-planned offensive");
     assert!(first.0 - h0 < 24, "the re-plan goes within a game day: stall {h0}, offensive {}", first.0);
-    assert!(first.1["states"].as_array().is_some_and(|s| s.len() >= 2), "the first re-plan is the broad line: {}", first.1);
+    // a group's offensive carries ONE objective (five live wars: the broad line's states list was
+    // refused army_group_not_army and every later copy refused by the unchanged cause)
+    assert!(first.1.get("states").is_none() && first.1["state_id"].is_u64(), "the first re-plan is one objective: {}", first.1);
+    for (h, a) in offs.iter().filter(|(_, a)| a["army"].as_str().is_some_and(|x| x.starts_with("Army Group"))) {
+        assert!(a.get("states").is_none(), "a group offensive with a states list at {h}: {a}");
+    }
     let del = dels.iter().find(|(h, _)| h >= h0).expect("the stalled offensive is removed");
     assert!(del.0 > first.0, "removed after the new one: {} vs {}", del.0, first.0);
     // a stall after a complete re-plan is judged on a later day, never in the same one
@@ -2835,4 +2847,53 @@ fn a_stretch_holder_attacks_from_the_war_s_first_read_when_its_odds_clear_the_co
     let exe = mine("hoi4_army_plan").expect("the holder's execute");
     assert!(off >= war_hour && off < war_hour + 24, "offensive at {off}, war {war_hour}");
     assert!(exe >= off && exe < war_hour + 24, "execute at {exe}");
+}
+
+/// EACH GROUP GOES FOR ITS OWN OBJECTIVE, by victory points per expected cost (five live wars:
+/// every group's offensive went for the capital's state, and the other states of victory points
+/// stood untaken at the end): on the war's first reads (three groups on the target's border), the
+/// groups' first offensives go to different states, each one objective with no states list, and a
+/// group's objective is kept while the enemy holds it (never a second offensive for a new choice).
+#[test]
+fn each_group_goes_for_its_own_objective_by_points_per_cost() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_stretch_holder_idle.json")).unwrap();
+    let bed = stretch_bed(&f["beds"][0]);
+    let groups: BTreeSet<String> = bed["reads"].as_array().unwrap().iter()
+        .flat_map(|r| r["armies"]["army_groups"].as_array().cloned().unwrap_or_default())
+        .filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
+    let (blocked, _passed, all, _records) = run_war_bed(&bed);
+    assert!(blocked.is_empty(), "{blocked:?}");
+    let offs: Vec<(i64, String, Value)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive")
+        .filter(|(_, o)| o.args["army"].as_str().is_some_and(|a| groups.contains(a)))
+        .map(|(h, o)| (*h, o.args["army"].as_str().unwrap().to_string(), o.args.clone())).collect();
+    eprintln!("[own objective] {:?}", offs.iter().map(|(h, g, a)| format!("{h} {g} {a}")).collect::<Vec<_>>());
+    let mut first: std::collections::BTreeMap<String, u64> = Default::default();
+    for (_, g, a) in &offs {
+        assert!(a.get("states").is_none(), "one objective: {a}");
+        first.entry(g.clone()).or_insert(a["state_id"].as_u64().unwrap());
+    }
+    assert!(first.len() >= 2, "two groups attack: {first:?}");
+    let distinct: BTreeSet<u64> = first.values().copied().collect();
+    assert_eq!(distinct.len(), first.len(), "each group its own objective: {first:?}");
+}
+
+/// AN OFFENSIVE THE READ NEVER SHOWS IS DRAWN AGAIN AT THE NEXT OBJECTIVE (a live bed: the stretch
+/// holder's offensive answered Diverged, was held as standing, and the army executed a bare front
+/// for twenty days): on the war's reads, which never show the holder's offensive, a game day after
+/// it was answered applied a fault row names it and the holder's next offensive goes to another
+/// state.
+#[test]
+fn an_offensive_the_read_never_shows_is_drawn_again_at_the_next_objective() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_stretch_holder_idle.json")).unwrap();
+    let bed = stretch_bed(&f["beds"][0]);
+    let (_blocked, _passed, all, records) = run_war_bed(&bed);
+    let offs: Vec<(i64, u64)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"] == "Army 21")
+        .map(|(h, o)| (*h, o.args["state_id"].as_u64().unwrap())).collect();
+    let faults: Vec<&Value> = records.iter().filter(|r| r["fault"] == "offensive_not_drawn" && r["army"] == "Army 21").collect();
+    eprintln!("[not drawn] offensives {offs:?}; faults {}", faults.len());
+    assert!(!faults.is_empty(), "a fault row once the read lacks the offensive a day after");
+    let f0 = faults[0]["hour"].as_i64().unwrap();
+    assert!(f0 - offs[0].0 >= 24, "never before a game day: sent {}, fault {f0}", offs[0].0);
+    let next = offs.iter().find(|(h, _)| *h >= f0).expect("the next offensive");
+    assert_ne!(next.1, offs[0].1, "the next objective, not the one never drawn");
 }

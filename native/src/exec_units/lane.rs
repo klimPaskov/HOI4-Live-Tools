@@ -769,7 +769,8 @@ impl UnitsLane {
         intents.extend(out.intents.clone());
         // the active operations' group plans (one group front, one group offensive, executed);
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
-        let mut gp = super::lines::group_plans(&self.mem.ops, &w, &m);
+        let mut gp = super::lines::group_plans(&self.mem.ops, &w, &m, &self.mem.ledger.group_objective);
+        self.mem.ledger.group_objective = gp.iter().filter_map(|p| p.objective.map(|o| (p.group.clone(), o))).collect();
         // the stretches held apart are out of their operation's group front
         for p in gp.iter_mut() {
             for (_, states) in apart.iter().filter(|(op, _)| *op == p.op) {

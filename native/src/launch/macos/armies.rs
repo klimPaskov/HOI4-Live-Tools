@@ -15,7 +15,7 @@ use crate::{
     xlayout::{self, fld, img},
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(super) mod exercise;
 pub(super) mod mode;
@@ -5985,6 +5985,106 @@ pub(super) fn defense_span(
     ))
 }
 
+/// The fallback line the mouse stroke would draw, as provinces in drawing order (for the game's own fallback command):
+/// the stroke's two ends are `defense_span` over the provinces of the line's states; the line is the shortest chain of
+/// adjacent provinces of those states from the province nearest one end to the province nearest the other (map
+/// distance between province centres). None when the states give fewer than two placed provinces or no connected chain
+/// joins the ends (the mouse path stays). Pure.
+pub(super) fn fallback_province_line(
+    provinces: &[i32],
+    pos: &dyn Fn(i32) -> Option<(f64, f64)>,
+    adj: &dyn Fn(i32) -> Vec<i32>,
+    army: &[(f64, f64)],
+) -> Option<Vec<i32>> {
+    let placed: Vec<(i32, (f64, f64))> = provinces
+        .iter()
+        .filter_map(|p| pos(*p).map(|xz| (*p, xz)))
+        .collect();
+    let points: Vec<(f64, f64)> = placed.iter().map(|(_, xz)| *xz).collect();
+    let (a, b) = defense_span(army, &points)?;
+    let dist = |p: (f64, f64), q: (f64, f64)| ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
+    let nearest = |to: (f64, f64)| {
+        placed
+            .iter()
+            .min_by(|x, y| dist(x.1, to).total_cmp(&dist(y.1, to)).then(x.0.cmp(&y.0)))
+            .map(|(p, _)| *p)
+    };
+    let (from, to) = (nearest(a)?, nearest(b)?);
+    if from == to {
+        return None;
+    }
+    let at: HashMap<i32, (f64, f64)> = placed.iter().copied().collect();
+    let mut best: HashMap<i32, f64> = HashMap::from([(from, 0.0)]);
+    let mut prev: HashMap<i32, i32> = HashMap::new();
+    let mut open: BTreeSet<(i64, i32)> = BTreeSet::from([(0, from)]);
+    while let Some((_, p)) = open.pop_first() {
+        if p == to {
+            break;
+        }
+        let here = best[&p];
+        let mut next = adj(p);
+        next.sort_unstable();
+        next.dedup();
+        for q in next {
+            let Some(xz) = at.get(&q) else { continue };
+            let cost = here + dist(at[&p], *xz);
+            if best.get(&q).is_none_or(|c| cost < *c - 1e-9) {
+                if let Some(c) = best.get(&q) {
+                    open.remove(&(((*c) * 1000.0) as i64, q));
+                }
+                best.insert(q, cost);
+                prev.insert(q, p);
+                open.insert(((cost * 1000.0) as i64, q));
+            }
+        }
+    }
+    let mut line = vec![to];
+    while let Some(p) = prev.get(line.last()?) {
+        line.push(*p);
+        if line.len() > 1024 {
+            return None;
+        }
+    }
+    (line.last() == Some(&from)).then(|| {
+        line.reverse();
+        line
+    })
+}
+
+/// [`fallback_province_line`] over the map files and the army's division places; None when the map gives no line.
+pub(super) fn fallback_line_from_states(
+    process: &dyn Process,
+    game_dir: &std::path::Path,
+    army: &str,
+    states: &[i32],
+) -> Option<Vec<i32>> {
+    let pos = super::mapdata::positions(game_dir).ok()?;
+    let map = super::front_plan::static_map(game_dir).ok()?;
+    let mut provinces = Vec::new();
+    for state in states {
+        provinces.extend(super::mapdata::state_provinces(game_dir, *state).ok()?);
+    }
+    let at = army_points(process, &pos, army).unwrap_or_default();
+    fallback_province_line(
+        &provinces,
+        &|p| pos.get(&p).copied(),
+        &|p| map.prov_adj.get(&p).cloned().unwrap_or_default(),
+        &at,
+    )
+}
+
+/// The map positions of the divisions of `army` (the side the fallback line faces away from).
+pub(super) fn army_points(
+    process: &dyn Process,
+    pos: &super::mapdata::Positions,
+    army: &str,
+) -> Result<Vec<(f64, f64)>> {
+    Ok(read(process, |r, i| army_provinces(r, i, army))?
+        .iter()
+        .filter_map(|p| pos.get(p).copied())
+        .collect())
+}
+
 /// Select `army` with its card (the battle-plan toolbar shows) and return the card's centre.
 fn select_for_orders(process: &dyn Process, keys: &dyn GameInput, army: &str) -> Result<()> {
     clear_notices(process, keys)?;
@@ -7159,6 +7259,38 @@ pub(super) fn railgun_armies(r: &Reader<'_>, image: u64) -> Result<BTreeMap<u64,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fallback_line_from_states_is_the_chain_of_their_provinces_across_the_army_side() {
+        // a 3x3 grid of provinces (ids 1..9, row by row, 10 apart); the army stands south of it, so the stroke runs
+        // west to east and the line is a connected chain from the west column to the east column
+        let pos = |p: i32| (1..=9).contains(&p).then(|| (((p - 1) % 3) as f64 * 10.0, ((p - 1) / 3) as f64 * 10.0));
+        let adj = |p: i32| {
+            let (x, y) = ((p - 1) % 3, (p - 1) / 3);
+            let mut out = Vec::new();
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if (0..3).contains(&nx) && (0..3).contains(&ny) {
+                    out.push(ny * 3 + nx + 1);
+                }
+            }
+            out
+        };
+        let provinces: Vec<i32> = (1..=9).collect();
+        let line = super::fallback_province_line(&provinces, &pos, &adj, &[(10.0, 60.0)]).unwrap();
+        assert!(line.len() >= 3, "{line:?}");
+        let x = |p: i32| (p - 1) % 3;
+        // drawn in the mouse stroke's direction (defense_span's a to b): one end in each outer column
+        let ends = [x(line[0]), x(*line.last().unwrap())];
+        assert!(ends.contains(&0) && ends.contains(&2), "{line:?}");
+        for w in line.windows(2) {
+            assert!(adj(w[0]).contains(&w[1]), "not adjacent: {line:?}");
+        }
+        // provinces of other states are never on the line; a gap in the chain gives no line (the mouse path stays)
+        let split = [1, 3, 4, 6];
+        assert_eq!(super::fallback_province_line(&split, &pos, &adj, &[(10.0, 60.0)]), None);
+        assert_eq!(super::fallback_province_line(&[5], &pos, &adj, &[]), None);
+    }
+
     #[test]
     fn a_group_offensive_reaches_every_root_front_and_names_each_one() {
         // the shape of a live group front on a border: four roots holding 3, 30, 13 and 2 divisions, the one

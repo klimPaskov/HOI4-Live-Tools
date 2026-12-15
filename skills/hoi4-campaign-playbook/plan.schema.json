@@ -1954,6 +1954,7 @@
         "input_rounds": {"type": "boolean", "default": true, "description": "false keeps one input order a tick (plan_run.rs input_rounds_off)"},
         "dated_first": {"type": "boolean", "default": true, "description": "false: a lane holding a due dated plan row (planned day or expect reached, condition holding) gets no first lane turn of the tick (plan_run.rs dated_turn)"},
         "due_first": {"type": "boolean", "default": true, "description": "false skips evaluating which lanes' plan rows fell due before the tick's rounds (plan_run.rs due_eval)"},
+        "owed_first": {"type": "boolean", "default": true, "description": "false never gives a lane owed the input past the fairness wait the tick's input turn ahead of the rounds (plan_run.rs owed_turn)"},
         "sweep_probe": {"type": "boolean", "default": true, "description": "false stops a lane that never turned from joining the sweep by command at once"},
         "quiet_rest": {"type": "boolean", "default": true, "description": "false: a lane whose last input turns found nothing does not rest (plan_run.rs quiet_rests)"},
         "war_floor": {"type": "boolean", "default": true, "description": "false: at war a lane past the fairness's promise gets no input turn of its own in a tick the fairness did not serve"},
@@ -8255,7 +8256,7 @@
       "type": "object",
       "properties": {
         "border_defence_share": {"type": "number", "minimum": 0, "maximum": 2, "description": "before a declaration, own divisions in the border states facing each country that is or would join the enemy must reach this share of theirs (default 0.5); short, the declaration waits and the border becomes a guard intent (plan_affairs.rs widening)"},
-        "border_wait_days": {"type": "number", "minimum": 0, "maximum": 60, "description": "a declaration row with an expect date waits for held borders only until that date plus these days (default 2); then it is declared with the force that exists, the borders not held named in a wake row and their guard intents standing (force numbers are goals, never gates)"},
+        "border_wait_days": {"type": "number", "minimum": 0, "maximum": 60, "description": "a dated declaration row (its when date, else its expect date) waits for held borders only until that date plus these days (default 0: it goes on its date); then it is declared with the force that exists, the borders not held named in a wake row and their guard intents standing (force numbers are goals, never gates)"},
         "why": {"type": "string", "description": "why the war is fought this way (the lint asks for it when strike or land_orders depart from the default); text for people, never read by the executor"},
         "abort_patience_days": {
           "type": "integer",
