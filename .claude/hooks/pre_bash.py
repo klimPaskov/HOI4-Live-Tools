@@ -30,6 +30,8 @@ def reason(cmd):
             except OSError: pass
         if re.search(r'co-authored-by:|generated with \[?claude|noreply@anthropic', text, re.I):
             return 'commits carry the owner\'s identity only: remove the AI attribution line'
+    if re.search(CW + r'git\s+(?:-C\s+\S+\s+)*stash\b(?!\s+(?:list|show)\b)', cmd):
+        return 'the stash stack is shared by every worktree (another seat popped one): set work aside with a WIP commit on your branch'
     if re.search(CW + r'git\s+(?:-C\s+\S+\s+)*push\b', cmd) and 'HOI4_AUDITED_PUSH=1' not in cmd:
         return 'no push without the full-history audit; after the audit run it as HOI4_AUDITED_PUSH=1 git push ...'
     return None
