@@ -1689,9 +1689,11 @@ pub struct TrainingLane {
     /// the queue is empty (a queue refilled only when empty left a 1940 campaign at 128 divisions
     /// for eight months with 27,000 rifles and 1.4M men in stock)
     decided: Option<GameHour>,
-    /// the hour a train order's outcome came back: no next order until a template read made after
-    /// it (a read from before the order still shows its lines unqueued)
-    reread_after: Option<GameHour>,
+    /// the template reads taken when a train order's outcome came back: no next order until a
+    /// read after it (a read from before the order still shows its lines unqueued)
+    reread_after: Option<u64>,
+    /// the template reads taken so far (a count, so two reads within one game hour differ)
+    template_reads: u64,
     told: Option<GameHour>,
     gate: Gate,
     watch: IdleWatch,
@@ -2154,7 +2156,7 @@ impl Lane for TrainingLane {
         if !self.gate.owns() || !(alert_up(pic, TRAIN_ALERT) || self.daily_due(pic.hour)) {
             return out;
         }
-        if Self::stale(&self.templates, pic.hour, self.waiting.or(self.reread_after)) {
+        if Self::stale(&self.templates, pic.hour, self.waiting) || self.reread_after.is_some_and(|n| n >= self.template_reads) {
             out.push((TEMPLATES_READ.to_string(), json!({})));
         }
         if Self::stale(&self.details, pic.hour, None) {
@@ -2183,6 +2185,7 @@ impl Lane for TrainingLane {
         let h = pic.hour;
         if let Some(b) = pic.extra(TEMPLATES_READ, &json!({})) {
             self.templates = Some((h, b.clone()));
+            self.template_reads += 1;
         }
         if let Some(b) = pic.extra(DETAILS_READ, &json!({})) {
             self.details = Some((h, b.clone()));
@@ -2224,7 +2227,7 @@ impl Lane for TrainingLane {
                     // (the lane decided again on a template read from before it): not the game's
                     // word on the template, so nothing is held; the next order waits for a read
                     // made after it
-                    self.reread_after = Some(h);
+                    self.reread_after = Some(self.template_reads);
                     d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
                         "why": "an equal train order stands (already_stands): not a refusal of the template; the next order waits for a template read made after it"}));
                     if o.id.starts_with("train:") {
@@ -2251,7 +2254,7 @@ impl Lane for TrainingLane {
                 self.waiting = None;
                 if o.result == Result_::Applied {
                     // the game took some or all of the lines: the next decision counts them
-                    self.reread_after = Some(h);
+                    self.reread_after = Some(self.template_reads);
                 }
             }
         }
@@ -2288,7 +2291,7 @@ impl Lane for TrainingLane {
             return d;
         }
         if let Some(after) = self.reread_after {
-            if self.templates.as_ref().is_none_or(|(at, _)| *at <= after) {
+            if self.template_reads <= after {
                 return d;
             }
             self.reread_after = None;

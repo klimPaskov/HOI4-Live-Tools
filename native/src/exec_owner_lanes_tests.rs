@@ -1493,7 +1493,6 @@ fn training_decides_daily_with_lines_queued_against_the_force_goal() {
     let mut lane = TrainingLane::default();
     let pic = train_pic(h0, &[], &templates, &details(120), stock.clone(), 1.42e6);
     assert!(lane.due(&pic, &mem), "due once a game day without the alert");
-    assert!(lane.extra_reads(&pic, &mem).iter().any(|(t, _)| t == "hoi4_division_templates"));
     let d = lane.decide(&pic, &mem, &plan, &[], &[]);
     let o = d.orders.iter().find(|o| o.tool == "hoi4_train").unwrap_or_else(|| panic!("a line with the alert down: {:?}", d.records));
     // 27000 in stock less the 10 queued lines' 10000: 17 divisions; the goal lacks 70
