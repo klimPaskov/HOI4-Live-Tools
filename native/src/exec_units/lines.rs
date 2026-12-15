@@ -971,10 +971,10 @@ fn group_arrows<'a>(w: &'a World, g: &str) -> Vec<&'a super::world::PlanOrder> {
 /// new arrow went onto a front whose divisions an older arrow still held, the game made the new
 /// one empty and the older one, to go "once it stands", never went). Every arrow of the group goes
 /// in the one pass, its removals ordered ahead of the new arrow: when `all` (a new arrow is about
-/// to be drawn) the empty ones and those no longer live, else only the empty ones. The core takes
-/// one order per army group a pass, so the new arrow follows on a clear field once the removals
-/// are answered. True when no arrow is left that blocks a drawing (a removal not yet answered,
-/// or one the game refused while the arrow holds divisions); nothing is
+/// to be drawn) the empty ones and those no longer live, else only the empty ones. The orders of a pass run in sequence, so the
+/// new arrow follows on a clear field in the same pass and the next objective loses no game hour
+/// to the clearing. True when no arrow is left that blocks a drawing (a removal from an earlier
+/// pass not yet answered, or one the game refused while the arrow holds divisions); nothing is
 /// judged while the group's last arrow is still fresh.
 fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, all: bool, orders: &mut Vec<Order>, records: &mut Vec<Value>) -> bool {
     let g = &p.group;
@@ -993,13 +993,10 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, al
     for (id, divisions) in &arrows {
         let key = format!("{gobj}|delete:{id}");
         match ledger.sent.get(&key) {
-            // a removal not yet answered holds the drawing, also one sent in this pass: the core
-            // takes one order per army group a pass and defers the rest (a live campaign: 495 of
-            // 496 re-drawn arrows held "object army_group taken" by the removal ahead of them;
-            // each deferred drawing counted as drawn)
-            Some(s) if s.state == SentState::Pending => blocked = true,
+            // sent in this pass (ahead of any drawing in the same orders); an earlier pass's
+            // removal not yet answered holds the drawing
+            Some(s) if s.state == SentState::Pending => blocked |= s.hour != hour,
             None => {
-                blocked = true;
                 let cause = format!("{}:arrow:remove:{id}", p.op);
                 let oid = format!("u:{hour}:{:016x}", control::fxhash(&key));
                 ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: oid.clone() });
@@ -2107,9 +2104,8 @@ mod arrow_tests {
     fn no_arrow_is_drawn_beside_one_holding_the_front_and_draws_stay_within_objective_changes() {
         let (posts, removals, beside, records, lag) = run(false);
         eprintln!("posts {posts} removals {removals} beside {beside} lag {lag:?}");
-        // the holder's removal goes in the pass the objective changed, the next objective's arrow
-        // in the pass after it is answered (the core takes one order per army group a pass)
-        assert_eq!(lag, vec![2, 2], "the new arrow is drawn in the pass after the clearing");
+        // the holder's removal and the next objective's arrow go in the same pass: no hour lost
+        assert_eq!(lag, vec![0, 0], "the new arrow is drawn in the pass the objective changed");
         assert_eq!(beside, 0, "an arrow drawn beside one that holds the front's divisions");
         assert_eq!(posts, 2, "one arrow per objective change (the first objective is carried by the holder)");
         assert!(removals >= 3, "the empty arrows and the holders went first: {removals}");
