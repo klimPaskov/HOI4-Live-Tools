@@ -185,6 +185,10 @@ pub struct Sent {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ledger {
     pub sent: BTreeMap<String, Sent>,
+    /// the plan's preparation keys in use this hour (see prepare.rs)
+    pub prepare: super::prepare::Prepare,
+    /// per drawn plan (army or group): the hour of its first reading and the enemy seen facing it
+    pub enemy_watch: BTreeMap<String, (GameHour, f64)>,
     /// orders the core or the route dropped (no answer from the game), retried from the next
     /// picture: key -> (game day, retries that day)
     pub retried: BTreeMap<String, (GameHour, u32)>,

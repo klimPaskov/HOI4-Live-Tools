@@ -29,7 +29,17 @@ pub struct GroupFacts {
     pub planned: BTreeSet<String>,
     /// every army group's name (an order whose `army` is a group is the group's own)
     pub groups: BTreeSet<String>,
+    /// armies whose OWN plan stands (a front, or executing): no merge,
+    /// detach or group change names them (moved divisions lose their planning; a division's own
+    /// move order is micro, not composition, and passes)
+    pub army_planned: BTreeSet<String>,
+    /// armies in a computed emergency (on a war segment whose defence odds are below the plan's
+    /// `units.prepare.emergency_defend`): an order naming one passes the army-plan rule
+    pub emergency: BTreeSet<String>,
 }
+
+/// The tools that reshape an army (its divisions change army or group).
+const RESHAPE: [&str; 3] = ["hoi4_army_merge", "hoi4_army_detach", "hoi4_army_group_create"];
 
 impl GroupFacts {
     /// From an armies read body (`hoi4_armies`), and the groups whose front we sent (not refused).
@@ -58,7 +68,7 @@ impl GroupFacts {
 
     /// The row the lane publishes for every other producer (`units:group_plans`).
     pub fn json(&self) -> Value {
-        json!({"group_of": self.group_of, "planned": self.planned, "groups": self.groups})
+        json!({"group_of": self.group_of, "planned": self.planned, "groups": self.groups, "army_planned": self.army_planned, "emergency": self.emergency})
     }
 
     /// From the row the units lane publishes (`units:group_plans`): what another producer (the
@@ -69,6 +79,8 @@ impl GroupFacts {
             group_of: v["group_of"].as_object().into_iter().flatten().filter_map(|(a, g)| Some((a.clone(), g.as_str()?.to_string()))).collect(),
             planned: set("planned"),
             groups: set("groups"),
+            army_planned: set("army_planned"),
+            emergency: set("emergency"),
         }
     }
 
@@ -94,6 +106,14 @@ fn named(args: &Value) -> Vec<String> {
 /// Why this order may not go beside a standing group plan, or None when it may.
 pub fn blocked(tool: &str, args: &Value, f: &GroupFacts) -> Option<(String, String)> {
     let names = named(args);
+    // AN ARMY WHOSE OWN PLAN STANDS IS NOT RESHAPED (a live bed: 9 detaches and 8 merges inside
+    // the attacking armies between their execute and two days later, planning at execution
+    // 0.08-0.26), unless an army the order names is in a computed emergency
+    if RESHAPE.contains(&tool) && !names.iter().any(|a| f.emergency.contains(a)) {
+        if let Some(a) = names.iter().find(|a| f.army_planned.contains(*a)) {
+            return Some((a.clone(), "its own plan".to_string()));
+        }
+    }
     // the group's own orders: front, offensive (whole or per root), execute and mode
     if let Some(a) = args["army"].as_str() {
         if f.groups.contains(a) && matches!(tool, "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan") {
@@ -135,10 +155,11 @@ pub fn guard(orders: Vec<Order>, f: &GroupFacts, ledger: &mut Ledger, hour: Game
             pass.push(o);
             continue;
         };
+        let code = if group == "its own plan" { "blocked_beside_army_plan" } else { "blocked_beside_group_plan" };
         for s in ledger.sent.values_mut().filter(|s| s.order_id == o.id) {
-            s.state = SentState::Refused("blocked_beside_group_plan".into());
+            s.state = SentState::Refused(code.into());
         }
-        records.push(json!({"kind": "fault", "fault": "blocked_beside_group_plan", "code": "blocked_beside_group_plan", "hour": hour,
+        records.push(json!({"kind": "fault", "fault": code, "code": code, "hour": hour,
             "army": army, "group": group, "rule": o.cause, "order": {"tool": o.tool, "args": o.args, "id": o.id},
             "reason": format!("{army} is in {group}, whose plan stands: an order moving or re-planning it is refused at the emit (only the group's own orders go)")}));
     }
@@ -185,5 +206,32 @@ mod tests {
         let body = json!({"armies": [{"army": "B1", "army_group": "G2"}], "army_groups": [{"army_group": "G2", "plan": []}]});
         let f = GroupFacts::from_armies(&body, &["G2".to_string()].into_iter().collect());
         assert!(blocked("hoi4_army_front", &json!({"army": "B1"}), &f).is_some());
+    }
+
+    #[test]
+    fn an_army_whose_own_plan_stands_is_not_reshaped_outside_an_emergency() {
+        let mut f = facts();
+        f.army_planned.insert("C1".into());
+        for (tool, args) in [
+            ("hoi4_army_merge", json!({"source": "D1", "target": "C1"})),
+            ("hoi4_army_merge", json!({"source": "C1", "target": "D1"})),
+            ("hoi4_army_detach", json!({"army": "C1", "into": "D1", "divisions": ["x"]})),
+            ("hoi4_army_detach", json!({"army": "D1", "into": "C1", "divisions": ["x"]})),
+            ("hoi4_army_group_create", json!({"armies": ["C1"], "group": "G2"})),
+        ] {
+            assert!(blocked(tool, &args, &f).is_some(), "{tool} {args}");
+        }
+        // its own lines and its execute still go; an army with no plan is free
+        for (tool, args) in [
+            ("hoi4_army_front", json!({"army": "C1"})),
+            ("hoi4_army_offensive", json!({"army": "C1", "state_id": 10})),
+            ("hoi4_army_plan", json!({"army": "C1", "execute": true})),
+            ("hoi4_army_merge", json!({"source": "D1", "target": "E1"})),
+        ] {
+            assert!(blocked(tool, &args, &f).is_none(), "{tool} {args}");
+        }
+        // a computed emergency on the receiving army lets the reinforcement through
+        f.emergency.insert("D1".into());
+        assert!(blocked("hoi4_army_detach", &json!({"army": "C1", "into": "D1", "divisions": ["x"]}), &f).is_none());
     }
 }

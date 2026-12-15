@@ -72,6 +72,10 @@ pub struct UnitsMemory {
     pub states_bodies: Vec<std::sync::Arc<Value>>,
     /// structure orders held at war because they would strip a border (reported, then cleared)
     pub held_structure: Vec<String>,
+    /// this hour's armies whose own plan stands and those in a computed emergency (prepare.rs):
+    /// the emit guard's army-plan rule
+    pub army_planned: BTreeSet<String>,
+    pub emergency: BTreeSet<String>,
     /// the armies of the operations' groups in the last hour: an operation ended this hour (by
     /// its assessment) is fought again the next by a new one; no division leaves its group between
     pub group_armies: BTreeSet<String>,
@@ -434,7 +438,9 @@ impl UnitsLane {
             }
             rep.orders = go;
         }
-        let facts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let mut facts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        facts.army_planned = self.mem.army_planned.clone();
+        facts.emergency = self.mem.emergency.clone();
         let orders = std::mem::take(&mut rep.orders);
         rep.orders = super::emit_guard::guard(orders, &facts, &mut self.mem.ledger, pic.hour, &mut rep.records);
         // THE ATTRIBUTION ROWS: at war, every rule's orders sent are counted by rule (its tool and
@@ -542,6 +548,11 @@ impl UnitsLane {
             m.signature = h;
         }
         let t_front = t0.elapsed().as_secs_f64() * 1e3;
+        // PREPARE, THEN DECLARE, THEN EXECUTE (prepare.rs): the plan's keys under the planning
+        // figure in use, the armies whose own plan stands and those in a computed emergency
+        self.mem.ledger.prepare = super::prepare::Prepare::from_plan(plan, &self.mem.planning.clone().unwrap_or_default());
+        self.mem.army_planned = super::prepare::army_plans(&w);
+        self.mem.emergency = super::prepare::emergencies(&w, &m, &self.mem.ledger.prepare);
         // operations: plan rows, then a computed one for an uncovered war front
         ops::from_plan(plan, &mut self.mem.ops, hour);
         if plan["units"]["propose_operations"].as_bool() != Some(false) {
@@ -563,7 +574,10 @@ impl UnitsLane {
             let fig = self.mem.planning.clone().unwrap_or_default();
             let marches: BTreeMap<String, (GameHour, Option<(u32, usize, usize)>)> = ops::declared_enemies(plan).into_iter().map(|t| { let x = ops::march_to_border(&w, &m, &t); (t, x) }).collect();
             let lead_of = |t: &str| ops::planning_lead(plan, &fig, marches.get(t).map_or(0, |x| x.0));
-            let due = ops::declarations_due(plan, hour, |t| lead_of(t).0);
+            // a dated war is prepared from its horizon (composing, drawing, then planning), not
+            // only its planning lead (a live bed: a week composing, planning cut short)
+            let prep = self.mem.ledger.prepare.clone();
+            let due = ops::declarations_due(plan, hour, |t| prep.horizon(lead_of(t).0));
             let lead_why = due.first().map(|t| {
                 let (_, why) = lead_of(t);
                 match marches.get(t).and_then(|x| x.1) {
@@ -819,7 +833,12 @@ impl UnitsLane {
                     .filter(|r| r["action"].as_str() == Some("declare") && r["target"].as_str().is_some_and(|t| p.enemies.iter().any(|e| e == t)))
                     .filter_map(|r| crate::plan_predicate::date_hour(r["expect"].as_str()?))
                     .min();
-                p.execute_ahead = Some(super::lines::ExecuteAhead { declare_at, planning_cap: cap, planning_gain: fig.gain });
+                let latest = declare_at.map(|at| at + super::prepare::declare_wait(plan, &p.enemies));
+                let mine: BTreeSet<String> = p.armies.iter().cloned().collect();
+                let border: BTreeSet<u32> = p.border.iter().copied().collect();
+                let now = super::prepare::enemy_facing(&w, &m, &mine, &border);
+                let enemy = Some(super::prepare::watch(&mut self.mem.ledger.enemy_watch, &format!("ahead:{}", p.group), now, hour));
+                p.execute_ahead = Some(super::lines::ExecuteAhead { declare_at, planning_cap: cap, planning_gain: fig.gain, latest, enemy });
             }
         }
         // THE DECLARATION RULE'S INPUT: per neighbour, the divisions missing at its war need. The
@@ -923,6 +942,7 @@ impl UnitsLane {
         for st in &stretches {
             let may_give = |a: &super::world::Army| {
                 !cp.never_stop.contains(&a.name) && !out.task_armies.contains(&a.name) && !holders.contains(&a.name) && a.states.keys().all(|s| !hostile.contains(s))
+                    && !self.mem.army_planned.contains(&a.name)
             };
             // no division moves on a need computed from an incomplete read: the states read (each
             // enemy state's divisions and controllers) must have answered (a live bed: the first
@@ -940,7 +960,10 @@ impl UnitsLane {
             if self.mem.stretch_rows.insert(key) {
                 rep.records.push(super::stretch::sized_row(&sz, &st.op, &st.states, hour));
             }
-            for (from, divs, _) in &sz.transfers {
+            // a holder whose own plan stands is composed already: divisions moved in now would
+            // come without planning (outside a computed emergency on it)
+            let composed = self.mem.army_planned.contains(&sz.army) && !self.mem.emergency.contains(&sz.army);
+            for (from, divs, _) in sz.transfers.iter().filter(|_| !composed) {
                 let key = format!("army:{from}|stretch_size|{}", sz.army);
                 let cause = format!("{}:stretch:{:?}:{}", st.op, st.states, divs.join(","));
                 // (the structure's rule: an applied transfer is not sent again for a game week on

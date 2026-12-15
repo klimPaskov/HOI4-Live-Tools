@@ -2861,9 +2861,15 @@ fn a_stretch_holder_attacks_from_the_war_s_first_read_when_its_odds_clear_the_co
     assert_eq!(rows.first().map(|r| r["chosen"].clone()), Some(json!("attack")), "{rows:?}");
     let mine = |tool: &str| all.iter().filter(|(_, o)| o.tool == tool && o.args["army"] == "Army 21").map(|(h, _)| *h).min();
     let off = mine("hoi4_army_offensive").expect("the holder's offensive");
-    let exe = mine("hoi4_army_plan").expect("the holder's execute");
     assert!(off >= war_hour && off < war_hour + 24, "offensive at {off}, war {war_hour}");
-    assert!(exe >= off && exe < war_hour + 24, "execute at {exe}");
+    // its line drawn at war, the holder waits for its planning before it executes (prepare.rs:
+    // a live bed executed lines the day they were drawn, at planning 0.08-0.26)
+    let wait = records.iter().filter(|r| r["kind"] == "planning_wait" && r["army"] == "Army 21").filter_map(|r| r["hour"].as_i64()).min();
+    let wait = wait.expect("the holder's planning wait");
+    assert!(wait >= off, "wait at {wait}, offensive at {off}");
+    if let Some(exe) = mine("hoi4_army_plan") {
+        assert!(exe > wait, "execute at {exe} before its wait at {wait}");
+    }
 }
 
 /// EACH GROUP GOES FOR ITS OWN OBJECTIVE, by victory points per expected cost (five live wars:

@@ -465,7 +465,31 @@ pub fn draw(
                 // an attacker outside the group plans executes its own offensive at once (the
                 // control step's execute follows the allocation's attack tasks, which the group
                 // plans' armies take first)
-                if attackers.contains(&army) && !a.executing {
+                // (it executes once its planning reaches the plan's bound, or waiting costs more
+                // than it gains: a live bed drew later armies' lines and executed them the same
+                // day, at planning 0.08-0.26)
+                let go = if attackers.contains(&army) && !a.executing {
+                    let mine: BTreeSet<String> = std::iter::once(army.clone()).collect();
+                    let now = super::prepare::enemy_facing(w, m, &mine, &BTreeSet::new());
+                    let watch = super::prepare::watch(&mut ledger.enemy_watch, &format!("army:{army}"), now, hour);
+                    let prep = ledger.prepare.clone();
+                    match super::prepare::execute_or_wait(&prep, Some(a.planning), Some(watch), watch.days) {
+                        super::prepare::Go::Execute(why) => Some(why),
+                        super::prepare::Go::Wait(why) => {
+                            if ledger.gate.get(&format!("plan_wait:{army}")).is_none_or(|d| d.0 != day) {
+                                ledger.gate.insert(format!("plan_wait:{army}"), (day, 0, 0));
+                                records.push(json!({"kind": "planning_wait", "operation": op.id, "army": army, "hour": hour, "planning": a.planning,
+                                    "bound": prep.bound(), "reason": format!("{}: {army} holds its execute: {why}", op.id)}));
+                            }
+                            None
+                        }
+                    }
+                } else {
+                    // executing: its wait is over (a line drawn again later waits afresh)
+                    ledger.enemy_watch.remove(&format!("army:{army}"));
+                    None
+                };
+                if let Some(ready) = go {
                     let key = format!("army:{army}|execute");
                     let cause = format!("{}:attacker_execute", op.id);
                     if ledger.may_send_judged_by_world(&key, &cause, hour, EXECUTE_SETTLE) {
@@ -473,7 +497,7 @@ pub fn draw(
                         ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
                         let args = json!({"army": army, "execute": true});
                         records.push(json!({"kind": "battle_line", "operation": op.id, "hour": hour, "chosen": "hoi4_army_plan", "args": args, "attacker": true,
-                            "reason": format!("{}: {army} stands on the attacking side outside every group plan: it executes its own offensive", op.id)}));
+                            "reason": format!("{}: {army} stands on the attacking side outside every group plan: it executes its own offensive ({ready})", op.id)}));
                         orders.push(Order { id, lane: LANE, tool: "hoi4_army_plan".into(), args, objects: vec![format!("army:{army}")], cause, value: 4.0, expect: None, undoes: vec![] });
                     }
                 }
@@ -610,17 +634,32 @@ pub struct ExecuteAhead {
     /// the planning cap in use and its gain a game day (the game's defines, or the plan's cap)
     pub planning_cap: f64,
     pub planning_gain: f64,
+    /// the end of the declaration's plan-bounded wait: the execute goes by then whatever the
+    /// planning reads (the declaration is due then too)
+    pub latest: Option<GameHour>,
+    /// the enemy seen facing the group since its plan first stood
+    pub enemy: Option<super::prepare::EnemyWatch>,
 }
 
-/// Whether a plan prepared ahead executes now, and why: from the dated declaration less the hours
-/// an execute takes to read back (the plan's chronology holds: never earlier, whatever the
-/// planning reads; the declaration rule waits for the execute).
-pub fn execute_ahead_due(p: &GroupPlan, hour: GameHour) -> Option<String> {
+/// Whether a plan prepared ahead executes now, and why: never before the dated declaration less
+/// the hours an execute takes to read back (the plan's chronology holds); from then, once the
+/// group's planning reaches the plan's bound or waiting costs more than it gains (prepare.rs),
+/// and at the latest when the declaration's plan-bounded wait ends (the declaration rule waits
+/// for the execute in that window, so the war begins on a planned line).
+pub fn execute_ahead_due(p: &GroupPlan, hour: GameHour, planning: Option<f64>, prep: &super::prepare::Prepare) -> Option<String> {
     let e = p.execute_ahead.as_ref()?;
     let at = e.declare_at?;
-    (hour >= at - EXECUTE_SETTLE).then(|| {
-        format!("the plan's declaration is dated hour {at}: the plan executes from {EXECUTE_SETTLE} hours before it (an execute's read-back), so its divisions move in the declaring hour")
-    })
+    if hour < at - EXECUTE_SETTLE {
+        return None;
+    }
+    if let Some(end) = e.latest.filter(|end| hour >= end - EXECUTE_SETTLE) {
+        return Some(format!("the declaration dated hour {at} waits for its plan until hour {end}: the plan executes now ({EXECUTE_SETTLE} hours before, an execute's read-back), whatever its planning reads"));
+    }
+    let waited = e.enemy.map_or(0.0, |x| x.days);
+    match super::prepare::execute_or_wait(prep, planning, e.enemy, waited) {
+        super::prepare::Go::Execute(why) => Some(format!("the plan's declaration is dated hour {at} and {why}: the plan executes, so its divisions move in the declaring hour")),
+        super::prepare::Go::Wait(_) => None,
+    }
 }
 
 /// The objective that ends the war: the target's state of most victory points it still controls
@@ -1000,7 +1039,13 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             Some((Order { id, lane: LANE, tool: tool.into(), args, objects: vec![object], cause, value, expect: None, undoes: vec![] }, rec))
         };
         let against: Value = if p.enemies.len() == 1 { json!(p.enemies[0]) } else { json!(p.enemies) };
-        let ahead_due = if p.ahead { execute_ahead_due(p, hour) } else { None };
+        let ahead_due = if p.ahead {
+            let mine: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
+            let prep = ledger.prepare.clone();
+            execute_ahead_due(p, hour, planning_of(&mine), &prep)
+        } else {
+            None
+        };
         // a group root front already standing in the read on a group with a cover (drawn before the
         // split, or by another hand) is never redrawn by us: the group plan goes on over it (its
         // armies are the guard's), one fault row a day names the covers it holds
