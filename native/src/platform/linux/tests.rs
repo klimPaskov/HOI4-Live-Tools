@@ -975,3 +975,66 @@ mod generated {
         );
     }
 }
+
+fn executable_region(device: (u64, u64), inode: u64) -> Region {
+    Region {
+        start: 0,
+        end: 0x1000,
+        readable: true,
+        permissions: *b"r--p",
+        offset: 0,
+        device,
+        inode,
+        path: Some("/fixture".into()),
+    }
+}
+
+#[test]
+fn executable_mapping_matches_device_and_inode() {
+    assert!(executable_mapping_matches(
+        &executable_region((8, 2), 42),
+        42,
+        (8, 2)
+    ));
+    assert!(!executable_mapping_matches(
+        &executable_region((8, 2), 43),
+        42,
+        (8, 2)
+    ));
+    assert!(!executable_mapping_matches(
+        &executable_region((8, 3), 42),
+        42,
+        (8, 2)
+    ));
+    assert!(!executable_mapping_matches(
+        &executable_region((9, 2), 42),
+        42,
+        (8, 2)
+    ));
+}
+
+#[test]
+fn executable_mapping_matches_anonymous_device_by_inode() {
+    // btrfs subvolume mounts allocate stat and maps anonymous device minors
+    // from different namespaces; the same file reports both, inode unchanged.
+    assert!(executable_mapping_matches(
+        &executable_region((0, 37), 42),
+        42,
+        (0, 56)
+    ));
+    assert!(!executable_mapping_matches(
+        &executable_region((0, 37), 43),
+        42,
+        (0, 56)
+    ));
+    assert!(!executable_mapping_matches(
+        &executable_region((8, 37), 42),
+        42,
+        (0, 56)
+    ));
+    assert!(!executable_mapping_matches(
+        &executable_region((0, 37), 42),
+        42,
+        (8, 56)
+    ));
+}

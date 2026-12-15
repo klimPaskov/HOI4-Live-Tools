@@ -22,6 +22,17 @@ struct Region {
     inode: u64,
     path: Option<String>,
 }
+/// Whether a mapping is the game executable file identified at launch.
+/// Real device majors must match exactly. With major 0 on both sides the
+/// device numbers are anonymous: `stat` reports the mount's anonymous dev
+/// while `/proc/maps` reports the superblock's, and on some filesystems
+/// (btrfs subvolume mounts) the minors differ for the same file. There the
+/// inode -- together with the exact path, pid/start-ticks and uid checks
+/// elsewhere -- is the identity that carries.
+fn executable_mapping_matches(region: &Region, inode: u64, expected_device: (u64, u64)) -> bool {
+    region.inode == inode
+        && (region.device == expected_device || (region.device.0 == 0 && expected_device.0 == 0))
+}
 /// `parse_mappings` admits only ordered, non-overlapping regions. A read must
 /// fit in one readable region, including at boundaries and across guard pages.
 fn readable_span(regions: &[Region], address: u64, end: u64) -> bool {
@@ -603,7 +614,7 @@ impl LinuxProcess {
         let mut base = None;
         for region in &regions {
             if region.path.as_deref() == Some(process.session.game.exe.as_str()) {
-                if region.inode != process.inode || region.device != expected_device {
+                if !executable_mapping_matches(region, process.inode, expected_device) {
                     return Err(Error::new(
                         "invalid_maps",
                         "Executable mapping device/inode differs",
