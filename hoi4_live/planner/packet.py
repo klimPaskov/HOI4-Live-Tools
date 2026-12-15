@@ -32,15 +32,12 @@ Rules:
 * choose from the menus; every number you write comes from a menu or the state, never from memory;
 * fix what the triggers name first; keep the default pick unless you can say why another option is better;
 * never list again what the state shows done; keep the ids of items you do not change;
-* never re-propose what the ledger shows failed;
-* political power idle above the cap (packet "politics": over_cap) is a failure, never "no change": answer with
-  computed additions from "politics" (a law, an adviser, a decision rule, a seat's entry whose `when` the state
-  can meet), the best value per power first by the value notes in the entries' why, each with its cost;
-* answer every decision in "politics".decisions_unplanned (enabled, no plan entry) with a decision_rules entry
-  ({{"op": "add", "key": "decision_rules", "item": {{"decision": "<name>", "max": 1, "when": "<condition or
-  date >= today>", "why": "<value against its cost>"}}}}; never: "when": "never" with the reason); with power
-  idle above the cap, the ones that add building slots, resources or trade are taken unless you show from their
-  effect and cost that they are worth less than the alternatives;
+* never re-propose what the ledger shows failed or refused: its "why" holds the validator's error lines; answer
+  them or choose another way;
+* political power idle above the cap and unplanned decisions ("politics") are information, not an order: spend it
+  when an entry's value is worth its cost, by the value notes in the entries' why, each with its cost; a decision
+  is planned as {{"op": "add", "key": "decision_rules", "item": {{"decision": "<name>", "max": 1, "when": "<a
+  condition the state can meet>", "why": "<value against its cost>"}}}};
 * every production, politics, design, doctrine, template or research entry you add names its source in its why:
   a playbook row [P file#row], a decision row [D row], a research row [R report row], a guide [G guide section],
   or [NONE: <the reason, e.g. the menu's numbers>];
