@@ -1110,11 +1110,15 @@
     },
     "strategy": {
       "type": "object",
-      "x-owner": "planner",
-      "description": "the planning model's strategic directives kept as priors (hoi4_live/planner/strategic.py): directives [{id, kind (intent, operation, concentration, reserve, invasion, production_shift, research_emphasis, template_change, posture, react, query), intent, rationale, when, unless, until, ...}] read by the operation layer where a reader exists; queries the evaluators answer into RUN/planner/strategy/answers.jsonl",
+      "x-owner": "executor",
+      "description": "the planning model's strategic directives kept as priors (written by hoi4_live/planner/strategic.py, read by native/src/exec_units/directives.rs): directives [{id, kind (intent, operation, concentration, reserve, invasion, production_shift, research_emphasis, template_change, posture, react, query), intent, rationale, when, unless, until, ...}] read by the operation layer where a reader exists; queries the evaluators answer into RUN/planner/strategy/answers.jsonl",
       "properties": {
         "directives": {"type": "array", "description": "the model's standing directives: priors for the operation layer (operation shape, objectives, not_before; concentration; posture per theatre; template change; react), conditional ones applied by the planner when their condition holds", "items": {"type": "object", "required": ["id", "kind"]}},
-        "queries": {"type": "array", "description": "the model's open questions to the evaluators (compare_shapes, landing_needs, switch_cost, odds), answered into RUN/planner/strategy/answers.jsonl", "items": {"type": "object", "required": ["id", "ask"]}}
+        "queries": {"type": "array", "description": "the model's open questions to the evaluators (compare_shapes, landing_needs, switch_cost, odds), answered into RUN/planner/strategy/answers.jsonl", "items": {"type": "object", "required": ["id", "ask"]}},
+        "prior": {"type": "object", "x-owner": "executor", "description": "how far the strategist's directives pull against the runtime's evaluators (native/src/exec_units/directives.rs): a directive is a prior; past the tolerated gap the computation is followed and the directive is acknowledged overruled with both values", "properties": {
+          "weight": {"type": "number", "minimum": 0, "x-owner": "executor", "description": "default weight of a directive (its own `weight` wins): the tolerated gap is overrule_margin x weight (default 1.0)"},
+          "overrule_margin": {"type": "number", "minimum": 0, "x-owner": "executor", "description": "attack odds points a directive may stand under the front's attack line before the runtime follows the computation (default 0.15)"}
+        }, "additionalProperties": false}
       },
       "additionalProperties": false
     },
