@@ -1349,8 +1349,7 @@ mod tests {
         let body = json!({"armies": w.armies.iter().map(|a| json!({"army": a.name, "army_group": "G1"})).collect::<Vec<_>>(),
             "army_groups": [{"army_group": "G1", "plan": [{"kind": "front", "id": 1}]}]});
         let mut facts = GroupFacts::from_armies(&body, &BTreeSet::new());
-        let mut cp = ControlParams::default();
-        cp.never_stop = w.armies.iter().map(|a| a.name.clone()).collect();
+        let cp = ControlParams { never_stop: w.armies.iter().map(|a| a.name.clone()).collect(), ..Default::default() };
         let fp = FrontParams::default();
         let gr = GroundRules::vanilla();
         let alloc = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &out.claims, None, 48);
