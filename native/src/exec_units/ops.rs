@@ -1325,6 +1325,10 @@ mod tests {
         use crate::exec_units::control::{control, ControlParams, Ledger};
         use crate::exec_units::emit_guard::{guard, GroupFacts};
         let mut w = synth::line(3, 72, 2.0);
+        // no mobile division at first
+        for d in w.divs.iter_mut() {
+            d.fast = false;
+        }
         let m = model(&w);
         let mut op = op_on(&w);
         step(&mut op, &w, &m, Some(true), &[], 0);
