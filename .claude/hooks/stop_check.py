@@ -24,7 +24,7 @@ try:
     # worktrees this agent worked in: an Edit/Write file_path inside it, or a cd into it (mentions alone do not count)
     pat = r'(?:"file_path":\s*"|\bcd\s+)' + re.escape(DEV) + r'/([A-Za-z0-9._-]+)'
     names = sorted({m for m in re.findall(pat, text) if not m.endswith('-target')})
-    recent = [p for p in glob.glob(f'{W}/c10/**/STATE-*.md', recursive=True) if t0 - os.path.getmtime(p) < 3600]
+    recent = [p for p in glob.glob(f'{W}/c10/STATE-*.md') + glob.glob(f'{W}/c10/*/STATE-*.md') if t0 - os.path.getmtime(p) < 3600]
     handover = ''.join(open(p, errors='replace').read() for p in recent)
     lost = []
     for n in names:

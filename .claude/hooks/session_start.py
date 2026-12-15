@@ -13,7 +13,7 @@ W = os.environ.get('HOI4_WORK') or local().get('work') or ''
 S = os.path.join(W, 'c10', 'loop', 'state.py')
 try:
     if W and os.path.exists(S):
-        r = subprocess.run([sys.executable, '-I', S, '--short'], capture_output=True, text=True, timeout=0.9)
+        r = subprocess.run([sys.executable, '-I', S, '--short'], capture_output=True, text=True, timeout=3)
         if r.stdout.strip():
             print(r.stdout.rstrip())
             print(f'(full state: python3 -I {S}; rules: AGENTS.md + CLAUDE.local.md; procedures: .claude/skills)')
