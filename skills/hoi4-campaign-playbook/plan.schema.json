@@ -2271,6 +2271,14 @@
         "go": {},
         "guard_coasts": {},
         "guard_ports": {},
+        "pockets": {"type": "object", "description": "the operations' pockets (native/src/exec_units/ops.rs OpParams::apply_pockets); each key optional", "properties": {
+          "close_max_days": {"type": "number", "minimum": 0, "default": 30, "description": "game days a chosen pocket's neck may take to close before it is given up"},
+          "reduce_max_days": {"type": "number", "minimum": 0, "default": 30, "description": "game days a closed pocket may take to be reduced before it is left to the line"},
+          "min_score": {"type": "number", "minimum": 0, "default": 1.0, "description": "pocket value per effort, times the arms' attack odds, a candidate needs to be chosen"},
+          "failures_max": {"type": "integer", "minimum": 0, "default": 2, "description": "pockets given up before the operation pushes on a broad front"},
+          "close_arm_divisions": {"type": "integer", "minimum": 0, "default": 4, "description": "an arm with no mobile division sends its strongest this many to close the neck (mobile divisions are always preferred)"},
+          "reduce_min_score": {"type": "number", "minimum": 0, "default": 0.0, "description": "pocket value per effort a closed pocket needs to be reduced before the line moves on; below it the line takes it"}
+        }, "additionalProperties": false},
         "propose_operations": {},
         "war_displace_ratio": {"type": "number", "exclusiveMinimum": 0, "default": 2.0, "description": "a war aborted before whose cause has changed displaces the running land operation when its border gain is at least this many times the running war's; a war never fought starts beside the running one when its border gain per enemy division facing it is at least this many times the running war's"},
         "threat": {},

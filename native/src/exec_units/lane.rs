@@ -75,6 +75,9 @@ pub struct UnitsMemory {
     /// the armies of the operations' groups in the last hour: an operation ended this hour (by
     /// its assessment) is fought again the next by a new one; no division leaves its group between
     pub group_armies: BTreeSet<String>,
+    /// the divisions the operations claim this hour to close, wall or reduce a pocket (their
+    /// moves pass the group-plan guard)
+    pub pocket_claimed: BTreeSet<String>,
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
@@ -438,9 +441,21 @@ impl UnitsLane {
             }
             rep.orders = go;
         }
-        let facts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        let mut facts = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
+        facts.pocket_claimed = self.mem.pocket_claimed.clone();
         let orders = std::mem::take(&mut rep.orders);
         rep.orders = super::emit_guard::guard(orders, &facts, &mut self.mem.ledger, pic.hour, &mut rep.records);
+        // the pocket's own orders this hour (close, wall, reduce): one row when any go
+        let pocket: Vec<Value> = rep
+            .orders
+            .iter()
+            .filter(|o| o.tool == "hoi4_army_move" && [":close:", ":reduce:", ":wall"].iter().any(|k| o.cause.contains(k)))
+            .map(|o| json!({"cause": o.cause, "army": o.args["army"], "province_id": o.args["province_id"], "divisions": o.args["divisions"].as_array().map_or(0, |a| a.len())}))
+            .collect();
+        if !pocket.is_empty() {
+            rep.records.push(json!({"kind": "pocket_orders", "hour": pic.hour, "chosen": "move", "orders": pocket,
+                "reason": "the divisions an operation claims for its pocket move (the group-plan guard passes exactly them)"}));
+        }
         // THE ATTRIBUTION ROWS: at war, every rule's orders sent are counted by rule (its tool and
         // the head of its cause), whether the group's war path or another rule; once a game day a
         // row gives the day's counts with a cause of each, so a bed shows which rules acted after
@@ -679,6 +694,7 @@ impl UnitsLane {
                     go = Some(false);
                 }
             }
+            op.params.apply_pockets(&plan["units"]["pockets"]);
             ops::step(op, &w, &m, go, &pockets, hour);
             if stats.is_some() {
                 let reads = super::assess::enemy_reads(pic.body("wars"), stats, &me, &op.enemies);
@@ -689,6 +705,7 @@ impl UnitsLane {
         // a done operation is kept 30 days for the record, then dropped
         self.mem.ops.retain(|o| o.phase != Phase::Done || hour - o.phase_since < 30 * DAY);
         let mut out = ops::outputs(&self.mem.ops, &w, &m);
+        self.mem.pocket_claimed = out.intents.iter().filter(|(_, (it, _))| matches!(it, control::Intent::Close { .. } | control::Intent::Wall { .. })).map(|(d, _)| d.clone()).collect();
         // THE DISCONNECTED STRETCH (before the group forms): each running land operation's border
         // stretch with no land link through our territory to the rest is held by one army outside
         // any group, kept apart from the structure (never grouped), out of the group's front

@@ -783,7 +783,10 @@ pub fn control_with(
             // ... and no division of such an army is moved, re-assigned or re-ordered by a
             // division intent, nor sent into one from outside: the group's own orders move them
             // (a live bed: transfers, moves and re-assignments emptied the group's roots)
-            if p.never_stop.contains(army) {
+            // ... except a pocket's own orders: the divisions an operation claims to close,
+            // wall or reduce its pocket move (its claim names them, nothing else of the group)
+            let pocket_claim = matches!(it, Intent::Close { .. } | Intent::Wall { .. }) && ops.get(id).is_some_and(|(o, _)| o == it);
+            if p.never_stop.contains(army) && !pocket_claim {
                 out.held.push((id.clone(), format!("{army} is in a group whose plan stands: no {} of its divisions", it.name())));
                 continue;
             }

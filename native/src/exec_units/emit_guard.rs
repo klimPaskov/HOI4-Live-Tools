@@ -29,6 +29,9 @@ pub struct GroupFacts {
     pub planned: BTreeSet<String>,
     /// every army group's name (an order whose `army` is a group is the group's own)
     pub groups: BTreeSet<String>,
+    /// divisions an operation claims to close, wall or reduce its pocket: a move of only these
+    /// passes (the pocket's own orders, by division id; nothing else of the group)
+    pub pocket_claimed: BTreeSet<String>,
 }
 
 impl GroupFacts {
@@ -58,7 +61,7 @@ impl GroupFacts {
 
     /// The row the lane publishes for every other producer (`units:group_plans`).
     pub fn json(&self) -> Value {
-        json!({"group_of": self.group_of, "planned": self.planned, "groups": self.groups})
+        json!({"group_of": self.group_of, "planned": self.planned, "groups": self.groups, "pocket_claimed": self.pocket_claimed})
     }
 
     /// From the row the units lane publishes (`units:group_plans`): what another producer (the
@@ -69,6 +72,7 @@ impl GroupFacts {
             group_of: v["group_of"].as_object().into_iter().flatten().filter_map(|(a, g)| Some((a.clone(), g.as_str()?.to_string()))).collect(),
             planned: set("planned"),
             groups: set("groups"),
+            pocket_claimed: set("pocket_claimed"),
         }
     }
 
@@ -94,6 +98,13 @@ fn named(args: &Value) -> Vec<String> {
 /// Why this order may not go beside a standing group plan, or None when it may.
 pub fn blocked(tool: &str, args: &Value, f: &GroupFacts) -> Option<(String, String)> {
     let names = named(args);
+    // a pocket's own move: every division it names is claimed by an operation for its pocket
+    if tool == "hoi4_army_move" {
+        let divs: Vec<&str> = args["divisions"].as_array().into_iter().flatten().filter_map(|d| d.as_str()).collect();
+        if !divs.is_empty() && divs.iter().all(|d| f.pocket_claimed.contains(*d)) {
+            return None;
+        }
+    }
     // the group's own orders: front, offensive (whole or per root), execute and mode
     if let Some(a) = args["army"].as_str() {
         if f.groups.contains(a) && matches!(tool, "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan") {
@@ -181,6 +192,13 @@ mod tests {
         ] {
             assert!(blocked(tool, &args, &f).is_none(), "{tool} {args}");
         }
+        // a pocket's own move passes for exactly the divisions claimed for it
+        let mut fc = facts();
+        fc.pocket_claimed = ["d1".to_string(), "d2".to_string()].into_iter().collect();
+        assert!(blocked("hoi4_army_move", &json!({"army": "A1", "divisions": ["d1", "d2"], "province_id": 7}), &fc).is_none());
+        assert!(blocked("hoi4_army_move", &json!({"army": "A1", "divisions": ["d1", "d3"], "province_id": 7}), &fc).is_some());
+        assert!(blocked("hoi4_army_move", &json!({"army": "A1", "divisions": [], "province_id": 7}), &fc).is_some());
+        assert!(blocked("hoi4_army_detach", &json!({"army": "A1", "divisions": ["d1"], "into": "C1"}), &fc).is_some());
         // a group front sent and not refused makes the plan stand before the read shows it
         let body = json!({"armies": [{"army": "B1", "army_group": "G2"}], "army_groups": [{"army_group": "G2", "plan": []}]});
         let f = GroupFacts::from_armies(&body, &["G2".to_string()].into_iter().collect());
