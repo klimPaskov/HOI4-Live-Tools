@@ -60,6 +60,15 @@ class SuspiciousTests(unittest.TestCase):
                      "Ju.87.A", "Mod.1.2.3", "Volk.1.2", "v1.19.4-rc1"]:               # names and versions, not keys
             self.assertIsNone(locsweep.suspicious(text), repr(text))
 
+    def test_a_decision_row_with_its_cost_on_the_same_line_is_a_raw_key(self):
+        # recorded OCR of a mod's decision without localisation (1.19.4.2, issue #66): the key and the cost merge
+        for text in ["tivetest_missing_toc 25", "tivetest_missing_toc @ 25", "livetest_missing_loc (25)",
+                     "livetest_missing_loc  25.5", "my_mod.1.t 10"]:
+            self.assertEqual(locsweep.suspicious(text), "raw_key", repr(text))
+        for text in ["Cost: 5 [x]", "Take 25 GER_x", "GER_focus_name Political Power 25", "Germany 25",
+                     "v1.19.4 25", "Ju.87.A 3"]:
+            self.assertIsNone(locsweep.suspicious(text), repr(text))
+
     def test_raw_key_needs_the_whole_line_and_a_valid_shape(self):
         self.assertEqual(locsweep.suspicious("a" * 5 + "_" + "b" * 74), "raw_key")      # 80 characters
         self.assertIsNone(locsweep.suspicious("a" * 5 + "_" + "b" * 75))                # 81 characters

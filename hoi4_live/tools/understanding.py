@@ -269,8 +269,12 @@ def hoi4_map(session, args):
     a = args["action"]
     if a == "modes":
         modes = mapview.calibrate_modes(session, force=args["recalibrate"])
+        extra = {}
+        unknown = mapview.layout_unknown(session)
+        if unknown:
+            extra["layout"] = "unknown: " + unknown + "; the vanilla positions were probed"
         return result(f"{len(modes)} map mode button(s): " + ", ".join(f"{k} {v}" for k, v in modes.items()),
-                      modes=modes)
+                      modes=modes, **extra)
     if a == "minimap":
         from ..gamedata import mapdata
         cal = mapview.calibrate_minimap(session, mapdata.for_session(session), force=args["recalibrate"])

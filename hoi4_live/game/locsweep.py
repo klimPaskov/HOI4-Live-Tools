@@ -17,7 +17,9 @@ What counts as suspicious (checked in this order, a line gets the first kind tha
                           - the event style with dots: three or more dot parts and one part that is only digits
                             (`news.1.t`)
                         Quotes around the line and trailing dots, commas, colons and exclamation marks are ignored
-                        (OCR often adds them).
+                        (OCR often adds them). A decision row reads as one line with its cost to the right, so a
+                        trailing cost (a number, optionally with an icon read as a symbol or in brackets:
+                        `my_decision 25`, `my_decision @ 25`, `my_decision (25)`) is dropped before the check.
                         Not flagged: numbers, dates (`1936.1.1`), versions (`v1.19.4.1`), short tags and
                         abbreviations (`USA`, `OK`, `U.S.S.R`), file and web names (`config.json`, `x.paradoxplaza.com`)
                         and any line with a space, including prose that holds an underscore (`Press the Q_key`).
@@ -55,6 +57,7 @@ _COLOUR_RX = re.compile(chr(0xA7))
 _KEY_SHAPE = re.compile(r"^[A-Za-z][A-Za-z0-9\-]*(?:[._][A-Za-z0-9\-]+)+$")
 _VERSION_RX = re.compile(r"^[vV]?\d+(?:\.\d+)+(?:[-+][A-Za-z0-9.]+)?$")           # 1.19.4.1, v1.19.4-rc1
 _KEY_MIN, _KEY_MAX = 6, 80
+_COST_TAIL_RX = re.compile(r"\s+[^\w\s]{0,3}\s*\d{1,4}(?:[.,]\d{1,2})?\s*[^\w\s]{0,3}\s*$")
 # quotes, brackets and a pipe OCR puts around a key, and the dots, commas and colons it adds after it
 _EDGE_RX = re.compile(r"^[\s\"'`|\[\]()]+|[\s\"'`|\[\]().,;:!]+$")
 
@@ -97,7 +100,7 @@ def suspicious(text, extra_patterns=()):
         return "unresolved_variable"
     if _COLOUR_RX.search(text):
         return "colour_code"
-    if _is_raw_key(text):
+    if _is_raw_key(text) or _is_raw_key(_COST_TAIL_RX.sub("", text)):
         return "raw_key"
     for rx in compile_patterns(extra_patterns):
         if rx.search(text):
