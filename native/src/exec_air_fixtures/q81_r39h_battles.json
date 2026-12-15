@@ -1,0 +1,106 @@
+{
+ "source": "q81 R39H-loop-v1203 (1.20.3 macOS, integration f791bd99): calls.jsonl hoi4_battles, the 21st read of the war at 1939-09-24 04:00; per battle the state, our side and each side's engaged divisions (the rest cut)",
+ "battles": {
+  "list": [
+   {
+    "state": 85,
+    "province": 362,
+    "our_side": "attacker",
+    "attacker": {
+     "engaged": 6
+    },
+    "defender": {
+     "engaged": 4
+    }
+   },
+   {
+    "state": 98,
+    "province": 3230,
+    "our_side": "attacker",
+    "attacker": {
+     "engaged": 3
+    },
+    "defender": {
+     "engaged": 2
+    }
+   },
+   {
+    "state": 807,
+    "province": 3295,
+    "our_side": "attacker",
+    "attacker": {
+     "engaged": 2
+    },
+    "defender": {
+     "engaged": 4
+    }
+   },
+   {
+    "state": 10,
+    "province": 3482,
+    "our_side": "attacker",
+    "attacker": {
+     "engaged": 3
+    },
+    "defender": {
+     "engaged": 2
+    }
+   },
+   {
+    "state": 98,
+    "province": 6259,
+    "our_side": "attacker",
+    "attacker": {
+     "engaged": 1
+    },
+    "defender": {
+     "engaged": 1
+    }
+   },
+   {
+    "state": 807,
+    "province": 6347,
+    "our_side": "attacker",
+    "attacker": {
+     "engaged": 3
+    },
+    "defender": {
+     "engaged": 2
+    }
+   },
+   {
+    "state": 98,
+    "province": 9316,
+    "our_side": "attacker",
+    "attacker": {
+     "engaged": 2
+    },
+    "defender": {
+     "engaged": 2
+    }
+   },
+   {
+    "state": 98,
+    "province": 9290,
+    "our_side": "attacker",
+    "attacker": {
+     "engaged": 1
+    },
+    "defender": {
+     "engaged": 1
+    }
+   },
+   {
+    "state": 97,
+    "province": 11329,
+    "our_side": "attacker",
+    "attacker": {
+     "engaged": 1
+    },
+    "defender": {
+     "engaged": 1
+    }
+   }
+  ]
+ }
+}
