@@ -403,7 +403,7 @@ mod plan_manage;
 pub(crate) use plan_manage::{dockyard_decide, family as equipment_family, role_families, DockAct, DockWant, Offered};
 /// Military domains (army groups, navy, naval invasions, casualty ratio, air superiority).
 #[path = "plan_military.rs"]
-mod plan_military;
+pub(crate) mod plan_military;
 /// The command structure: armies at the commanders' limits, task armies apart, a general for
 /// every army, every other army in a group (coordinator 9, J3d item 5).
 #[path = "plan_structure.rs"]
@@ -6263,6 +6263,107 @@ fn dated_urgency(day: GameHour, latest: Option<GameHour>, now: GameHour) -> (u8,
     }
 }
 
+/// The plan rows the watch follows: every declaration of the diplomacy lane (dated or dated
+/// only by its condition) and every dated row of the other lanes (operations, landings); pure.
+fn watched_rows<'a>(plan: &'a Value, lanes: &[&'static str]) -> Vec<(&'static str, &'a Value)> {
+    let mut out: Vec<(&'static str, &'a Value)> = Vec::new();
+    for &name in lanes {
+        for row in lane_dated_rows(plan, name) {
+            out.push((name, row));
+        }
+        if name == "diplomacy" {
+            for row in plan["diplomacy"].as_array().into_iter().flatten() {
+                let declares = row["action"].as_str().is_some_and(|a| a.starts_with("declare"));
+                if declares && !out.iter().any(|(_, r)| std::ptr::eq(*r, row)) {
+                    out.push((name, row));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// THE ROW THAT NEVER COMES DUE SAYS WHY: once a game day, every watched plan row (see
+/// [`watched_rows`]) that is not done and whose `when` does not hold gets ONE decision row naming
+/// its unmet condition atoms with their readings now; a row past its `latest` that is not done is
+/// a fault row (`declaration_overdue` for a declaration, `row_overdue` otherwise), once per row,
+/// and wakes the planner. A campaign bed: the plan's first declaration never came due and nothing
+/// said so for 73 game days (no diplomacy row in the whole game). Returns the records to append.
+fn row_watch(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lanes: &[&'static str],
+    now: GameHour,
+) -> Vec<Value> {
+    let mut records = Vec::new();
+    for (name, row) in watched_rows(plan, lanes) {
+        let id = text(&row["id"]).to_string();
+        let key = format!("watch:{name}:{id}");
+        if state.sched.dated_held.get(&key).is_some_and(|at| at.div_euclid(DAY) == now.div_euclid(DAY)) {
+            continue;
+        }
+        let done = plan_affairs::row_done(state, name, row);
+        if done == Some(true) {
+            continue;
+        }
+        let when = &row["when"];
+        let holds = when.is_null() || judge(state, tools, when, now) == Truth::True;
+        let declares = row["action"].as_str().is_some_and(|a| a.starts_with("declare"));
+        let latest = plan_affairs::row_latest_day(row);
+        // a lane that keeps no done record: past its latest only while its condition still
+        // holds it back (an operation that ran is not overdue)
+        let overdue = latest.is_some_and(|l| now > l) && (done == Some(false) || !holds);
+        // judged once a game day per row, whatever it found
+        state.sched.dated_held.insert(key.clone(), now);
+        if holds && !overdue {
+            continue;
+        }
+        let unmet = if holds {
+            Vec::new()
+        } else {
+            let mut ctx = crate::plan_predicate::Ctx::new(tools, now);
+            ctx.phase = state.strategy.phase_id();
+            crate::plan_predicate::unmet_atoms(when, &mut ctx)
+        };
+        let planned = plan_affairs::row_planned_day(row);
+        let base = json!({"v": 1, "hour": now, "by": format!("lane:{name}"), "row": id,
+            "action": row["action"], "target": row["target"].as_str().or(row["country"].as_str()),
+            "expect": row["expect"], "latest": row["latest"], "planned": planned.map(hour_ymd),
+            "days_to_latest": latest.map(|l| (l - now) / DAY), "unmet": unmet});
+        let mut wait = base.clone();
+        wait["kind"] = json!("waits");
+        wait["why"] = json!(if unmet.is_empty() {
+            "its condition holds; the lane has not posted it".to_string()
+        } else {
+            format!(
+                "waits for {}",
+                unmet.iter().map(|u| format!("{} (now {})", text(&u["atom"]), u["now"])).collect::<Vec<_>>().join(", ")
+            )
+        });
+        let wait_why = text(&wait["why"]).to_string();
+        records.push(wait);
+        let fault_key = format!("overdue:{name}:{id}");
+        if overdue && !state.done.contains_key(&fault_key) {
+            state.done.insert(fault_key, now);
+            let fault = if declares { "declaration_overdue" } else { "row_overdue" };
+            let why = format!(
+                "{name} row {id} is past its latest ({}) and not done; {}",
+                text(&row["latest"]),
+                wait_why
+            );
+            let mut f = base.clone();
+            f["kind"] = json!("fault");
+            f["fault"] = json!(fault);
+            f["why"] = json!(why);
+            records.push(f.clone());
+            state.gave_up.push(json!({"code": "wake_player", "rule": fault,
+                "reason": format!("{fault}:{name}:{id}"), "message": why, "evidence": f}));
+        }
+    }
+    records
+}
+
 /// THE DATED ROW GOES FIRST: a lane holding a plan row whose planned day (its `when` date, its
 /// `war_day`, else the route's `expect`) has come, whose condition holds and that is not done
 /// (where its lane's memory says) takes the tick's first lane turn, input allowed, ahead of the
@@ -6282,10 +6383,13 @@ fn dated_turn(
     let war_first = plan["war"].is_object()
         && plan["war"]["enabled"] != json!(false)
         && plan["war"]["first"] != json!(false);
+    let all = lanes(plan, war_first);
+    let names: Vec<&'static str> = all.iter().map(|(n, _)| *n).collect();
+    let records = row_watch(state, tools, plan, &names, now);
+    crate::owners::append_records(state.issues.run_dir(), &records);
     if state.sched.events_blocked {
         return Ok(None);
     }
-    let all = lanes(plan, war_first);
     let mut due: Vec<((u8, GameHour), &'static str, String, Value)> = Vec::new();
     for &(name, _) in &all {
         if state.sched.tick_turned.contains(name) {
@@ -7198,6 +7302,11 @@ fn lanes_tick_inner(
             || peace_turn
             || (!owed
                 && (!state.round.war_last || plan["scheduler"]["war_every_tick"] == json!(true))));
+    if war_turn && !declaring {
+        if let Some(line) = starved_ahead_of_war(state, tools, plan, lease, now, &lanes)? {
+            return Ok(Tick::Acted(line));
+        }
+    }
     if war_turn {
         // AN OVERDUE WAR TAKES THE INPUT (war engineer 137): once the war has gone longer than
         // its limit without an acting turn while an operation executes, its turn is never by
@@ -7512,7 +7621,7 @@ fn overdue_turns(
             Some(at) => *at,
             None => *state.sched.fair_seen.entry(name).or_insert(now),
         };
-        if now.saturating_sub(since) > FAIR_MAX_WAIT {
+        if now.saturating_sub(since) > lane_turn_max_wait(plan) {
             due.push((since, i));
         }
     }
@@ -7553,6 +7662,44 @@ fn overdue_turns(
         trace_lanes(now, &format!("fair {name} quiet"));
     }
     Ok(None)
+}
+
+/// A LANE STARVED PAST ITS BOUND GOES AHEAD OF AN ACTING WAR TURN. The overdue lanes were offered
+/// only after a war turn that found nothing; a war turn that acts in every tick (a layout that
+/// re-forms armies, an operation's orders) returned the tick each time, and no pass lane had a
+/// turn for the whole war: a two-month bed with an operation executing gave the invasion and the
+/// navy no turn after the first day, so a started landing never had its fleet mission or its
+/// order. Now, once a lane has gone [`lane_turn_max_wait`] without a turn, the overdue lanes are
+/// offered before the war's turn, under the fairness's own rule ([`fair_turn_open`]: never two
+/// fairness ticks in a row, the war offered between), so the war keeps at least every other tick.
+fn starved_ahead_of_war(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lanes: &[Lane],
+) -> Result<Option<String>> {
+    if plan["scheduler"]["fair_turns"] == json!(false) || state.sched.events_blocked {
+        return Ok(None);
+    }
+    let names: Vec<&'static str> = lanes.iter().map(|(n, _)| *n).collect();
+    let max = lane_turn_max_wait(plan);
+    if !lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, now, max)
+        || !fair_turn_open(&state.sched, true, now)
+    {
+        return Ok(None);
+    }
+    let before = input_calls();
+    let out = overdue_turns(state, tools, plan, lease, now, lanes)?;
+    if out.is_some() && input_calls() != before {
+        state.round.war_last = false;
+        state.round.lanes_turn(now);
+    }
+    if out.is_some() {
+        trace_lanes(now, "starved lane ahead of the war");
+    }
+    Ok(out)
 }
 
 /// Whether this tick may go to an overdue lane (see [`overdue_turns`]); pure. Never two fairness
@@ -15546,6 +15693,33 @@ const LANE_MAX_WAIT: GameHour = DAY;
 /// [`overdue_turns`]).
 const FAIR_MAX_WAIT: GameHour = 3 * DAY;
 
+/// The longest a pass lane goes without a turn before [`overdue_turns`] offers it, and before it
+/// is offered ahead of an acting war turn (see [`starved_ahead_of_war`]): the plan's
+/// `scheduler.lane_turn_max_days`, else [`FAIR_MAX_WAIT`].
+fn lane_turn_max_wait(plan: &Value) -> GameHour {
+    plan["scheduler"]["lane_turn_max_days"]
+        .as_f64()
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map_or(FAIR_MAX_WAIT, |d| ((d * DAY as f64).round() as GameHour).max(1))
+}
+
+/// Whether some lane of `lanes` (by name) has gone without a turn longer than `max` at `now`;
+/// lanes never seen count from `seen`; pure.
+fn lanes_starved(
+    turns: &HashMap<&'static str, GameHour>,
+    seen: &HashMap<&'static str, GameHour>,
+    names: &[&'static str],
+    now: GameHour,
+    max: GameHour,
+) -> bool {
+    names.iter().any(|name| {
+        turns
+            .get(name)
+            .or(seen.get(name))
+            .is_some_and(|at| now.saturating_sub(*at) > max)
+    })
+}
+
 /// The wall time one tick may spend offering overdue lanes that find nothing to do: a quiet
 /// lane by command answers in milliseconds, a read through the game's interface in about a
 /// second, so a backlog clears over a few ticks without holding the war.
@@ -16143,7 +16317,10 @@ fn opening_holds(
     name: &str,
     now: GameHour,
 ) -> bool {
-    if name == "hold" || !(WAR_DEFERRED_LANES.contains(&name) || state.round.slow(name)) {
+    // the war's own work (navy, invasion, the hold posts...) never waits for the opening
+    if WAR_WORK_LANES.contains(&name)
+        || !(WAR_DEFERRED_LANES.contains(&name) || state.round.slow(name))
+    {
         return false;
     }
     // a slow order must also END before the window: its lead grows by the game time the lane's
@@ -24763,6 +24940,63 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_lane_starved_past_its_bound_goes_ahead_of_an_acting_war_turn() {
+        // a two-month bed with an operation executing: the war's turn acted in every tick, the
+        // overdue lanes were offered only after a quiet war turn, so the invasion and the navy
+        // had no turn after the first day and a started landing never had its fleet mission
+        fn acts(
+            _: &mut State,
+            _: &dyn Tools,
+            _: &Value,
+            _: &str,
+            _: GameHour,
+        ) -> Result<Option<String>> {
+            Ok(Some("fleet mission".into()))
+        }
+        let lanes: Vec<Lane> = vec![("invasion", acts), ("navy", acts)];
+        let names: Vec<&'static str> = vec!["invasion", "navy"];
+        let tools = fake(vec![]);
+        let plan = json!({});
+        let mut state = State::default();
+        state.sched.turns.insert("invasion", START);
+        state.sched.turns.insert("navy", START);
+        state.sched.tick_no = 10;
+        // within the bound: the war keeps its turn
+        let max = lane_turn_max_wait(&plan);
+        assert_eq!(max, FAIR_MAX_WAIT);
+        assert!(!lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, START + DAY, max));
+        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", START + DAY, &lanes)
+            .unwrap()
+            .is_none());
+        // past the bound: the starved lane takes this tick ahead of the war
+        let now = START + 4 * DAY;
+        assert!(lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, now, max));
+        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
+            .unwrap()
+            .is_some());
+        assert_eq!(state.sched.turns["invasion"], now);
+        // never two fairness ticks in a row: the next tick is the war's, the navy waits for it
+        state.sched.tick_no = 11;
+        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
+            .unwrap()
+            .is_none());
+        state.sched.war_tick = Some(11);
+        state.sched.tick_no = 12;
+        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
+            .unwrap()
+            .is_some());
+        assert_eq!(state.sched.turns["navy"], now);
+        // the bound is a plan key
+        let short = json!({"scheduler": {"lane_turn_max_days": 1}});
+        assert_eq!(lane_turn_max_wait(&short), DAY);
+        assert!(lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, now + DAY + 1, DAY));
+        // the war's own work never waits for an executing operation
+        assert!(WAR_WORK_LANES.contains(&"invasion") && WAR_WORK_LANES.contains(&"navy"));
+        assert!(!slow_lane_waits("navy", true, true, Some(now), now + 1));
+        assert!(!lane_waits_for_attack("invasion", true, Some(now), now + 1));
     }
 
     #[test]

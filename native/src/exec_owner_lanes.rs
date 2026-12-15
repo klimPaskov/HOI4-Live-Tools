@@ -292,7 +292,9 @@ pub fn lanes() -> Vec<Box<dyn Lane>> {
         Box::new(Routed(TrainingLane::default())),
         Box::new(Routed(DecisionsLane::default())),
         Box::new(Routed(OfficerCorpsLane::default())),
-        // the wings' bases and missions over the units lane's operations (exec_air)
+        // every enemy at war with its reach (land, sea, air) and a sea enemy's landing assessment (exec_theatre)
+        Box::new(Routed(crate::exec_theatre::TheatreLane::default())),
+        // the wings' bases and missions over the units lane's operations and the sea theatres (exec_air)
         Box::new(Routed(crate::exec_air::AirLane::default())),
     ]
 }
@@ -1023,6 +1025,9 @@ pub struct DockyardsLane {
     convoys: Option<(GameHour, Value)>,
     /// family -> production signature a refusal of it was taken at
     resting: HashMap<String, u64>,
+    /// families the ownership gate refused: not sent again (one fault row), they wait for the
+    /// plan's facts to change rather than for the lines to
+    barred: HashSet<String>,
     sent: HashMap<String, String>,
     waiting: Option<(GameHour, u64)>,
     told: Option<GameHour>,
@@ -1138,7 +1143,12 @@ impl Lane for DockyardsLane {
         let sig = pic.sections.get("production").map_or(0, |s| s.counter);
         for o in outcomes {
             if let Some(fam) = self.sent.get(&o.id) {
-                if let Some(why) = games_refusal(&o.result) {
+                if matches!(&o.result, Result_::Refused(w) if w.starts_with("ownership_violation")) {
+                    if self.barred.insert(fam.clone()) {
+                        d.records.push(json!({"kind": "hold", "by": "pool:dockyards", "chose": {"id": fam},
+                            "why": format!("the ownership gate refused it ({}): {fam} is not sent again until the plan's facts change", games_refusal(&o.result).unwrap_or(""))}));
+                    }
+                } else if let Some(why) = games_refusal(&o.result) {
                     self.resting.insert(fam.clone(), sig);
                     d.records.push(json!({"kind": "hold", "by": "pool:dockyards", "chose": {"id": fam},
                         "why": format!("the game did not take it ({why}): {fam} rests until the lines change")}));
@@ -1198,7 +1208,7 @@ impl Lane for DockyardsLane {
                 None => "no dockyard stays free: convoys carry trade, supply over sea and landings (convoys unread)".into(),
             }));
         }
-        let resting: HashSet<String> = self.resting.keys().cloned().collect();
+        let resting: HashSet<String> = self.resting.keys().chain(self.barred.iter()).cloned().collect();
         let lines = Self::lines(pic);
         let (act, skipped) = crate::plan_run::dockyard_decide(&lines, &wants, &offered, &resting, idle);
         let passed = if skipped.is_empty() { String::new() } else { format!(" (passed over: {})", skipped.join("; ")) };
@@ -3100,6 +3110,27 @@ fn spirit_norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// The spirit window's slot index of each category of the officer corps read (`slots`, in the
+/// order of common/idea_tags, as the view draws them): its place among its branch's categories
+/// that offer a spirit; None for a category offering none, which the view does not draw (the
+/// air branch's academy category has no spirits in the install, so its first drawn slot holds
+/// the air force spirits: counting it sent those to air:1 and the command spirits to air:2,
+/// which refused spirit_unknown and slot_missing in every war bed). Pure.
+fn spirit_window_indices(slots: &[Value]) -> Vec<Option<usize>> {
+    let mut next: HashMap<String, usize> = HashMap::new();
+    slots
+        .iter()
+        .map(|slot| {
+            if slot["offered"].as_array().is_none_or(|o| o.is_empty()) {
+                return None;
+            }
+            let n = next.entry(slot["branch"].as_str().unwrap_or("army").to_string()).or_insert(0);
+            *n += 1;
+            Some(*n - 1)
+        })
+        .collect()
+}
+
 /// The doctrine folder whose targets a branch's experience serves.
 fn branch_folder(branch: &str) -> &'static str {
     match branch {
@@ -3273,18 +3304,16 @@ impl Lane for OfficerCorpsLane {
                 .unwrap_or(0.0)
         };
         let mut why_not: Vec<String> = Vec::new();
-        let mut index: HashMap<String, usize> = HashMap::new();
         // (branch) -> best (rank, score, spirit, slot arg, category, cost, why)
         let mut best: std::collections::BTreeMap<String, SpiritPick> = Default::default();
-        for slot in read["slots"].as_array().into_iter().flatten() {
+        let slots: Vec<Value> = read["slots"].as_array().cloned().unwrap_or_default();
+        let indices = spirit_window_indices(&slots);
+        for (slot, k) in slots.iter().zip(indices) {
             let branch = slot["branch"].as_str().unwrap_or("army").to_string();
             let category = slot["slot"].as_str().unwrap_or("").to_string();
-            // the window's slot index: the category's place among its branch's (the order of
-            // common/idea_tags, as the view draws them)
-            let k = {
-                let n = index.entry(branch.clone()).or_insert(0);
-                *n += 1;
-                *n - 1
+            // a category offering no spirit is not drawn in the view and takes no slot
+            let Some(k) = k else {
+                continue;
             };
             if slot["taken"].as_array().is_none_or(|t| !t.is_empty()) {
                 continue;
@@ -3307,10 +3336,9 @@ impl Lane for OfficerCorpsLane {
                         w == spirit_norm(key) || (!name.is_empty() && w == spirit_norm(name))
                     }) && (r["when_strict"] != json!(true) || plan_when(mem, &r["when"], h) == Some(true))
                 });
-                let slot_arg = row
-                    .and_then(|i| rows[i]["slot"].as_str())
-                    .filter(|s| s.starts_with(&format!("{branch}:")))
-                    .map_or_else(|| format!("{branch}:{k}"), str::to_string);
+                // the slot is where the read places the spirit, never the plan row's own slot
+                // (a plan written for another install named air:1 for spirits of air:0)
+                let slot_arg = format!("{branch}:{k}");
                 let (rank, score, why) = match row {
                     Some(i) => (3u8, -(i as f64), "the plan's officer corps row".to_string()),
                     None => {

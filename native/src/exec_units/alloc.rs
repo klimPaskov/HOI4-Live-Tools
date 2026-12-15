@@ -1079,7 +1079,9 @@ mod tests {
     }
 
     #[test]
-    fn holds_come_first_and_the_rest_concentrates() {
+    fn holds_come_first_and_the_rest_attacks_broadly_against_a_weak_enemy() {
+        // 120 of ours against 3 per stretch: an extra attacker helps on every stretch, so every
+        // stretch of a weak enemy is attacked (the broad offensive)
         let w = synth::line(6, 120, 3.0);
         let (m, a) = run(&w, None);
         assert_eq!(a.hold_shortfall, 0);
@@ -1087,7 +1089,7 @@ mod tests {
             assert!(a.quota[&s.key].0 >= s.need.min(1), "{}", s.key);
         }
         let opened = a.quota.values().filter(|q| q.1 > 0).count();
-        assert!(opened >= 1 && opened < m.segments.len(), "attacks are concentrated: {opened}");
+        assert_eq!(opened, m.segments.len(), "a weak enemy is attacked everywhere: {:?}", a.quota);
         assert!(a.armour_axis.is_some());
         // fast divisions go to the armour axis first
         let axis = a.armour_axis.clone().unwrap();
