@@ -2915,6 +2915,22 @@
       "x-owner": "executor",
       "description": "judged once their date is reached: a false must -> checkpoint_missed and `else`; an unknown must waits"
     },
+    "signal_rules": {
+      "type": "object",
+      "x-owner": "planner",
+      "additionalProperties": false,
+      "description": "the thresholds of the campaign series' decision rows (hoi4_live/analytics/series.py rules): when a signal suggests an action; the planner reads the rows into its packet and triggers (series_signal)",
+      "properties": {
+        "idle_factories": {"type": "number", "minimum": 0, "description": "military factories off their lines from which add_production_lines is suggested; unset: 1"},
+        "idle_divisions": {"type": "number", "minimum": 0, "description": "divisions idle at war (outside executing armies) from which the army counts idle; unset: 1"},
+        "fill_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "equipment fill under which fielded equipment is prioritised; unset: 0.9"},
+        "supply_min": {"type": "number", "minimum": 0, "maximum": 100, "description": "mean supply percent under which logistics is suggested; unset: 70"},
+        "days_to_empty": {"type": "number", "minimum": 0, "description": "days of fuel or manpower left under which a remedy is suggested; unset: 90"},
+        "flat_days": {"type": "integer", "minimum": 1, "description": "window of game days over which the division count must have grown while manpower and equipment are available; unset: 30"},
+        "flat_growth": {"type": "number", "minimum": 0, "description": "divisions gained in that window under which the force counts flat; unset: 1"},
+        "surrender_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "own surrender progress (share) from which it is a signal; unset: 0.05"}
+      }
+    },
     "planner_rules": {
       "type": "object",
       "x-owner": "planner",

@@ -95,6 +95,7 @@ class StateBuilder:
         self.shortages = {}
         self.fill_low = {}
         self.signals = {}
+        self.series_signals = []
         self.politics_report = None
         self.decisions_unplanned = None
         self.phase = None
@@ -351,7 +352,8 @@ class StateBuilder:
             "signals": dict(self.signals), "phase": self.phase, "lines": dict(self.lines),
             "politics_report": self.politics_report, "decisions_unplanned": self.decisions_unplanned,
             "capitulated": sorted((self.war_facts or {}).get("capitulated") or []),
-            "war_facts": self.war_facts, "idle": _idle(self.war_facts, self.armies),
+            "war_facts": self.war_facts, "series_signals": list(self.series_signals),
+            "idle": _idle(self.war_facts, self.armies),
         }
 
 

@@ -38,6 +38,27 @@ BLOCKED_BATCH_DAYS = 5
 FAILURE_REASONS = ("refused", "order_given_up")
 
 
+def read_series_signals(run_dir, date=None):
+    """The campaign series' actionable rows the triggers act on (series.TRIGGER_IDS, RUN/analytics/signals.json); each
+    read is a row in RUN/analytics/signals_read.jsonl (reader planner.triggers)."""
+    from ..analytics import series
+    d = os.path.join(run_dir, "analytics")
+    try:
+        with open(os.path.join(d, series.SIGNALS), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return []
+    rows = [r for r in doc.get("signals") or [] if isinstance(r, dict) and r.get("id") in series.TRIGGER_IDS
+            and r.get("suggests") not in (None, "hold", "track")]
+    try:
+        with open(os.path.join(d, "signals_read.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"reader": "planner.triggers", "date": date, "series_date": doc.get("date"),
+                                "ids": [r["id"] for r in rows]}) + "\n")
+    except OSError:
+        pass
+    return rows
+
+
 def _reads(plan, snap):
     enemies = sorted(set((plan.get("war") or {}).get("enemies") or []) | set(snap.get("wars") or []))
     # hoi4_wars: capitulations, surrender progress, fronts and contact states (warfacts.from_wars)
@@ -100,6 +121,7 @@ class PlannerWorker:
         if not err and isinstance(feed, dict):
             self.seq = feed.get("seq", self.seq)
             self.state.feed("hoi4_observe", feed)
+        self.state.series_signals = read_series_signals(self.run_dir, snap.get("date"))
 
     def plan_state(self):
         return up.read_json(os.path.join(self.run_dir, "plan_state.json"))

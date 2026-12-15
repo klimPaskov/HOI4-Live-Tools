@@ -18,14 +18,14 @@ COOLDOWN = {"horizon_low": 20, "horizon_low:production": 15, "checkpoint_due": 0
             "deviation:supply": 15, "deviation:casualties": 15, "war_changed": 0, "goal_at_risk": 30,
             "player_request": 10, "blocked": 10, "contingency": 10, "operation_failing": 3, "state_lost": 3,
             "regime_changed": 0, "slot_idle": 5, "key_refused": 10, "goal_impossible": 30, "goals_met": 30,
-            "expectation_missed": 20, "enemy_capitulated": 0}
+            "expectation_missed": 20, "enemy_capitulated": 0, "series_signal": 15}
 
 # CONSEQUENCE FIRST (J3b, 11 Dec 2026: the operational judge raised op_lowlands/op_france failing,
 # critical, six times from day 9.7; the planner never saw it, and every model call of the hour went
 # to blocked construction and trait orders): the rank of a trigger kind, lower first. A critical
 # kind (CRITICAL) is never refused the model for the ceiling while cheaper updates took it
 # (budget.Budget.allow), and blocked small orders wait to go together (worker.BLOCKED_BATCH_DAYS).
-RANK = {"directive": 0, "enemy_capitulated": 0, "army_idle": 1, "operation_failing": 0, "regime_changed": 0, "assumption_broken": 0, "goal_met": 3, "war_changed": 1, "state_lost": 1, "goal_impossible": 1,
+RANK = {"directive": 0, "enemy_capitulated": 0, "army_idle": 1, "series_signal": 2, "operation_failing": 0, "regime_changed": 0, "assumption_broken": 0, "goal_met": 3, "war_changed": 1, "state_lost": 1, "goal_impossible": 1,
         "key_refused": 2, "slot_idle": 2, "expectation_missed": 2, "goals_met": 2, "checkpoint_due": 1, "contingency": 2, "goal_at_risk": 2,
         "player_request": 3, "deviation": 3, "horizon_end": 4, "horizon_low": 4, "schedule": 5, "blocked": 6}
 CRITICAL = ("enemy_capitulated", "army_idle", "operation_failing", "war_changed", "checkpoint_due", "state_lost", "regime_changed", "key_refused",
@@ -45,7 +45,7 @@ NEW_GOALS = ("enemy_capitulated", "army_idle", "directive", "assumption_broken",
 # they get the default at once and are asked the moment it is free (worker.model_queue).
 MODEL_LANE = ("enemy_capitulated", "army_idle")
 # What an update is worth, by its most valuable trigger (budget.decide spends the hour by it).
-VALUE = {"directive": 10, "enemy_capitulated": 10, "army_idle": 9, "regime_changed": 10, "operation_failing": 10, "assumption_broken": 10, "goal_met": 4, "war_changed": 9, "state_lost": 9, "goal_impossible": 9,
+VALUE = {"series_signal": 6, "directive": 10, "enemy_capitulated": 10, "army_idle": 9, "regime_changed": 10, "operation_failing": 10, "assumption_broken": 10, "goal_met": 4, "war_changed": 9, "state_lost": 9, "goal_impossible": 9,
          "key_refused": 8, "slot_idle": 3, "checkpoint_due": 6, "goal_at_risk": 6, "player_request": 6,
          "expectation_missed": 6, "goals_met": 6, "contingency": 5, "deviation": 4, "horizon_end": 4,
          "horizon_low": 4, "schedule": 2, "blocked": 2}
@@ -275,6 +275,12 @@ class Triggers:
                 self.cooldown["army_idle"] = r["idle_days"]
         else:
             self.m.pop("idle_since", None)
+        # 3c. the campaign series' rows (analytics/series.py): the army idle at war, the force flat while manpower and
+        # equipment are there, own surrender; each fires once per cooldown with its row as evidence
+        for row in snap.get("series_signals") or []:
+            fire("series_signal:%s" % row.get("id"), "series_signal", "%s = %s: %s (%s)" % (
+                row.get("id"), row.get("value"), row.get("suggests"), row.get("reader")), "war", cls="strategy",
+                evidence=row)
         # 4. the schedule
         last = self.m.get("last_update")
         every = self.schedule["war" if snap.get("wars") else "peace"]
