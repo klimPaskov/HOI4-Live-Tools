@@ -345,6 +345,15 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                             front["offensives"] = json!([{"id": h * 10 + 2, "kind": "offensive", "target": {"states": [st]}}]);
                         }
                     }
+                    // the game removes the one arrow named; the group's front stands and keeps executing
+                    "hoi4_army_plan" if o.args.get("delete_order").is_some() => {
+                        let id = o.args["delete_order"].clone();
+                        for f in armies["army_groups"][gi]["plan"].as_array_mut().into_iter().flatten() {
+                            if let Some(offs) = f["offensives"].as_array_mut() {
+                                offs.retain(|x| x["id"] != id);
+                            }
+                        }
+                    }
                     "hoi4_army_plan" => {
                         for a in armies["armies"].as_array_mut().unwrap().iter_mut().filter(|a| a["army_group"] == army.as_str()) {
                             a["plan_executing"] = o.args["execute"].clone();
