@@ -1915,6 +1915,12 @@
           "default": true,
           "description": "true offers the lanes that own an open issue of the run monitor (RUN/issues_open.json, docs/dev/MONITORING.md) ahead of the routine pass, each at most once a game day; false leaves the pass order alone"
         },
+        "lane_turn_max_days": {
+          "type": "number",
+          "default": 3,
+          "exclusiveMinimum": 0,
+          "description": "game days a pass lane may go without a turn: past it the overdue lanes are offered, and offered ahead of a war turn that acts every tick (never two such ticks in a row, the war offered between); the war's own lanes (navy, invasion, hold) are never held by an executing operation (native/src/plan_run.rs starved_ahead_of_war)"
+        },
         "fair_turns": {
           "type": "boolean",
           "default": true,
