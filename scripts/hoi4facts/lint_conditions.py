@@ -451,10 +451,10 @@ def _covered_states(lint):
 
 
 def _border_wait(lint):
-    """war.border_wait_days as the executor reads it (plan_affairs.rs: default 2, at least 0)."""
+    """war.border_wait_days as the executor reads it (plan_affairs.rs: default 0, at least 0)."""
     war = lint.plan.get("war") if isinstance(lint.plan.get("war"), dict) else {}
     v = war.get("border_wait_days")
-    return max(0.0, float(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else 2.0
+    return max(0.0, float(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
 
 
 def borders(lint, tl):
@@ -473,7 +473,7 @@ def borders(lint, tl):
         # target's own border is still the front the war opens on, so it stays checked
         widen = e.get("accept_widening") is True
         # force numbers are goals, never gates (owner, 13 Dec): a dated declaration waits for held borders only
-        # until its expect date plus war.border_wait_days (the executor's default 2), then goes with them empty
+        # until its expect date plus war.border_wait_days (the executor's default 0), then goes with them empty
         dated = isinstance(e.get("expect"), str) and derive.as_tuple(e["expect"]) is not None
         ds = predicate_days(lint, e.get("when"))
         # a row whose `when` carries no date of its own (a focus, a capitulation) is judged on its expect date

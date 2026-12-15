@@ -1711,6 +1711,15 @@ struct Sched {
     /// Dated rows (`lane:row`) whose urgent turn was quiet: the hour, so the row is offered
     /// urgently again on the next game day, not every tick ([`dated_turn`]).
     dated_quiet: HashMap<String, GameHour>,
+    /// Dated rows (`lane:row`) whose condition held them: the hour their held row was written,
+    /// so the row naming the condition is written once a game day ([`dated_turn`]).
+    dated_held: HashMap<String, GameHour>,
+    /// The row id an urgent dated turn serves: the lane's step works that row (and the
+    /// declarations that go with it) only, so the turn is never spent on another row of the lane.
+    dated_focus: Option<String>,
+    /// Why a diplomacy row's retry timer runs (its done key -> the cause and the hour it ends),
+    /// so a row that waits names what holds it rather than "waiting".
+    skip_why: HashMap<String, String>,
     /// A turn of this tick ended events_open: no further lane is offered in it (each would meet
     /// the same event); the next tick answers the events first (its step 1).
     events_blocked: bool,
@@ -6201,7 +6210,10 @@ fn command_round(
 /// The plan rows of a lane that carry a route date (`expect`, `latest`) or a planned day: the
 /// sections [`lane_whens`] reads, keys starting with `_` left out; pure.
 fn lane_dated_rows<'a>(plan: &'a Value, lane: &str) -> Vec<&'a Value> {
-    fn walk<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
+    // a declaration dated only by a date in its `when` is dated too: its done key is known (and
+    // a war or a gone target closes it), so its urgent turn ends (a declaration of an opening dated `date >= ...` in
+    // its condition waited for the lane's rotation)
+    fn walk<'a>(v: &'a Value, by_when: bool, out: &mut Vec<&'a Value>) {
         match v {
             Value::Object(o) => {
                 if o.contains_key("expect") || o.contains_key("latest") || o.contains_key("war_day") {
@@ -6209,18 +6221,23 @@ fn lane_dated_rows<'a>(plan: &'a Value, lane: &str) -> Vec<&'a Value> {
                     return;
                 }
                 if o.contains_key("when") {
+                    let declares = o.get("action").and_then(Value::as_str).is_some_and(|a| a.starts_with("declare"));
+                    if by_when && declares && o.contains_key("id") && plan_affairs::row_planned_day(v).is_some() {
+                        out.push(v);
+                    }
                     return;
                 }
                 for (k, x) in o {
                     if !k.starts_with('_') {
-                        walk(x, out);
+                        walk(x, by_when, out);
                     }
                 }
             }
-            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, by_when, out)),
             _ => {}
         }
     }
+    let by_when = lane == "diplomacy";
     let stem = lane.trim_end_matches('s');
     let mut out = Vec::new();
     let Some(sections) = plan.as_object() else {
@@ -6232,7 +6249,7 @@ fn lane_dated_rows<'a>(plan: &'a Value, lane: &str) -> Vec<&'a Value> {
         {
             continue;
         }
-        walk(v, &mut out);
+        walk(v, by_when, &mut out);
     }
     out
 }
@@ -6287,7 +6304,25 @@ fn dated_turn(
             if state.sched.dated_quiet.get(&key).is_some_and(|at| at.div_euclid(DAY) == now.div_euclid(DAY)) {
                 continue;
             }
-            if !row["when"].is_null() && judge(state, tools, &row["when"], now) == Truth::False {
+            // a row waiting on its own retry timer (a refusal, held borders) or held by its
+            // condition takes no urgent turn (it cannot act, and the turn is another row's); it
+            // names what holds it once a game day, so a late row is always explained
+            let waiting = plan_affairs::row_waiting(state, name, row, now);
+            let held = waiting.is_some()
+                || (!row["when"].is_null() && judge(state, tools, &row["when"], now) == Truth::False);
+            if held {
+                if state.sched.dated_held.get(&key).is_none_or(|at| at.div_euclid(DAY) != now.div_euclid(DAY)) {
+                    state.sched.dated_held.insert(key, now);
+                    let why = waiting
+                        .or_else(|| plan_affairs::row_gate(state, tools, row, now))
+                        .unwrap_or_else(|| "its condition does not hold".to_string());
+                    let latest = plan_affairs::row_latest_day(row);
+                    dated_row(now, json!({"lane": name, "row": id, "expect": row["expect"],
+                        "latest": row["latest"], "planned": hour_ymd(day),
+                        "days_past_planned": (now - day) / DAY,
+                        "days_to_latest": latest.map(|l| (l - now) / DAY),
+                        "outcome": "held", "why": why}));
+                }
                 continue;
             }
             let latest = plan_affairs::row_latest_day(row);
@@ -6324,7 +6359,11 @@ fn dated_turn(
         let before = all_notes(state);
         let at = Wall::now();
         let opened = open_turn(state, name, now);
-        let result = step(state, tools, plan, lease, now)?;
+        // the turn serves this row: the step works it (and what goes with it) only
+        state.sched.dated_focus = key.split_once(':').map(|(_, id)| id.to_string());
+        let result = step(state, tools, plan, lease, now);
+        state.sched.dated_focus = None;
+        let result = result?;
         let (result, input) = close_turn(state, name, opened, result);
         if input {
             state.round.lanes_turn(now);
@@ -6360,7 +6399,7 @@ fn dated_turn(
 }
 
 /// One reason row of a dated row's offer (stderr `[dated]`, the feed).
-fn dated_row(now: GameHour, mut row: Value) {
+pub(crate) fn dated_row(now: GameHour, mut row: Value) {
     row["hour"] = json!(now);
     row["kind"] = json!("dated_turn");
     eprintln!("[dated] {row}");
