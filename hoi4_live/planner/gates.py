@@ -204,7 +204,8 @@ def run(incumbent, candidate, patch, snap, triggers, menus, costs, ledger=None, 
 
         def validate():
             return [] if after["validate"] <= before["validate"] else [
-                "validate_plan --strict: %d errors, the plan in force has %d" % (after["validate"], before["validate"])]
+                "validate_plan --strict: %d errors, the plan in force has %d" % (after["validate"], before["validate"])
+            ] + explain(before, after)
 
         exempt = START_POOL_RULES if _adds_lines_from_now(patch, snap) else ()
 
@@ -253,6 +254,12 @@ def new_errors(before, after):
     return out
 
 
+def explain(before, after, limit=6):
+    """The new error lines themselves, so a refusal says what is wrong and not only how many (a run's 13 repeats of
+    one refused patch came from a count with no detail): each as "error: <line>"."""
+    return ["error: %s" % ln for ln in new_errors(before, after)[:limit]]
+
+
 def _error_roots(line, keys):
     """The plan keys an error line names: the lint rule's family, the validate line's first key, any op key in it."""
     roots = set()
@@ -276,6 +283,7 @@ def _worse(before, after, exempt=()):
     if after["validate"] > before["validate"]:
         out.append("validate_plan --strict: %d errors, the plan in force has %d" % (after["validate"],
                                                                                  before["validate"]))
+        out += explain(before, after)
     out += ["lint %s: %d errors, the plan in force has %d" % (r, n, before["lint"].get(r, 0))
             for r, n in sorted(after["lint"].items()) if n > before["lint"].get(r, 0) and r not in exempt
             and not any(r.startswith(e) for e in exempt if e.endswith("."))]
