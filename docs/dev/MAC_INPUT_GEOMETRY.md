@@ -52,5 +52,4 @@ On the native Mac qualification game, bounded reads found render/logical
 frame `(0,53,1920,1108)`. These observations corroborate one Retina display
 arrangement; they do not qualify other scales, multiple displays, builds or a
 campaign. Private disassembly, heap addresses, captures and session identities
-remain outside Git. See [live validation](CLAUSEWITZ_VALIDATION.md) for recorded
-action outcomes and their limits.
+remain outside Git.

@@ -30,7 +30,7 @@ Items 1, 2 and 29 are never "not applicable". Write every resolution into the co
 decision entry (templates, production, politics, politics_auto.order, officer_corps, mio, designs, doctrines,
 air_plan, research_path blocks) says in its `why` which row it follows: `[P <reference>.md#<row>]` for a
 playbook reference row (the lint checks the file and the row exist), `[R <report> <row>]` for a research row,
-`[G <guide> <section>]` for a section of the owner's guides, or `[NONE: <reason>]` for a deliberate departure
+`[G <guide> <section>]` for a section of a strategy guide, or `[NONE: <reason>]` for a deliberate departure
 with its reason. Read the playbook rows for the country and the arm before writing the decision (the country
 reference, templates-equipment-production, economy-build-orders, army-organisation, war-air-naval-peace,
 research-doctrines-projects, politics-diplomacy-espionage), and when the research or a guide says something the

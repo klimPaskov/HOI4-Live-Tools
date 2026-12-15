@@ -7,7 +7,7 @@ something stops. Everything here is what the `hoi4-live` command does today.
 ## What you need
 
 - A Mac with Apple silicon (M1 or later). This is the only system where a campaign is played end to end today:
-  Linux and Windows have runtimes in the install, but neither has played a campaign on the current game version.
+  Linux and Windows have runtimes in the install, but neither has played a campaign on 1.20.1.0.
 - Hearts of Iron IV from Steam, version 1.20.1.0. `hoi4-live doctor` tells you if your version is not the one the
   runtime reads.
 - A coding client with a model that can use tools, for example Claude Code. The agent in your client is the

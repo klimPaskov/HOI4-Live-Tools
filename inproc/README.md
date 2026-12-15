@@ -43,8 +43,7 @@ requests, so a look queued behind a long post waits for that post.
   module on Linux, so every tool takes its mouse path. A call that only exists in process reports
   "in-process module not available on this OS yet".
 - **Single player only.** Every post checks that the session's server is the single-player one and
-  refuses otherwise. Multiplayer stays closed until a two-client test (sessions S1-MP and S2-MP in
-  `docs/dev/LIVE_VALIDATION_QUEUE.md`) has passed.
+  refuses otherwise. Multiplayer stays closed until a two-client test has passed.
 - **Shipped, off by default.** The macOS release archive carries the built module (`libhoi4live_inproc.dylib`)
   and this file (`MODULE.md`); the installer puts both in `native/`. Nothing loads it unless you start the game with
   it: [docs/IN_GAME_MODULE.md](../docs/IN_GAME_MODULE.md) is the user guide. Experimental.
@@ -86,7 +85,7 @@ Live-passed, so used under `auto` once opted in (24): `set_game_speed`, `product
 
 Not live-passed, so used only under `inprocess` (11): `events`, `training`, `projects`, `navyhq`, `raids`,
 `diplomacy2`, `leader`, `faction`, `faction2`, `occupation`, `ability`. `IPC_LIVE_PASSED` in `core/ipc.c` is the
-source of truth; each family's live session, steps and pass rule are in `docs/dev/LIVE_VALIDATION_QUEUE.md`.
+source of truth.
 
 ## Limits
 

@@ -188,8 +188,7 @@ Windows layouts, which the hint window covers); validated: no.
   eligible-population maximum, must be settled from the tooltip text on the first live look
   (see validation V3); the schema therefore returns the tooltip's own labelled numbers
   rather than a guess.
-- Existing reader: none (`hoi4_economy` does not carry manpower; PLAYBOOK_TOOL_GAPS notes it
-  is absent).
+- Existing reader: none (`hoi4_economy` does not carry manpower).
 - Memory candidate: class `CCountryManpower` (vtable `0x330b4b8`) exists. Upstream passes
   `country+0x328` to `GetManpower` (a function call), implying an embedded or sub-object
   with an int64; location and field offsets on macOS unknown. Validated: **no**.
@@ -474,8 +473,8 @@ with countries not in E are reported as `peace_border` (no front possible).
   `liberate_wargoal 730`; others have no `expire`. Justification time and cost are driven by
   defines (`BASE_GENERATE_WARGOAL_DAILY_PP 0.2`, `MIN_WARGOAL_JUSTIFY_COST`,
   `WARGOAL_WORLD_TENSION_REDUCTION -0.5` at 100 percent tension; the cost to justify falls
-  as tension rises, which matches m007/m008 notes of about 160 days at 50 percent tension
-  and about 10 days at 91 percent; `docs/dev/PLAYBOOK_TOOL_GAPS.md`). The **current**
+  as tension rises, which matches campaign notes of about 160 days at 50 percent tension
+  and about 10 days at 91 percent). The **current**
   justification progress and the remaining days of a completed goal are **not read
   anywhere**: `hoi4_diplomacy` lists action rows with name/enabled/cost only and only
   verifies row changes (for example "Justify War goal" becoming "Cancel Justification").

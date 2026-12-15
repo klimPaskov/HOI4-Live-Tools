@@ -84,7 +84,7 @@ the strongest legitimate route; no message, lint or note treats a goal as doubtf
 * No naval blockade in peacetime.
 * No naval mining.
 * Submarines: no always engage and at least 5 per submarine fleet. Single-player FAIR has no
-  submarine tier limit (the owner's decision of 28 Nov 2026). A multiplayer game whose rules say
+  submarine tier limit. A multiplayer game whose rules say
   "nothing above Submarine II, no special submarine modules (AIP, coating)" writes
   `_rules {"multiplayer": {"submarines": false}}`, and the guard and the lint then refuse later
   hulls and those modules.
@@ -101,7 +101,7 @@ the strongest legitimate route; no message, lint or note treats a goal as doubtf
 
 ## Rule sets: multiplayer > roleplay > FAIR defaults
 
-The owner's order (28 Nov 2026): a multiplayer game's rules win over a roleplay instruction, which wins over the FAIR
+A multiplayer game's rules win over a roleplay instruction, which wins over the FAIR
 defaults. The plan carries them as `_rules` {"multiplayer": {switch: true|false}, "roleplay": {switch: true|false}}; per
 switch the first layer that names it decides. The plan lint, the server's guard (every action) and the run result
 (`rules`) apply the same layering.
@@ -113,14 +113,14 @@ switch the first layer that names it decides. The plan lint, the server's guard 
 | lend_lease | on | lend-lease |
 | attaches | on | attachés |
 | paradrops | off | paratroop drops (a roleplay goal or META turns them on) |
-| eben_emael_raid | on | the Eben-Emael raid (the owner, 28 Nov midday) |
+| eben_emael_raid | on | the Eben-Emael raid |
 | propaganda | on | propaganda operations against an enemy's war support (the Soviet one included) |
 | strategic_bombing_war_support | on | strategic bombing for war support |
 | refinery_bombing | off | strategic bombing of refineries |
 | naval_mines, access, factions, timing, space_marines, paratroopers | off (guarded) | true lifts that guard |
 | submarines | on (no tier limit) | false turns on the Submarine II and AIP/coating limit (a multiplayer rule set) |
 
-## Owner's decisions (28 Nov 2026): allowed under FAIR
+## Allowed under FAIR
 
 * On the agent's own initiative: volunteer divisions, air volunteers, lend-lease and attaches, wherever the
   game allows them. The multiplayer limits on volunteers and lend-lease below no longer bind.
@@ -138,9 +138,8 @@ switch the first layer that names it decides. The plan lint, the server's guard 
 ## Axis rules
 
 * Military and docking access between the European Axis and Japan only once the Iran corridor is secured.
-* Sea Lion (invading Great Britain), the owner's decision of 28 Nov, which replaced the Gibraltar, Malta and
-  Suez rule: "after barbarossa or during barbarossa. USA has to be in the allies. Otherwise capitulating
-  britain would end the allies, if us is not in the faction." So never before the war with the Soviet Union,
+* Sea Lion (invading Great Britain) only after or during Barbarossa, and only with the USA in the Allies: otherwise
+  capitulating Britain would end the Allies while the USA is outside the faction. So never before the war with the Soviet Union,
   and only once the USA is in the Allies (`when` holds `at_war_with:SOV` and `at_war_with:USA`).
 * Win condition: the Soviet Union capitulated and no Allied foothold in Europe.
 * Japan and its co-prosperity sphere never join the Axis; no European Axis nation joins the co-prosperity
