@@ -343,7 +343,7 @@ fn the_read_full_cover_range_of_a_base_is_reach_without_the_estimate() {
     let base = bases.iter().find(|x| x.state == 66).unwrap();
     assert_eq!(base.full_km.get(&38), Some(&823.0));
     let geo = BTreeMap::from([(66, Geo { x: 0.0, z: 0.0, ..Default::default() }), (98, Geo { x: 1000.0, z: 0.0, region: Some(38), ..Default::default() })]);
-    let axis = vec![AxisRegion { region: 38, target: 98, contact: 1, our_pct: None }];
+    let axis = vec![AxisRegion { region: 38, target: 98, contact: 1, our_pct: None, fight: 0 }];
     let wing = |range_km: f64| Wing { name: "KG 1".into(), kind: String::new(), role: Some("cas"), planes: 84, base_id: 13, base_state: 66, range_km, region: None,
         missions: vec![], standing_by: true, attached: false, transferring: false };
     let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -383,7 +383,7 @@ fn a_new_war_at_sea_flies_the_plans_rows_beside_the_standing_front() {
     let later = crate::plan_predicate::date_hour("1940.5.11").unwrap();
     assert!(!plan_rows(&plan, &f["wars"], &geo, "GER", later).0.iter().any(|r| r.id == "ap_weser_sea_cover"));
     // the wings: every row gets its wings (over its region, or to its base first); the rest the front
-    let axis = vec![AxisRegion { region: 19, target: 28, contact: 1, our_pct: None }];
+    let axis = vec![AxisRegion { region: 19, target: 28, contact: 1, our_pct: None, fight: 0 }];
     let wings: Vec<Wing> = wings_of(&f["air"]).into_iter().map(|mut w| {
         w.missions.clear();
         w.region = None;
@@ -416,4 +416,96 @@ fn a_war_no_operation_fights_joins_the_axis_after_the_operations() {
     let ops = vec![Operation { id: "west".into(), enemies: vec!["FRA".into()], ..Default::default() }];
     let a = axis(&wars, &ops, &geo, &BTreeMap::new());
     assert_eq!(a.iter().map(|r| r.region).collect::<Vec<_>>(), vec![19, 275]);
+}
+
+const BATTLES: &str = include_str!("exec_air_fixtures/q81_r39h_battles.json");
+
+/// The war hour-zero axis weighed by the battles of a live war bed (the same map's states).
+fn run_fought(f: &Value, air: &Value) -> Run {
+    let geo = geo_all(f);
+    let mut axis = axis(&f["wars"][WAR0], &op(f), &geo, &BTreeMap::new());
+    let b: Value = serde_json::from_str(BATTLES).unwrap();
+    weigh(&mut axis, &attacks_of(&b["battles"]), &geo, &BTreeMap::new());
+    let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let s = Situation {
+        phase: Phase::War,
+        axis: &axis,
+        geo: &geo,
+        km_per_unit: air["km_per_pixel"].as_f64(),
+        pending: &pending,
+        refused: &refused,
+        base_refused: &base_refused,
+        fuel_ok: true,
+        rows: &[],
+    };
+    let planned = plan_wings(&s, &wings_of(air), &bases_of(air, &own(f)));
+    Run { axis, planned }
+}
+
+/// Planes per region the planner sends for `mission`.
+fn planes_by_region(f: &Value, air: &Value, p: &Planned, mission: &str) -> BTreeMap<i64, i64> {
+    let size: BTreeMap<String, i64> = wings_of(air).into_iter().map(|w| (w.name, w.planes.max(1))).collect();
+    let mut out = BTreeMap::new();
+    let _ = f;
+    for w in p.wants.iter().filter(|w| w.mission == Some(mission)) {
+        *out.entry(w.region.unwrap()).or_default() += w.wings.iter().map(|n| size[n]).sum::<i64>();
+    }
+    out
+}
+
+#[test]
+fn the_wings_go_where_our_attacks_fight_and_close_support_only_there() {
+    let f = fx();
+    let b: Value = serde_json::from_str(BATTLES).unwrap();
+    let attacks = attacks_of(&b["battles"]);
+    // the bed's read: only the battles we attack count, each by the divisions it engages
+    assert_eq!(attacks.values().sum::<usize>(), 22);
+    let plain = run(&f, WAR0, Phase::War, &f["air"], &BTreeMap::new(), &BTreeSet::new());
+    let r = run_fought(&f, &f["air"]);
+    let main = geo_all(&f)[&85].region.unwrap();
+    let fight: BTreeMap<i64, usize> = r.axis.iter().map(|a| (a.region, a.fight)).collect();
+    assert_eq!(fight[&main], 21, "{:?}", r.axis);
+    assert_eq!(fight.values().sum::<usize>(), 22);
+    // close support flies only over regions our attacks fight in, the most over the main one
+    let cas = planes_by_region(&f, &f["air"], &r.planned, "cas");
+    assert!(!cas.is_empty());
+    assert!(cas.keys().all(|reg| fight[reg] > 0), "{cas:?} {fight:?}");
+    let most = cas.iter().max_by_key(|(_, n)| **n).map(|(r, _)| *r);
+    assert_eq!(most, Some(main), "{cas:?}");
+    // the fighters weigh the attacks too: the main region keeps at least what contact alone gave it
+    let fighters = |p: &Planned| planes_by_region(&f, &f["air"], p, "air_superiority").get(&main).copied().unwrap_or(0);
+    assert!(fighters(&r.planned) >= fighters(&plain.planned), "{} vs {}", fighters(&r.planned), fighters(&plain.planned));
+    // close support by contact alone went over regions with no battle; weighed, none does
+    let plain_cas = planes_by_region(&f, &f["air"], &plain.planned, "cas");
+    assert!(plain_cas.keys().any(|reg| fight.get(reg).copied().unwrap_or(0) == 0), "{plain_cas:?}");
+    // with no battle read the lane decides as before
+    let mut same = plain.axis.clone();
+    weigh(&mut same, &BTreeMap::new(), &geo_all(&f), &BTreeMap::new());
+    assert_eq!(same, plain.axis);
+}
+
+#[test]
+fn close_support_over_a_region_without_attacks_moves_to_one_with_them() {
+    let f = fx();
+    let r0 = run_fought(&f, &f["air"]);
+    let quiet = r0.axis.iter().find(|a| a.fight == 0).expect("a region without attacks").region;
+    let air = flying(&f["air"], |w| (crate::plan_run::war_mission(w["aircraft_type"].as_str().unwrap_or("")) == Some("cas")).then_some(("cas", quiet)));
+    let moved: BTreeSet<String> = wings_of(&air).into_iter().filter(|w| w.region == Some(quiet)).map(|w| w.name).collect();
+    assert!(!moved.is_empty());
+    let r = run_fought(&f, &air);
+    // each is sent over a region the attacks fight in, or to a base in range of one
+    let fought: BTreeSet<i64> = r.axis.iter().filter(|a| a.fight > 0).map(|a| a.region).collect();
+    let again: BTreeSet<String> = r.planned.wants.iter()
+        .filter(|w| (w.mission == Some("cas") && w.region.is_some_and(|g| fought.contains(&g))) || w.tool == REBASE)
+        .flat_map(|w| w.wings.clone()).collect();
+    // (or named idle with its reason: no base with room in range of a region the attacks fight in)
+    let faulted: BTreeSet<String> = r.planned.faults.iter().filter_map(|x| x["wing"].as_str().map(str::to_string)).collect();
+    let left: BTreeSet<String> = moved.difference(&again).cloned().collect();
+    assert!(left.is_subset(&faulted), "neither sent nor named: {:?}", left.difference(&faulted).collect::<Vec<_>>());
+    assert!(again.intersection(&moved).count() * 2 > moved.len(), "{} of {}", again.intersection(&moved).count(), moved.len());
+    assert!(!r.planned.wants.iter().any(|w| w.mission == Some("cas") && w.region == Some(quiet)));
+    // a region our attacks fight in that no border reaches joins the axis by its state
+    let mut axis = vec![AxisRegion { region: quiet, target: 1, contact: 1, ..Default::default() }];
+    weigh(&mut axis, &BTreeMap::from([(4000, 3)]), &BTreeMap::new(), &BTreeMap::new());
+    assert_eq!(axis[1], AxisRegion { region: -4000, target: 4000, contact: 0, our_pct: None, fight: 3 });
 }

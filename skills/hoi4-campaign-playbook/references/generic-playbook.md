@@ -107,6 +107,9 @@ Germany, Poland and China appear only as worked examples.
   (`hoi4_air_mission`), then CAS over the decisive battles (CAS adds a combat
   bonus scaled by the planes present). Keep wings inside range of the target
   region; rebase as the front moves (`hoi4_air_rebase`).
+  Weigh a region by where your attacks fight (the divisions engaged in the
+  battles you attack there), not by the length of the border: CAS only helps
+  in a battle, so it goes nowhere else while any attack fights.
 - **Naval invasion.** Capacity by tech (divisions / plans / prep days): base
   4/1/60, transport 6/2/50, landing craft 10/5/40, tank landing craft 15/9/30.
   Launch needs sea control (60% of the needed dominance) in every crossed region and 40% naval intel at that
