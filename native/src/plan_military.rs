@@ -49,8 +49,10 @@
 //!                2. admirals once: `fleets[].admiral` or `admirals` ({"<fleet>":"<admiral>"} or
 //!                   [{"fleet","admiral"}]) through hoi4_fleet_admiral, only for a fleet without
 //!                   one, and never an admiral who leads another fleet (the tool would move him);
-//!                3. per task force of a listed fleet, the planned mission is the first entry of
-//!                   `missions` (task_force absent or this one) whose `when` holds; its `regions`
+//!                3. per task force of a listed fleet, the planned mission is the entry of
+//!                   `missions` (task_force absent or this one) whose `when` holds and began to
+//!                   hold last (a new war's mission over a standing one; plan order among those
+//!                   that began to hold in the same game hour); its `regions`
 //!                   (sea region display names, or {"region","state_id"}) are added to the
 //!                   fleet's area first (hoi4_fleet_region; the coastal `state_id` is the
 //!                   region's, the entry's, the fleet entry's, else the fleet's home port state),
@@ -4672,20 +4674,23 @@ fn navy_step(
             if current == "reserve" {
                 continue;
             }
-            let mut chosen = None;
-            for (key, m) in &fp.missions {
+            let mut holding: Vec<(GameHour, usize)> = Vec::new();
+            for (i, (key, m)) in fp.missions.iter().enumerate() {
                 if m["task_force"]
                     .as_str()
                     .is_some_and(|t| !same_name(t, &tname))
                 {
                     continue;
                 }
+                let since = format!("nwhen:{fleet}|{key}");
                 if when_holds(state, tools, &m["when"], now) == Truth::True {
-                    chosen = Some((key.clone(), m.clone()));
-                    break;
+                    holding.push((*state.done.entry(since).or_insert(now), i));
+                } else {
+                    state.done.remove(&since);
                 }
             }
-            let Some((key, m)) = chosen else { continue };
+            let Some(i) = newest_holding(&holding) else { continue };
+            let (key, m) = fp.missions[i].clone();
             let Some(mission) = m["mission"].as_str().filter(|s| !s.trim().is_empty()) else {
                 continue;
             };
@@ -4996,6 +5001,18 @@ fn navy_step(
 /// covers distant seas from few ports, and a raider that is not hunting is wasted), capital ships
 /// and heavy cruisers form a strike force, screens alone patrol. The hull names are the game's
 /// unit types as `ships_by_type` reads them, matched by part so modded hulls of the same kind fit.
+/// The mission entry a task force flies among those whose `when` holds: `(since, index)`, the
+/// game hour its `when` began to hold (as the lane saw it) and its place in the plan. The newest
+/// situation wins (a Denmark/Norway war bed: a standing "at war with Britain" convoy raiding row
+/// came before the Norway route's patrol in the plan, so first-match would never sail the route);
+/// the plan's order breaks a tie; pure.
+fn newest_holding(holding: &[(GameHour, usize)]) -> Option<usize> {
+    holding
+        .iter()
+        .max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)))
+        .map(|&(_, i)| i)
+}
+
 fn mission_by_composition(tf: &Value) -> Option<&'static str> {
     let (subs, all) = subs_of(tf);
     if all == 0 {
@@ -5925,6 +5942,19 @@ pub(super) fn put_note(state: &mut State, key: &str, line: &str) {
 mod tests {
     use super::super::{date_hour, tick, Tick};
     use super::*;
+
+    #[test]
+    fn a_new_wars_fleet_mission_wins_over_a_standing_one() {
+        // the Denmark/Norway bed's Kriegsmarine: convoy raiding while at war with Britain (plan
+        // row 5) held from the start; the Norway route's patrol (row 9) began to hold on the
+        // declaration, 31 days later
+        let start: GameHour = 60_796_009;
+        let declared = start + 31 * DAY;
+        assert_eq!(newest_holding(&[(start, 5), (start, 8), (declared, 9)]), Some(9));
+        // the same hour: the plan's order
+        assert_eq!(newest_holding(&[(start, 5), (start, 8)]), Some(5));
+        assert_eq!(newest_holding(&[]), None);
+    }
     use crate::error::Error;
     use std::cell::RefCell;
 
