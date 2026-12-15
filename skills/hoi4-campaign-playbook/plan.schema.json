@@ -2925,6 +2925,46 @@
       "x-owner": "executor",
       "description": "judged once their date is reached: a false must -> checkpoint_missed and `else`; an unknown must waits"
     },
+    "signal_rules": {
+      "type": "object",
+      "x-owner": "planner",
+      "additionalProperties": false,
+      "description": "the thresholds of the campaign series' decision rows (hoi4_live/analytics/series.py rules): when a signal suggests an action; the planner reads the rows into its packet and triggers (series_signal)",
+      "properties": {
+        "idle_factories": {"type": "number", "minimum": 0, "description": "military factories off their lines from which add_production_lines is suggested; unset: 1"},
+        "idle_divisions": {"type": "number", "minimum": 0, "description": "divisions idle at war (outside executing armies) from which the army counts idle; unset: 1"},
+        "fill_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "equipment fill under which fielded equipment is prioritised; unset: 0.9"},
+        "supply_min": {"type": "number", "minimum": 0, "maximum": 100, "description": "mean supply percent under which logistics is suggested; unset: 70"},
+        "days_to_empty": {"type": "number", "minimum": 0, "description": "days of fuel or manpower left under which a remedy is suggested; unset: 90"},
+        "flat_days": {"type": "integer", "minimum": 1, "description": "window of game days over which the division count must have grown while manpower and equipment are available; unset: 30"},
+        "flat_growth": {"type": "number", "minimum": 0, "description": "divisions gained in that window under which the force counts flat; unset: 1"},
+        "surrender_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "own surrender progress (share) from which it is a signal; unset: 0.05"}
+      }
+    },
+    "planner_rules": {
+      "type": "object",
+      "x-owner": "planner",
+      "additionalProperties": false,
+      "description": "the rolling planner's own thresholds (hoi4_live/planner/warfacts.py rules): when a model answer is too old to apply, and when an idle army at war asks the model",
+      "properties": {
+        "stale_answer_days": {
+          "type": "number",
+          "minimum": 0,
+          "description": "game days between a model packet and its apply after which the answer is not applied but asked again (update.Updater._stale); unset: the trigger schedule's period, war or peace"
+        },
+        "idle_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "share of the divisions idle at war (next to no enemy, in no executing plan; warfacts.idle) above which the army counts idle; unset: 0.5"
+        },
+        "idle_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "game days the army stays idle at war before the army_idle trigger asks the model (triggers.py); unset: 14"
+        }
+      }
+    },
     "horizons": {
       "type": "array",
       "x-owner": "planner",
