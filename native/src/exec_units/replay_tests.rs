@@ -341,8 +341,11 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                         }
                         objectives.push((army.clone(), st));
                         drawn_at.insert(army.clone(), (st, hour));
+                        // the game gives an arrow on a manned front the front's divisions
+                        let held: u64 = armies["armies"].as_array().unwrap().iter().filter(|a| a["army_group"] == army.as_str())
+                            .map(|a| a["divisions"].as_array().map_or(0, |d| d.len() as u64)).sum();
                         if let Some(front) = armies["army_groups"][gi]["plan"].as_array_mut().and_then(|p| p.first_mut()) {
-                            front["offensives"] = json!([{"id": h * 10 + 2, "kind": "offensive", "target": {"states": [st]}}]);
+                            front["offensives"] = json!([{"id": h * 10 + 2, "kind": "offensive", "divisions": held, "target": {"states": [st]}}]);
                         }
                     }
                     // the game removes the one arrow named; the group's front stands and keeps executing
