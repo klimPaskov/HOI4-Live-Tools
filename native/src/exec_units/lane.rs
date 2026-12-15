@@ -1417,6 +1417,11 @@ impl UnitsLane {
         };
         if offered("fallback", &caps).is_ok() {
             for (army, states, cause) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
+                // (the game refuses a battle plan for an army without a commander: 39 of 138
+                // fallback lines on six beds answered no_commander; the line waits for one)
+                if !w.army_index.get(&army).is_some_and(|i| w.armies[*i].commander.is_some()) {
+                    continue;
+                }
                 once(&mut rep, &mut self.mem.ledger, format!("army:{army}|fallback"), cause, "hoi4_army_fallback", json!({"army": army, "states": states}), vec![format!("army:{army}")]);
             }
         }

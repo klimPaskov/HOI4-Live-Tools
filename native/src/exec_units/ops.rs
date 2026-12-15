@@ -162,6 +162,17 @@ pub struct Operation {
     /// prepared AHEAD of the plan's dated declaration on its enemies (no war yet): its group is
     /// formed, fronted and given its offensive; it executes when the war begins
     pub ahead: bool,
+    /// the attack as it stood when the operation was aborted (its armies' lowest planning, the
+    /// own states its axes started from): a war is fought again only when that cause changed
+    pub at_abort: Option<AbortCause>,
+}
+
+/// What an aborted attack stood on: a new operation on the same enemy needs a change of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AbortCause {
+    pub hour: GameHour,
+    pub planning: f64,
+    pub from: BTreeSet<StateId>,
 }
 
 impl Operation {
@@ -190,6 +201,20 @@ impl Operation {
             source: "computed".into(),
             log: Vec::new(),
             ahead: false,
+            at_abort: None,
+        }
+    }
+
+    /// The lowest planning among the operation's armies as read (0 with none read).
+    pub fn planning(&self, w: &World) -> f64 {
+        let p = self.armies().iter().filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning)).fold(f64::INFINITY, f64::min);
+        if p.is_finite() { p } else { 0.0 }
+    }
+
+    /// Records the abort's cause once, from the read of the hour it was aborted in.
+    fn note_abort(&mut self, w: &World) {
+        if self.at_abort.is_none() && self.outcome.as_deref().is_some_and(|o| o.starts_with("aborted")) {
+            self.at_abort = Some(AbortCause { hour: w.hour, planning: self.planning(w), from: self.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
         }
     }
 
@@ -217,8 +242,15 @@ impl Operation {
         let a = super::assess::check(w, reads, start, deadline, p, &mut self.assess);
         self.records.push(json!({"kind": "operation_assessment", "operation": self.id, "hour": w.hour,
             "chosen": format!("{:?}", a.verdict), "value": a.war_value, "reason": a.reasons, "assumptions": a.evidence}));
-        if a.abort() {
+        // A POCKET BEING CLOSED IS FINISHED BEFORE ANYTHING IS DROPPED (a live bed: two pockets
+        // reached Close and were dropped by the next day's verdict): the verdict waits for the
+        // Close phase's own end (closed, or its time bound)
+        if a.abort() && self.phase == Phase::Close {
+            self.records.push(json!({"kind": "operation_wait", "operation": self.id, "hour": w.hour, "chosen": "finish_pocket",
+                "reason": format!("the assessment fails ({}), but a pocket is being closed: it is finished first", a.reasons.join("; "))}));
+        } else if a.abort() {
             self.abort(w.hour, format!("failing at {} checks running: {}", a.failing_run, a.reasons.join("; ")));
+            self.note_abort(w);
             if self.phase == Phase::Release {
                 self.to(Phase::Done, w.hour, self.outcome.clone().unwrap_or_default());
             }
@@ -374,8 +406,49 @@ fn province_of(w: &World, s: StateId) -> Option<u32> {
 /// `pockets` = the candidates read for its enemies.
 pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, pockets: &[Pocket], hour: GameHour) {
     let alive = op.armies().iter().any(|a| w.army_index.contains_key(a));
+    // AN OPERATION FORMS FROM THE FORCES PRESENT, never ends on a name (a live bed: both planned
+    // operations named the armies of another save and ended in the first core hour; others were
+    // dropped after the lane's own merges renamed their armies): its axes are drawn again from
+    // the armies standing on its enemies' borders, the objectives kept in order; with none
+    // standing there yet it waits in Prepare, and past Prepare it ends
     if op.owns() && !alive && !op.axes.is_empty() {
-        op.abort(hour, "none of its armies exists any more".into());
+        let objectives: Vec<StateId> = op.axes.iter().flat_map(|a| a.objectives.iter().copied()).fold(Vec::new(), |mut v, s| {
+            if !v.contains(&s) {
+                v.push(s);
+            }
+            v
+        });
+        let named = op.armies();
+        let mut axes: Vec<Axis> = Vec::new();
+        let mut taken: BTreeSet<String> = BTreeSet::new();
+        for tag in op.enemies.clone() {
+            for mut axis in axes_facing(w, m, &tag, &taken, true) {
+                taken.extend(axis.armies.iter().cloned());
+                if !objectives.is_empty() {
+                    axis.objectives = objectives.clone();
+                }
+                axes.push(axis);
+            }
+        }
+        let formed = !axes.is_empty();
+        if formed {
+            op.axes = axes;
+        }
+        if formed || !op.log.iter().any(|(_, l)| l.starts_with("formed:")) {
+            let why = if formed {
+                format!("formed: none of the armies it named ({named:?}) exists; its axes are the armies on its enemies' borders {:?}", op.armies())
+            } else {
+                format!("formed: none of the armies it named ({named:?}) exists and none stands on its enemies' borders yet: it waits in Prepare")
+            };
+            if formed || op.phase == Phase::Prepare {
+                op.log.push((hour, why.clone()));
+                op.records.push(json!({"kind": "operation_formed", "operation": op.id, "hour": hour, "chosen": if formed { "formed" } else { "wait" },
+                    "value": op.armies(), "reason": why}));
+            }
+        }
+        if !formed && op.phase != Phase::Prepare {
+            op.abort(hour, "none of its armies exists any more and none stands on its enemies' borders".into());
+        }
     }
     let axis_segs: Vec<usize> = op
         .axes
@@ -504,6 +577,7 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
     if op.phase == Phase::Release {
         op.to(Phase::Done, hour, op.outcome.clone().unwrap_or_else(|| "released".into()));
     }
+    op.note_abort(w);
 }
 
 /// Claims, intents and army wishes of every operation, from this picture (never stored).
@@ -891,7 +965,31 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
     for s in m.segments.iter().filter(|s| s.relation == Relation::War && !covered.contains(s.tag.as_str()) && !s.own.is_empty()) {
         *gain.entry(s.tag.as_str()).or_default() += s.value * s.attack.p;
     }
-    let at_war_declared: Vec<&String> = declared.iter().filter(|t| m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *t) && !covered.contains(t.as_str())).collect();
+    // AN ABORTED WAR IS FOUGHT AGAIN ONLY ON A CHANGED CAUSE (live beds: a computed war restarted
+    // at once seven and eleven times, each after a one-day prepare at planning 0.00-0.07, and each
+    // aborted again; the other enemy with a land border was never proposed): its armies' planning
+    // regained to the operation's ready level, a different axis (an own border state the aborted
+    // attack did not start from), or a broken enemy line (a facing state the reads show empty);
+    // meanwhile the other wars are ranked as if it were not there
+    let taken0: BTreeSet<String> = known.iter().filter(|o| o.owns()).flat_map(|o| o.armies()).collect();
+    let mut held: Vec<String> = Vec::new();
+    for tag in gain.keys().copied().collect::<Vec<_>>() {
+        let Some((last, cause)) = known.iter().filter(|o| !o.owns() && o.enemies.iter().any(|e| e == tag)).filter_map(|o| o.at_abort.as_ref().map(|c| (o, c))).max_by_key(|(_, c)| c.hour) else {
+            continue;
+        };
+        let axes = axes_against(w, m, tag, &taken0);
+        let planning = axes.iter().flat_map(|a| a.armies.iter()).filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning)).fold(f64::INFINITY, f64::min);
+        let planned = planning.is_finite() && planning >= last.params.planning_ready && planning > cause.planning;
+        let other_axis = axes.iter().flat_map(|a| a.from_states.iter()).any(|s| !cause.from.contains(s));
+        let broken = m.segments.iter().filter(|g| g.relation == Relation::War && g.tag == tag)
+            .any(|g| g.enemy_states.iter().any(|s| w.states.get(s).and_then(|x| x.enemy_divs) == Some(0.0)));
+        if !(planned || other_axis || broken) {
+            held.push(format!("{tag}: aborted at hour {} ({}); planning {:.2} of {:.2} ready, same axes, no broken line", cause.hour,
+                last.outcome.clone().unwrap_or_default(), if planning.is_finite() { planning } else { 0.0 }, last.params.planning_ready));
+            gain.remove(tag);
+        }
+    }
+    let at_war_declared: Vec<&String> = declared.iter().filter(|t| gain.contains_key(t.as_str()) && m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *t) && !covered.contains(t.as_str())).collect();
     let planned = at_war_declared.iter().find_map(|t| gain.get_key_value(t.as_str()).map(|(k, v)| (*k, *v)));
     let departs: Option<String> = match (at_war_declared.first(), planned) {
         (Some(t), None) => Some(format!("the plan declares war on {t}, but no division of ours stands on a border with it")),
@@ -913,6 +1011,9 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
         (false, Some(why)) => format!("computed: the war with {tag} exists; border gain {g:.2}; departs from the plan: {why}"),
         (false, None) => format!("computed: the war with {tag} exists; border gain {g:.2}"),
     };
+    if !held.is_empty() {
+        op.source = format!("{}; held until their cause changes: {}", op.source, held.join("; "));
+    }
     Some(op)
 }
 
@@ -995,17 +1096,26 @@ mod tests {
     }
 
     #[test]
-    fn h1_an_operation_aborted_in_prepare_ends_and_owns_nothing() {
+    fn h1_an_operation_without_armies_waits_in_prepare_and_ends_past_it_owning_nothing() {
         let mut w = synth::line(2, 24, 2.0);
         let m = model(&w);
         let mut op = op_on(&w);
         step(&mut op, &w, &m, Some(false), &[], 0);
         assert_eq!(op.phase, Phase::Prepare);
         assert!(!outputs(std::slice::from_ref(&op), &w, &m).claims.is_empty());
-        // its army is merged away: the operation must end, not keep ordering
+        // every army is gone and none stands on the border: in Prepare the operation waits to
+        // form from the forces present and orders nothing; past Prepare it ends
         w.armies.clear();
         w.army_index.clear();
+        for d in w.divs.iter_mut() {
+            d.army = None;
+        }
         step(&mut op, &w, &m, Some(false), &[], 10);
+        assert_eq!(op.phase, Phase::Prepare);
+        assert!(op.records.iter().any(|r| r["kind"] == "operation_formed" && r["chosen"] == "wait"));
+        assert!(outputs(std::slice::from_ref(&op), &w, &m).claims.is_empty());
+        op.phase = Phase::Breakthrough;
+        step(&mut op, &w, &m, Some(true), &[], 11);
         assert_eq!(op.phase, Phase::Done);
         assert!(op.outcome.as_deref().unwrap().starts_with("aborted"));
         assert!(outputs(&[op], &w, &m).claims.is_empty());
@@ -1210,5 +1320,39 @@ mod tests {
         assert_eq!(op.armies().len(), on_border.len());
         assert_eq!(op.params.prepare_max_days, 1);
         assert!(propose(&w, &m, &[op], 0).is_none(), "one front, one operation");
+    }
+
+    /// An operation whose armies carry the names of another save forms from the armies on its
+    /// enemy's border, the plan's objectives kept, instead of ending in its first hour.
+    #[test]
+    fn an_operation_naming_absent_armies_forms_from_the_forces_present() {
+        let w = synth::line(3, 72, 2.0);
+        let m = model(&w);
+        let mut op = Operation::new("plan_x", vec!["E".into()], vec![Axis { group: None, armies: vec!["Armee Elsewhere".into()], from_states: vec![1], objectives: vec![1002] }], 0);
+        op.go = json!(false);
+        step(&mut op, &w, &m, Some(false), &[], 0);
+        assert!(op.owns(), "{:?}", op.outcome);
+        assert!(!op.armies().is_empty() && op.armies().iter().all(|a| w.army_index.contains_key(a)), "{:?}", op.armies());
+        assert!(op.axes.iter().all(|a| a.objectives == vec![1002]));
+        assert!(op.records.iter().any(|r| r["kind"] == "operation_formed"));
+    }
+
+    /// An aborted war is not proposed again while its cause stands (the same axes at the same low
+    /// planning); regained planning, or a broken enemy line, lets it be fought again.
+    #[test]
+    fn an_aborted_war_is_proposed_again_only_on_a_changed_cause() {
+        let mut w = synth::line(3, 72, 2.0);
+        let m = model(&w);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        op.outcome = Some("aborted: casualties".into());
+        op.phase = Phase::Done;
+        op.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: op.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
+        let known = vec![op];
+        assert!(propose(&w, &m, &known, DAY).is_none(), "same axes, no planning: held");
+        for a in w.armies.iter_mut() {
+            a.planning = OpParams::default().planning_ready;
+        }
+        let again = propose(&w, &m, &known, DAY).expect("planning regained: fought again");
+        assert_eq!(again.id, "computed:E");
     }
 }

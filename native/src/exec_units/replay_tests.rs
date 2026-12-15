@@ -1609,7 +1609,8 @@ fn no_order_moves_an_army_of_a_planned_group_over_two_beds_of_reads() {
 /// only 13.6 game days later, while it took our border states). From the first read at war with
 /// the declared enemy: the first operation started is against it, and within the first war day
 /// a group's front faces it and a group offensive aims into it; no group offensive aims at any
-/// other enemy while it runs.
+/// other enemy while it runs (an aborted war is not restarted on an unchanged cause: the next
+/// war may follow it).
 #[test]
 fn the_declared_enemy_is_the_first_operation_on_two_beds_of_reads() {
     let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
@@ -1643,7 +1644,10 @@ fn the_declared_enemy_is_the_first_operation_on_two_beds_of_reads() {
         // (a held army's offensive goes only from a front of its own standing on that border)
         assert!(in_time(&front, &held_front) || in_time(&None, &held_off), "bed {n}: group front at {first} in the first war day");
         assert!(in_time(&off, &held_off), "bed {n}: group offensive in the first war day");
-        let other: Vec<&(i64, super::core_draft::Order)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && !o.cause.contains(&first)).collect();
+        // (while the declared war's operation runs: once it ended, the next war is ranked on its own)
+        let ended = records.iter().filter(|r| r["kind"] == "operation_phase" && r["chosen"] == "Done" && r["operation"].as_str().is_some_and(|o| o.ends_with(&first)))
+            .filter_map(|r| r["hour"].as_i64()).min().unwrap_or(i64::MAX);
+        let other: Vec<&(i64, super::core_draft::Order)> = all.iter().filter(|(h, o)| *h < ended && o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && !o.cause.contains(&first)).collect();
         assert!(other.is_empty(), "bed {n}: a group offensive at another enemy: {:?}", other.iter().map(|(h, o)| (h, &o.cause)).collect::<Vec<_>>());
     }
 }
