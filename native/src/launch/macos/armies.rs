@@ -5210,6 +5210,13 @@ pub(super) fn front_reason(
 /// army whose card the bar does not show (volunteers abroad: pr193a, 1936.08-1937.01, every read
 /// of Legion Condor's card answered "Army card not shown" while its front stood in Spain) is read
 /// from its battle plan itself: executing when one of its attack orders executes.
+/// Whether the army's battle plan executes, from its order tree in memory only (the card's execute animation is a
+/// widget that may be hidden while the plan runs: a look never depends on the bar).
+pub(super) fn orders_executing(r: &Reader<'_>, image: u64, army: &str) -> Result<bool> {
+    let group = group_named(r, image, army)?;
+    Ok(attack_orders_executing(&orders::group_orders(r, image, group)?))
+}
+
 pub(super) fn executing(r: &Reader<'_>, image: u64, army: &str) -> Result<bool> {
     match card_widget(r, image, army, "btn_execute_anim") {
         Ok(widget) => gui_tree::shown(r, widget),

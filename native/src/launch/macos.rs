@@ -43,6 +43,7 @@ mod inproc_intel;
 mod inproc_mio;
 mod inproc_moves;
 mod membership_judge;
+mod plan_judge;
 mod inproc_navy;
 mod inproc_orders;
 mod inproc_picks;
@@ -1697,6 +1698,87 @@ pub fn mac_tool_list() -> Vec<Value> {
     .collect()
 }
 
+/// A battle-plan order's verdict from fresh reads of its army and its noted expectation (plan_judge): no input
+/// controller, no tool, the baseline from before the post.
+fn plan_look(process: &dyn Process, e: &Value) -> Result<journal::Outcome> {
+    let army = e["army"].as_str().unwrap_or_default();
+    let plan = || ui::read(process, |r, i| armies::orders::of_named(r, i, army, &Default::default())).map(Value::from);
+    let nodes = || ui::read(process, |r, i| armies::plan_nodes(r, i, army));
+    Ok(match e["tool"].as_str().unwrap_or_default() {
+        "army_offensive" => offensive_verdict(e, nodes()?, &plan()?, false),
+        "army_front" => {
+            let now = ui::read(process, |r, i| armies::top_order_ids(r, i, army))?;
+            let line = match front_set_path(e) {
+                Some((order, _)) => ui::read(process, |r, i| {
+                    let g = armies::group_address(r, i, army)?;
+                    armies::orders::group_orders(r, i, g)
+                })
+                .map(|nodes| inproc_orders::order_line(&nodes, order))?,
+                None => None,
+            };
+            front_verdict(e, &now, &plan()?, line.as_deref())
+        }
+        "army_fallback" | "army_area_defense" => {
+            let now = nodes()?;
+            let held = if e["fallback"] == json!(true) {
+                None
+            } else {
+                Some(inproc_holds::standing_area(&armies::armies(process)?, army).map(|(_, h)| h).unwrap_or_default())
+            };
+            plan_judge::area_or_fallback(e, now, held.as_deref())
+        }
+        "army_create" => {
+            let before: settle::Roster = serde_json::from_value(e["roster"].clone())
+                .map_err(|_| Error::new("read_failed", "the noted roster does not parse"))?;
+            let now = settle::Roster::from_view(&armies::armies(process)?);
+            let new: Vec<String> = now.new_names(&before).into_iter().cloned().collect();
+            settle::army_create(&before, &now).outcome(json!({"new_armies": new}))
+        }
+        "army_plan_delete" => plan_judge::deleted(e, &ui::read(process, |r, i| armies::order_ids(r, i, army))?),
+        "army_plan_clear" => {
+            let kinds = ui::read(process, |r, i| armies::orders_left(r, i, army)).unwrap_or_default();
+            plan_judge::cleared(e, nodes()?, json!(kinds))
+        }
+        "army_plan_execute" => {
+            let run = e["run"] == json!(true);
+            // the order tree in memory, not the card's animation (a hidden card read false under a running plan)
+            let now = ui::read(process, |r, i| armies::orders_executing(r, i, army))?;
+            let unexecuted = if now == run && run {
+                ui::read(process, |r, i| armies::unexecuted_orders(r, i, army))?
+            } else {
+                Vec::new()
+            };
+            let (unexecuted, empty) = split_unexecuted(unexecuted);
+            let mut detail = plan_detail(army, now, &unexecuted, &empty);
+            if let Ok(p) = plan() {
+                detail["roots"] = json!(armies::roots_executing(&p));
+            }
+            if now == run && unexecuted.is_empty() {
+                journal::Outcome::Reached(detail)
+            } else {
+                journal::Outcome::Unchanged(detail)
+            }
+        }
+        "army_plan_assign" => {
+            let want = plan_judge::sets_of(&e["want"]);
+            let moved: std::collections::BTreeSet<u64> = e["moved"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+            let now = ui::read(process, |r, i| armies::order_division_set(r, i, army))?;
+            let counts = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
+            let named: Vec<String> = e["named"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect();
+            let was: Option<BTreeMap<String, Option<String>>> = serde_json::from_value(e["armies_before"].clone()).ok().flatten();
+            let army_changed = was.as_ref().and_then(|b| {
+                ui::read(process, |r, i| armies::division_army_names(r, i, &named)).ok().map(|a| armies::army_changes(b, &a))
+            });
+            let (verdict, short) = readback::assigned(&want, &moved, &now, false);
+            let detail = json!({"army": army, "divisions_per_order": serde_json::to_value(&counts).unwrap_or_default(),
+                "wanted": want.iter().map(|(o, s)| (o.to_string(), s.len())).collect::<BTreeMap<_, _>>(),
+                "short": short, "army_changed": army_changed});
+            verdict.map_or(journal::Outcome::Unknown, |v| v.outcome(detail))
+        }
+        _ => journal::Outcome::Unknown,
+    })
+}
+
 impl MacClock {
     /// The verdict of a `Posted` order from its noted expectation (inproc_moves::judge for moves),
     /// in a Judge or Final look (crate::image::VerdictMode); None = the tool settles it itself.
@@ -1734,6 +1816,18 @@ impl MacClock {
                 }
                 Err(_) => journal::Outcome::Unknown,
             };
+            return Some(
+                self.receipts
+                    .judge_posted(id, outcome, mode == VerdictMode::Final)
+                    .map(|r| json!({"receipt": r})),
+            );
+        }
+        if expect["kind"] == plan_judge::KIND {
+            // a battle-plan order: its plan read now against what the tool noted before the post, never the tool
+            let early = mode == VerdictMode::Early;
+            let outcome = plan_look(process, &expect)
+                .map(|o| plan_judge::in_mode(o, early))
+                .unwrap_or(journal::Outcome::Unknown);
             return Some(
                 self.receipts
                     .judge_posted(id, outcome, mode == VerdictMode::Final)
@@ -9815,14 +9909,18 @@ impl MacClock {
                         }
                     }
                 }
-                Ok(if retry {
-                    journal::Outcome::Diverged(detail)
-                } else {
-                    settle::after_post(
-                        ip_posted.get(),
-                        settle::order_growth(before, now).outcome(detail),
-                    )
-                })
+                if retry {
+                    // the tool's own baseline is gone: only the area's states above settle it
+                    return Ok(journal::Outcome::Unknown);
+                }
+                plan_judge::note(
+                    json!({"kind": plan_judge::KIND, "tool": kind, "army": army, "fallback": fallback,
+                        "states": states, "before": before}),
+                );
+                Ok(settle::after_post(
+                    ip_posted.get(),
+                    settle::order_growth(before, now).outcome(detail),
+                ))
             };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
@@ -10338,77 +10436,33 @@ impl MacClock {
             let keys = &self.keys;
             // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
             let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            // what the verdict needs from before the post, noted in the Posted receipt so a later look judges it from
+            // fresh reads without the tool (and without its baseline re-taken after the order)
+            let offensive_expect = || {
+                let posts: Vec<Value> = root_posts
+                    .borrow()
+                    .iter()
+                    .map(|(r, p)| match p {
+                        Ok(v) => json!([r, {"ok": v}]),
+                        Err((c, m)) => json!([r, {"err": [c, m]}]),
+                    })
+                    .collect();
+                json!({"kind": plan_judge::KIND, "tool": "army_offensive", "army": army, "before": before,
+                    "plan_before": plan_before, "want": want, "spearhead": spearhead,
+                    "replace_order": replace_order.filter(|_| target.is_some()), "group_post": group_post,
+                    "standing": group_roots.as_ref().map(|(_, s)| s.clone()), "root_posts": posts,
+                    "root_contacts": root_contacts})
+            };
             let settle_read = || {
                 let now = nodes()?;
                 // the plan read back from the game: the new line's target states and width
                 let plan = read_plan();
-                let miss = offensive_miss(&plan_before, &plan, &want, spearhead);
-                let mut detail = json!({"army":army,"plan_orders":now,"plan":plan});
-                if let Some(m) = &miss {
-                    detail["missed"] = m.clone();
+                let expect = offensive_expect();
+                let out = offensive_verdict(&expect, now, &plan, retry);
+                if !retry {
+                    plan_judge::note(expect);
                 }
-                // engineer 95: a new path keeps the order (no order grows): verified by the same id standing with a
-                // target line that changed (o96a, 28 Nov 2026: the path took, id 100 with its 11 new provinces, and the
-                // receipt said NotApplied because no order was added)
-                if let Some(rid) = replace_order.filter(|_| target.is_some()) {
-                    let (was, is) = (
-                        replaced_target(&plan_before, rid),
-                        replaced_target(&plan, rid),
-                    );
-                    detail["replaced"] =
-                        json!({"order": rid, "before": was.clone(), "after": is.clone()});
-                    // war engineer 137: a changed path that does not reach the asked state is no
-                    // new path (p129b, 28 Nov 2026: Army 7's and Army 9's arrows were given the line
-                    // 97 by command, each answered Verified, read back short of 97, and the same
-                    // order went out three times in a day)
-                    let reaches = path_reaches(is.as_ref(), &want);
-                    if !reaches {
-                        detail["short"] = json!(true);
-                    }
-                    return Ok(match (&was, &is) {
-                        _ if retry => journal::Outcome::Diverged(detail),
-                        (_, None) => journal::Outcome::Diverged(detail),
-                        // the game takes the path on a later frame: looked at again within the window
-                        (Some(a), Some(b)) if a == b => journal::Outcome::Unknown,
-                        _ if !reaches => journal::Outcome::Diverged(detail),
-                        _ => journal::Outcome::Reached(detail),
-                    });
-                }
-                if let Some((_, standing)) = &group_roots {
-                    let mut roots = armies::root_verdicts(&plan_before, &plan, &root_posts.borrow(), standing);
-                    armies::with_contact(&mut roots, &root_contacts);
-                    let attached = roots.iter().filter(|r| r["verdict"] == json!("attached")).count();
-                    detail["roots"] = json!(roots);
-                    detail["roots_attached"] = json!(attached);
-                    detail["group_attached"] = armies::group_attached(&plan_before, &plan).unwrap_or(Value::Null);
-                    return Ok(if attached > 0 {
-                        journal::Outcome::Reached(detail)
-                    } else if now > before {
-                        journal::Outcome::Diverged(detail)
-                    } else {
-                        settle::order_growth(before, now).outcome(detail)
-                    });
-                }
-                if group_post {
-                    let attached = armies::group_attached(&plan_before, &plan);
-                    detail["group_attached"] = attached.clone().unwrap_or(Value::Null);
-                    return Ok(match attached {
-                        Some(_) => journal::Outcome::Reached(detail),
-                        // an arrow without divisions is no attached offensive
-                        None if now > before => journal::Outcome::Diverged(detail),
-                        None => settle::order_growth(before, now).outcome(detail),
-                    });
-                }
-                Ok(if retry {
-                    journal::Outcome::Diverged(detail)
-                } else if miss.is_some() && now > before {
-                    // an arrow was drawn but the game took it elsewhere (s55a, 23 Nov 2026: four
-                    // strokes into state 34 read back over 18 and 980 and were each called done,
-                    // so the same stroke went out again and five arrows stood on one front)
-                    journal::Outcome::Diverged(detail)
-                } else {
-                    settle::order_growth(before, now).outcome(detail)
-                })
+                Ok(out)
             };
             let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut dispatch = || {
@@ -11077,8 +11131,14 @@ impl MacClock {
                         "divisions_per_order":serde_json::to_value(&counts).unwrap_or_default(),
                         "wanted":want.iter().map(|(o, s)| (o.to_string(), s.len())).collect::<BTreeMap<_, _>>(),
                         "short":short,"in_process":report.borrow().clone(),"army_changed":army_changed});
+                    if !retry {
+                        plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_plan_assign", "army": army,
+                            "want": plan_judge::sets_value(&want), "moved": moved.borrow().iter().collect::<Vec<_>>(),
+                            "named": named, "armies_before": armies_before}));
+                    }
                     Ok(match verdict {
-                        _ if retry => journal::Outcome::Diverged(detail),
+                        Some(settle::Verdict::Reached) if retry => journal::Outcome::Reached(detail),
+                        _ if retry => journal::Outcome::Unknown,
                         Some(v) => v.outcome(detail),
                         None => journal::Outcome::Unknown,
                     })
@@ -11167,10 +11227,14 @@ impl MacClock {
                     if let Some(d) = sent.borrow().as_ref() {
                         detail["delete"] = d.clone();
                     }
+                    if !retry {
+                        plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_plan_delete", "army": army,
+                            "order": order}));
+                    }
                     Ok(if !ids.contains(&order) {
                         journal::Outcome::Reached(detail)
                     } else if retry {
-                        journal::Outcome::Diverged(detail)
+                        journal::Outcome::Unknown
                     } else {
                         journal::Outcome::Unchanged(detail)
                     })
@@ -11228,10 +11292,13 @@ impl MacClock {
                     let left_kinds = ui::read(process, |r, i| armies::orders_left(r, i, army))
                         .unwrap_or_default();
                     let detail = json!({"army":army,"orders_left":left,"left":left_kinds});
+                    if !retry {
+                        plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_plan_clear", "army": army}));
+                    }
                     let o = if left == 0 {
                         journal::Outcome::Reached(detail)
                     } else if retry {
-                        journal::Outcome::Diverged(detail)
+                        journal::Outcome::Unknown
                     } else {
                         journal::Outcome::Unchanged(detail)
                     };
@@ -11388,10 +11455,14 @@ impl MacClock {
                 if let Ok(plan) = ui::read(process, |r, i| armies::orders::of_named(r, i, army, &Default::default())) {
                     detail["roots"] = json!(armies::roots_executing(&Value::from(plan)));
                 }
+                if !retry {
+                    plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_plan_execute", "army": army,
+                        "run": run}));
+                }
                 Ok(if now == run && unexecuted.is_empty() {
                     journal::Outcome::Reached(detail)
                 } else if retry {
-                    journal::Outcome::Diverged(detail)
+                    journal::Outcome::Unknown
                 } else {
                     journal::Outcome::Unchanged(detail)
                 })
@@ -11628,94 +11699,35 @@ impl MacClock {
             let covered: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
             // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
             let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let front_expect = || {
+                json!({"kind": plan_judge::KIND, "tool": "army_front", "army": army, "before": before,
+                    "coverage": covered.borrow().clone(), "only_ids": only_ids, "partial_before": partial_before,
+                    "cut": cut.borrow().clone(), "asked": segment.as_ref().or(border_asked.as_ref())})
+            };
             let settle_read = || {
                 let now = orders()?;
-                let mut detail = json!({"army":army,"orders":now.len(),"order_ids":now});
-                if let Some(c) = covered.borrow().as_ref() {
-                    detail["coverage"] = c.clone();
-                }
-                // review 1210 S2-1: a new path for an existing (non-root) order keeps its id: read by its own line
-                let set_path = covered.borrow().as_ref().and_then(|c| {
-                    let sp = &c["set_path"];
-                    let order = i32::try_from(sp["order"].as_i64()?).ok()?;
-                    let before: Vec<i32> = sp["before"]
-                        .as_array()?
-                        .iter()
-                        .filter_map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()))
-                        .collect();
-                    Some((order, before))
-                });
-                if let Some((order, before_line)) = set_path {
-                    let line = ui::read(process, |r, i| {
-                        let g = armies::group_address(r, i, army)?;
-                        armies::orders::group_orders(r, i, g)
+                let expect = front_expect();
+                let plan = plan_ids();
+                let line = front_set_path(&expect)
+                    .map(|(order, _)| {
+                        ui::read(process, |r, i| {
+                            let g = armies::group_address(r, i, army)?;
+                            armies::orders::group_orders(r, i, g)
+                        })
+                        .map(|nodes| inproc_orders::order_line(&nodes, order))
                     })
-                    .map(|nodes| inproc_orders::order_line(&nodes, order))?;
-                    detail["line_after"] = json!(line);
-                    return Ok(if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else {
-                        readback::path_set(&before_line, line.as_deref()).outcome(detail)
+                    .transpose()?
+                    .flatten();
+                let out = front_verdict(&expect, &now, &plan, line.as_deref());
+                if retry {
+                    // the tool's own baseline was taken after the order: only a reached target settles it
+                    return Ok(match out {
+                        reached @ journal::Outcome::Reached(_) if front_set_path(&expect).is_none() => reached,
+                        _ => journal::Outcome::Unknown,
                     });
                 }
-                // 06:53: verified by the new order holding exactly the named divisions, every old order standing
-                if let (Some(ids), Some(was)) = (only_ids.as_ref(), partial_before.as_ref()) {
-                    let plan = plan_ids();
-                    let (ok, taken) = armies::partial_front(was, &plan, ids);
-                    // F62 (w27b): the new front's own line, and how much wider than the asked border it runs
-                    if let Some(row) = plan
-                        .as_array()
-                        .and_then(|rows| rows.iter().find(|r| r["id"] == taken["new_order"]))
-                    {
-                        detail["line"] = row["line"].clone();
-                    }
-                    if let Some(asked) = segment.as_ref().or(border_asked.as_ref()) {
-                        if let Some(w) = stretch_wider(&before, &now, &plan, asked) {
-                            detail["wider_than_asked"] = w;
-                        }
-                    }
-                    // F61: an area defence of the same army takes the named divisions back within a game day
-                    detail["will_be_retaken"] = armies::area_defence_retake(&plan, None);
-                    detail["taken"] = taken;
-                    return Ok(match ok {
-                        Some(true) => journal::Outcome::Reached(detail),
-                        Some(false) => journal::Outcome::Diverged(detail),
-                        None if retry => journal::Outcome::Diverged(detail),
-                        None => journal::Outcome::Unknown,
-                    });
-                }
-                if let Some(c) = cut.borrow().as_ref() {
-                    detail["front_cut"] = c.clone();
-                    // live probe 13+ (probe-b): the game bound the root to its whole theatre section (27 states);
-                    // a new order stands: placed, with the span it really holds, so an offensive can be attached
-                    let plan = ui::read(process, |r, i| {
-                        armies::orders::of_named(r, i, army, &Default::default())
-                    })
-                    .map(Value::from)
-                    .unwrap_or(Value::Null);
-                    if let Some(w) = wider_front(&before, &now, &plan) {
-                        detail["wider_than_asked"] = w;
-                        return Ok(journal::Outcome::Reached(detail));
-                    }
-                    return Ok(journal::Outcome::Diverged(detail));
-                }
-                // live F24 (9 Dec, w14b): a narrow drag answered Verified with a line over 9 states (64-69, 75
-                // occupied): a drawn stretch says what its line really holds
-                if let (Some(asked), false) = (segment.as_ref().or(border_asked.as_ref()), retry) {
-                    let plan = ui::read(process, |r, i| {
-                        armies::orders::of_named(r, i, army, &Default::default())
-                    })
-                    .map(Value::from)
-                    .unwrap_or(Value::Null);
-                    if let Some(w) = stretch_wider(&before, &now, &plan, asked) {
-                        detail["wider_than_asked"] = w;
-                    }
-                }
-                Ok(if retry {
-                    journal::Outcome::Diverged(detail)
-                } else {
-                    settle::order_ids_growth(&before, &now).outcome(detail)
-                })
+                plan_judge::note(expect);
+                Ok(out)
             };
             let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut inproc_route = inproc_route;
@@ -11790,13 +11802,13 @@ impl MacClock {
             let keys = &self.keys;
             let mut settle = || {
                 let now = armies::armies(process)?;
-                Ok(if retry {
-                    journal::Outcome::Diverged(now)
-                } else {
-                    // Identity only: movement, strength and plans drift at speed.
-                    settle::army_create(&before_roster, &settle::Roster::from_view(&now))
-                        .outcome(now)
-                })
+                if retry {
+                    // the tool's own baseline was taken after the order: a later look judges the noted one
+                    return Ok(journal::Outcome::Unknown);
+                }
+                plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_create", "roster": before_roster}));
+                // Identity only: movement, strength and plans drift at speed.
+                Ok(settle::army_create(&before_roster, &settle::Roster::from_view(&now)).outcome(now))
             };
             let mut units_reply = None;
             let mut dispatch = || {
@@ -12484,6 +12496,121 @@ fn replaced_target(plan: &Value, id: i32) -> Option<Value> {
         .map(|o| o["target"].clone())
 }
 
+/// An offensive's verdict from its noted expectation (plan_judge::KIND, taken before the post) and the army's plan
+/// read now: the same rule for the post's own read and for a later look. `retry` = a look through the tool at an
+/// order whose own baseline is gone (only a reached target settles it there).
+fn offensive_verdict(e: &Value, now: usize, plan: &Value, retry: bool) -> journal::Outcome {
+    let before = e["before"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+    let plan_before = &e["plan_before"];
+    let ints = |v: &Value| -> Vec<i64> { v.as_array().into_iter().flatten().filter_map(Value::as_i64).collect() };
+    let want: Vec<i32> = ints(&e["want"]).into_iter().filter_map(|v| i32::try_from(v).ok()).collect();
+    let spearhead = e["spearhead"].as_bool() == Some(true);
+    let miss = offensive_miss(plan_before, plan, &want, spearhead);
+    let mut detail = json!({"army": e["army"], "plan_orders": now, "plan": plan});
+    if let Some(m) = &miss {
+        detail["missed"] = m.clone();
+    }
+    // engineer 95: a new path keeps the order (no order grows): verified by the same id standing with a target line
+    // that changed (o96a: the path took, id 100 with its 11 new provinces, and NotApplied was said because no order
+    // was added)
+    if let Some(rid) = e["replace_order"].as_i64().and_then(|v| i32::try_from(v).ok()) {
+        let (was, is) = (replaced_target(plan_before, rid), replaced_target(plan, rid));
+        detail["replaced"] = json!({"order": rid, "before": was.clone(), "after": is.clone()});
+        // war engineer 137: a changed path that does not reach the asked state is no new path (p129b: Army 7's and
+        // Army 9's arrows were given the line 97 by command, each answered Verified, read back short of 97)
+        let reaches = path_reaches(is.as_ref(), &want);
+        if !reaches {
+            detail["short"] = json!(true);
+        }
+        return match (&was, &is) {
+            _ if retry => journal::Outcome::Unknown,
+            (_, None) => journal::Outcome::Diverged(detail),
+            // the game takes the path on a later frame: looked at again
+            (Some(a), Some(b)) if a == b => journal::Outcome::Unknown,
+            _ if !reaches => journal::Outcome::Diverged(detail),
+            _ => journal::Outcome::Reached(detail),
+        };
+    }
+    if let Some(standing) = e["standing"].as_array() {
+        let standing: Vec<(i64, Value)> = standing
+            .iter()
+            .filter_map(|p| Some((p[0].as_i64()?, p[1].clone())))
+            .collect();
+        let posts: Vec<armies::RootPost> = e["root_posts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                let root = p[0].as_i64()?;
+                Some(match p[1].get("ok") {
+                    Some(v) => (root, Ok(v.clone())),
+                    None => {
+                        let err = &p[1]["err"];
+                        let s = |i: usize| err[i].as_str().unwrap_or("").to_string();
+                        (root, Err((s(0), s(1))))
+                    }
+                })
+            })
+            .collect();
+        let contacts: BTreeMap<i64, Value> = e["root_contacts"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.parse().ok()?, v.clone())))
+            .collect();
+        let mut roots = armies::root_verdicts(plan_before, plan, &posts, &standing);
+        armies::with_contact(&mut roots, &contacts);
+        let attached = roots.iter().filter(|r| r["verdict"] == json!("attached")).count();
+        detail["roots"] = json!(roots);
+        detail["roots_attached"] = json!(attached);
+        detail["group_attached"] = armies::group_attached(plan_before, plan).unwrap_or(Value::Null);
+        return if attached > 0 {
+            journal::Outcome::Reached(detail)
+        } else if retry {
+            journal::Outcome::Unknown
+        } else if now > before {
+            journal::Outcome::Diverged(detail)
+        } else {
+            settle::order_growth(before, now).outcome(detail)
+        };
+    }
+    if e["group_post"] == json!(true) {
+        let attached = armies::group_attached(plan_before, plan);
+        detail["group_attached"] = attached.clone().unwrap_or(Value::Null);
+        return match attached {
+            Some(_) => journal::Outcome::Reached(detail),
+            None if retry => journal::Outcome::Unknown,
+            // an arrow without divisions is no attached offensive
+            None if now > before => journal::Outcome::Diverged(detail),
+            None => settle::order_growth(before, now).outcome(detail),
+        };
+    }
+    if retry {
+        // the tool's baseline was taken after the order: only an arrow toward the asked states settles it
+        return if miss.is_none() && path_reaches_any(plan, &want) {
+            journal::Outcome::Reached(detail)
+        } else {
+            journal::Outcome::Unknown
+        };
+    }
+    if miss.is_some() && now > before {
+        // an arrow was drawn but the game took it elsewhere (s55a: four strokes into state 34 read back over 18 and
+        // 980 and were each called done, so the same stroke went out again and five arrows stood on one front)
+        journal::Outcome::Diverged(detail)
+    } else {
+        settle::order_growth(before, now).outcome(detail)
+    }
+}
+
+/// Whether any offensive of the plan has a target line over every asked state.
+fn path_reaches_any(plan: &Value, want: &[i32]) -> bool {
+    plan.as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|front| front["offensives"].as_array().cloned().unwrap_or_default())
+        .any(|o| path_reaches(Some(&o["target"]), want))
+}
+
 fn offensive_miss(before: &Value, now: &Value, want: &[i32], spearhead: bool) -> Option<Value> {
     let arrows = |plan: &Value| -> Vec<Value> {
         plan.as_array()
@@ -13004,6 +13131,69 @@ fn narrow_segment(args: &serde_json::Map<String, Value>) -> Result<Vec<i32>> {
 
 /// live F24 (pure): a front drawn along a stretch of own states whose new line holds states outside the stretch:
 /// {orders, span_states, outside, asked}; None when it holds only the stretch (or no new order stands).
+/// A front order's set path (an existing order given a new line): its id and its line before.
+fn front_set_path(e: &Value) -> Option<(i32, Vec<i32>)> {
+    let sp = &e["coverage"]["set_path"];
+    let order = i32::try_from(sp["order"].as_i64()?).ok()?;
+    let before = sp["before"].as_array()?.iter().filter_map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()));
+    Some((order, before.collect()))
+}
+
+/// A front order's verdict from its noted expectation (plan_judge::KIND, taken before the post) and the army's top
+/// order ids, plan and (for a set path) the order's line read now: the same rule for the post's own read and a look.
+fn front_verdict(e: &Value, now: &[i32], plan: &Value, line: Option<&[i32]>) -> journal::Outcome {
+    let i32s = |v: &Value| -> Vec<i32> {
+        v.as_array().into_iter().flatten().filter_map(|x| x.as_i64().and_then(|x| i32::try_from(x).ok())).collect()
+    };
+    let before = i32s(&e["before"]);
+    let asked = e["asked"].as_array().map(|_| i32s(&e["asked"]));
+    let mut detail = json!({"army": e["army"], "orders": now.len(), "order_ids": now});
+    if !e["coverage"].is_null() {
+        detail["coverage"] = e["coverage"].clone();
+    }
+    // review 1210 S2-1: a new path for an existing (non-root) order keeps its id: read by its own line
+    if let Some((_, before_line)) = front_set_path(e) {
+        detail["line_after"] = json!(line);
+        return readback::path_set(&before_line, line).outcome(detail);
+    }
+    // 06:53: verified by the new order holding exactly the named divisions, every old order standing
+    if let (Some(ids), false) = (e["only_ids"].as_array(), e["partial_before"].is_null()) {
+        let ids: Vec<String> = ids.iter().filter_map(|d| d.as_str().map(str::to_string)).collect();
+        let (ok, taken) = armies::partial_front(&e["partial_before"], plan, &ids);
+        // F62 (w27b): the new front's own line, and how much wider than the asked border it runs
+        if let Some(row) = plan.as_array().and_then(|rows| rows.iter().find(|r| r["id"] == taken["new_order"])) {
+            detail["line"] = row["line"].clone();
+        }
+        if let Some(w) = asked.as_ref().and_then(|a| stretch_wider(&before, now, plan, a)) {
+            detail["wider_than_asked"] = w;
+        }
+        // F61: an area defence of the same army takes the named divisions back within a game day
+        detail["will_be_retaken"] = armies::area_defence_retake(plan, None);
+        detail["taken"] = taken;
+        return match ok {
+            Some(true) => journal::Outcome::Reached(detail),
+            Some(false) => journal::Outcome::Diverged(detail),
+            None => journal::Outcome::Unknown,
+        };
+    }
+    if !e["cut"].is_null() {
+        detail["front_cut"] = e["cut"].clone();
+        // live probe 13+ (probe-b): the game bound the root to its whole theatre section (27 states); a new order
+        // stands: placed, with the span it really holds, so an offensive can be attached
+        if let Some(w) = wider_front(&before, now, plan) {
+            detail["wider_than_asked"] = w;
+            return journal::Outcome::Reached(detail);
+        }
+        return journal::Outcome::Diverged(detail);
+    }
+    // live F24 (w14b): a narrow drag answered Verified with a line over 9 states: a drawn stretch says what its line
+    // really holds
+    if let Some(w) = asked.as_ref().and_then(|a| stretch_wider(&before, now, plan, a)) {
+        detail["wider_than_asked"] = w;
+    }
+    settle::order_ids_growth(&before, now).outcome(detail)
+}
+
 fn stretch_wider(before: &[i32], now: &[i32], plan: &Value, asked: &[i32]) -> Option<Value> {
     let mut w = wider_front(before, now, plan)?;
     let outside: Vec<i64> = w["span_states"]
