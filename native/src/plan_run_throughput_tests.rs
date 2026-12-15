@@ -2505,3 +2505,76 @@ fn the_command_round_judges_every_lane_once_an_hour_and_an_input_order_is_owed()
     command_round(&mut state, &game, &json!({"scheduler": {"command_round": false}}), "l", START, &mut lines).unwrap();
     assert!(state.sched.cmd_hour.is_empty());
 }
+
+/// THE LANE OWED THE INPUT LONGEST HAS IT (Denmark/Norway 1940 war bed: the navy owed the input
+/// from its third day to the end, 978 game hours and more, while the war's deferred mouse orders
+/// held the input sweep and the due turn in every tick): past the fairness's promise the oldest
+/// owed lane takes the tick's input turn, and while the war's orders wait at most every other tick.
+#[test]
+fn a_lane_owed_the_input_past_the_fairness_wait_takes_the_input_while_the_war_waits() {
+    // the bed's navy: a task force on hold, the plan's war mission for it
+    struct Navy(Game);
+    impl Tools for Navy {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            let out = self.0.call(name, args)?;
+            Ok(if name == "hoi4_fleets" {
+                json!({"fleets": [{"fleet": "Kriegsmarine", "admiral": "Erich Raeder", "task_forces": [
+                    {"task_force": "Hochseeflotte", "mission": {"name": "hold", "code": 0}, "strength": 1.0}]}]})
+            } else {
+                out
+            })
+        }
+    }
+    let game = Navy(Game::new(false));
+    let mut state = State::default();
+    let mut plan = json!({"navy": {"fleets": [{"fleet": "Kriegsmarine", "admiral": "Erich Raeder",
+        "missions": [{"id": "m_war", "mission": "convoy_raiding"}]}]}});
+    plan["executor"] = json!({"core": true});
+    let mut lines = Vec::new();
+    state.sched.begin_tick(START);
+    command_round(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
+    assert!(state.sched.owed.contains_key("navy"), "{:?}", state.sched.owed.keys().collect::<Vec<_>>());
+    assert_eq!(game.0.count("hoi4_fleet_mission"), 0);
+    // the war's mouse orders wait in every tick, as in the bed
+    state.round.war_waits = true;
+    // within the fairness's promise: no owed turn
+    let soon = START + FAIR_MAX_WAIT;
+    state.sched.begin_tick(soon);
+    assert!(owed_turn(&mut state, &game, &plan, "l", soon).unwrap().is_none());
+    assert_eq!(game.0.count("hoi4_fleet_mission"), 0);
+    // past it: the owed lane has the input, and is no longer owed
+    let late = START + FAIR_MAX_WAIT + DAY;
+    state.sched.begin_tick(late);
+    owed_turn(&mut state, &game, &plan, "l", late).unwrap();
+    assert_eq!(game.0.count("hoi4_fleet_mission"), 1, "{:?}", game.0.calls.borrow());
+    assert!(!state.sched.owed.contains_key("navy"));
+    // the next tick belongs to the war; the one after may serve an owed lane again
+    state.sched.owed.insert("navy", (START, "an order by the input".into()));
+    state.sched.begin_tick(late + 1);
+    assert!(owed_turn(&mut state, &game, &plan, "l", late + 1).unwrap().is_none());
+    assert!(state.sched.owed.contains_key("navy"), "the war keeps every other tick");
+    state.sched.begin_tick(late + 2);
+    owed_turn(&mut state, &game, &plan, "l", late + 2).unwrap();
+    assert!(!state.sched.owed.contains_key("navy"), "served on the tick after the war's");
+    // a fast key is never picked here, and the oldest pass lane goes first
+    let mut owed: HashMap<&'static str, (GameHour, String)> = HashMap::new();
+    owed.insert("fast:focus", (START - 10 * DAY, String::new()));
+    owed.insert("designs", (START - 2 * DAY, String::new()));
+    owed.insert("navy", (START - 5 * DAY, String::new()));
+    assert_eq!(owed_pick(&owed, START + 2 * DAY), Some("navy"));
+    assert_eq!(owed_pick(&owed, START - 5 * DAY + FAIR_MAX_WAIT), None, "owed exactly the promise: not yet");
+    // the bed's day row of 1940.4.20 (hours owed): navy 978, mio 811, templates 336, airborne 141,
+    // politics 39 (a panel read), fast:focus: the navy is served first, politics not yet owed long
+    let day = START + 1000;
+    let mut bed: HashMap<&'static str, (GameHour, String)> = HashMap::new();
+    for (lane, hours) in [("navy", 978), ("mio", 811), ("templates", 336), ("airborne", 141), ("politics", 39), ("fast:focus", 990)] {
+        bed.insert(lane, (day - hours, String::new()));
+    }
+    assert_eq!(owed_pick(&bed, day), Some("navy"));
+    bed.remove("navy");
+    assert_eq!(owed_pick(&bed, day), Some("mio"));
+    for lane in ["mio", "templates", "airborne"] {
+        bed.remove(lane);
+    }
+    assert_eq!(owed_pick(&bed, day), None, "39 hours is within the promise");
+}

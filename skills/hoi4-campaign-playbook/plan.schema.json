@@ -1954,6 +1954,7 @@
         "input_rounds": {"type": "boolean", "default": true, "description": "false keeps one input order a tick (plan_run.rs input_rounds_off)"},
         "dated_first": {"type": "boolean", "default": true, "description": "false: a lane holding a due dated plan row (planned day or expect reached, condition holding) gets no first lane turn of the tick (plan_run.rs dated_turn)"},
         "due_first": {"type": "boolean", "default": true, "description": "false skips evaluating which lanes' plan rows fell due before the tick's rounds (plan_run.rs due_eval)"},
+        "owed_first": {"type": "boolean", "default": true, "description": "false never gives a lane owed the input past the fairness wait the tick's input turn ahead of the rounds (plan_run.rs owed_turn)"},
         "sweep_probe": {"type": "boolean", "default": true, "description": "false stops a lane that never turned from joining the sweep by command at once"},
         "quiet_rest": {"type": "boolean", "default": true, "description": "false: a lane whose last input turns found nothing does not rest (plan_run.rs quiet_rests)"},
         "war_floor": {"type": "boolean", "default": true, "description": "false: at war a lane past the fairness's promise gets no input turn of its own in a tick the fairness did not serve"},
