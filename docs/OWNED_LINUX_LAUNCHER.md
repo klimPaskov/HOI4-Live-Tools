@@ -5,18 +5,18 @@ parent. MCP clients connect over a private local socket, so closing or restartin
 a client does not relaunch the game or remove its owner. Observations execute in
 that parent process and never attach, suspend, capture screenshots or parse saves.
 
-This is development source. Read-only tools cover own state, focus/research
+For developers. Read-only tools cover own state, focus/research
 catalogs, GUI diagnostics and bounded waits. An explicit
 owned binding can additionally enable exclusive leases and ordinary clock keys.
 Engine commands, strategic actions, daily automation, display provisioning and
 recording integration remain unfinished. Windows/macOS launch adapters return an explicit
-unavailable error. See [current live evidence](dev/CLAUSEWITZ_VALIDATION.md).
+unavailable error.
 
 ## Prerequisites
 
 - Rust 1.86+, an ordinary Linux user, a licensed installed game and its normal
   runtime libraries.
-- The exact Linux x86_64 build identified in [native setup](dev/NATIVE_RUNTIME.md).
+- The exact Linux x86_64 build listed in [Game versions](GAME_VERSIONS.md).
   A different executable hash or GNU build ID is refused before launch.
 - A task-owned local X11 server with its actual PID, creation ticks, executable
   and UID, plus a private Xauthority file. The current launcher accepts this
@@ -118,8 +118,7 @@ startup at 1920×1080. Own-state reads passed, but the retained-goal Research
 action still timed out; gameplay performance and campaign acceptance remain
 unqualified. A later private bounded probe observed changing own animation
 values without a settled panel. Registration and raw values do not establish
-update cadence. See [the animation check](dev/CLAUSEWITZ_VALIDATION.md#fex-bounded-animation-diagnostic--24-october-2026)
-and [the preceding installed-game check](dev/CLAUSEWITZ_VALIDATION.md#fex-unified-profile-installed-game-check--24-october-2026).
+update cadence.
 
 Readiness waits only for missing initial guest load coverage, within one ten-second
 deadline. Wrong hashes, ownership, offsets and permission errors do not retry.
@@ -143,8 +142,7 @@ disabled and guest llvmpipe reached the native 1920x1080 frontend in 50.7 second
 and exited normally through ordinary window close. A prior attempt exhausted the
 four-GiB VM; temporary guest swap was present in the successful run. These startup checks
 were followed by own-country reads, ordinary menu navigation and stationary
-Research open/close qualification at 1080p with a diagnostic recording. See
-[the measured results](dev/CLAUSEWITZ_VALIDATION.md#fex-own-state-and-stationary-input-qualification--22-october-2026).
+Research open/close qualification at 1080p with a diagnostic recording.
 
 Translated input remains disabled by default. For controlled Rust-adapter validation,
 add `"translated_input_profile": "fex_2610_x11_1920x1080_validation_v1"` to the
@@ -227,7 +225,7 @@ severed or withheld server replies, without a second request. These tests use
 generated clients. A fresh recorded installed-game check subsequently verified
 one window-close request in 2.31 seconds, with actual exit code 0, no signal and
 no core dump. No signal fallback or replay occurred; previous nonzero signal-close
-incidents remain unexplained. See [the recorded result](dev/CLAUSEWITZ_VALIDATION.md#recorded-receiver-and-window-close-check--13-october-2026).
+incidents remain unexplained.
 
 ### Display notes (HOI4 1.19.4.1)
 
@@ -253,7 +251,7 @@ Normal difficulty, historical AI and the selected own-player tag.
 | Binding field | Value |
 | --- | --- |
 | `game` | Actual game identity from this run's endpoint |
-| `controller` | Exclusive player identifier, e.g. `luna-linux-player` |
+| `controller` | Exclusive player identifier, e.g. `linux-player` |
 | `player` | Own country tag, e.g. `GER` |
 | `window` | Verified owned X11 window ID |
 | `window_class` | Exact complete `WM_CLASS` property as a byte array |
@@ -293,12 +291,11 @@ The production preview requires the chosen owned client and matching logical
 graphics. Its `production-actions.jsonl` keeps the original line identity and
 count before a click. An unresolved intent blocks all shared input domains;
 do not delete it, change request IDs or create a fresh binding to bypass it.
-See [the tool contract](dev/NATIVE_RUNTIME.md#tools) for arguments and recovery
-limits. The separate opening tool can open production; equipment-line creation
+The [tool reference](TOOL_REFERENCE.md) lists the arguments. The separate opening tool can open production; equipment-line creation
 remains unavailable.
 
 The MCP then advertises `hoi4_input_lease` and `hoi4_time`. Acquire with
-`{"op":"acquire","holder":"luna-linux-player","seconds":300}`. Only the
+`{"op":"acquire","holder":"linux-player","seconds":300}`. Only the
 configured controller may acquire; the owner generates the returned token.
 Renew with `{"op":"renew","lease_token":"RETURNED_TOKEN","seconds":300}`
 or release with `{"op":"release","lease_token":"RETURNED_TOKEN"}`. Do not
@@ -323,35 +320,33 @@ The persisted ID does **not** prove same-campaign load generation. Do not load o
 switch campaigns under this binding; use a fresh owned run. Full generation,
 strategic actions and campaign acceptance remain open gates.
 
-The recorded Luna medium clock test passed speed changes, unpause, a server wait
+A recorded clock test passed speed changes, unpause, a server wait
 to 3 January 1936 and verified pause under unchanged Yama 1. It used no screenshots
 or cursor movement. This verifies the installed-game clock adapter on that build;
-it does not verify strategic actions or a complete campaign. See the
-[actual calls and measurements](dev/CLAUSEWITZ_VALIDATION.md#passed-luna-rust-clock-test--13-october-2026).
+it does not verify strategic actions or a complete campaign.
 
 ## Ordinary research preview
 
 The owner may add `"research_profile": "linux_builtin_absolute_1920x1080_v1"`
 to the private binding after corroborating its owned client. This requires the
 exact physical/logical dimensions and builtin absolute SDL/X11 association listed
-above. Installed-game qualification of this resolution remains pending. Recorded
-run 019 used the older diagnostic profile and passed the assembled owner adapter with
-exclusive Luna medium input: exact-ID selection/assignment, independent canonical
+above. Installed-game qualification of this resolution remains pending. A recorded
+run used the older diagnostic profile and passed the assembled owner adapter with
+exclusive player input: exact-ID selection/assignment, independent canonical
 slot readback and counter advancement. Later runs verified panel opening and
-empty-slot navigation. Full campaign acceptance remains unfinished. See
-[live evidence](dev/CLAUSEWITZ_VALIDATION.md).
+empty-slot navigation. Full campaign acceptance remains unfinished.
 
 `hoi4_research_attempt` takes the planned `technology_id`, own `slot`,
 `stage` (`select_slot`, `view` or `research`), a separate stable `request_id`
 for each stage, and `lease_token`. The new `open_panel` stage requires known
 closed own views with no managed view selected and sends one ordinary `W` pair without
 pointer movement. An already open panel verifies without toggling it. This stage
-passed recorded run 022. `select_slot` requires an open own panel
+passed a recorded run. `select_slot` requires an open own panel
 and verifies the selected empty own tree; View/Research require that tree.
 Selection retains the planned technology ID in its durable target. It accepts
 no coordinates.
-Recorded run 020 verified SelectSlot 0, View/Research and SelectSlot 1 with
-exclusive Luna medium input and independent own-state readback. Each stage derives its point from fresh internal observations and
+A recorded run verified SelectSlot 0, View/Research and SelectSlot 1 with
+exclusive player input and independent own-state readback. Each stage derives its point from fresh internal observations and
 pins campaign, own status and full slot identities. A final read-only check
 follows X11 preparation. It attempts at most one motion/left-button pair.
 
@@ -365,7 +360,7 @@ and state fields; Drag fields stay separate.
 Raw category diagnostics retain false frame/routing/input-authority flags even
 when their typed Sprite fields are available. These flags never authorize a
 click. The opt-in action adapter separately checks its owned profile, candidate,
-lease and current state. Run 023 verified industry selection and a no-input
+lease and current state. A recorded run verified industry selection and a no-input
 completion, then quarantined an electronics switch that exceeded the five-second
 deadline. Do not retry an uncertain attempt.
 
@@ -404,7 +399,7 @@ own records and still stops on an unproven navigation or Focus step.
 `close_politics` requires the requested focus to be active, settled Politics
 mode12, a hidden Focus root and zero complete own detail/Info blockers. It sends
 one ordinary Q and requires settled mode23 with both roots hidden and the same
-active focus. Run043 verified the ordinary route with a private diagnostic;
+active focus. A recorded run verified the ordinary route with a diagnostic;
 the new Rust service and automatic worker handoff still need recorded acceptance.
 
 Start the daily preview with an existing exclusive lease and an explicit plan:
@@ -517,7 +512,7 @@ identities and limits. The final Linux ordinary suite passed 25 library checks,
 12 integration checks and the isolated Xvfb check; 13 opt-in kernel checks were
 excluded from that ordinary pass and ran separately as described above.
 
-These are generated-process fixtures. They do not prove HOI4 commands or Luna
+These are generated-process fixtures. They do not prove HOI4 commands or
 campaign acceptance. The previous native posting failure remains quarantined.
 
 Run the ordinary suite first, then the opt-in memory tests on an ordinary Linux

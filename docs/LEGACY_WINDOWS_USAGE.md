@@ -16,7 +16,7 @@ going on: a structured state model and a one-page briefing of the player's count
   missions (phase 4); and the campaign loop (phase 5): run time until something needs a decision, answer events by
   policy, keep a journal, and follow the playbook in [skills/hoi4-live-campaign](../skills/hoi4-live-campaign/SKILL.md).
 
-It serves 52 tools ([reference](tools.md)). The mod-testing tools were last run live on Windows with HOI4 1.19.4.2;
+It serves 56 tools ([reference](tools.md)). The mod-testing tools were last run live on Windows with HOI4 1.19.4.2;
 recorded campaign attempts with this server did not reach their goals. See [Status](STATUS.md).
 
 ## Requirements

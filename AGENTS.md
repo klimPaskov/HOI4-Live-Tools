@@ -35,8 +35,7 @@ HOI4 Live Tools is an MCP server that lets an AI agent play and test Hearts of I
 - **Builds.** Never reuse offsets across platforms or builds. Unknown builds and torn reads fail explicitly
   (`unsupported_build`). A new game build is brought up as described in [docs/GAME_VERSIONS.md](docs/GAME_VERSIONS.md).
 - **Evidence.** Offline tests are not live evidence. Say "written" for code and "proven" only for what ran against the
-  game. A tool or module family is used automatically only after its live test passed
-  ([docs/dev/LIVE_VALIDATION_QUEUE.md](docs/dev/LIVE_VALIDATION_QUEUE.md)).
+  game. A tool or module family is used automatically only after its live test passed.
 - **Portability.** Python 3.9+, stdio MCP, stdout is protocol JSON only (logs to stderr or files). Native APIs stay
   behind `hoi4_live/platform/`; no eager Windows-only imports in portable code.
 - **Live testing.** HOI4 Live Tools is the live game testing tool. Test live game behaviour with its own tools and
