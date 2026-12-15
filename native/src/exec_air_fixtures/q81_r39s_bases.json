@@ -1,0 +1,825 @@
+{
+"source": "q81 R39S-loop-poland raw_reads hoi4_air at the declaration 1939.09.05.15 (1.20.2 macOS): own air bases with the read reach_full_km; the transport wing the lane sent training 464 times",
+"air_bases": [
+{
+"base_id": 207,
+"state_id": 2,
+"capacity": 1600,
+"free": 1600,
+"reach_full_km": [
+{
+"range_for_full_km": 1466.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 2142.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2568.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 23
+}
+},
+{
+"base_id": 17,
+"state_id": 4,
+"capacity": 1600,
+"free": 522,
+"reach_full_km": [
+{
+"range_for_full_km": 629.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1117.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1597.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 21
+}
+},
+{
+"base_id": 446,
+"state_id": 9,
+"capacity": 1400,
+"free": 1400,
+"reach_full_km": [
+{
+"range_for_full_km": 900.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1197.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1745.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 22
+}
+},
+{
+"base_id": 1,
+"state_id": 50,
+"capacity": 400,
+"free": 400,
+"reach_full_km": [
+{
+"range_for_full_km": 1490.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1784.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2355.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 7
+}
+},
+{
+"base_id": 2,
+"state_id": 51,
+"capacity": 1200,
+"free": 1200,
+"reach_full_km": [
+{
+"range_for_full_km": 1692.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1793.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2398.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 7
+}
+},
+{
+"base_id": 3,
+"state_id": 52,
+"capacity": 2000,
+"free": 1926,
+"reach_full_km": [
+{
+"range_for_full_km": 1243.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1618.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2162.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 7
+}
+},
+{
+"base_id": 4,
+"state_id": 54,
+"capacity": 600,
+"free": 600,
+"reach_full_km": [
+{
+"range_for_full_km": 1299.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1517.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2097.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 7
+}
+},
+{
+"base_id": 5,
+"state_id": 55,
+"capacity": 600,
+"free": 527,
+"reach_full_km": [
+{
+"range_for_full_km": 1457.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1608.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2203.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 7
+}
+},
+{
+"base_id": 6,
+"state_id": 56,
+"capacity": 600,
+"free": 600,
+"reach_full_km": [
+{
+"range_for_full_km": 1705.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1734.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2245.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 6
+}
+},
+{
+"base_id": 7,
+"state_id": 57,
+"capacity": 600,
+"free": 600,
+"reach_full_km": [
+{
+"range_for_full_km": 1638.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1696.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2281.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 6
+}
+},
+{
+"base_id": 8,
+"state_id": 58,
+"capacity": 1000,
+"free": 1000,
+"reach_full_km": [
+{
+"range_for_full_km": 1538.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1543.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1982.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 275
+}
+},
+{
+"base_id": 9,
+"state_id": 59,
+"capacity": 1200,
+"free": 1008,
+"reach_full_km": [
+{
+"range_for_full_km": 1476.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1498.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2019.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 6
+}
+},
+{
+"base_id": 10,
+"state_id": 61,
+"capacity": 600,
+"free": 600,
+"reach_full_km": [
+{
+"range_for_full_km": 1352.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1352.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1806.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 8
+}
+},
+{
+"base_id": 11,
+"state_id": 62,
+"capacity": 1600,
+"free": 1266,
+"reach_full_km": [
+{
+"range_for_full_km": 1232.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1214.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1608.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 8
+}
+},
+{
+"base_id": 12,
+"state_id": 63,
+"capacity": 600,
+"free": 600,
+"reach_full_km": [
+{
+"range_for_full_km": 1117.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1090.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1477.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 8
+}
+},
+{
+"base_id": 13,
+"state_id": 64,
+"capacity": 2000,
+"free": 1808,
+"reach_full_km": [
+{
+"range_for_full_km": 1022.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1025.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1573.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 8
+}
+},
+{
+"base_id": 14,
+"state_id": 66,
+"capacity": 2000,
+"free": 1462,
+"reach_full_km": [
+{
+"range_for_full_km": 812.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 823.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1402.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 8
+}
+},
+{
+"base_id": 416,
+"state_id": 70,
+"capacity": 1000,
+"free": 1000,
+"reach_full_km": [
+{
+"range_for_full_km": 665.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 970.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1411.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 22
+}
+},
+{
+"base_id": 447,
+"state_id": 75,
+"capacity": 1400,
+"free": 1400,
+"reach_full_km": [
+{
+"range_for_full_km": 562.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1028.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1507.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 22
+}
+},
+{
+"base_id": 208,
+"state_id": 114,
+"capacity": 1000,
+"free": 1000,
+"reach_full_km": [
+{
+"range_for_full_km": 1930.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 2573.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 3023.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 169
+}
+},
+{
+"base_id": 209,
+"state_id": 115,
+"capacity": 2000,
+"free": 2000,
+"reach_full_km": [
+{
+"range_for_full_km": 1793.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 2534.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2862.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 23
+}
+},
+{
+"base_id": 210,
+"state_id": 117,
+"capacity": 600,
+"free": 600,
+"reach_full_km": [
+{
+"range_for_full_km": 1417.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 2141.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2482.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 23
+}
+},
+{
+"base_id": 18,
+"state_id": 153,
+"capacity": 600,
+"free": 600,
+"reach_full_km": [
+{
+"range_for_full_km": 1208.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1650.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2174.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 21
+}
+},
+{
+"base_id": 211,
+"state_id": 158,
+"capacity": 1600,
+"free": 1600,
+"reach_full_km": [
+{
+"range_for_full_km": 1672.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 2136.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2664.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 21
+}
+},
+{
+"base_id": 212,
+"state_id": 159,
+"capacity": 2000,
+"free": 2000,
+"reach_full_km": [
+{
+"range_for_full_km": 1451.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1904.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2431.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 21
+}
+},
+{
+"base_id": 213,
+"state_id": 160,
+"capacity": 600,
+"free": 600,
+"reach_full_km": [
+{
+"range_for_full_km": 1219.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1768.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2254.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 21
+}
+},
+{
+"base_id": 214,
+"state_id": 161,
+"capacity": 400,
+"free": 400,
+"reach_full_km": [
+{
+"range_for_full_km": 1429.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1970.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2464.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 23
+}
+},
+{
+"base_id": 215,
+"state_id": 162,
+"capacity": 400,
+"free": 400,
+"reach_full_km": [
+{
+"range_for_full_km": 1464.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 2082.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2541.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 23
+}
+},
+{
+"base_id": 216,
+"state_id": 164,
+"capacity": 200,
+"free": 200,
+"reach_full_km": [
+{
+"range_for_full_km": 2577.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 2774.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2719.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 202
+}
+},
+{
+"base_id": 217,
+"state_id": 448,
+"capacity": 1600,
+"free": 1600,
+"reach_full_km": [
+{
+"range_for_full_km": 2577.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 3290.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 3571.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 225
+}
+},
+{
+"base_id": 218,
+"state_id": 450,
+"capacity": 200,
+"free": 200,
+"reach_full_km": [
+{
+"range_for_full_km": 2715.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 3246.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 3405.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 225
+}
+},
+{
+"base_id": 219,
+"state_id": 451,
+"capacity": 800,
+"free": 800,
+"reach_full_km": [
+{
+"range_for_full_km": 2661.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 3105.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 3218.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 225
+}
+},
+{
+"base_id": 15,
+"state_id": 763,
+"capacity": 1200,
+"free": 614,
+"reach_full_km": [
+{
+"range_for_full_km": 1174.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 762.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 1014.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 38
+}
+},
+{
+"base_id": 222,
+"state_id": 849,
+"capacity": 1000,
+"free": 1000,
+"reach_full_km": [
+{
+"range_for_full_km": 1458.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 2097.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2398.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 23
+}
+},
+{
+"base_id": 16,
+"state_id": 978,
+"capacity": 200,
+"free": 200,
+"reach_full_km": [
+{
+"range_for_full_km": 1508.0,
+"region_id": 22
+},
+{
+"range_for_full_km": 1766.0,
+"region_id": 38
+},
+{
+"range_for_full_km": 2344.0,
+"region_id": 39
+}
+],
+"region": {
+"id": 7
+}
+}
+],
+"transport": {
+"wing": "LG 'Greifswald'",
+"aircraft_type": "transport_plane_equipment_1",
+"aircraft": 66,
+"air_base": {
+"base_id": 13,
+"state_id": 64
+},
+"air_range_km": 1000.0,
+"missions": [],
+"standing_by": true,
+"attached_army": null,
+"region": null,
+"transfer_to_base_id": null
+}
+}
