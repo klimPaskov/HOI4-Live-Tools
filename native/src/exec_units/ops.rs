@@ -204,6 +204,12 @@ pub struct Operation {
     /// a side operation beside the main one: fought by its own border's armies, never the
     /// allocation's focus
     pub side: bool,
+    /// due: it may own armies. A plan row is due once its `prepare_from` holds and one of its
+    /// enemies is at war with us (not capitulated) or has a dated declaration within the
+    /// preparation lead ([`wake`]); before that it claims, stops and re-forms nothing
+    pub due: bool,
+    /// the plan row's `prepare_from` condition (null: none)
+    pub prepare_from: Value,
 }
 
 /// What an aborted attack stood on: a new operation on the same enemy needs a change of it.
@@ -243,6 +249,8 @@ impl Operation {
             at_abort: None,
             displaces: None,
             side: false,
+            due: true,
+            prepare_from: Value::Null,
         }
     }
 
@@ -259,8 +267,13 @@ impl Operation {
         }
     }
 
-    /// Does the operation own its armies now? Never in Release or Done.
+    /// Does the operation own its armies now? Never before it is due, never in Release or Done.
     pub fn owns(&self) -> bool {
+        self.due && self.live()
+    }
+
+    /// Not ended (Release or Done): a plan row not yet due is live, and covers its enemies.
+    pub fn live(&self) -> bool {
         !matches!(self.phase, Phase::Release | Phase::Done)
     }
 
@@ -450,9 +463,47 @@ fn province_of(w: &World, s: StateId) -> Option<u32> {
     w.state_provs.get(&s).and_then(|v| v.first().copied())
 }
 
+/// Makes a plan operation due (it may own armies from this hour): its `prepare_from` does not
+/// fail (`from`: the condition as evaluated, None when undecidable here) and one of its enemies is
+/// at war with us and not capitulated, or has a dated declaration due for preparation (`soon`).
+/// Returns the row saying so, once.
+pub fn wake(op: &mut Operation, w: &World, from: Option<bool>, soon: &[String], hour: GameHour) -> Option<Value> {
+    if op.due || !op.live() || from == Some(false) {
+        return None;
+    }
+    let why = op.enemies.iter().find_map(|e| {
+        if w.enemies.contains(e) && !w.capitulated.contains(e) {
+            Some(format!("at war with {e}"))
+        } else if soon.contains(e) {
+            Some(format!("the declaration on {e} is due for preparation"))
+        } else {
+            None
+        }
+    })?;
+    op.due = true;
+    op.phase_since = hour;
+    let reason = format!("its prepare_from holds ({}) and {why}: it prepares and owns its armies from now", if from == Some(true) { "true" } else { "not decided here, not failing" });
+    op.log.push((hour, format!("due: {reason}")));
+    Some(json!({"kind": "operation_due", "operation": op.id, "hour": hour, "chosen": "prepare", "value": op.armies(), "reason": reason}))
+}
+
 /// Step one operation. `go` = the plan's execute condition now (None = not yet decidable);
 /// `pockets` = the candidates read for its enemies.
 pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, pockets: &[Pocket], hour: GameHour) {
+    if !op.due {
+        return;
+    }
+    // AN OPERATION ENDS WITH ITS ENEMIES (a live bed: a capitulated enemy stayed in the wars
+    // read's enemies, `at_war_with` held, and its operation restarted three times against
+    // nothing while owning armies): every enemy capitulated, or at peace with us after its attack
+    let over = |e: &String| w.capitulated.contains(e) || (op.attack_start.is_some() && !w.enemies.contains(e));
+    if op.owns() && !op.enemies.is_empty() && op.enemies.iter().all(over) {
+        let why = format!("every enemy it targets ({:?}) has capitulated or is at peace with us: its armies are free", op.enemies);
+        op.outcome = Some(format!("ended: {why}"));
+        op.records.push(json!({"kind": "operation_ended", "operation": op.id, "hour": hour, "chosen": "done", "value": op.armies(), "reason": why}));
+        op.to(Phase::Done, hour, why);
+        return;
+    }
     let alive = op.armies().iter().any(|a| w.army_index.contains_key(a));
     // AN OPERATION FORMS FROM THE FORCES PRESENT, never ends on a name (a live bed: both planned
     // operations named the armies of another save and ended in the first core hour; others were
@@ -769,7 +820,10 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
 pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
     for row in plan["operations"].as_array().into_iter().flatten() {
         let Some(id) = row["id"].as_str() else { continue };
-        if known.iter().any(|o| o.id == id) {
+        if let Some(o) = known.iter_mut().find(|o| o.id == id) {
+            if !o.due {
+                o.prepare_from = row["prepare_from"].clone();
+            }
             continue;
         }
         let states = |v: &Value| -> Vec<StateId> {
@@ -841,6 +895,9 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
             op.params.breakthrough_max_days = d;
         }
         op.go = row["execute_on"].clone();
+        op.prepare_from = row["prepare_from"].clone();
+        // owns nothing until it is due (`wake`): a row for a later war never holds armies now
+        op.due = false;
         op.source = format!("plan operations[{id}]");
         known.push(op);
     }
@@ -1059,7 +1116,9 @@ pub fn propose_ahead(w: &World, m: &FrontModel, known: &[Operation], hour: GameH
     if known.iter().any(|o| o.owns() && o.kind == Kind::Land) {
         return None;
     }
-    let tag = due.iter().find(|t| !w.enemies.contains(*t) && m.segments.iter().any(|s| &s.tag == *t && !s.own.is_empty()))?;
+    // a live plan operation (due or not) covers its enemy: the plan prepares that war itself
+    let covered = |t: &str| known.iter().any(|o| o.live() && o.enemies.iter().any(|e| e == t));
+    let tag = due.iter().find(|t| !covered(t) && !w.enemies.contains(*t) && m.segments.iter().any(|s| &s.tag == *t && !s.own.is_empty()))?;
     let axes = axes_facing(w, m, tag, &BTreeSet::new(), true);
     if axes.is_empty() {
         return None;
@@ -1090,9 +1149,9 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
     // only a war aborted before, its cause changed, at `displace_ratio` times the running war's
     // border gain or more
     let running = known.iter().find(|o| o.owns() && o.kind == Kind::Land);
-    let covered: BTreeSet<&str> = known.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
+    let covered: BTreeSet<&str> = known.iter().filter(|o| o.live()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
     let mut all_gain: BTreeMap<&str, f64> = BTreeMap::new();
-    for s in m.segments.iter().filter(|s| s.relation == Relation::War && !s.own.is_empty()) {
+    for s in m.segments.iter().filter(|s| s.relation == Relation::War && !s.own.is_empty() && !w.capitulated.contains(&s.tag)) {
         *all_gain.entry(s.tag.as_str()).or_default() += s.value * s.attack.p;
     }
     let mut gain: BTreeMap<&str, f64> = all_gain.iter().filter(|(t, _)| !covered.contains(**t)).map(|(t, g)| (*t, *g)).collect();
@@ -1475,6 +1534,149 @@ mod tests {
         let m2 = model(&w2);
         step(&mut op, &w2, &m2, Some(true), &[], 24 * 31);
         assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
+    }
+
+    /// The run's plan.cut.json shape: one operation due now, two for later wars.
+    fn campaign_rows() -> Value {
+        json!({"operations": [
+            {"id": "op_now", "enemies": ["E"], "execute_on": "at_war_with:E", "prepare_from": "date >= 1939.7.15",
+             "formations": [{"army": "A0", "role": "line"}, {"army": "A1", "role": "line"}], "front": {"own_states": [1]}},
+            {"id": "op_later_north", "enemies": ["F"], "execute_on": "at_war_with:F", "prepare_from": {"all": ["capitulated:E", "date >= 1941.3.1"]},
+             "formations": [{"army": "A0", "role": "line"}, {"army": "A1", "role": "line"}], "front": {"own_states": [1]}},
+            {"id": "op_later_south", "enemies": ["F"], "execute_on": "at_war_with:F", "prepare_from": "capitulated:E",
+             "formations": [{"army": "A2", "role": "line"}], "front": {"own_states": [5]}}
+        ]})
+    }
+
+    /// Wakes and steps every operation for an hour as the lane does; returns this hour's outputs.
+    fn lane_hour(known: &mut [Operation], w: &World, m: &FrontModel, soon: &[String]) -> OpsOut {
+        for op in known.iter_mut() {
+            let from = crate::exec_units::lane::go_of(&op.prepare_from, w, &json!({}), "-");
+            let _ = wake(op, w, from, soon, w.hour);
+            let go = crate::exec_units::lane::go_of(&op.go, w, &json!({}), &op.id.clone());
+            op.params.planning_ready = 0.0;
+            step(op, w, m, go, &[], w.hour);
+        }
+        outputs(known, w, m)
+    }
+
+    #[test]
+    fn operations_for_later_wars_own_nothing_until_due_and_end_with_their_enemy() {
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        assert_eq!(known.len(), 3);
+        // the synthetic line never breaks: the due operation's breakthrough clock is not under test
+        known[0].params.breakthrough_max_days = 1000;
+        let of =|out: &OpsOut, id: &str| -> usize {
+            out.claims.values().filter(|(o, _)| o == id).count() + out.armies_want.values().filter(|(_, why)| why.starts_with(&format!("{id}:"))).count()
+        };
+        // a simulated year at war with E: the later operations claim and stop nothing
+        for d in 0..365 {
+            w.hour = start + d * DAY;
+            let out = lane_hour(&mut known, &w, &m, &[]);
+            assert_eq!(of(&out, "op_later_north") + of(&out, "op_later_south"), 0, "day {d}");
+            assert!(of(&out, "op_now") > 0, "the due one has its armies, day {d}");
+            assert!(!known[1].due && !known[2].due && known[1].live());
+        }
+        // E capitulates: the due operation ends within a day and its armies are free
+        w.capitulated.insert("E".into());
+        w.hour += DAY;
+        let out = lane_hour(&mut known, &w, &m, &[]);
+        assert_eq!(known[0].phase, Phase::Done, "{:?}", known[0].log);
+        assert!(known[0].records.iter().any(|r| r["kind"] == "operation_ended"));
+        assert_eq!(of(&out, "op_now"), 0, "its armies are the allocator's");
+        // a later operation whose prepare_from now holds waits for its war or declaration
+        assert!(!known[2].due, "no war with F and no declaration due: nothing owned");
+        w.hour += DAY;
+        let out = lane_hour(&mut known, &w, &m, &["F".to_string()]);
+        assert!(known[2].due && !known[1].due, "south due (capitulated:E holds, F's declaration due); north waits for its date");
+        assert!(of(&out, "op_later_south") > 0 && of(&out, "op_later_north") == 0);
+    }
+
+    #[test]
+    fn an_operation_whose_enemies_capitulated_never_restarts() {
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        known.truncate(1);
+        w.hour = start;
+        lane_hour(&mut known, &w, &m, &[]);
+        assert!(known[0].due && known[0].owns());
+        // E capitulated but stays among the enemies (the wars read keeps it): `at_war_with:E` holds
+        w.capitulated.insert("E".into());
+        for d in 1..200 {
+            w.hour = start + d * DAY;
+            let out = lane_hour(&mut known, &w, &m, &[]);
+            assert_eq!(known[0].phase, Phase::Done, "day {d}: {:?}", known[0].log);
+            assert!(out.claims.is_empty() && out.armies_want.is_empty(), "day {d}");
+            assert!(propose_for(&w, &m, &known, w.hour, &["E".to_string()], DISPLACE_RATIO).is_none(), "no computed war on a capitulated enemy, day {d}");
+        }
+        assert_eq!(known[0].records.iter().filter(|r| r["kind"] == "operation_ended").count(), 1);
+        // the lane drops a done operation after its record days; the plan row comes back not due
+        // and never wakes against a capitulated enemy
+        known.clear();
+        from_plan(&campaign_rows(), &mut known, w.hour);
+        known.truncate(1);
+        for d in 0..60 {
+            w.hour += DAY;
+            let out = lane_hour(&mut known, &w, &m, &[]);
+            assert!(!known[0].due && out.claims.is_empty() && out.armies_want.is_empty(), "day {d}");
+        }
+    }
+
+    #[test]
+    fn claims_of_an_operation_not_due_leave_its_divisions_free_for_the_allocator() {
+        use crate::exec_units::alloc::{allocate, AllocParams, Task};
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        known.remove(0);
+        w.hour = start;
+        let out = lane_hour(&mut known, &w, &m, &[]);
+        assert!(known.iter().all(|o| !o.due));
+        assert!(out.claims.is_empty());
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))), "no division is an operation's while none is due");
+        // the same rows due: their claims are what the allocator subtracts
+        let soon = vec!["F".to_string()];
+        w.capitulated.insert("E".into());
+        let out = lane_hour(&mut known, &w, &m, &soon);
+        assert!(known[1].due && !out.claims.is_empty());
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        assert_eq!(a.task.values().filter(|t| matches!(t, Task::Op(..))).count(), out.claims.len());
+    }
+
+    #[test]
+    fn a_war_whose_plan_operation_is_not_due_is_held_by_the_allocator_not_left_bare() {
+        use crate::exec_units::alloc::{allocate, AllocParams, Task};
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        // at war with E; the plan's operation for E prepares only from a later date
+        let rows = json!({"operations": [{"id": "op_e_later", "enemies": ["E"], "execute_on": "at_war_with:E", "prepare_from": "date >= 1941.3.1",
+            "formations": [{"army": "A0", "role": "line"}, {"army": "A1", "role": "line"}], "front": {"own_states": [1]}}]});
+        let mut known = Vec::new();
+        from_plan(&rows, &mut known, start);
+        w.hour = start;
+        assert!(w.enemies.contains("E"));
+        let out = lane_hour(&mut known, &w, &m, &[]);
+        assert!(!known[0].due && known[0].live() && out.claims.is_empty() && out.armies_want.is_empty());
+        // the plan row covers E: no computed operation attacks it ahead of the plan
+        assert!(propose_for(&w, &m, &known, w.hour, &[], DISPLACE_RATIO).is_none());
+        // and E's border is held by the allocator with divisions, not left bare
+        let e_segs: BTreeSet<&str> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "E").map(|s| s.key.as_str()).collect();
+        assert!(!e_segs.is_empty());
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        let held = a.task.values().filter(|t| matches!(t, Task::Hold(s) if e_segs.contains(s.as_str()))).count();
+        assert!(held > 0, "E's border holds divisions: {:?}", a.quota);
+        assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))));
     }
 
     #[test]
