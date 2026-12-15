@@ -340,6 +340,22 @@ impl StartGame {
                 armies.insert(name, here);
                 "Verified"
             }
+            "hoi4_army_assign" => {
+                // the state's unassigned divisions into the named army (by command, wherever it stands)
+                let (Some(s), Some(into)) = (args["state_id"].as_u64(), args["army"].as_str()) else { return "NotApplied" };
+                let mut army_of = self.army_of.borrow_mut();
+                let mut armies = self.armies.borrow_mut();
+                let Some(dst) = armies.get_mut(into) else { return "NotApplied" };
+                let here: Vec<String> = army_of.iter().filter(|(d, a)| a.is_none() && self.state_of[*d] == s).map(|(d, _)| d.clone()).collect();
+                if here.is_empty() {
+                    return "NotApplied";
+                }
+                for d in &here {
+                    army_of.insert(d.clone(), Some(into.to_string()));
+                }
+                dst.extend(here);
+                "Verified"
+            }
             "hoi4_army_detach" => {
                 let (Some(from), Some(into)) = (args["army"].as_str(), args["into"].as_str()) else { return "NotApplied" };
                 let ids: Vec<String> = args["divisions"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect();
@@ -440,7 +456,7 @@ impl Tools for StartGame {
 
 /// The live 1939 bed's first hours as a regression scenario (from its saved records: the clean
 /// start's own armies and wars reads). On the game's own start (no army, 122 divisions in 22 states,
-/// all unassigned) the lane creates one army per state, each order once; the orders without an
+/// all unassigned) the lane creates only the armies the layout lacks, the rest join them, each order once; the orders without an
 /// in-process batch route go alone in the same hour with a receipt each; the core judges every
 /// order (verdicts from the snapshot's orders section), no fault is raised, and the command
 /// structure follows from the armies the game made.
@@ -459,21 +475,20 @@ fn the_clean_1939_start_creates_armies_once_and_every_order_is_judged() {
         assert_eq!(rep.unreceipted, 0);
         reports.push(rep);
     }
-    // hour one: an army created in every state holding unassigned divisions, each sent alone
+    // hour one: armies only for what the layout lacks (122 divisions at 24 an army: 6), at most
+    // the day's bound of creations, the biggest stacks first; the other states' divisions join
+    // the standing armies by command once they stand, never a new army each
     let creates = game.sent("hoi4_army_create");
-    assert_eq!(creates.len(), 22, "one create per state");
+    assert!(creates.len() <= 6, "creates {} for 6 armies wanted", creates.len());
     let states: BTreeSet<u64> = creates.iter().map(|a| a["state_id"].as_u64().unwrap()).collect();
-    assert_eq!(states.len(), 22, "each state once");
-    assert_eq!(reports[0].alone, 22);
-    assert_eq!(reports[0].sent, 22, "sent counts receipts");
-    assert!(game.sent("hoi4_army_assign").is_empty(), "no assign with no army to assign into");
+    assert_eq!(states.len(), creates.len(), "each state once");
+    assert!(reports[0].sent <= 2, "the day's bound in hour one: {}", reports[0].sent);
+    assert!(!game.sent("hoi4_army_assign").is_empty(), "the other states' divisions join standing armies");
     // every division is in an army; no order is pending at the end; orders were judged
     assert!(game.army_of.borrow().values().all(Option::is_some));
     assert_eq!(core.pending(), 0, "every order judged");
     assert!(reports.iter().map(|r| r.judged).sum::<usize>() > 0, "batch verdicts read");
-    // the structure follows: 22 small armies for 122 divisions at a limit of 24 are merged
-    assert!(!game.sent("hoi4_army_merge").is_empty(), "merges follow the created armies");
-    assert!(game.armies.borrow().len() < 22);
+    assert!(game.armies.borrow().len() <= 6);
     // A live 1939 war bed ended with 2 of 3 armies over their limit and a declaration bed with an army outside every group:
     // after three days no army is over its general's limit and every army is in a group of at
     // most five

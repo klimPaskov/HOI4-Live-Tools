@@ -600,7 +600,10 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
                             }
                         }
                         if is_group {
-                            objective = Some(st);
+                            // the Polish war's objective; a later war's group offensive (the next operation) is its own
+                            if owner == Some("POL") {
+                                objective = Some(st);
+                            }
                             if let Some(p) = group_plan.get_mut(&who) {
                                 p["offensives"] = json!([{"id": hour * 10 + 2, "kind": "offensive", "target": {"states": [st]}}]);
                             }
