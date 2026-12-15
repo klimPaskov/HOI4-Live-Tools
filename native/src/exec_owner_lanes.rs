@@ -1352,9 +1352,9 @@ impl FactoriesLane {
             return;
         }
         self.move_judged = Some(sig);
-        let r = &plan["production_rules"];
-        let cover_floor = r["donor_cover_days"].as_f64().unwrap_or(180.0);
-        let ramp = (r["ramp_days"].as_f64().unwrap_or(90.0) * 24.0) as GameHour;
+        let rules = &plan["production_rules"];
+        let cover_floor = rules["donor_cover_days"].as_f64().unwrap_or(180.0);
+        let ramp = (rules["ramp_days"].as_f64().unwrap_or(90.0) * 24.0) as GameHour;
         let eff = |e: f64| if e > 1.0 { e / 100.0 } else { e };
         self.moved_at.retain(|_, at| pic.hour - *at < ramp);
         let mut donors: Vec<(f64, &MilLine)> = Vec::new();
@@ -1827,8 +1827,8 @@ pub fn row_needs(plan: &Value, now: GameHour, lines: &[(i64, String, i64, f64)],
 /// `horizon_days`. It pays when the gain passes the loss times `move_margin` (the hysteresis: a
 /// line moved back must pay the ramp again, so no line flips). Returns (pays, gain, loss).
 pub fn move_pays(plan: &Value, n: i64, from_eff: f64, to_eff: Option<f64>, gain_fd: Option<f64>) -> (bool, f64, f64) {
-    let r = &plan["production_rules"];
-    let k = |key: &str, d: f64| r[key].as_f64().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(d);
+    let rules = &plan["production_rules"];
+    let k = |key: &str, d: f64| rules[key].as_f64().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(d);
     let to = to_eff.unwrap_or_else(|| k("new_line_efficiency", 0.1)).max(0.0);
     let from = from_eff.max(to).max(1e-6);
     let horizon = k("horizon_days", 180.0);
