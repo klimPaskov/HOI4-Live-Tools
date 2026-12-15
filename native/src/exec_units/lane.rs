@@ -112,6 +112,8 @@ pub struct UnitsMemory {
     pub attribution: BTreeMap<String, (u64, u64, String)>,
     pub attribution_day: Option<GameHour>,
     pub ports: super::stretch::Ports,
+    /// the strategist's directives as priors, their acks, answers and the daily picture
+    pub directives: super::directives::Steer,
     /// army creations posted (hour, state): the layout's day bound and its unsettled count
     pub creates: Vec<(GameHour, super::world::StateId)>,
     /// states whose waiting divisions were reported (once each)
@@ -656,6 +658,7 @@ impl UnitsLane {
         let stats = pic.extra_of("hoi4_war_stats").next();
         let me = w.player.clone().unwrap_or_default();
         let ap_assess = super::assess::AssessParams::default();
+        self.mem.directives.hour(plan, &w, &m, &mut self.mem.ops, pic, hour, fp.attack_confidence, &mut rep.records);
         for op in self.mem.ops.iter_mut() {
             if op.kind == Kind::Sea && op.owns() && !self.mem.sea.contains_key(&op.id) {
                 let row = plan["operations"].as_array().into_iter().flatten().find(|r| r["id"].as_str() == Some(op.id.as_str()));
@@ -670,6 +673,9 @@ impl UnitsLane {
                 }
             }
             let mut go = go_of(&op.go, &w, plan, &op.id);
+            if op.phase == Phase::Prepare && self.mem.directives.waits(&op.id) {
+                go = Some(false);
+            }
             if op.phase == Phase::Prepare && go == Some(true) {
                 if let Err(why) = theatre::ground_ready(op, &m, &tp) {
                     op.log.push((hour, format!("waits: {why}")));
@@ -783,6 +789,7 @@ impl UnitsLane {
         let mut ap = AllocParams::from_plan(plan);
         // the operation's enemies (preparing or running): their borders get what the objective needs
         ap.focus = self.mem.ops.iter().filter(|o| o.owns() && o.kind == super::ops::Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
+        self.mem.directives.alloc(&mut ap);
         let rerun = match &self.mem.alloc {
             None => true,
             Some(a) => {
