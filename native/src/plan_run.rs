@@ -403,7 +403,7 @@ mod plan_manage;
 pub(crate) use plan_manage::{dockyard_decide, family as equipment_family, role_families, DockAct, DockWant, Offered};
 /// Military domains (army groups, navy, naval invasions, casualty ratio, air superiority).
 #[path = "plan_military.rs"]
-mod plan_military;
+pub(crate) mod plan_military;
 /// The command structure: armies at the commanders' limits, task armies apart, a general for
 /// every army, every other army in a group (coordinator 9, J3d item 5).
 #[path = "plan_structure.rs"]

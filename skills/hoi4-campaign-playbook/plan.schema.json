@@ -2628,6 +2628,22 @@
           "default": 0.5,
           "description": "the air lane (exec_air.rs): the share of the fighter planes it gives each sea landing that names air_regions, over those regions from the landing's start until its war ends (and the same share of the close support over the beachhead once the target is ours); split over the landing's regions"
         },
+        "sea_axis": {
+          "type": "object",
+          "default": {},
+          "description": "the air lane without a land front (exec_air_sea.rs): candidate missions from the theatre row (exec_theatre.rs) and the reads, each with a value; the planes of each kind are split between the land axis (its contact states and attacking divisions times land_weight) and the best max_regions candidates by value; a bomber mission flies only where fighters fly too or our share is at least escort_min_pct",
+          "properties": {
+            "landing": {"type": "number", "minimum": 0, "default": 3.0, "description": "value of air superiority over each air region of a sea enemy's landing zone"},
+            "defend": {"type": "number", "minimum": 0, "default": 2.0, "description": "value of air superiority over an own region where the enemy holds the air (times twice the enemy's share)"},
+            "naval": {"type": "number", "minimum": 0, "default": 2.0, "description": "value of naval strike in a sea region where enemy fleets hold dominance (times their share)"},
+            "port": {"type": "number", "minimum": 0, "default": 1.0, "description": "value of port strike over an enemy port region in reach"},
+            "strategic": {"type": "number", "minimum": 0, "default": 1.0, "description": "value of strategic bombing per enemy state in a region in reach"},
+            "land_weight": {"type": "number", "minimum": 0, "default": 1.0, "description": "weight of the land axis's value against the candidates"},
+            "contest_pct": {"type": "number", "minimum": 0, "default": 50.0, "description": "our share (percent) below which an own region counts as held by the enemy"},
+            "escort_min_pct": {"type": "number", "minimum": 0, "default": 40.0, "description": "our share (percent) at which a bomber mission needs no fighter escort"},
+            "max_regions": {"type": "integer", "minimum": 1, "default": 3, "description": "the candidates a kind of plane (fighters, bombers) is split over at most, the highest values first"}
+          }
+        },
         "why": {
           "type": "string",
           "description": "Free text for people and the player; never read by the executor."
