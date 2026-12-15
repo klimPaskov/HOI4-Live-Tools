@@ -2809,3 +2809,30 @@ fn only_the_game_s_answer_holds_an_order_for_its_cause() {
     assert!(!l.may_send("army:D|group", "c", 101, 7 * 24));
     assert!(l.may_send("army:D|group", "c", 124, 7 * 24));
 }
+
+/// A STRETCH'S HOLDER ATTACKS WHEN ITS ODDS SAY SO, on the reads of a live war bed (Germany
+/// against Poland, 1.20.3): East Prussia (5, 763) has no land link to the main border and is held
+/// by Army 21 (24 divisions); live, the holder took a front and nothing else for eight war days
+/// (its need was judged 92 against 81 enemy divisions "next to it", two segments each counting
+/// the enemy's whole reserve). On the reads: its attack odds clear the plan's confidence, a row
+/// says so, and from the war's first read it takes an offensive and executes; never before
+/// the war.
+#[test]
+fn a_stretch_holder_attacks_from_the_war_s_first_read_when_its_odds_clear_the_confidence() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_stretch_holder_idle.json")).unwrap();
+    let bed = stretch_bed(&f["beds"][0]);
+    let war_hour = bed["reads"][1]["hour"].as_i64().unwrap();
+    let (blocked, _passed, all, records) = run_war_bed(&bed);
+    assert!(blocked.is_empty(), "{blocked:?}");
+    let split = records.iter().find(|r| r["kind"] == "stretch_split").unwrap();
+    assert_eq!(split["army"], "Army 21");
+    assert!(split["need"].as_u64().unwrap() <= 24, "the need is held by the holder: {split}");
+    let rows: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_attack").collect();
+    assert!(rows.iter().all(|r| r["hour"].as_i64().unwrap() >= war_hour), "no attack row before the war");
+    assert_eq!(rows.first().map(|r| r["chosen"].clone()), Some(json!("attack")), "{rows:?}");
+    let mine = |tool: &str| all.iter().filter(|(_, o)| o.tool == tool && o.args["army"] == "Army 21").map(|(h, _)| *h).min();
+    let off = mine("hoi4_army_offensive").expect("the holder's offensive");
+    let exe = mine("hoi4_army_plan").expect("the holder's execute");
+    assert!(off >= war_hour && off < war_hour + 24, "offensive at {off}, war {war_hour}");
+    assert!(exe >= off && exe < war_hour + 24, "execute at {exe}");
+}
