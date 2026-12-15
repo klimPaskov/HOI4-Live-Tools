@@ -89,7 +89,9 @@
 //!                with "equipment":[the licensor's design names or equipment type keys] (by command; target = the
 //!                licensor),
 //!                or any other canonical key or exact row name of hoi4_diplomacy; "try_anyway":true sends a
-//!                row the AI would refuse. `world_tension_max` (fraction or percent): only while world
+//!                row the AI would refuse. A row the game disabled or refused (or whose view never
+//!                showed) is held until our faction, wars, world tension or our other rows toward the target
+//!                read changed, or "retry_days" (default 30) pass. `world_tension_max` (fraction or percent): only while world
 //!                tension is at most that (rule 30; unknown waits). A declaration is sent only when
 //!                (1) every justify item of the plan for that target is done and, with "justify_days" on
 //!                either item, that many game days have passed since; (2) the target's diplomacy view
@@ -223,6 +225,19 @@ pub(super) struct Memory {
     extras: Option<(GameHour, Value)>,
     /// hoi4_intelligence, read at most once a game day.
     intel: Option<(GameHour, Value)>,
+    /// A diplomacy row the game disabled, refused or whose view never showed, by its key: what
+    /// read when it failed (see [`dip_cause`]), the game's reason and the hour. It is not sent
+    /// again until that reading changes or its retry days pass.
+    dip_held: HashMap<String, CauseHold>,
+}
+
+/// A failed diplomacy row's cause as it read at the failure (see `Memory::dip_held`).
+#[derive(Clone, Debug, PartialEq)]
+struct CauseHold {
+    cause: String,
+    why: String,
+    at: GameHour,
+    days: i64,
 }
 
 /// The wake alarms raised since the last call (the run result's `alarms`).
@@ -2162,7 +2177,7 @@ fn diplomacy_items(
         let acted = match action.as_str() {
             "justify_war_goal" => justify(state, run, item, &key, &target, &mut waits)?,
             "declare_war" => declare(state, run, item, &key, &target, &mut waits)?,
-            _ => relation(state, run, item, &action, &key, &target)?,
+            _ => relation(state, run, item, &action, &key, &target, &mut waits)?,
         };
         if let Some(line) = acted {
             let posted =
@@ -3566,6 +3581,146 @@ fn declare_post(
     Ok((ok, format!("diplomacy declare_war {target}: {ok} {why}")))
 }
 
+/// The failures of a diplomacy row that say something about the game's state toward the target
+/// (it disabled the action, the target would refuse, the game's check refused, the action is not
+/// offered) or that held the input for nothing (the view never showed the country): the row is
+/// held until its cause can have changed. Other failures (an open event, a window) keep their
+/// own short timers.
+fn cause_held(code: &str) -> bool {
+    matches!(
+        code,
+        "action_disabled"
+            | "ai_would_refuse"
+            | "action_not_offered"
+            | "refused_by_game_check"
+            | "input_readback_failed"
+    )
+}
+
+/// Game days a row held by its cause waits at most before it is sent once more although nothing
+/// read changed: its `retry_days`, else 30 (a view that never showed: 7, it said nothing about
+/// the target).
+fn cause_days(item: &Value, code: &str) -> i64 {
+    item["retry_days"]
+        .as_i64()
+        .filter(|d| *d >= 1)
+        .unwrap_or(if code == "input_readback_failed" { 7 } else { 30 })
+}
+
+/// What a diplomatic action toward `target` depends on that the runner can read without the
+/// view: our faction (leader and members), our wars, the world tension (in tenths) and the plan's
+/// other diplomacy rows toward the target done so far (an improved relation, an attaché).
+/// Pure over the read.
+fn dip_cause(ds: &Value, plan: &Value, done: &HashSet<String>, action: &str, target: &str) -> String {
+    let tags = |v: &Value| -> Vec<String> {
+        let mut t: Vec<String> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|e| {
+                let t = if e.is_string() { text(e) } else { text(&e["tag"]) };
+                t.trim().to_uppercase()
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        t.sort();
+        t.dedup();
+        t
+    };
+    let f = &ds["faction"];
+    let faction = format!(
+        "{}:{}:{}",
+        f["in_faction"].as_bool().unwrap_or(false),
+        text(&f["faction"]["leader"]["tag"]).to_uppercase(),
+        tags(&f["faction"]["members"]).join(",")
+    );
+    let mut enemies = tags(&ds["wars"]["enemies"]);
+    enemies.extend(tags(
+        &Value::Array(ds["wars"]["wars"].as_array().into_iter().flatten().map(|w| w["enemy"].clone()).collect()),
+    ));
+    enemies.sort();
+    enemies.dedup();
+    let tension = ds["world_tension"]["value"].as_f64().map_or(-1, |v| (v * 10.0).floor() as i64);
+    let mut ours: Vec<String> = list(plan, "diplomacy")
+        .iter()
+        .filter_map(|i| {
+            let a = dip_action(text(&i["action"]))?;
+            (a != action && dip_target(i) == target)
+                .then(|| dip_key(i, &a, target))
+                .filter(|k| done.contains(k))
+        })
+        .collect();
+    ours.sort();
+    format!("faction {faction}; wars {}; tension {tension}; done {}", enemies.join(","), ours.join(","))
+}
+
+/// The cause reading now for `key` (None when the memory read fails).
+fn cause_now(state: &State, run: &Run<'_>, action: &str, target: &str) -> Option<String> {
+    let ds = run.tools.call("hoi4_diplomacy_state", &json!({})).ok()?;
+    let done: HashSet<String> = state.done.keys().cloned().collect();
+    Some(dip_cause(&ds, run.plan, &done, action, target))
+}
+
+/// Whether a row held by its cause stays held now: Some(why) while what it waits on reads the
+/// same and its retry days have not passed; None (and the hold forgotten) otherwise. A cause that
+/// does not read keeps the hold until the days pass.
+fn still_held(state: &mut State, run: &Run<'_>, key: &str, action: &str, target: &str) -> Option<String> {
+    let hold = state.affairs.dip_held.get(key)?.clone();
+    let until = hold.at + hold.days * DAY;
+    if run.now >= until {
+        // its days passed: sent once more, the executor's own rests still apply
+        state.affairs.dip_held.remove(key);
+        return None;
+    }
+    if cause_now(state, run, action, target).is_some_and(|c| c != hold.cause) {
+        // what the action depends on read changed: the game moved under the order, so the
+        // executor's ledger hold on it (which waits for exactly that) ends too
+        state.affairs.dip_held.remove(key);
+        state.ledger_forget_where("hoi4_diplomacy_act", |a| {
+            text(&a["action"]) == action && text(&a["country"]).eq_ignore_ascii_case(target)
+        });
+        return None;
+    }
+    Some(format!(
+        "{action} {target}: held since {} ({}); not sent until our faction, wars, the world tension or our other rows toward {target} change, or {}",
+        super::hour_ymd(hold.at),
+        hold.why.chars().take(120).collect::<String>(),
+        super::hour_ymd(until)
+    ))
+}
+
+/// The game's own check of `action` toward `target` asked without the view (hoi4_diplomacy
+/// `catalog`): Some(answer) when it lists the action and refuses it, None when it allows it,
+/// does not list it or does not answer.
+fn game_check_refuses(run: &Run<'_>, action: &str, target: &str) -> Option<String> {
+    let cat = run
+        .tools
+        .call("hoi4_diplomacy", &json!({"catalog": true, "country": target, "lease_token": run.lease}))
+        .ok()?;
+    let row = cat["actions"].as_array()?.iter().find(|r| text(&r["key"]) == action)?;
+    (row["can_do"] == json!(false)).then(|| {
+        let answer = text(&row["game_answer"]);
+        format!(
+            "action_disabled: the game's own check refuses {action} toward {target} ({})",
+            if answer.is_empty() { "no reason given" } else { answer }
+        )
+    })
+}
+
+/// Holds a failed row by its cause (see [`cause_held`]): the reading now, the reason, the hour.
+fn hold_by_cause(state: &mut State, run: &Run<'_>, item: &Value, key: &str, action: &str, target: &str, why: &str) {
+    let c = code(why).to_string();
+    let days = cause_days(item, &c);
+    let cause = cause_now(state, run, action, target).unwrap_or_default();
+    state.affairs.dip_held.insert(
+        key.to_string(),
+        CauseHold { cause, why: why.to_string(), at: run.now, days },
+    );
+    // looked at again a game day later at the earliest: never the same hour
+    hold_dip(state, run.now, key, DAY, why);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn relation(
     state: &mut State,
     run: &Run<'_>,
@@ -3573,7 +3728,17 @@ fn relation(
     action: &str,
     key: &str,
     target: &str,
+    waits: &mut Vec<String>,
 ) -> Result<Option<String>> {
+    if let Some(why) = still_held(state, run, key, action, target) {
+        hold_dip(state, run.now, key, DAY, &why);
+        waits.push(why);
+        return Ok(None);
+    }
+    if let Some(why) = game_check_refuses(run, action, target) {
+        hold_by_cause(state, run, item, key, action, target, &why);
+        return Ok(Some(format!("diplomacy {action} {target}: false {why}")));
+    }
     let mut args = json!({"action": action, "country": target});
     if item["try_anyway"] == json!(true) {
         args["try_anyway"] = json!(true);
@@ -3597,11 +3762,11 @@ fn relation(
     let (ok, why) = state.act(run.tools, run.lease, "hoi4_diplomacy_act", args, "dp")?;
     if ok || code(&why) == "nothing_to_change" {
         state.done.insert(key.to_string(), run.now);
+        state.affairs.dip_held.remove(key);
+    } else if cause_held(code(&why)) {
+        hold_by_cause(state, run, item, key, action, target, &why);
     } else {
         let days = match code(&why) {
-            "ai_would_refuse" => 30,
-            "action_disabled" => 7,
-            "action_not_offered" => 14,
             "dialog_unsupported" => 90,
             _ => 3,
         };
@@ -8408,6 +8573,71 @@ mod tests {
             .contains("skipped: the same order failed 3 time(s)"));
         assert_eq!(actions(&tools).len(), 1);
         assert!(!state.done.contains_key("dip:id:n"));
+    }
+
+    /// Replay of a 1939 war bed's invite row (R39H, v1203 q81): the invite toward HUN was found
+    /// disabled at hour 60791052 and the dated turn offered it again at 60791362, 60791686,
+    /// 60791925 and 60792022 (each a look or a 14-second view timeout on other beds). Held by its
+    /// cause, it is sent once while nothing it depends on reads changed, again when our faction
+    /// changes, and a view timeout holds it the same way.
+    #[test]
+    fn a_disabled_or_refused_invite_waits_for_its_cause_to_change() {
+        let ds = |members: Value| {
+            json!({"faction": {"in_faction": true, "faction": {"leader": {"tag": "GER"}, "members": members}},
+                "wars": {"enemies": ["POL"]}, "world_tension": {"value": 0.48}})
+        };
+        let tools = fake(vec![("hoi4_diplomacy_state", ds(json!([{"tag": "GER"}, {"tag": "SLO"}])))]);
+        tools.refuse("hoi4_diplomacy_act invite_to_faction", "action_disabled");
+        let row = json!({"id": "dip_invite_hun", "action": "invite_to_faction",
+            "target": "HUN", "when": "date >= 1939.04.16", "expect": "1939.04.16"});
+        // the bed offered it again 40 days on: the row's retry_days covers the replay
+        let mut held_row = row.clone();
+        held_row["retry_days"] = json!(60);
+        let plan = json!({"diplomacy": [held_row]});
+        let mut state = State::default();
+        let first = 60791052;
+        let out = step(&mut state, &tools, &plan, "l", first).unwrap();
+        assert!(out.unwrap().starts_with("diplomacy invite_to_faction HUN: false action_disabled"));
+        for hour in [first + 1, 60791362, 60791686, 60791925, 60792022] {
+            state.clock = hour;
+            assert_eq!(step(&mut state, &tools, &plan, "l", hour).unwrap(), None, "hour {hour}");
+        }
+        assert_eq!(actions(&tools).len(), 1);
+        assert!(state.affairs.notes["diplomacy"].contains("invite_to_faction HUN: held since"));
+        // our faction changes: the cause can have changed, it is sent once more
+        tools.reply("hoi4_diplomacy_state", ds(json!([{"tag": "GER"}, {"tag": "SLO"}, {"tag": "ITA"}])));
+        let at = 60792022 + DAY;
+        state.clock = at;
+        assert!(step(&mut state, &tools, &plan, "l", at).unwrap().is_some());
+        assert_eq!(actions(&tools).len(), 2);
+        // a view that never showed the country holds it too: not again the same hour nor the
+        // next days while nothing changes, again once its days (7) pass
+        let tools = fake(vec![("hoi4_diplomacy_state", ds(json!([{"tag": "GER"}])))]);
+        tools.refuse("hoi4_diplomacy_act invite_to_faction", "input_readback_failed");
+        let plan = json!({"diplomacy": [row]});
+        let mut state = State::default();
+        assert!(step(&mut state, &tools, &plan, "l", first).unwrap().is_some());
+        for hour in [first + 1, first + DAY, first + 6 * DAY] {
+            state.clock = hour;
+            assert_eq!(step(&mut state, &tools, &plan, "l", hour).unwrap(), None, "hour {hour}");
+        }
+        assert_eq!(actions(&tools).len(), 1);
+        let late = first + 7 * DAY;
+        state.clock = late;
+        assert!(step(&mut state, &tools, &plan, "l", late).unwrap().is_some());
+        assert_eq!(actions(&tools).len(), 2);
+        // the game's own check, asked without the view, refuses it: nothing is sent at all
+        let tools = fake(vec![
+            ("hoi4_diplomacy_state", ds(json!([{"tag": "GER"}]))),
+            ("hoi4_diplomacy", json!({"actions": [{"key": "invite_to_faction", "can_do": false,
+                "game_answer": "refused_by_game_check"}]})),
+        ]);
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", first).unwrap().unwrap();
+        assert!(out.contains("the game's own check refuses invite_to_faction toward HUN"), "{out}");
+        state.clock = first + 2 * DAY;
+        assert_eq!(step(&mut state, &tools, &plan, "l", first + 2 * DAY).unwrap(), None);
+        assert!(actions(&tools).is_empty());
     }
 
     #[test]
