@@ -1935,8 +1935,10 @@ mod arrow_tests {
         let mut next_id = 100;
         for hour in (0..40 * 24).step_by(2) {
             let objective = if hour < 300 { 28 } else if hour < 600 { 29 } else { 30 };
-            let mut w = World::default();
-            w.groups = vec![Group { name: p.group.clone(), orders: vec![PlanOrder { id: 15, kind: "front".into(), divisions: 24, children: arrows.clone(), ..Default::default() }], ..Default::default() }];
+            let w = World {
+                groups: vec![Group { name: p.group.clone(), orders: vec![PlanOrder { id: 15, kind: "front".into(), divisions: 24, children: arrows.clone(), ..Default::default() }], ..Default::default() }],
+                ..Default::default()
+            };
             // the game's answers to the last pass
             for s in ledger.sent.values_mut().filter(|s| s.state == SentState::Pending) {
                 s.state = if s.cause.contains(":remove:") { SentState::Applied } else { SentState::Refused(control::JUDGED.into()) };

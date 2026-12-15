@@ -376,7 +376,21 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                     }
                     a["plan_executing"] = json!(false);
                 }
-                "hoi4_army_plan" if o.args.get("delete_order").is_some() => a["plan"] = json!([]),
+                // the game removes the one order named (an arrow leaves its front standing)
+                "hoi4_army_plan" if o.args.get("delete_order").is_some() => {
+                    let id = o.args["delete_order"].clone();
+                    let mut arrow = false;
+                    for f in a["plan"].as_array_mut().into_iter().flatten() {
+                        if let Some(offs) = f["offensives"].as_array_mut() {
+                            let n = offs.len();
+                            offs.retain(|x| x["id"] != id);
+                            arrow |= offs.len() != n;
+                        }
+                    }
+                    if !arrow {
+                        a["plan"] = json!([]);
+                    }
+                }
                 "hoi4_army_plan" if o.args["execute"] == true => a["plan_executing"] = json!(true),
                 _ => {}
             }
