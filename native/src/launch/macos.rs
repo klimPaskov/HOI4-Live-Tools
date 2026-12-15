@@ -2076,6 +2076,9 @@ impl Commands for MacClock {
                     "error": result.as_ref().err().map(|e| e.code),
                     "ms": parts})
             );
+            if let Some(row) = input_orders_row(name, &json!(parts)) {
+                eprintln!("[input_orders] {row}");
+            }
         }
         if resolved.is_empty() {
             return result;
@@ -9739,7 +9742,35 @@ impl MacClock {
                     ));
                 }
             }
-            let mut inproc_route = line.as_ref().and_then(|_| inproc::route("orders2"));
+            let mut inproc_route = if fallback && !retry {
+                inproc::route("orders2")
+            } else {
+                line.as_ref().and_then(|_| inproc::route("orders2"))
+            };
+            // without a province list the line is the one the mouse stroke would draw over the states, as provinces
+            // in drawing order, for the game's own fallback command; a line that cannot be made from the map, or
+            // that touches a province the player does not control, leaves the mouse path
+            let line = match (line, inproc_route.is_some()) {
+                (None, true) => {
+                    let made = armies::fallback_line_from_states(process, &game_dir, army, &states);
+                    let own = made.as_ref().and_then(|l| {
+                        front_plan::foreign_province(process, &game_dir, l)
+                            .ok()
+                            .map(|bad| bad.is_none())
+                    });
+                    match (made, own) {
+                        (Some(l), Some(true)) => Some(l),
+                        _ => {
+                            inproc_route = None;
+                            None
+                        }
+                    }
+                }
+                (l, _) => l,
+            };
+            if line.is_none() {
+                inproc_route = None;
+            }
             // engineer 79: an area-defence order through the module (family `holds`): one map click per state, the
             // first makes the order, the rest go into its id
             let mut area_existing: Option<(i32, Vec<i32>)> = None;
@@ -12814,6 +12845,41 @@ mod speed_lock_tests {
         assert!(super::speed_lock(None, 1).is_ok());
         assert!(super::speed_lock(Some(""), 4).is_ok());
     }
+
+    #[test]
+    fn an_order_counts_as_an_input_order_only_when_its_timing_used_the_game_input() {
+        use serde_json::json;
+        let by_command = json!({"parts": {"other": [1, 9], "verify": [1, 3]}, "total": 13});
+        assert_eq!(super::input_orders_row("hoi4_army_create", &by_command), None);
+        let by_mouse = json!({"parts": {"input.click": [2, 212], "other": [1, 432]}, "total": 3251});
+        let a = super::input_orders_row("hoi4_officer_corps", &by_mouse).unwrap();
+        let b = super::input_orders_row("hoi4_officer_corps", &by_mouse).unwrap();
+        assert_eq!((a["tool"].clone(), a["ms"].clone()), (json!("hoi4_officer_corps"), json!(3251)));
+        // the running totals grow by one order and its seconds (other tests may add their own in between)
+        assert!(b["count"].as_u64().unwrap() > a["count"].as_u64().unwrap());
+        assert!(b["seconds"].as_f64().unwrap() >= a["seconds"].as_f64().unwrap() + 3.2);
+    }
+}
+
+/// The session's orders that went by the mouse (an `[order]` whose timing holds an `input.` part): (count, ms).
+static INPUT_ORDERS: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
+
+/// The `[input_orders]` row for one order that used the game's input (None for an order that went by command):
+/// this order's tool and ms, and the session's running count and seconds (a bed reads the difference over its
+/// window; the target is near zero).
+fn input_orders_row(tool: &str, timing: &Value) -> Option<Value> {
+    let used = timing["parts"]
+        .as_object()
+        .is_some_and(|p| p.keys().any(|k| k.starts_with("input.")));
+    if !used {
+        return None;
+    }
+    let ms = timing["total"].as_u64().unwrap_or(0);
+    let mut total = INPUT_ORDERS.lock().unwrap_or_else(|e| e.into_inner());
+    total.0 += 1;
+    total.1 += ms;
+    Some(json!({"tool": tool, "ms": ms, "count": total.0,
+        "seconds": (total.1 as f64 / 100.0).round() / 10.0}))
 }
 
 /// The order kind an `[order]` timing line is filed under: the tool without its prefix, with
