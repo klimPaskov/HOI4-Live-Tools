@@ -1179,7 +1179,7 @@ pub fn ownership_gate(orders: Vec<Order>, facts: crate::ownership::Facts) -> (Ve
     let (mut pass, mut refused) = (Vec::new(), Vec::new());
     for o in orders {
         let producer = format!("core:{}", o.lane);
-        match crate::ownership::owner_of(&o.tool, facts) {
+        match crate::ownership::owner_of_order(o.lane, &o.tool, facts) {
             Some(own) if own != producer
                 && !crate::ownership::delegate_of(o.lane, facts).is_some_and(|d| d.owner == own && d.sends.contains(&o.tool.as_str())) =>
             {
