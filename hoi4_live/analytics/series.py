@@ -453,7 +453,7 @@ def measures(points, bench=None):
     for m in bench:
         parts = m.split("_")
         if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
-            key = {"civ": "fac.civ", "mil": "fac.mil", "divisions": "divs"}.get(parts[0])
+            key = {"civ": "fac.civ", "mil": "fac.mil", "divisions": "divs", "convoys": "convoys"}.get(parts[0])
             if key:
                 v = _at(points, key, "%s.%s.01" % (parts[1], parts[2]))
                 if v is not None:
