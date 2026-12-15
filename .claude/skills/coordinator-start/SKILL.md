@@ -6,9 +6,14 @@ description: First steps of any coordinating or planning session on this project
 
 The session-start hook already printed the short state. Then, in this order (each step is one command):
 
-1. `python3 -I <work>/c10/loop/state.py` — integration head, board, broken wiring, essentials counts, unowned rows,
-   gate answers, usage, live handovers, research debt, dirty worktrees.
-2. The newest owner words: the last two `## ` sections of `<work>/c10/loop/OWNER-DIRECTION-*.md` (verbatim; newest wins).
+0. `<work>/c10/loop/STATE-COORD.md`: the previous coordinator's handover (objective and dates, what blocks it, decisions that
+   bind, promises without an owner). Everything the registers do not show is there.
+1. `python3 -I <work>/c10/loop/state.py --open`: every branch with unmerged work, its last gate verdict, its owner file. Adopt
+   every ORPHAN RISK row: start a new seat of the right type (`.claude/agents/seat-*`) on that branch and worktree with its STATE
+   file as the brief, or record in STATE-COORD.md why not. Seats of an earlier session cannot be messaged and never report to
+   you: they live on only as branch + worktree + STATE file + MERGE-INBOX line + `<work>/c10/loop/SEAT-REPORTS.txt` line.
+2. `python3 -I <work>/c10/loop/state.py`: integration head, board, gate answers, usage, handovers, mistakes, open work.
+   The newest owner words: the last two `## ` sections of `<work>/c10/loop/OWNER-DIRECTION-*.md` (verbatim; newest wins).
 3. `python3 -I <work>/c10/loop/essentials.py` — the 90-row register, ordered by the first objective that needs each row.
    Every BROKEN/ABSENT/UNUSED row needed for the next objective must have a living owner (a running worker with a branch).
 4. `python3 -I <work>/c10/loop/scorecard.py` — where the bar stands (benchmarks.json: skilled human marks).
@@ -24,5 +29,6 @@ Then decide:
 - Every claim to the owner names the game record that shows it. Failures first.
 - An owner decision is needed only for direction, risk or money; ask him then, plainly, with the options.
 
-Before ending your own turn or context: append your decisions to your handover file (what is running, who owns
-what, what to check next and when). The memory index holds only standing rules; state lives in the registers.
+Before ending your turn or context: update `<work>/c10/loop/STATE-COORD.md` (what is running, who owns what, decisions,
+what to check next and when), then `python3 -I <work>/c10/loop/handoff_check.py` must say READY before you hand over.
+The memory index holds only standing rules; state lives in the registers.

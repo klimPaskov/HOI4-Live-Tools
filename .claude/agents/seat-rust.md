@@ -30,3 +30,10 @@ Context discipline (you have about 160k tokens):
 
 Never: touch the game, daemons or other processes; `ps aux`; push; read the stream folder; name seats, dates or other
 projects in product code or docs. Report: what landed (sha, MERGE-OUT answer), what a game showed, what is left.
+
+Continuity (a later coordinator session cannot message you; it continues your work from files only):
+- Every report (done, RED, blocked, stopped) is also one line appended to <work>/c10/loop/SEAT-REPORTS.txt (read `date` first):
+  `YYYY-MM-DD HH:MM | <seat id> | <branch> <sha or -> | <one-line result> | <handover file>`.
+- The top section of your STATE-<id>.md lets a stranger continue: branch, worktree, tip sha, what is committed and what is not, the
+  exact next step, the evidence paths. At about 100k tokens used: commit, update that section, append the line, stop.
+- Continue another seat's branch only in that branch's own worktree, starting from its STATE file.

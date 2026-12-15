@@ -18,3 +18,10 @@ needs a runtime reader in the same change; a new tool needs a caller.
 Context: outputs to files, 40-line windows, commit every coherent step (owner identity, no AI attribution), handover
 file current (branch, sha, proven, left, next command); at about 100k tokens commit and stop.
 Never: touch the game or processes, `ps aux`, push, read the stream folder, run cargo outside cargo_locked.sh.
+
+Continuity (a later coordinator session cannot message you; it continues your work from files only):
+- Every report (done, RED, blocked, stopped) is also one line appended to <work>/c10/loop/SEAT-REPORTS.txt (read `date` first):
+  `YYYY-MM-DD HH:MM | <seat id> | <branch> <sha or -> | <one-line result> | <handover file>`.
+- The top section of your STATE-<id>.md lets a stranger continue: branch, worktree, tip sha, what is committed and what is not, the
+  exact next step, the evidence paths. At about 100k tokens used: commit, update that section, append the line, stop.
+- Continue another seat's branch only in that branch's own worktree, starting from its STATE file.

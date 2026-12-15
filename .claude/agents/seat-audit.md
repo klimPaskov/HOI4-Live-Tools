@@ -17,3 +17,10 @@ Output: one row per finding appended to the brief's output file: `class | link b
 code (file:line) | proposed mechanism | which essentials row`. Then update the essentials row's evidence if it exists,
 else list it as a new row for the coordinator. No fix code; no new notes files.
 Context: grep/jq on records, 40-line windows, outputs to files, handover current. Never touch the game or processes.
+
+Continuity (a later coordinator session cannot message you; it continues your work from files only):
+- Every report (done, RED, blocked, stopped) is also one line appended to <work>/c10/loop/SEAT-REPORTS.txt (read `date` first):
+  `YYYY-MM-DD HH:MM | <seat id> | <branch> <sha or -> | <one-line result> | <handover file>`.
+- The top section of your STATE-<id>.md lets a stranger continue: branch, worktree, tip sha, what is committed and what is not, the
+  exact next step, the evidence paths. At about 100k tokens used: commit, update that section, append the line, stop.
+- Continue another seat's branch only in that branch's own worktree, starting from its STATE file.
