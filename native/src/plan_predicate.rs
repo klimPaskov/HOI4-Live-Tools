@@ -945,6 +945,46 @@ pub fn false_atoms(value: &Value, ctx: &mut Ctx) -> Vec<String> {
     out
 }
 
+/// The atoms of `value` that do not hold now (false or unreadable), each with its reading now:
+/// `{"atom": text, "holds": false|null, "now": reading or the reason it does not read}`. What a
+/// waiting plan row names once a game day, so a row that never comes due says why.
+pub fn unmet_atoms(value: &Value, ctx: &mut Ctx) -> Vec<Value> {
+    fn walk(p: &Predicate, ctx: &mut Ctx, out: &mut Vec<Value>) {
+        match p {
+            Predicate::Const(_) => {}
+            Predicate::Not(inner) => {
+                if holds(inner, ctx) != Truth::False {
+                    walk(inner, ctx, out);
+                }
+            }
+            Predicate::All(parts) | Predicate::Any(parts) => {
+                for part in parts {
+                    walk(part, ctx, out);
+                }
+            }
+            Predicate::Atom(atom) => {
+                let truth = holds(p, ctx);
+                if truth == Truth::True {
+                    return;
+                }
+                let now = match reading(atom, ctx) {
+                    Ok(Reading::Number(n)) => json!(n),
+                    Ok(Reading::Flag(b)) => json!(b),
+                    Ok(Reading::Text(t)) => json!(t),
+                    Ok(Reading::Hour(h)) => json!({"game_hour": h}),
+                    Err(why) => json!(why),
+                };
+                out.push(json!({"atom": atom.text, "holds": if truth == Truth::False { json!(false) } else { Value::Null }, "now": now}));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(p) = parse(value) {
+        walk(&p, ctx, &mut out);
+    }
+    out
+}
+
 /// Evaluate a parsed predicate (see the module docs).
 pub fn holds(predicate: &Predicate, ctx: &mut Ctx) -> Truth {
     match predicate {
