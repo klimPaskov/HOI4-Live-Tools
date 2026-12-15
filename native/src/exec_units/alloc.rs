@@ -75,6 +75,8 @@ pub struct Allocation {
     pub focus: BTreeSet<String>,
     /// with an operation: each stretch of its border, own (hold, attack) against the enemy seen
     pub stretches: Vec<Value>,
+    /// fault rows of the run (`no_attack_funded`)
+    pub faults: Vec<Value>,
 }
 
 impl Allocation {
@@ -325,6 +327,8 @@ pub fn allocate(
         entrenched: fp.entrenched,
     };
     let mut pkgs: Vec<Pkg> = Vec::new();
+    // (stretch, attackers, gain, p) of the best attack that missed the confidence
+    let mut best_short: Option<(usize, usize, f64, f64)> = None;
     for &i in &must {
         let s = &m.segments[i];
         // with an operation only its enemy's borders take attack packages (one offensive war at a
@@ -337,6 +341,14 @@ pub fn allocate(
         // the holders attack with the plan; the package is what has to come on top
         let need = odds::attackers_needed(&foes, Fighter::infantry(), &ground(s), gr, fp.attack_confidence, ap.attack_cap);
         if need > ap.attack_cap {
+            // the confidence is out of reach here: the best this stretch could do with what is
+            // free is remembered, so an unreachable threshold never silently means no attack
+            let n = attackable.min(ap.attack_cap).max(1);
+            let o = odds::closed_form(&vec![Fighter::infantry(); holders + n], &foes, &ground(s), gr);
+            let g = gain(s.value, o);
+            if g > 0.0 && best_short.as_ref().is_none_or(|b: &(usize, usize, f64, f64)| g > b.2) {
+                best_short = Some((i, n, g, o.p));
+            }
             continue;
         }
         let n = need.saturating_sub(holders).max(1);
@@ -346,6 +358,17 @@ pub fn allocate(
             n,
             gain: gain(s.value, o),
         });
+    }
+    // no stretch reaches the confidence: the best positive-value attack is funded instead of
+    // none, and the shortfall is a fault row (the threshold or the odds need a look)
+    if pkgs.is_empty() {
+        if let Some((seg, n, g, p)) = best_short.filter(|_| attackable > 0) {
+            let s = &m.segments[seg];
+            out.faults.push(json!({"kind": "fault", "fault": "no_attack_funded", "code": "no_attack_funded", "stretch": s.key, "tag": s.tag,
+                "best_p": p, "attackers": n, "confidence": fp.attack_confidence,
+                "why": "no stretch reached the attack confidence: the best positive-value attack is funded"}));
+            pkgs.push(Pkg { seg, n, gain: g });
+        }
     }
     pkgs.sort_by(|a, b| (b.gain / b.n as f64).total_cmp(&(a.gain / a.n as f64)));
     let mut opened: Vec<usize> = Vec::new();
@@ -1096,6 +1119,19 @@ mod tests {
         }
         let opened = a.quota.values().filter(|q| q.1 > 0).count();
         assert!(opened >= 1, "an attack is funded against the mean: {:?}", a.quota);
+    }
+
+    #[test]
+    fn an_unreachable_confidence_funds_the_best_attack_and_says_so() {
+        let w = synth::line(6, 120, 3.0);
+        let fp = FrontParams { attack_confidence: 0.9999, ..FrontParams::default() };
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 10);
+        assert!(a.quota.values().any(|q| q.1 > 0), "the best attack is funded: {:?}", a.quota);
+        assert_eq!(a.faults.len(), 1, "{:?}", a.faults);
+        assert_eq!(a.faults[0]["fault"], "no_attack_funded");
+        assert!(a.faults[0]["best_p"].as_f64().unwrap() > 0.0);
     }
 
     #[test]

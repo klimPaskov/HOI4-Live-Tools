@@ -24,6 +24,10 @@
 
 use crate::sim::combat;
 use crate::sim::defines::Defines;
+use serde_json::{json, Value};
+
+/// The NMilitary defines [`GroundRules::from_read`] takes from a `hoi4_defines` answer.
+pub const GROUND_DEFINES: [&str; 4] = ["BASE_FORT_PENALTY", "RIVER_CROSSING_PENALTY", "RIVER_CROSSING_PENALTY_LARGE", "ENEMY_AIR_SUPERIORITY_IMPACT"];
 
 /// Game facts of the ground, from the defines when the game files are loaded.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,8 +37,8 @@ pub struct GroundRules {
     /// RIVER_CROSSING_PENALTY / _LARGE (negative)
     pub river_small: f64,
     pub river_large: f64,
-    /// the defender's attack reduction at full enemy air superiority (negative), the
-    /// ENEMY_AIR_SUPERIORITY_DEFENSE family of defines
+    /// the attack reduction at full enemy air superiority (negative): ENEMY_AIR_SUPERIORITY_IMPACT
+    /// (ENEMY_AIR_SUPERIORITY_DEFENSE is the anti-air cap on cancelling it, not the penalty)
     pub air_full: f64,
     /// the base combat width of a province and the extra per attacking direction
     pub width_per_province: f64,
@@ -61,6 +65,38 @@ impl GroundRules {
         }
     }
 
+    /// The ground rules from a `hoi4_defines` answer (`{values: {NAME: value or null}}`, a flat
+    /// `{NAME: value}` too): a mod's own numbers; a define the answer leaves null, or no answer,
+    /// keeps the vanilla value. Returns the rules and, per define, which was used.
+    pub fn from_read(body: Option<&Value>) -> (GroundRules, Value) {
+        let v = GroundRules::vanilla();
+        let mut used = serde_json::Map::new();
+        let mut take = |name: &str, vanilla: f64| -> f64 {
+            let x = body.and_then(|b| b.get(name).or_else(|| b["values"].get(name)).or_else(|| b["defines"].get(name)))
+                .and_then(|x| x.as_f64().or_else(|| x["value"].as_f64()))
+                .filter(|x| x.is_finite());
+            match x {
+                Some(x) => {
+                    used.insert(name.into(), json!({"used": "read", "value": x}));
+                    x
+                }
+                None => {
+                    let why = if body.is_some() { "the defines read answered null" } else { "no defines read answered" };
+                    used.insert(name.into(), json!({"used": "vanilla", "value": vanilla, "why": why}));
+                    vanilla
+                }
+            }
+        };
+        let r = GroundRules {
+            fort_penalty: take(GROUND_DEFINES[0], v.fort_penalty),
+            river_small: take(GROUND_DEFINES[1], v.river_small),
+            river_large: take(GROUND_DEFINES[2], v.river_large),
+            air_full: -take(GROUND_DEFINES[3], -v.air_full).abs(),
+            ..v
+        };
+        (r, Value::Object(used))
+    }
+
     pub fn from_defines(d: &Defines) -> GroundRules {
         let v = GroundRules::vanilla();
         GroundRules {
@@ -68,7 +104,7 @@ impl GroundRules {
             river_small: d.num("NMilitary.RIVER_CROSSING_PENALTY").unwrap_or(v.river_small),
             river_large: d.num("NMilitary.RIVER_CROSSING_PENALTY_LARGE").unwrap_or(v.river_large),
             air_full: d
-                .num("NMilitary.ENEMY_AIR_SUPERIORITY_DEFENSE")
+                .num("NMilitary.ENEMY_AIR_SUPERIORITY_IMPACT")
                 .map(|x| -x.abs())
                 .unwrap_or(v.air_full),
             ..v
@@ -325,6 +361,20 @@ mod tests {
             frontage,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn ground_rules_take_a_mods_defines_and_fall_back_per_define() {
+        let body = json!({"values": {"BASE_FORT_PENALTY": -0.2, "RIVER_CROSSING_PENALTY": null}});
+        let (r, used) = GroundRules::from_read(Some(&body));
+        let v = GroundRules::vanilla();
+        assert_eq!(r.fort_penalty, -0.2);
+        assert_eq!(r.river_small, v.river_small);
+        assert_eq!(used["BASE_FORT_PENALTY"]["used"], "read");
+        assert_eq!(used["RIVER_CROSSING_PENALTY"]["used"], "vanilla");
+        let (none, u) = GroundRules::from_read(None);
+        assert_eq!(none, v);
+        assert_eq!(u["BASE_FORT_PENALTY"]["why"], "no defines read answered");
     }
 
     #[test]

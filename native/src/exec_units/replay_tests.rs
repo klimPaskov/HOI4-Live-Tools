@@ -1958,6 +1958,8 @@ fn the_planning_lead_is_read_from_the_defines_and_adds_the_march() {
         let r = lane.decide(&pic2, &bed["plan"], &[]);
         let row = r.records.iter().find(|x| x["kind"] == "planning_figure").expect("a row for the read");
         assert_eq!(row["defines"]["PLANNING_GAIN"]["used"], "read", "{row}");
+        let g = r.records.iter().find(|x| x["kind"] == "ground_rules").expect("a ground rules row for the read");
+        assert_eq!(g["source"], "defines", "{g}");
         assert_eq!(asks(&lane, &read_picture(h0 + 72, &r0["armies"], wars, Some(&bed["states"]))), 0, "bed {n}: once a run");
         // the march to the declared enemy's border on the first read
         let first = super::ops::declared_enemies(&bed["plan"]).first().cloned().unwrap();

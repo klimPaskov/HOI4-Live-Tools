@@ -560,6 +560,9 @@ Evidence for each line is named in brackets (W = the work folder of the macOS la
   stretch's share of the reserve, counted once across the front; only a hold assumes the whole reserve
   could arrive. Charging the whole reserve against every stretch made every attack look hopeless and none
   was funded.
+- **An unreachable threshold must never mean no attack.** When no stretch reaches the attack confidence,
+  fund the best attack that is still worth more than it costs and record the shortfall (`no_attack_funded`
+  with its odds): a silent nothing looks like caution and loses the war's tempo.
 - **Exploit what the enemy lacks.** No air force: every fighter and CAS wing over the attack. No anti-tank: armour
   and fast divisions lead breakthroughs and pincers. Weak defence in open terrain: encircle there.
 - **Aim at victory points.** Capitulation comes from lost victory points; the capital and big cities end wars, so

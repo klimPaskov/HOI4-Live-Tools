@@ -94,6 +94,9 @@ pub struct UnitsMemory {
     /// the hour they were last asked for while unanswered
     pub planning: Option<ops::PlanningFigure>,
     pub defines_asked: Option<GameHour>,
+    /// the odds' ground rules came from a defines answer (else vanilla, said once)
+    pub ground_read: bool,
+    pub ground_said: bool,
     /// the province graph as read (kept: the map does not change) and every own state the own
     /// states read listed: the land links of our territory (the disconnected stretch)
     pub graph: super::stretch::Graph,
@@ -318,8 +321,9 @@ impl UnitsLane {
         }
         // the game's planning defines (mod-aware), once a run; asked again a game day later while
         // no answer came
-        if self.mem.planning.as_ref().is_none_or(|f| !f.read) && self.mem.defines_asked.is_none_or(|h| pic.hour - h >= DAY) {
-            out.push(("hoi4_defines".into(), json!({"names": ops::PLANNING_DEFINES})));
+        if (self.mem.planning.as_ref().is_none_or(|f| !f.read) || !self.mem.ground_read) && self.mem.defines_asked.is_none_or(|h| pic.hour - h >= DAY) {
+            let names: Vec<&str> = ops::PLANNING_DEFINES.iter().chain(super::odds::GROUND_DEFINES.iter()).copied().collect();
+            out.push(("hoi4_defines".into(), json!({"names": names})));
         }
         if self.mem.weather_day.is_none_or(|d| pic.hour - d >= DAY) {
             let axis: BTreeSet<u32> = self
@@ -498,6 +502,23 @@ impl UnitsLane {
             return rep;
         }
         let fp = FrontParams::from_plan(plan);
+        // the odds' ground rules from the game's defines (a mod changes them); vanilla only
+        // until a defines read answers, and a row says which is in use
+        if !self.mem.ground_read {
+            let body = pic.extra_of("hoi4_defines").next();
+            if body.is_some() || !self.mem.ground_said {
+                let (r, used) = GroundRules::from_read(body);
+                rep.records.push(json!({"kind": "ground_rules", "hour": hour, "source": if body.is_some() { "defines" } else { "vanilla" }, "defines": used,
+                    "reason": if body.is_some() { "the odds' ground rules from the game's defines as read (vanilla only where the read answered null)" }
+                        else { "no defines read answered yet: the vanilla ground rules until one does" }}));
+                self.rules = r;
+                self.mem.ground_read = body.is_some();
+                self.mem.ground_said = true;
+                if body.is_none() && self.defines_requested(pic) {
+                    self.mem.defines_asked = Some(hour);
+                }
+            }
+        }
         let mut m = FrontModel::build(&w, &self.book, &fp, &self.rules);
         // guard intents: the segments facing those countries are held at their war need now
         if !self.guards.is_empty() {
@@ -746,6 +767,11 @@ impl UnitsLane {
                 "moved": a.moved, "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
                 "assumptions": {"hold_confidence": fp.hold_confidence, "quota_hysteresis": ap.quota_hysteresis,
                 "threat_from_enemy_reader": !w.threat.is_empty(), "caps": caps.as_ref().map(|c| c.len())}}));
+            for f in &a.faults {
+                let mut f = f.clone();
+                f["hour"] = json!(hour);
+                rep.records.push(f);
+            }
             for r in &a.raised {
                 rep.records.push(json!({"kind": "screen_raised", "hour": hour, "border": r["key"], "tag": r["tag"], "keeps": r["keeps"], "was": r["was"],
                     "enemy": r["enemy"], "reason": "the threat on a screened border grew: it pulls back what it needs from the operation"}));
