@@ -768,6 +768,10 @@ impl UnitsLane {
                 }
             }
             let mut go = go_of(&op.go, &w, plan, &op.id);
+            // the plan's own condition, before readiness waits: an operation waiting for it owns nothing
+            if let Some(row) = op.note_execute(go, hour) {
+                rep.records.push(row);
+            }
             if op.phase == Phase::Prepare && self.mem.directives.waits(&op.id) {
                 go = Some(false);
             }
@@ -885,13 +889,13 @@ impl UnitsLane {
         // allocation: re-run on a material change, a changed claim set, new divisions or a day
         let mut ap = AllocParams::from_plan(plan);
         // the operation's enemies (preparing or running): their borders get what the objective needs
-        ap.focus = self.mem.ops.iter().filter(|o| o.owns() && o.kind == super::ops::Kind::Land && !o.side).flat_map(|o| o.enemies.iter().cloned()).collect();
+        ap.focus = ops::alloc_focus(&self.mem.ops, &w);
         if let Some((friendly, goals)) = &self.mem.sides {
             ap.friendly = friendly.clone();
             ap.planned_war = goals.clone();
         }
         ap.planned_war.extend(ops::declared_enemies(plan));
-        ap.planned_war.extend(self.mem.ops.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().cloned()));
+        ap.planned_war.extend(self.mem.ops.iter().filter(|o| o.owns() || o.waits_to_execute()).flat_map(|o| o.enemies.iter().cloned()));
         self.mem.directives.alloc(&mut ap);
         let rerun = match &self.mem.alloc {
             None => true,
