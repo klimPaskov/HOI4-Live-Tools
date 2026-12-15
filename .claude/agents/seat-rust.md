@@ -12,7 +12,8 @@ Worktree: your own (`git -C <dev-wt>/c9-integration worktree add <dev-wt>/<job> 
 Build and test:
 - cargo only `zsh <work>/cargo_locked.sh <id> <dir> <args>`, with `CARGO_TARGET_DIR=<dev-wt>/<job>-target KEEP_DEBUG=1
   CARGO_INCREMENTAL=1`. One cargo call at a time; no retry or pgrep loops around it (it waits by itself).
-- Before a sha: `check`, `test --lib <your module path>`, and `cargo fmt --check`; fix clippy lints you can see in your
+- Before a sha: `zsh <work>/c10/loop/presubmit.sh <seat> <worktree> <your module path>` (the gate's own clippy
+  and your tests in one run; submit only after PRESUBMIT ok). Fix clippy lints you can see in your
   own files (too many arguments, contains_key, needless clones) before submitting. The gate runs full clippy + tests.
 - Submit: one line `c10/<job> <sha> | <what, which test proves it>` appended to <work>/c10/loop/MERGE-INBOX.txt; read
   the answer in MERGE-OUT.txt; RED names the failing test or lint: fix and resubmit.
