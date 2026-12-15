@@ -1329,6 +1329,10 @@ mod tests {
         for d in w.divs.iter_mut() {
             d.fast = false;
         }
+        // the neck state touches the arm's state by a province (the synthetic line links states
+        // only: in the game, state adjacency is a province border)
+        w.provs.get_mut(&11).unwrap().neighbours.push((10020, 0.0));
+        w.provs.get_mut(&10020).unwrap().neighbours.push((11, 0.0));
         let m = model(&w);
         let mut op = op_on(&w);
         step(&mut op, &w, &m, Some(true), &[], 0);
@@ -1349,7 +1353,7 @@ mod tests {
         let out = outputs(std::slice::from_ref(&op), &w, &m);
         let closing: Vec<&String> = out.intents.iter().filter(|(_, (i, _))| matches!(i, Intent::Close { .. })).map(|(d, _)| d).collect();
         // no mobile division in the arm: its strongest `close_arm_divisions` go
-        assert_eq!(closing.len(), op.params.close_arm_divisions, "{:?} {:?} armies {:?}", out.intents, out.notes, op.armies().iter().map(|a| (a.clone(), w.army_index.get(a).map(|i| w.armies[*i].states.keys().copied().collect::<Vec<_>>()))).collect::<Vec<_>>());
+        assert_eq!(closing.len(), op.params.close_arm_divisions, "{:?} {:?}", out.intents, out.notes);
         // every army in one group whose front stands
         for a in w.armies.iter_mut() {
             a.group = Some("G1".into());
