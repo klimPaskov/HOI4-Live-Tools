@@ -31,6 +31,10 @@ construction_fallback_any_own_state, vp_targets, training_rules, stockpile_targe
 Rules:
 * choose from the menus; every number you write comes from a menu or the state, never from memory;
 * fix what the triggers name first; keep the default pick unless you can say why another option is better;
+* "war" is the war as read now: an enemy listed capitulated is beaten (never plan to finish it), "idle" counts the
+  divisions at war standing next to no enemy and in no executing plan, "fronts" the own and enemy divisions per
+  hostile neighbour, "operations" each plan operation's phase and due state; own_surrender near its limit loses
+  the war;
 * never list again what the state shows done; keep the ids of items you do not change;
 * never re-propose what the ledger shows failed or refused: its "why" holds the validator's error lines; answer
   them or choose another way;
@@ -263,6 +267,14 @@ MILITARY_ROWS = ("shape", "operation", "invasion", "invasion_assess", "odds", "o
                  "encirclement", "front")
 
 
+def record_path(run_dir):
+    """The runtime's decision record: RUN/decision_record.jsonl in a live run, RUN/full/ in a kept bed copy."""
+    for p in (os.path.join(run_dir, "decision_record.jsonl"), os.path.join(run_dir, "full", "decision_record.jsonl")):
+        if os.path.exists(p):
+            return p
+    return os.path.join(run_dir, "decision_record.jsonl")
+
+
 def military_view(snap, run_dir=None, rows=8):
     """The military picture, compact: the snapshot's war parts, the last decision rows of the operation layer
     (shape chosen with value and runner-up, invasion assessments, odds, overrules) from RUN/full/decision_record.jsonl,
@@ -273,6 +285,8 @@ def military_view(snap, run_dir=None, rows=8):
         try:
             with open(os.path.join(run_dir, "planner", "strategy", "picture.json"), encoding="utf-8") as f:
                 rp = (json.load(f) or {}).get("picture") or {}
+            if not isinstance(rp, dict):
+                raise ValueError("picture is not an object")   # a record row that kept only the picture's size
             out.update({k: rp[k] for k in MILITARY_SNAP if k not in out and rp.get(k) not in (None, [], {})})
         except (OSError, ValueError, AttributeError):
             pass
@@ -280,12 +294,14 @@ def military_view(snap, run_dir=None, rows=8):
     if econ:
         out["economy"] = econ
     if run_dir:
-        path = os.path.join(run_dir, "full", "decision_record.jsonl")
+        path = record_path(run_dir)
         try:
             with open(path, "rb") as f:
                 f.seek(0, 2)
-                f.seek(max(0, f.tell() - 200000))
-                tail = f.read().decode("utf-8", "replace").splitlines()[1:]
+                start = max(0, f.tell() - 200000)
+                f.seek(start)
+                # the first line is cut only when the read starts inside the file
+                tail = f.read().decode("utf-8", "replace").splitlines()[1 if start else 0:]
             got = []
             for line in reversed(tail):
                 try:
@@ -294,8 +310,9 @@ def military_view(snap, run_dir=None, rows=8):
                     continue
                 kind = str(r.get("kind") or r.get("by") or "")
                 if any(m in kind for m in MILITARY_ROWS):
-                    got.append({k: r.get(k) for k in ("day", "date", "by", "kind", "object", "rule", "choice", "value",
-                                                       "runner_up", "why") if r.get(k) is not None})
+                    got.append({k: r.get(k) for k in ("day", "date", "hour", "by", "kind", "object", "operation",
+                                                       "rule", "choice", "from", "chosen", "value", "runner_up",
+                                                       "why", "reason") if r.get(k) is not None})
                 if len(got) >= rows:
                     break
             if got:

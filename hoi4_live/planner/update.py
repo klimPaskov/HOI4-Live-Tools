@@ -170,6 +170,8 @@ class Updater:
         self.offers = None      # what the game offers now (offers.read), set by the worker for urgent updates
         self.retries = {}       # trigger id -> model answers it went without (no patch), retried up to MAX_RETRIES
         self.health = read_json(os.path.join(self.dir, "health.json")) or {}
+        self.now = None         # the game state as read now (the worker's StateBuilder.snapshot): the stale guard
+        self.reask = []         # triggers whose model answer came back stale: the worker asks the model again
         import threading
         self._count_lock = threading.Lock()
 
@@ -402,6 +404,16 @@ class Updater:
         if patch.get("war_shifts") or patch.get("war_held"):
             # a war moved by the drift is a measured decision: days per declaration, and those held at latest
             record.update(war_shifts=patch.get("war_shifts") or {}, war_held=patch.get("war_held") or [])
+        if patch.get("reasons"):
+            # every moved declaration with its reason row: which checkpoint or focus ran late, required vs measured
+            # (RUN/planner/date_moves.jsonl; adapt.shift moves none without one)
+            record["declaration_moves"] = patch["reasons"]
+            try:
+                with open(os.path.join(self.dir, "date_moves.jsonl"), "a", encoding="utf-8") as f:
+                    for r in patch["reasons"]:
+                        f.write(json.dumps(dict(r, update=entry.get("update")), ensure_ascii=False) + "\n")
+            except OSError:
+                pass
         entry["proposals"].append(record)
         # the re-plan comes from what the game offers or refuses now: the game judges it (offers, refusals), with the
         # shape and the invariants; not the planning tools, whose simulation from the scenario start cannot judge a
@@ -502,6 +514,45 @@ class Updater:
                   "round.", ""]
         return "\n".join(lines)
 
+    def _now(self, snap):
+        """The state as read now; the packet's own snapshot when no live reader is bound (a replay, a test)."""
+        if self.now is None:
+            return snap
+        try:
+            cur = self.now()
+        except Exception:  # noqa: BLE001 - a read in progress: judge against the packet's state
+            return snap
+        return cur if isinstance(cur, dict) and cur.get("day") is not None else snap
+
+    def _stale(self, entry, record, snap, patch, triggers, at):
+        """The stale-answer guard (CAMP39: an answer built on 1939.09.03 went in about 150 game days later and wrote
+        "finish Poland" after Poland capitulated). The answer's premises are checked against the state read now; an
+        answer that no longer fits is not applied: its reasons go in the record and its triggers go back to the model
+        (the worker asks again at once). The game never waits for this. True when stale."""
+        from . import warfacts as wf
+        from .triggers import SCHEDULE
+        plan, _sha = self.store.read()
+        cur = self._now(snap)
+        lat = entry.setdefault("latency", {})
+        if isinstance(cur.get("day"), int) and isinstance(snap.get("day"), int):
+            lat["packet_to_%s_days" % at] = cur["day"] - snap["day"]
+            lat["game_days"] = cur["day"] - snap["day"]
+        rule = wf.rules(plan)["stale_answer_days"]
+        max_days = rule if isinstance(rule, (int, float)) else SCHEDULE["war" if snap.get("wars") else "peace"]
+        why = wf.premises(snap, cur, patch, max_days)
+        if not why:
+            return False
+        record["result"] = "stale: %s" % "; ".join(w["why"] for w in why)[:400]
+        record["stale"] = dict(at=at, packet_date=snap.get("date"), now_date=cur.get("date"), max_days=max_days,
+                               premises=why)
+        entry["stale"] = record["stale"]
+        self.ledger.add(snap.get("day"), "update", "%s:%s" % (entry["folder"], record.get("proposer")), "stale",
+                        record["result"][:900])
+        known = {t["id"] for t in self.reask}
+        self.reask += [dict(t, why="%s (asked again: %s)" % (t.get("why"), why[0]["premise"]))
+                       for t in triggers if t["id"] not in known]
+        return True
+
     def _model(self, entry, folder, got, escalated, snap, triggers, menus, done, dear):
         """Apply the model's answer op by op on the plan in force now, one repair round for the refused ops, a
         re-apply without a model call when the plan changed under it."""
@@ -512,6 +563,8 @@ class Updater:
         record = dict(info, proposer=self.proposer.name, summary=patch.get("summary"),
                       ops=len(patch.get("ops") or []))
         entry["proposals"].append(record)
+        if self._stale(entry, record, snap, patch, triggers, "answer"):
+            return
         if patch.get("directives") or patch.get("memory"):
             self._strategic(entry, record, patch, snap, triggers, menus, done)
         if not patch.get("ops"):
@@ -568,6 +621,10 @@ class Updater:
                                                                                  and r["ok"])
                                                        if any(r.get("repair") for r in results) else "")
             accepted["summary"] = accepted.get("summary") or patch.get("summary")
+            if self._stale(entry, record, snap, patch, triggers, "apply"):
+                record.pop("_suffix", None)
+                entry["latency"]["model_apply_s"] = round(self.clock() - t0, 2)
+                return
             if not self._store(entry, record, self.proposer.name, accepted, candidate, sha, report["partial"], snap):
                 # the plan changed under the answer (the executor, the stage, another update): the accepted ops
                 # again on the plan in force, no model call
@@ -625,6 +682,15 @@ class Updater:
         mil = pk.military_view(snap, self.run_dir)
         if mil:
             packet["military"] = mil
+        # the war as it is now: capitulations with their date, own and enemy surrender, fronts, idle divisions at war,
+        # the plan's operations with their phase and due state (warfacts.view)
+        from . import warfacts as wf
+        if getattr(self, "_phases", None) is None:
+            self._phases = wf.PhaseReader()
+        war = wf.view(plan, snap, self._phases.read(pk.record_path(self.run_dir)))
+        if war:
+            packet["war"] = war
+            write_json(os.path.join(self.dir, "war.json"), war)    # the strategist's stage packet reads it
         packet["strategic"] = sg.view(self.run_dir, plan)
         write_json(os.path.join(folder, "packet.full.json"), packet)
         self._full_packet = packet
@@ -688,11 +754,13 @@ class Updater:
                                        ok=got.get("patch") is not None, critical=dear)
                 if isinstance(got.get("patch"), dict):
                     self._model(entry, folder, got, escalated, snap, triggers, menus, done, dear)
-                    # the events are answered (a failed answer is not: its triggers are retried)
-                    wk.called(wmem, snap.get("day"), wevents, closed=any(
-                        str(p.get("result", "")).startswith("applied") for p in entry["proposals"]
-                        if p.get("proposer") == self.proposer.name) or None)
-                    write_json(wpath, wmem)
+                    # the events are answered (a failed answer is not: its triggers are retried; a stale one is
+                    # asked again, so it does not count as asked)
+                    if not entry.get("stale"):
+                        wk.called(wmem, snap.get("day"), wevents, closed=any(
+                            str(p.get("result", "")).startswith("applied") for p in entry["proposals"]
+                            if p.get("proposer") == self.proposer.name) or None)
+                        write_json(wpath, wmem)
                     if entry.get("request"):
                         entry["request"]["answered"] = any(str(p.get("result", "")).startswith("applied")
                                                            for p in entry["proposals"] if p.get("proposer") ==

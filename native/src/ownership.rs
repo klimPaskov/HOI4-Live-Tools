@@ -78,7 +78,7 @@ pub const FAMILIES: &[Family] = &[
     Family { name: "army", tools: &crate::plan_run::UNITS_LANE_ORDERS, core_lane: "units", when: CoreWhen::UnitsHosted, tick_lane: "war" },
     Family { name: "research", tools: &["hoi4_research_start", "hoi4_research_cancel"], core_lane: "research", when: CoreWhen::Core, tick_lane: "research" },
     Family { name: "construction", tools: &["hoi4_construction_add", "hoi4_construction_remove", "hoi4_construction_move"], core_lane: "construction", when: CoreWhen::Core, tick_lane: "construction" },
-    Family { name: "factories", tools: &["hoi4_production_set", "hoi4_production_add", "hoi4_production_remove"], core_lane: "factories", when: CoreWhen::CoreNoProductionRows, tick_lane: "production" },
+    Family { name: "factories", tools: &["hoi4_production_set", "hoi4_production_add", "hoi4_production_remove"], core_lane: "factories", when: CoreWhen::Core, tick_lane: "production" },
     Family { name: "dockyards", tools: &["hoi4_naval_production_add", "hoi4_naval_production_set", "hoi4_naval_production_remove"], core_lane: "dockyards", when: CoreWhen::CoreNoProductionRows, tick_lane: "naval_queue" },
     Family { name: "training", tools: &["hoi4_train", "hoi4_deploy_locations"], core_lane: "training", when: CoreWhen::Core, tick_lane: "training" },
     Family { name: "decisions", tools: &["hoi4_decision_take"], core_lane: "decisions", when: CoreWhen::Core, tick_lane: "decisions" },
@@ -182,17 +182,17 @@ pub const DOMAINS: &[Domain] = &[
         reason: "moves divisions of an army: the units lane moves the armies it plans",
         gap: "divisions pulled off a supply-overdrawn area to provinces with supply room (hoi4_army_move with divisions): the units lane's supply reads must pull them" },
     // the core's factories pool: one decider of the military factories
-    Domain { lane: "factories", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+    Domain { lane: "factories", owner: "core:factories", when: CoreWhen::Core, ruling: Competing,
         sends: &["hoi4_production_add", "hoi4_production_set"],
         reason: "gives free military factories to lines: the factories pool allocates them", gap: "" },
-    Domain { lane: "production", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+    Domain { lane: "production", owner: "core:factories", when: CoreWhen::Core, ruling: Competing,
         sends: &["hoi4_production_add", "hoi4_production_set", "hoi4_production_remove"],
         reason: "the plan's production lines: the factories pool allocates the lines", gap: "" },
-    Domain { lane: "balance", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+    Domain { lane: "balance", owner: "core:factories", when: CoreWhen::Core, ruling: Competing,
         sends: &["hoi4_production_add", "hoi4_production_set"],
         reason: "feeds free military factories by need: the factories pool ranks the same needs (what nothing makes, the fielded divisions' shortfall, the drained stocks' days of cover)",
         gap: "" },
-    Domain { lane: "stockpile", owner: "core:factories", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+    Domain { lane: "stockpile", owner: "core:factories", when: CoreWhen::Core, ruling: Competing,
         sends: &["hoi4_production_add", "hoi4_production_set"],
         reason: "gives idle military factories to the equipment lowest below its cover: the factories pool ranks the same covers",
         gap: "waking the player when a cover is critical and no factory is idle" },
@@ -429,8 +429,10 @@ mod tests {
         assert!(check("core:units", "hoi4_army_front", HOSTED).is_ok());
         assert_eq!(owner_of("hoi4_research_start", HOSTED).as_deref(), Some("core:research"));
         let rows = Facts { production_rows: true, ..HOSTED };
-        assert_eq!(owner_of("hoi4_production_set", rows).as_deref(), Some("tick:production"));
-        assert!(check("core:factories", "hoi4_production_set", rows).is_err());
+        // the plan's production rows are the factories pool's prior: the core still decides
+        assert_eq!(owner_of("hoi4_production_set", rows).as_deref(), Some("core:factories"));
+        assert!(check("tick:production", "hoi4_production_set", rows).is_err());
+        assert_eq!(owner_of("hoi4_naval_production_add", rows).as_deref(), Some("tick:naval_queue"));
         let none = Facts::default();
         for f in FAMILIES {
             for t in f.tools {
@@ -483,7 +485,8 @@ mod tests {
         assert_eq!(switched_off("air_plan", HOSTED).map(|d| d.owner), Some("core:air"), "the core's air lane flies the missions");
         assert!(switched_off("war", HOSTED).is_none(), "a lane with its own family runs");
         let rows = Facts { production_rows: true, ..HOSTED };
-        assert!(switched_off("stockpile", rows).is_none(), "the plan's rows keep production with the tick");
+        assert_eq!(switched_off("stockpile", rows).map(|d| d.owner), Some("core:factories"), "one writer of military lines, rows or not");
+        assert!(switched_off("dockyards", rows).is_none(), "the plan's rows keep the dockyards with the tick");
         assert!(delegate_of("naval_queue", rows).is_none());
         let no_units = Facts { units_hosted: false, ..HOSTED };
         assert!(switched_off("idle_armies", no_units).is_none());
