@@ -1412,7 +1412,7 @@ fn war_bed_the_speed_held_steps_down_while_the_core_falls_behind_and_back_up_wit
     for (h, adv, ms) in rows {
         avg = 0.7 * avg + 0.3 * adv as f64;
         p.cycle(ms);
-        let k = KeepUp { cycle_ms: p.cycle_ms, hours_a_row: avg, queue_age: 0, queue_tolerance: 6, stale_cut: 0,
+        let k = KeepUp { cycle_ms: p.cycle_ms, advanced: adv, hours_a_row: avg, hours_allowed: 0.0, queue_age: 0, queue_tolerance: 6, stale_cut: 0,
             post_age: if h < 60791212 { h - 60791052 } else { 0 } };
         if let Some(c) = p.keep_up(h, Some(4), false, &k) {
             choices.push((h, c));
@@ -1421,7 +1421,7 @@ fn war_bed_the_speed_held_steps_down_while_the_core_falls_behind_and_back_up_wit
     assert!(!choices.is_empty());
     let (h, first) = &choices[0];
     assert_eq!((first["from"].clone(), first["to"].clone()), (json!(5), json!(4)), "{first}");
-    assert!(*h <= 60791209, "three rows behind: {h}");
+    assert!(*h <= 60791223, "a window of rows behind: {h}");
     assert!(first["why"].as_str().unwrap().contains("behind"));
     assert!(p.held.unwrap() < 4, "{:?}", p.held);
     // the writer asks the held speed, not the plan's top
@@ -1436,7 +1436,7 @@ fn war_bed_the_speed_held_steps_down_while_the_core_falls_behind_and_back_up_wit
     }
     let mut up = None;
     for h in 60791430..60791500 {
-        let k = KeepUp { cycle_ms: p.cycle_ms, hours_a_row: 1.0, queue_tolerance: 6, ..Default::default() };
+        let k = KeepUp { cycle_ms: p.cycle_ms, advanced: 1, hours_a_row: 1.0, queue_tolerance: 6, ..Default::default() };
         if let Some(c) = p.keep_up(h, Some(p.held.unwrap()), false, &k) {
             up = Some((h, c));
             break;
@@ -1447,4 +1447,78 @@ fn war_bed_the_speed_held_steps_down_while_the_core_falls_behind_and_back_up_wit
     assert!(h - 60791430 >= SLACK_HOURS);
     // paused: no judgement at all
     assert!(p.keep_up(60791600, Some(4), true, &KeepUp::default()).is_none());
+}
+
+/// ONE SLOW ROW IS NO TREND, cut from the q81 France bed (MXW-GER40-france, 1.20.2, 1940.05.01):
+/// rows (hour, game hours covered, ms, the outbox's oldest wait, orders cut stale). The game hour
+/// lasted about 80 ms at 5, 147 at 4, 200 at 3, 300 at 2, 1900 at 1. The core saw nearly every hour;
+/// one 2 s picture (60797305, 9 hours covered) and one long post (the outbox waited up to 12 game
+/// hours) took the old rule from 5 to 1 within 30 game hours (each slow row was counted three
+/// times by the smoothed average), and the bed ran at 7.9 s a game day against 2.5 at 5. Now the
+/// speed held never leaves the two fastest speeds on these rows.
+#[test]
+fn france_bed_one_slow_picture_or_post_never_drags_the_speed_down() {
+    let rows: &[(GameHour, GameHour, f64, GameHour, usize)] = &[(60797287,6,321.,0,0),(60797291,4,230.,0,0),(60797294,3,238.,3,0),(60797298,4,150.,7,0),(60797299,1,122.,8,0),(60797300,1,125.,9,0),(60797301,1,143.,10,0),(60797302,1,99.,11,0),(60797303,1,120.,12,0),(60797304,1,167.,10,1),(60797305,1,2025.,11,0),(60797314,9,984.,0,7),(60797318,4,195.,0,0),(60797319,1,182.,1,0),(60797320,1,166.,2,0),(60797321,1,354.,3,0),(60797322,1,146.,0,0),(60797323,1,159.,0,0),(60797324,1,97.,0,0),(60797325,1,92.,0,0),(60797326,1,49.,0,0),(60797327,1,168.,0,0),(60797328,1,163.,0,0),(60797329,1,139.,0,0),(60797330,1,186.,0,0),(60797331,1,150.,0,0),(60797332,1,115.,0,0),(60797353,1,292.,0,0),(60797354,1,173.,0,0),(60797355,1,96.,0,0),(60797356,1,111.,1,0),(60797357,1,70.,2,0),(60797358,1,80.,3,0),(60797359,1,113.,4,0),(60797360,1,134.,5,0),(60797361,1,122.,6,0),(60797362,1,293.,4,2),(60797363,1,70.,5,0),(60797364,1,108.,0,0),(60797365,1,243.,0,0),(60797371,1,489.,0,0),(60797378,1,463.,0,0),(60797380,2,281.,0,0),(60797395,1,449.,0,0),(60797399,4,603.,0,0),(60797404,5,542.,0,0),(60797408,4,259.,0,0),(60797410,2,351.,0,0),(60797413,3,333.,0,0),(60797414,1,299.,0,0),(60797416,2,385.,0,0),(60797417,1,139.,0,0),(60797418,1,314.,0,0),(60797419,1,196.,0,0),(60797450,1,126.,1,0),(60797451,1,93.,2,0),(60797452,1,196.,3,0),(60797453,1,187.,4,0),(60797454,1,89.,5,0),(60797455,1,83.,6,0),(60797456,1,59.,0,1),(60797457,1,187.,0,0)];
+    let mut p = SpeedPolicy::default();
+    let t0 = Instant::now();
+    for (s, ms) in [(4u8, 80u64), (3, 147), (2, 200), (1, 300), (0, 1900)] {
+        p.observe(1000, Some(s), false, t0);
+        p.observe(1010, Some(s), false, t0 + std::time::Duration::from_millis(10 * ms));
+    }
+    let mut lowest = 4;
+    for &(h, adv, ms, wait, stale) in rows {
+        p.cycle(ms);
+        // a war bed: army orders decided every hour (tolerance 6: a row may cover 3 hours)
+        let k = KeepUp { cycle_ms: p.cycle_ms, advanced: adv, hours_a_row: adv as f64, hours_allowed: 3.0, queue_age: wait,
+            queue_tolerance: 6, stale_cut: stale, post_age: 0 };
+        let held = p.held.unwrap_or(4);
+        if let Some(c) = p.keep_up(h, Some(held), false, &k) {
+            assert!(c["why"].as_str().is_some_and(|w| !w.is_empty()), "{c}");
+        }
+        lowest = lowest.min(p.held.unwrap());
+    }
+    assert!(lowest >= 3, "the speed held fell to {} on single slow rows", lowest + 1);
+    // a trend is still a trend: rows covering 5 game hours, row after row, step it down
+    let mut q = SpeedPolicy::default();
+    q.observe(1000, Some(4), false, t0);
+    q.observe(1010, Some(4), false, t0 + std::time::Duration::from_millis(800));
+    let mut down = None;
+    for h in 0..KEEP_UP_WINDOW as GameHour {
+        q.cycle(240.0);
+        let k = KeepUp { cycle_ms: q.cycle_ms, advanced: 5, hours_a_row: 5.0, hours_allowed: 3.0, queue_tolerance: 6, ..Default::default() };
+        down = down.or(q.keep_up(60797000 + 3 * h, Some(4), false, &k));
+    }
+    assert_eq!(down.expect("a step down")["to"], json!(4));
+}
+
+/// The step up predicts the next speed from the core's own work, not from the same-hour looks a
+/// slow speed adds: at speed 1 (1.9 s an hour) a core of 150 ms an hour goes up after the slack
+/// hours.
+#[test]
+fn a_light_core_at_the_slowest_speed_steps_up_after_the_slack_hours() {
+    let mut p = SpeedPolicy::default();
+    let t0 = Instant::now();
+    p.observe(1000, Some(0), false, t0);
+    p.observe(1010, Some(0), false, t0 + std::time::Duration::from_millis(19_000));
+    p.held = Some(0);
+    let mut up = None;
+    for h in 0..(SLACK_HOURS + CHANGE_DWELL_HOURS + 2) {
+        p.cycle(150.0);
+        let k = KeepUp { cycle_ms: p.cycle_ms, advanced: 1, hours_a_row: 1.0, queue_tolerance: 6, ..Default::default() };
+        up = up.or(p.keep_up(60797000 + h, Some(0), false, &k));
+    }
+    assert_eq!(up.expect("a step up")["to"], json!(2));
+}
+
+/// The hours a row may cover follow the work decided lately: army orders within a game day allow
+/// 3, the economy's alone 12, nothing decided lately the floor of 2.
+#[test]
+fn the_hours_a_row_may_cover_follow_the_kinds_decided_within_a_day() {
+    let mut kinds = BTreeMap::new();
+    assert_eq!(hours_allowed(&kinds, 1000), KEEP_UP_HOURS);
+    kinds.insert("other", 990);
+    assert_eq!(hours_allowed(&kinds, 1000), 12.0);
+    kinds.insert("army", 980);
+    assert_eq!(hours_allowed(&kinds, 1000), 3.0);
+    assert_eq!(hours_allowed(&kinds, 980 + DAY), 12.0, "the army order is a day old");
 }
