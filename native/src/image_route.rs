@@ -840,7 +840,9 @@ pub fn snapshot(
     let waiting = pending().len();
     if wanted.contains(&"orders") || waiting > 0 || pending().has_delivered() {
         let st = Instant::now();
-        let body = judge_pending(img.generation, img.date_raw, call);
+        // the verdicts go only to a requester that asked for the orders section (each exactly once); another
+        // picture still looks at the waiting orders but leaves their verdicts for it
+        let body = judge_pending_for(img.generation, img.date_raw, call, wanted.contains(&"orders"));
         sec_ms.insert("orders".into(), json!(ms(st)));
         let changed = body["verdicts"].as_array().is_some_and(|v| !v.is_empty());
         sections.insert(
@@ -1510,6 +1512,7 @@ impl PendingTable {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0.clear();
         g.1.clear();
+        deferred().lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
     fn put(&self, p: Pending) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1580,6 +1583,31 @@ pub fn judge_pending(
     hour: i32,
     call: &dyn Fn(&str, &Value) -> Result<Value>,
 ) -> Value {
+    judge_pending_for(generation, hour, call, true)
+}
+
+/// Pictures without the orders section that found verdicts waiting and left them for the requester that asks for
+/// them (a verdict is never handed to a requester that did not ask: `verdicts_to_non_owner` stays 0).
+static HELD_FOR_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TO_NON_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The orders whose last look was skipped for a held input controller: (tool, game hour of the first skip) by
+/// joined request id. The orders section lists them as `deferred_looks`, a sign that the order is being looked at
+/// and its verdict follows once the controller is free.
+fn deferred() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, (String, i32)>> {
+    static D: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String, (String, i32)>>> =
+        std::sync::OnceLock::new();
+    D.get_or_init(Default::default)
+}
+
+/// `judge_pending` for one picture: `owner` when the requester asked for the orders section (it alone takes the
+/// verdicts).
+pub fn judge_pending_for(
+    generation: u64,
+    hour: i32,
+    call: &dyn Fn(&str, &Value) -> Result<Value>,
+    owner: bool,
+) -> Value {
     let table = pending();
     for p in table.take_due(generation) {
         let last = p.hour.is_some_and(|h| hour >= h + 2);
@@ -1597,11 +1625,20 @@ pub fn judge_pending(
             image::with_look_may_skip(true, || image::with_verdict_mode(mode, || call(&p.tool, &p.args)))
         });
         let took = ms(t);
-        if out.as_ref().is_ok_and(|v| v.get("look_skipped").is_some()) {
+        let skipped = out.as_ref().is_ok_and(|v| v.get("look_skipped").is_some());
+        if !skipped {
+            deferred().lock().unwrap_or_else(|e| e.into_inner()).remove(&p.joined_id);
+        }
+        if skipped {
             SKIPPED_LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if p.hour.is_some_and(|h| hour >= h + LOOK_SKIP_HOURS) {
                 SKIPPED_LATE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
+            deferred()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(p.joined_id.clone())
+                .or_insert((p.tool.clone(), hour));
             table.back(Pending { generation, hour: p.hour.or(Some(hour)), ..p });
             continue;
         }
@@ -1632,8 +1669,24 @@ pub fn judge_pending(
         stamp_verdict(&mut r, p.posted_ms, crate::stage_settle::now_ms(), p.hour.map(|h| hour - h));
         table.deliver(r);
     }
-    json!({"verdicts": table.delivered(), "waiting": table.len(), "looks_skipped": skipped_looks(),
-        "looks_skipped_late": SKIPPED_LATE.load(std::sync::atomic::Ordering::Relaxed)})
+    let verdicts = if owner {
+        table.delivered()
+    } else {
+        if table.has_delivered() {
+            HELD_FOR_OWNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Vec::new()
+    };
+    let deferred_looks: Vec<Value> = deferred()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(id, (tool, since))| json!({"request_id": id, "tool": tool, "since_hour": since}))
+        .collect();
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    json!({"verdicts": verdicts, "waiting": table.len(), "looks_skipped": skipped_looks(),
+        "looks_skipped_late": SKIPPED_LATE.load(relaxed), "deferred_looks": deferred_looks,
+        "verdicts_held_for_owner": HELD_FOR_OWNER.load(relaxed), "verdicts_to_non_owner": TO_NON_OWNER.load(relaxed)})
 }
 
 /// A verdict's post-to-verdict time (`posted_ms`, `post_to_verdict_ms`, game hours from the post) and its
@@ -2038,6 +2091,48 @@ mod tests {
         // the controller let go: the next picture's look settles it
         let free = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Verified"}})) };
         assert_eq!(mine(&judge_pending(g + 4, 11 + LOOK_SKIP_HOURS, &free)), 1);
+    }
+
+    #[test]
+    fn a_verdict_goes_only_to_the_requester_that_asks_for_orders_exactly_once() {
+        let _one = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        let args: Map<String, Value> =
+            serde_json::from_value(json!({"lease_token":"l","request_id":"ow",
+            "orders":[{"id":"m1","tool":"hoi4_army_detach","args":{"army":"X","divisions":["d"]}},
+                      {"id":"m2","tool":"hoi4_army_detach","args":{"army":"Y","divisions":["e"]}}]}))
+            .unwrap();
+        let post = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Posted"}})) };
+        orders(&args, &post).unwrap();
+        let g = image::store().generation();
+        let mine = |v: &Value| {
+            v["verdicts"].as_array().unwrap().iter().filter(|v| v["request_id"].as_str().is_some_and(|r| r.starts_with("ow:"))).count()
+        };
+        let skip_m2 = |_: &str, a: &Value| -> Result<Value> {
+            if a["army"] == "Y" && image::look_may_skip() {
+                Ok(json!({"status":"Posted","look_skipped":"held"}))
+            } else {
+                Ok(json!({"receipt":{"status":"Verified"}}))
+            }
+        };
+        // a picture of another requester (no orders section) looks first: it judges m1 but hands nothing over,
+        // and m2's skipped look is listed as deferred
+        let other = judge_pending_for(g + 1, 20, &skip_m2, false);
+        assert_eq!(mine(&other), 0, "a requester that did not ask takes no verdict");
+        assert!(other["deferred_looks"].as_array().unwrap().iter().any(|d| d["request_id"] == "ow:m2"));
+        assert_eq!(other["verdicts_to_non_owner"], 0);
+        // the owner's picture, interleaved: it gets m1 once; m2 still deferred
+        let owner = judge_pending_for(g + 2, 21, &skip_m2, true);
+        assert_eq!(mine(&owner), 1);
+        assert!(owner["deferred_looks"].as_array().unwrap().iter().any(|d| d["request_id"] == "ow:m2"));
+        // another non-owner picture with the controller free judges m2 and keeps it for the owner
+        let free = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Verified"}})) };
+        let other2 = judge_pending_for(g + 3, 22, &free, false);
+        assert_eq!(mine(&other2), 0);
+        assert!(other2["verdicts_held_for_owner"].as_u64().unwrap() >= 1);
+        assert!(!other2["deferred_looks"].as_array().unwrap().iter().any(|d| d["request_id"] == "ow:m2"));
+        let owner2 = judge_pending_for(g + 4, 23, &free, true);
+        assert_eq!(mine(&owner2), 1, "m2 reaches the owner");
+        assert_eq!(mine(&judge_pending_for(g + 5, 24, &free, true)), 0, "each verdict once");
     }
 
     #[test]
