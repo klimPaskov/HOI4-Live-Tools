@@ -44,6 +44,43 @@ PEACE_STEP_DAYS = 7
 TREND_DAYS = 14
 HORIZON_DAYS = 30
 
+# The thresholds the signals judge by are the plan's own keys (signal_rules, plan.schema.json), read by rules(); a
+# plan that sets none gets these. Each key is read here and only here.
+RULES_KEY = "signal_rules"
+DEFAULT_RULES = {
+    "idle_factories": 1,        # military factories off their lines before "add lines" is suggested
+    "idle_divisions": 1,        # divisions idle at war before the army counts idle
+    "fill_min": 0.9,            # equipment fill under which fielded equipment is prioritised
+    "supply_min": 70.0,         # mean supply percent under which logistics is suggested
+    "days_to_empty": 90,        # days of fuel / manpower left under which the stock suggests a remedy
+    "flat_days": 30,            # window in which the division count must have grown, with manpower and equipment free
+    "flat_growth": 1.0,         # divisions gained in that window under which the force counts flat
+    "surrender_min": 0.05,      # own surrender progress (share) from which it is a signal
+}
+# the signal ids the planner turns into triggers (planner.triggers reads them), with the kind they ask
+TRIGGER_IDS = ("army.idle_at_war", "force.flat_growth", "war.own_surrender")
+
+
+def rules(plan):
+    """The plan's signal_rules over DEFAULT_RULES."""
+    given = (plan or {}).get(RULES_KEY) if isinstance(plan, dict) else None
+    out = dict(DEFAULT_RULES)
+    for k, v in (given or {}).items():
+        if k in out and _num(v) is not None:
+            out[k] = v
+    return out
+
+
+def load_rules(run_dir):
+    """rules() of the run's own RUN/plan.json (defaults when there is none)."""
+    if not run_dir:
+        return rules(None)
+    try:
+        with open(os.path.join(run_dir, "plan.json"), encoding="utf-8") as f:
+            return rules(json.load(f))
+    except (OSError, ValueError):
+        return rules(None)
+
 # point key -> (registry metric id, entity kind) for the analytics store
 STORE_MAP = {
     "fac.civ": ("ind.factories.civ", "country"), "fac.mil": ("ind.factories.mil", "country"),
@@ -133,6 +170,11 @@ def point(row, tag):
             air[str(r[0])] = _num(r[1])
     if air:
         p["air_sup"] = air
+    for key, src in (("idle", "idle"), ("own_surrender", "own_surrender")):
+        if _num(row.get(src)) is not None:
+            p[key] = _num(row[src])
+        elif _num((ar or {}).get(src)) is not None:
+            p[key] = _num(ar[src])
     if isinstance(row.get("pk"), list):
         p["pockets"] = float(len(row["pk"]))
     return p
@@ -201,7 +243,7 @@ class Writer:
 
     def publish(self):
         doc = {"t": time.time(), "date": self.points[-1]["date"] if self.points else None, "points": len(self.points),
-               "signals": signals(self.points, self.bench)}
+               "signals": signals(self.points, self.bench, load_rules(self.run_dir))}
         _write_json(os.path.join(self.bed_dir, SIGNALS), doc)
         if self.run_dir:
             d = os.path.join(self.run_dir, "analytics")
@@ -344,9 +386,10 @@ def _last(points, key):
     return None, None
 
 
-def signals(points, bench=None):
+def signals(points, bench=None, rule=None):
     """Named decision rows from the series (newest state); a row whose inputs are absent is left out."""
     bench = bench or {}
+    rule = rule or DEFAULT_RULES
     out = []
     if not points:
         return out
@@ -367,7 +410,7 @@ def signals(points, bench=None):
     lm, _ = _last(points, "lines.mil")
     if fm is not None and lm is not None:
         idle = max(0.0, fm - lm)
-        out.append(_row("industry.idle_military_factories", idle, "add_production_lines" if idle >= 1 else "hold",
+        out.append(_row("industry.idle_military_factories", idle, "add_production_lines" if idle >= rule["idle_factories"] else "hold",
                         "economy.production", {"factories": fm, "on_lines": lm}, "factories"))
     d30 = [p for p in points if day_of(p["date"]) >= now - 30]
     days = _run_days(d30, lambda p: p["civ.free"] > 0 and p["cq.lines"] == 0)
@@ -385,7 +428,7 @@ def signals(points, bench=None):
         s = _slope(_with(points, key), 30)
         if v is not None and s is not None and s < 0:
             dte = v / -s
-            out.append(_row(sid, dte, act if dte < 90 else "hold", "economy", {"now": v, "per_day": round(s, 2)},
+            out.append(_row(sid, dte, act if dte < rule["days_to_empty"] else "hold", "economy", {"now": v, "per_day": round(s, 2)},
                             "days"))
     short, d = _last(points, "eq_short")
     made, _ = _last(points, "eq_made")
@@ -398,7 +441,7 @@ def signals(points, bench=None):
                          "made_per_day": (made or {}).get(worst[0])}, "pieces"))
     fill, _ = _last(points, "eq.fill")
     if fill is not None:
-        out.append(_row("equipment.fill", fill, "prioritise_fielded_equipment" if fill < 0.9 else "hold",
+        out.append(_row("equipment.fill", fill, "prioritise_fielded_equipment" if fill < rule["fill_min"] else "hold",
                         "economy.production", {}, "share"))
     for enemy in (points[-1].get("enemies") or []):
         own = [(day_of(p["date"]), (p.get("cas_own") or {}).get(enemy)) for p in points]
@@ -423,13 +466,64 @@ def signals(points, bench=None):
                         "divisions"))
     sup, _ = _last(points, "supply")
     if sup is not None:
-        out.append(_row("supply.mean", sup, "railways_or_hubs_behind_front" if sup < 70 else "hold", "force.supply",
+        out.append(_row("supply.mean", sup, "railways_or_hubs_behind_front" if sup < rule["supply_min"] else "hold", "force.supply",
                         {}, "percent"))
     cv, _ = _last(points, "convoys")
     cn, _ = _last(points, "convoys.need")
     if cv is not None and cn is not None:
         out.append(_row("convoys.margin", cv - cn, "produce_convoys" if cv < cn else "hold", "economy.production",
                         {"have": cv, "need": cn}, "convoys"))
+    out.extend(_war_signals(points, rule))
+    return out
+
+
+def _idle_divisions(p):
+    """(idle divisions, basis) of one point: the sidecar's own `idle` count when it wrote one, else the divisions
+    outside the executing armies (divisions * (armies - executing) / armies), labelled as the estimate it is."""
+    if "idle" in p:
+        return p["idle"], "read"
+    divs, armies, ex = p.get("divs"), p.get("armies"), p.get("executing")
+    if divs and armies and ex is not None:
+        return divs * max(0.0, armies - ex) / armies, "estimate: divisions x non-executing armies / armies"
+    return None, None
+
+
+def _war_signals(points, rule):
+    """The army idle at war, the force that stays flat while manpower and equipment are there, own surrender."""
+    out = []
+    last = points[-1]
+    now = day_of(last["date"])
+    if last.get("war") and last.get("divs"):
+        idle, how = _idle_divisions(last)
+        if idle is not None:
+            run = 0.0                                   # game days the army has stood idle, newest back
+            for a, b in zip(reversed(points[:-1]), reversed(points)):
+                v, _ = _idle_divisions(a)
+                if not a.get("war") or v is None or v < rule["idle_divisions"]:
+                    break
+                run += day_of(b["date"]) - day_of(a["date"])
+            out.append(_row("army.idle_at_war", idle, "assign_idle_divisions_to_fronts" if idle >= rule["idle_divisions"]
+                            else "hold", "planner.military",
+                            {"divisions": last["divs"], "idle_for_days": round(run, 1), "idle_basis": how},
+                            "divisions"))
+    war = [p for p in points if p.get("war") and "divs" in p and p["divs"] > 0
+           and day_of(p["date"]) >= now - rule["flat_days"]]
+    mp, _ = _last(points, "mp")
+    stock, _ = _last(points, "eq_stock")
+    if last.get("war") and len(war) >= 2 and day_of(war[-1]["date"]) - day_of(war[0]["date"]) >= rule["flat_days"] * 0.8:
+        gain = war[-1]["divs"] - war[0]["divs"]
+        have_mp = mp is not None and mp > 0
+        have_eq = (sum(stock.values()) > 0) if stock else (last.get("eq.fill") or 0) > 0
+        flat = gain < rule["flat_growth"] and have_mp and have_eq
+        out.append(_row("force.flat_growth", gain, "raise_divisions_from_free_manpower_and_equipment" if flat
+                        else "hold", "economy.production",
+                        {"window_days": rule["flat_days"], "manpower": mp,
+                         "equipment_in_stock": round(sum(stock.values())) if stock else None,
+                         "fill": last.get("eq.fill")}, "divisions"))
+    own, _ = _last(points, "own_surrender")
+    if own is not None:
+        out.append(_row("war.own_surrender", own, "defend_or_sue_for_peace" if own >= rule["surrender_min"] else "hold",
+                        "planner.military", {"min": rule["surrender_min"]}, "share"))
     return out
 
 
