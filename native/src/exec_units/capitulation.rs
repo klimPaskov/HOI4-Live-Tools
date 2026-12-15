@@ -94,9 +94,9 @@ pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, led
         if grp.orders.is_empty() {
             continue;
         }
-        let drawn_for = st.group_enemies.get(&grp.name);
+        let drawn_for = st.group_enemies.get(&grp.name).cloned();
         let stale = match drawn_for {
-            Some(en) if !live_groups.contains(&grp.name) => en.iter().all(|e| w.capitulated.contains(e)),
+            Some(ref en) if !live_groups.contains(&grp.name) => en.iter().all(|e| w.capitulated.contains(e)),
             None if edge && !live_groups.contains(&grp.name) => grp.orders.iter().all(|o| known(o, w) && !faces_hostile(o, w)),
             _ => false,
         };
@@ -106,7 +106,7 @@ pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, led
         let mut deleted = Vec::new();
         for o in &grp.orders {
             let key = format!("group:{}|capitulated:{}", grp.name, o.id);
-            let cause = format!("capitulated:{}:{}", drawn_for.map(|e| e.iter().cloned().collect::<Vec<_>>().join(",")).unwrap_or_default(), o.id);
+            let cause = format!("capitulated:{}:{}", drawn_for.as_ref().map(|e| e.iter().cloned().collect::<Vec<_>>().join(",")).unwrap_or_default(), o.id);
             if !ledger.may_send_after(&key, &cause, hour, DAY) {
                 continue;
             }
@@ -129,7 +129,7 @@ pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, led
         let prefix = format!("group:{}|", grp.name);
         ledger.sent.retain(|k, _| !(k.starts_with(&prefix) && (k.ends_with("|front") || k.contains("|offensive"))));
         st.released.entry(grp.name.clone()).or_default().extend(grp.orders.iter().map(|o| o.id));
-        st.group_enemies.remove(&grp.name);
+        // (its recorded enemies stay: a delete the game refused is sent again a day later)
         if !deleted.is_empty() {
             let divisions: usize = grp.armies.iter().filter_map(|a| w.army_index.get(a)).map(|i| w.armies[*i].divs.len()).sum();
             rows.push(json!({"kind": "group_plan_released", "hour": hour, "group": grp.name, "armies": grp.armies, "divisions": divisions,
