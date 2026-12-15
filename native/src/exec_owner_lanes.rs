@@ -1286,6 +1286,9 @@ pub struct FactoriesLane {
     move_judged: Option<u64>,
 }
 
+/// A military line: (index, equipment, factories, efficiency).
+type MilLine = (i64, String, i64, f64);
+
 /// The own designs read a new production line names its design from.
 const DESIGNS: &str = "hoi4_designs";
 
@@ -1352,7 +1355,7 @@ impl FactoriesLane {
         let ramp = (r["ramp_days"].as_f64().unwrap_or(90.0) * 24.0) as GameHour;
         let eff = |e: f64| if e > 1.0 { e / 100.0 } else { e };
         self.moved_at.retain(|_, at| pic.hour - *at < ramp);
-        let mut donors: Vec<(f64, &(i64, String, i64, f64))> = Vec::new();
+        let mut donors: Vec<(f64, &MilLine)> = Vec::new();
         let mut rejected: Vec<Value> = Vec::new();
         for l in lines.iter().filter(|l| l.2 > 1) {
             let a = archetype_of(&l.1);
