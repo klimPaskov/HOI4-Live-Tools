@@ -294,6 +294,10 @@ def military_view(snap, run_dir=None, rows=8):
                 out["decisions"] = list(reversed(got))
         except OSError:
             pass
+    if run_dir:
+        sig = analytics_signals(run_dir, snap.get("date"))
+        if sig:
+            out["analytics"] = sig
     bench = os.environ.get("HOI4_BENCHMARKS")
     if bench:
         try:
@@ -305,3 +309,28 @@ def military_view(snap, run_dir=None, rows=8):
         except (OSError, ValueError):
             pass
     return out
+
+
+def analytics_signals(run_dir, date=None, rows=10):
+    """The campaign series' decision rows (RUN/analytics/signals.json, written live by hoi4_live.analytics.series):
+    the actionable ones (suggests other than hold), each with its value, the lane that owns it and its basis. Every
+    read is counted in RUN/analytics/signals_read.jsonl (the evidence that a decider consumed them)."""
+    d = os.path.join(run_dir, "analytics")
+    try:
+        with open(os.path.join(d, "signals.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    sig = [r for r in doc.get("signals") or [] if isinstance(r, dict) and r.get("suggests") not in (None, "hold", "track")]
+    if not sig:
+        return None
+    sig = sig[:rows]
+    try:
+        with open(os.path.join(d, "signals_read.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"reader": "planner.packet", "date": date, "series_date": doc.get("date"),
+                                "ids": [r.get("id") for r in sig]}) + "\n")
+    except OSError:
+        pass
+    return {"series_date": doc.get("date"),
+            "signals": [{k: r.get(k) for k in ("id", "value", "unit", "suggests", "reader", "basis") if r.get(k) is not None}
+                        for r in sig]}
