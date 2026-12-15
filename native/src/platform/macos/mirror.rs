@@ -105,6 +105,21 @@ pub fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var("HOI4_MIRROR").map_or(true, |v| v != "0"))
 }
 
+/// A region check or map slower than this is named in a `[mirror_slow]` row (at most `SLOW_ROWS` a session): a
+/// picture's sections stalled about 300 ms each now and then on a war bed, the cause unread.
+const SLOW: Duration = Duration::from_millis(20);
+const SLOW_ROWS: u64 = 200;
+pub(super) fn note_slow(op: &str, lock: Duration, took: Duration, size: u64) {
+    static ROWS: AtomicU64 = AtomicU64::new(0);
+    if (took >= SLOW || lock >= SLOW) && ROWS.fetch_add(1, Ordering::Relaxed) < SLOW_ROWS {
+        eprintln!(
+            "[mirror_slow] {{\"op\":\"{op}\",\"lock_ms\":{:.1},\"ms\":{:.1},\"size\":{size}}}",
+            lock.as_secs_f64() * 1e3,
+            took.as_secs_f64() * 1e3
+        );
+    }
+}
+
 /// The region of `task` that contains `address`.
 fn region_of(task: MachPort, address: u64) -> Option<RegionFacts> {
     let (mut start, mut size, mut depth) = (address, 0u64, 0u32);
@@ -231,7 +246,9 @@ impl Mirror {
     /// Check the region holding `a` (map it, or map it again when it changed). Returns false when the
     /// address lies in no mirrorable region. Takes the write lock.
     fn ensure(&self, task: MachPort, a: u64, valid_for: Duration) -> bool {
+        let began = Instant::now();
         let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        let locked = began.elapsed();
         let now = self.now_us();
         if let Some(m) = inner.find(a) {
             if now.saturating_sub(m.checked_us.load(Ordering::Relaxed))
@@ -240,7 +257,10 @@ impl Mirror {
                 return true;
             }
             let start = m.facts.start;
-            if region_of(task, start) == Some(m.facts) {
+            let t = Instant::now();
+            let same = region_of(task, start) == Some(m.facts);
+            note_slow("check", locked, t.elapsed(), m.facts.size);
+            if same {
                 m.checked_us.store(now, Ordering::Relaxed);
                 return true;
             }
@@ -250,10 +270,13 @@ impl Mirror {
             }
             inner.rebuild();
         }
+        let t = Instant::now();
         let Some(facts) = region_of(task, a) else {
             return false;
         };
-        let Some(local) = map(task, facts) else {
+        let mapped = map(task, facts);
+        note_slow("map", locked, t.elapsed(), facts.size);
+        let Some(local) = mapped else {
             return false;
         };
         let capture = inner.capture;

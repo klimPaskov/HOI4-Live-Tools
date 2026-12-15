@@ -4371,8 +4371,25 @@ static int be_post_many(int n, const ipc_order *orders, char *frags, size_t frag
              main_us / 1000.0, m->requeues, prepared, posted_whole, (mono_us() - t0) / 1000.0);
     int checks = 0;
     for (int k = 0; k < n; k++) if (m->jobs[k] && (m->jobs[k]->flag == 2 || m->jobs[k]->flag == 3)) checks++;
-    logj("\"event\":\"post_many\",\"id\":%ld,\"orders\":%d,\"checks\":%d,\"prepared\":%d,\"posted_whole\":%d,\"main_ms\":%.2f,\"ran\":%s", id, n, checks,
-         prepared, posted_whole, main_us / 1000.0, ran ? "true" : "false");
+    /* the order kinds the batch carried, each once with its count, in first-seen order (log only) */
+    char kinds[512];
+    size_t kl = 0;
+    kinds[0] = 0;
+    for (int k = 0; k < n; k++) {
+        const char *op = orders[k].op;
+        int seen = 0, count = 0;
+        for (int q = 0; q < k && !seen; q++) seen = strcmp(orders[q].op, op) == 0;
+        if (seen) continue;
+        for (int q = k; q < n; q++) count += strcmp(orders[q].op, op) == 0;
+        int safe = op[0] != 0;
+        for (const char *c = op; *c && safe; c++) safe = (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '_';
+        if (!safe) continue;
+        int w = snprintf(kinds + kl, sizeof kinds - kl, "%s%s:%d", kl ? "," : "", op, count);
+        if (w < 0 || (size_t)w >= sizeof kinds - kl) break;
+        kl += (size_t)w;
+    }
+    logj("\"event\":\"post_many\",\"id\":%ld,\"orders\":%d,\"checks\":%d,\"prepared\":%d,\"posted_whole\":%d,\"main_ms\":%.2f,\"ran\":%s,\"kinds\":\"%s\"", id, n, checks,
+         prepared, posted_whole, main_us / 1000.0, ran ? "true" : "false", kinds);
     jobmany_release(m);
     return ran;
 }

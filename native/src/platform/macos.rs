@@ -408,6 +408,7 @@ impl ReadMemory for MacProcess {
         }
         let mut buffer = vec![0u8; size];
         let mut got = 0u64;
+        let began = std::time::Instant::now();
         // SAFETY: buffer is valid for `size` bytes; the kernel copies at most that.
         let kr = unsafe {
             mach_vm_read_overwrite(
@@ -418,6 +419,7 @@ impl ReadMemory for MacProcess {
                 &mut got,
             )
         };
+        mirror::note_slow("mach_read", std::time::Duration::ZERO, began.elapsed(), size as u64);
         if kr != 0 || got != size as u64 {
             return Err(read_failure(address, size, kr, got, self.base));
         }

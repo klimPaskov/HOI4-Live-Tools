@@ -500,7 +500,7 @@ fn truncation(body: &Value) -> Option<Value> {
     (shown < total).then(|| json!({"shown": shown, "total": total}))
 }
 
-/// Whether a `[truncated]` row for `section` is due (once a game day per section).
+/// Whether a once-a-day row for `section` is due (once a game day per key: `[truncated]` rows, keep audits).
 fn truncated_today(section: &str, hour: i32) -> bool {
     static LAST: std::sync::Mutex<BTreeMap<String, i32>> = std::sync::Mutex::new(BTreeMap::new());
     let day = hour.div_euclid(24);
@@ -520,10 +520,11 @@ fn keep_allowed(name: &str, kept_hour: i32, hour: i32) -> bool {
     !CHANNEL_SECTIONS.contains(&name) && (!HOURLY_SECTIONS.contains(&name) || kept_hour == hour)
 }
 
-/// Game hours a channel section is kept on its token from its reader's run: the parts of its body read outside the
-/// module (the armies' planning, experience, fuel, exercise, plan lines and march targets) are read again at least
-/// this often, and that read is compared with the kept body (`[consistency]`).
-const CHANNEL_KEEP_HOURS: i32 = 6;
+/// Game hours a channel section is kept on its token from its reader's run: one, the hour itself. The parts of its body
+/// read outside the module (the armies' planning, experience, fuel, exercise, plan lines and march targets) move every
+/// war hour: a war bed (q81) kept them up to six hours and its `[consistency]` rows found 839 stale facts in 71 checks,
+/// facts the units lane counts fronts and attackers by. Once a game day a kept answer is read again and compared.
+const CHANNEL_KEEP_HOURS: i32 = 1;
 
 /// The input token of a channel section at game hour `hour`: the platform's token with the write count (an order
 /// of ours may change what the module rows do not show); None without a platform token.
@@ -877,15 +878,12 @@ pub fn snapshot(
         } else {
             channel_input(name, img.date_raw)
         };
-        let by_token = kept
+        let keeps = kept
             .as_ref()
             .is_some_and(|k| channel_keeps(k, token, img.date_raw));
-        // the same token past the bound: the reader runs and its body is compared with the kept one
-        let recheck = !by_token
-            && token.is_some()
-            && kept
-                .as_ref()
-                .is_some_and(|k| k.input == Some((Vec::new(), token.unwrap_or(0))));
+        // once a game day a body its token would keep is read again and compared with the kept one (`[consistency]`)
+        let recheck = keeps && truncated_today(&format!("audit:{name}"), img.date_raw);
+        let by_token = keeps && !recheck;
         if cadenced || confirmed || by_token {
             let k = kept.unwrap();
             // a token-kept body: its parts read outside the module are of the hour its reader ran
@@ -1312,10 +1310,16 @@ pub fn orders(
         }
         pending().put(p);
     }
+    let module_batch = json!({"posts": collected.len(), "ms": flushed.as_ref().map(|f| f.1),
+        "reads_kept": image::batch_kept_hits() - kept_before});
+    // one row per batch: what went to the module in one job and how many reads the batch kept
+    eprintln!(
+        "[order_batch] {}",
+        json!({"orders": results.len(), "posted": posted, "module_batch": module_batch, "ms": ms(began)})
+    );
     Ok(
         json!({"posted": posted, "verify": if wait { "wait" } else { "next_snapshot" },
-        "generation": image::store().generation(), "module_batch": {"posts": collected.len(),
-            "ms": flushed.as_ref().map(|f| f.1), "reads_kept": image::batch_kept_hits() - kept_before},
+        "generation": image::store().generation(), "module_batch": module_batch,
         "ms": {"total": ms(began)}, "results": results}),
     )
 }
@@ -1428,10 +1432,13 @@ pub fn pending() -> &'static PendingTable {
 /// verdicts settled now plus any not yet delivered, and how many still wait.
 /// A verdict slower than this is named in an `[orders_slow]` row.
 const SLOW_VERDICT_MS: f64 = 50.0;
-/// A look skipped for a held input controller keeps its order waiting this many game hours at most.
+/// A look skipped for a held input controller past this many game hours from its order is counted apart (the orders
+/// section's `looks_skipped_late`). It still never waits: a look that waited for an input order's UI run held a war
+/// bed's picture 7.7 s (q81, hoi4_army_plan behind hoi4_general_trait's 9 s run); the next picture looks again.
 const LOOK_SKIP_HOURS: i32 = 24;
 /// Looks skipped for a held input controller (the orders section's count).
 static SKIPPED_LOOKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SKIPPED_LATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub fn skipped_looks() -> u64 {
     SKIPPED_LOOKS.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -1453,14 +1460,16 @@ pub fn judge_pending(
         };
         let t = Instant::now();
         // a look finding the input controller held by an input order's UI run is skipped (looked at again on the
-        // next picture), not waited for, until the order is a day old
-        let may_skip = p.hour.is_none_or(|h| hour < h + LOOK_SKIP_HOURS);
+        // next picture), never waited for
         let out = image::without_ui(|| {
-            image::with_look_may_skip(may_skip, || image::with_verdict_mode(mode, || call(&p.tool, &p.args)))
+            image::with_look_may_skip(true, || image::with_verdict_mode(mode, || call(&p.tool, &p.args)))
         });
         let took = ms(t);
-        if may_skip && out.as_ref().is_ok_and(|v| v.get("look_skipped").is_some()) {
+        if out.as_ref().is_ok_and(|v| v.get("look_skipped").is_some()) {
             SKIPPED_LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if p.hour.is_some_and(|h| hour >= h + LOOK_SKIP_HOURS) {
+                SKIPPED_LATE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             table.back(Pending { generation, hour: p.hour.or(Some(hour)), ..p });
             continue;
         }
@@ -1491,7 +1500,8 @@ pub fn judge_pending(
         stamp_verdict(&mut r, p.posted_ms, crate::stage_settle::now_ms(), p.hour.map(|h| hour - h));
         table.deliver(r);
     }
-    json!({"verdicts": table.delivered(), "waiting": table.len(), "looks_skipped": skipped_looks()})
+    json!({"verdicts": table.delivered(), "waiting": table.len(), "looks_skipped": skipped_looks(),
+        "looks_skipped_late": SKIPPED_LATE.load(std::sync::atomic::Ordering::Relaxed)})
 }
 
 /// A verdict's post-to-verdict time (`posted_ms`, `post_to_verdict_ms`, game hours from the post) and its
@@ -1865,7 +1875,7 @@ mod tests {
     }
 
     #[test]
-    fn a_look_skipped_for_a_held_controller_is_looked_at_again_until_a_day_has_passed() {
+    fn a_look_skipped_for_a_held_controller_is_looked_at_again_and_never_waits() {
         let _one = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         let args: Map<String, Value> =
             serde_json::from_value(json!({"lease_token":"l","request_id":"sk",
@@ -1889,8 +1899,13 @@ mod tests {
         assert_eq!(mine(&judge_pending(g + 1, 10, &skip)), 0);
         assert_eq!(mine(&judge_pending(g + 2, 13, &skip)), 0, "a skipped last look is not closed");
         assert!(skipped_looks() >= before + 2);
-        // a day after its first look the look waits as before and settles
-        assert_eq!(mine(&judge_pending(g + 3, 10 + LOOK_SKIP_HOURS, &skip)), 1);
+        // a day after its first look the look still never waits: skipped, counted late
+        let late = SKIPPED_LATE.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(mine(&judge_pending(g + 3, 10 + LOOK_SKIP_HOURS, &skip)), 0);
+        assert!(SKIPPED_LATE.load(std::sync::atomic::Ordering::Relaxed) > late);
+        // the controller let go: the next picture's look settles it
+        let free = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Verified"}})) };
+        assert_eq!(mine(&judge_pending(g + 4, 11 + LOOK_SKIP_HOURS, &free)), 1);
     }
 
     #[test]

@@ -1269,18 +1269,17 @@ fn war_list(process: &dyn Process, snap: &Snapshot) -> (Result<super::diplomacy_
     let mut held = HELD_WARS.lock().unwrap_or_else(|p| p.into_inner());
     if let (Some(k), Some(h)) = (key, held.as_ref()) {
         if war_list_keeps(Some((h.key, h.day)), k, day) {
-            let w = super::diplomacy_state::PlayerWars {
+            let mut w = super::diplomacy_state::PlayerWars {
                 enemies: h.enemies.clone(),
                 json: h.json.clone(),
             };
+            drop(held);
+            // the ledger's estimates and intel levels move every hour: read fresh onto the kept list
+            super::inproc_intel::attach_wars(&mut w.json);
             return (Ok(w), true);
         }
     }
     let mut fresh = super::diplomacy_state::player_wars(process);
-    // F73: the intelligence ledger's own estimate and intel levels per enemy (the player's view, in-process read)
-    if let Ok(w) = fresh.as_mut() {
-        super::inproc_intel::attach_wars(&mut w.json);
-    }
     match (&fresh, key) {
         (Ok(w), Some(k)) => {
             if let Some(h) = held.as_ref().filter(|h| h.key == k) {
@@ -1299,6 +1298,12 @@ fn war_list(process: &dyn Process, snap: &Snapshot) -> (Result<super::diplomacy_
             });
         }
         _ => *held = None,
+    }
+    drop(held);
+    // F73: the intelligence ledger's own estimate and intel levels per enemy (the player's view, in-process read),
+    // attached after the list is held: the held list is only what its key covers
+    if let Ok(w) = fresh.as_mut() {
+        super::inproc_intel::attach_wars(&mut w.json);
     }
     (fresh, false)
 }
