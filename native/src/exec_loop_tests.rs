@@ -1175,6 +1175,21 @@ fn a_stale_input_order_is_dropped_and_its_lane_decides_again() {
     assert!(text.contains("stale_at_post"));
 }
 
+/// The convoy line the dockyards lane adds passes the gate (violations 0); the factories lane's
+/// military line passes; a naval line from a lane with no line kind is still refused.
+#[test]
+fn the_dockyards_convoy_line_passes_the_ownership_gate() {
+    let facts = crate::ownership::Facts { core: true, units_hosted: true, production_rows: false };
+    let orders = vec![
+        Order::new("dockyards", "c", "hoi4_production_add", json!({"equipment": "convoy_1", "factories": 2})),
+        Order::new("factories", "m", "hoi4_production_add", json!({"equipment": "infantry_equipment_1", "factories": 2})),
+        Order::new("construction", "x", "hoi4_production_add", json!({})),
+    ];
+    let (pass, refused) = ownership_gate(orders, facts);
+    assert_eq!(pass.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["c", "m"]);
+    assert_eq!(refused.len(), 1);
+}
+
 /// THE OWNERSHIP GATE: an order of a family another lane owns is refused with its row (tool,
 /// owner, producer); the owner's own order passes; a delegate's order of its owner's family passes;
 /// a tool of no family passes. In the hour the refusal reaches the lane as Refused.

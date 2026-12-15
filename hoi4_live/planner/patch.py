@@ -31,10 +31,12 @@ DETAIL_KEYS = {
     "construction_fallback_any_own_state",
     "air_plan", "navy", "manage", "alarms", "occupation", "vp_targets", "hold_targets", "intelligence",
     "war",  # its sub-keys other than the strategy ones below
+    "strategy",  # the model's strategic directives kept as priors (strategic.py)
 }
 STRATEGY_KEYS = {"goal", "goals", "operations", "phases", "checkpoints", "focus_deadlines", "horizons", "contingencies", "force_posture", "army_layout",
                  "army_group", "armies", "war_by_phase", "peace", "diplomacy", "faction", "invasions",
-                 "war.enemies", "war.axes", "war.theatre", "war.guard_states", "constraints"}
+                 "war.enemies", "war.axes", "war.theatre", "war.guard_states", "constraints",
+                 "units.allocation.reserve_share", "units.shapes.allowed", "war.posture", "war.reserve"}
 OPS = ("extend", "replace_tail", "set", "add", "remove")
 # Lists whose items carry an `id` in the schema (the executor keys its memory on it); an added item gets one.
 ID_KEYS = {"construction_plan", "politics", "templates", "designs", "diplomacy", "army_group", "hold_targets",

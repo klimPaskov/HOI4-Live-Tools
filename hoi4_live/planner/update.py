@@ -316,6 +316,35 @@ class Updater:
             return got
         return None
 
+    def _strategic(self, entry, record, patch, snap, triggers, menus, done):
+        """The model's strategic directives and memory (strategic.py): translated onto the keys the runtime reads,
+        judged by the same gates as an escalated patch, each acknowledged (applied / recorded / refused, why)."""
+        from . import strategic as sg
+        if patch.get("memory"):
+            sg.write_memory(self.run_dir, patch["memory"], snap.get("day"))
+            record["memory"] = True
+        dirs = patch.get("directives") or []
+        if not isinstance(dirs, list) or not dirs:
+            return
+        plan, sha = self.store.read()
+        schema_has = ("units.shapes",) if "shapes" in str((plan.get("units") or {}).keys()) else ()
+        ops, acks = sg.translate(plan, dirs, snap, schema_has)
+        if ops:
+            why = "; ".join(str(d.get("why") or "")[:160] for d in dirs if isinstance(d, dict))
+            dpatch = {"summary": "strategic directives: %s" % ", ".join(a["id"] for a in acks), "escalated": True,
+                      "reason": why or "strategic directives", "ops": ops}
+            candidate, results, report = self._judge(plan, sha, dpatch, snap, triggers, menus, done)
+            acks = sg.finish(acks, results, ops)
+            accepted = pt.accepted(dpatch, results)
+            if accepted.get("ops"):
+                drec = {"proposer": "strategic", "summary": dpatch["summary"], "ops": len(ops)}
+                if not self._store(entry, drec, "strategic", accepted, candidate, sha, report["partial"], snap):
+                    for a in acks:
+                        if a["status"] != "refused":
+                            a.update(status="refused", why="the plan changed under the update; asked again next time")
+        record["directives"] = acks
+        sg.record_acks(self.run_dir, acks, entry.get("update"), snap.get("day"))
+
     on_directive = None   # callback(id, result, version): the directive desk reports what it changed
 
     def _directive(self, entry, ev, snap, triggers, menus, done):
@@ -461,8 +490,10 @@ class Updater:
         record = dict(info, proposer=self.proposer.name, summary=patch.get("summary"),
                       ops=len(patch.get("ops") or []))
         entry["proposals"].append(record)
+        if patch.get("directives") or patch.get("memory"):
+            self._strategic(entry, record, patch, snap, triggers, menus, done)
         if not patch.get("ops"):
-            record["result"] = "no change"
+            record["result"] = "no change" if not record.get("directives") else "directives only"
             return
         plan, sha = self.store.read()
         candidate, results, report = self._judge(plan, sha, patch, snap, triggers, menus, done)
@@ -472,7 +503,7 @@ class Updater:
         refused = [r for r in results if not r["ok"]]
         if refused:
             self.ledger.add(snap.get("day"), "update", "%s:%s" % (entry["folder"], self.proposer.name), "rejected",
-                            "; ".join(str(r["why"]) for r in refused)[:300])
+                            "; ".join(str(r["why"]) for r in refused)[:900])
         if refused and self.proposer.name == "model":
             allowed, why, _info = self.budget.decide(triggers, escalated)
             if not allowed and not dear:
@@ -566,7 +597,17 @@ class Updater:
         knowledge = self._knowledge(packet, snap)
         if knowledge:
             packet["knowledge"] = knowledge
-        write_json(os.path.join(folder, "packet.json"), packet)
+        # the military picture and the model's own strategic layer (memory, acks of its directives, standing
+        # directives, open queries and their answers), then the delta against the last packet a model answered
+        from . import strategic as sg
+        mil = pk.military_view(snap, self.run_dir)
+        if mil:
+            packet["military"] = mil
+        packet["strategic"] = sg.view(self.run_dir, plan)
+        write_json(os.path.join(folder, "packet.full.json"), packet)
+        self._full_packet = packet
+        last = read_json(os.path.join(sg.strategy_dir(self.run_dir), "last_answered.json"))
+        write_json(os.path.join(folder, "packet.json"), pk.compact(packet, last))
         with open(os.path.join(folder, "prompt.md"), "w", encoding="utf-8") as f:
             f.write(pk.prompt(os.path.join(folder, "packet.json"), os.path.join(folder, "patch.json"), escalated,
                               request))
@@ -587,6 +628,14 @@ class Updater:
             if t.get("kind") == "directive" and (t.get("evidence") or {}).get("patch"):
                 self._directive(entry, t["evidence"], snap, triggers, menus, done)
         self._adapt(entry, snap, triggers, menus, plan_state, done)
+        # 0b. the model's standing conditional directives whose condition holds now (strategic.pending)
+        from . import strategic as sg
+        due = sg.pending(self.store.read()[0], snap)
+        if due:
+            rec = {"proposer": "strategic", "summary": "conditional directives due: %s" % ", ".join(
+                str(d.get("id")) for d in due)}
+            entry["proposals"].append(rec)
+            self._strategic(entry, rec, {"directives": due}, snap, triggers, menus, done)
         # 1. the computed default goes in now; nothing waits for a model
         if default["ops"]:
             self._apply_default(entry, default, menus, snap, triggers, done)
@@ -594,20 +643,34 @@ class Updater:
         if self.proposer is not None and model:
             from .triggers import critical as is_critical
             dear = is_critical(triggers)
+            from . import wake as wk
+            wpath = os.path.join(sg.strategy_dir(self.run_dir), "wake.json")
+            wmem = read_json(wpath) or wk.fresh_memory()
+            woke, wwhy, wevents = wk.decide(triggers, snap.get("day"), wmem, getattr(self, "_full_packet", None))
+            entry["wake"] = wwhy
             if self.proposer.name == "agent":
                 allowed, why, binfo = True, "the user's agent", {}
+            elif not woke:
+                allowed, why, binfo = False, wwhy, {"wake": False}
             else:
                 allowed, why, binfo = self.budget.decide(triggers, escalated)
             entry["budget"] = dict(binfo, decision=why)
             if allowed:
                 tm = self.clock()
                 got = self.proposer.propose(folder, escalated)
+                if isinstance(got.get("patch"), dict) and getattr(self, "_full_packet", None) is not None:
+                    write_json(os.path.join(sg.strategy_dir(self.run_dir), "last_answered.json"), self._full_packet)
                 entry["latency"]["model_s"] = round(self.clock() - tm, 2)
                 if self.proposer.name == "model":
                     self.budget.record(got["seconds"], got.get("tokens"), escalated, got.get("role"),
                                        ok=got.get("patch") is not None, critical=dear)
                 if isinstance(got.get("patch"), dict):
                     self._model(entry, folder, got, escalated, snap, triggers, menus, done, dear)
+                    # the events are answered (a failed answer is not: its triggers are retried)
+                    wk.called(wmem, snap.get("day"), wevents, closed=any(
+                        str(p.get("result", "")).startswith("applied") for p in entry["proposals"]
+                        if p.get("proposer") == self.proposer.name) or None)
+                    write_json(wpath, wmem)
                     if entry.get("request"):
                         entry["request"]["answered"] = any(str(p.get("result", "")).startswith("applied")
                                                            for p in entry["proposals"] if p.get("proposer") ==
@@ -631,9 +694,10 @@ class Updater:
             else:
                 entry["proposals"].append({"proposer": self.proposer.name, "result": "skipped: " + why,
                                            "skip": binfo})
-                known = {t["id"] for t in self.deferred}
-                self.deferred += [t for t in triggers if t["id"] not in known]
-                self.deferred = self.deferred[-40:]
+                if binfo.get("wake") is not False:  # not a decision: nothing to carry
+                    known = {t["id"] for t in self.deferred}
+                    self.deferred += [t for t in triggers if t["id"] not in known]
+                    self.deferred = self.deferred[-40:]
         entry["seconds"] = round(self.clock() - t0, 2)
         entry["latency"]["total_s"] = entry["seconds"]
         for p in entry["proposals"]:
