@@ -69,7 +69,10 @@ pub struct UnitsMemory {
     pub graph_states: BTreeSet<u32>,
     /// the last own-states read (centres, infrastructure) and its hour: asked once a game day
     /// the last states reads (own, and each enemy at war: centres, victory points, controllers)
-    pub states_bodies: Vec<std::sync::Arc<Value>>,
+    /// (by read key: a picture carrying only some of the day's states reads keeps the others; a
+    /// live bed's war hour judged the group's executing arrow at Warsaw ended, the enemy's
+    /// states read being absent from that hour)
+    pub states_bodies: BTreeMap<String, std::sync::Arc<Value>>,
     /// structure orders held at war because they would strip a border (reported, then cleared)
     pub held_structure: Vec<String>,
     /// the armies of the operations' groups in the last hour: an operation ended this hour (by
@@ -420,10 +423,10 @@ impl UnitsLane {
                 self.mem.own_read = ids;
             }
         }
-        let bodies: Vec<std::sync::Arc<Value>> =
-            pic.extra.iter().filter(|(k, _)| k.starts_with("hoi4_states ")).map(|(_, v)| v.clone()).collect();
+        let bodies: Vec<(String, std::sync::Arc<Value>)> =
+            pic.extra.iter().filter(|(k, _)| k.starts_with("hoi4_states ")).map(|(k, v)| (k.clone(), v.clone())).collect();
         if !bodies.is_empty() {
-            self.mem.states_bodies = bodies;
+            self.mem.states_bodies.extend(bodies);
             self.mem.states_day = Some(pic.hour);
         }
         if let Some(b) = pic.extra_of("hoi4_diplomacy_state").next() {
@@ -537,10 +540,9 @@ impl UnitsLane {
             .and_then(|s| s.parse().ok());
         // what marches: the reserve's slowest division, whether all of it is fast, and whether
         // strategic redeployment is offered; the states read of today (or the last one)
-        if !pic.extra.keys().any(|k| k.starts_with("hoi4_states ")) {
-            for b in &self.mem.states_bodies {
-                w.read_states(b);
-            }
+        // (each read the picture lacks: the picture's own were read first and win)
+        for (_, b) in self.mem.states_bodies.iter().filter(|(k, _)| !pic.extra.contains_key(*k)) {
+            w.read_states(b);
         }
         {
             let reserve: Vec<&super::world::Div> = self
