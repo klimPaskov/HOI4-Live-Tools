@@ -35,6 +35,7 @@ import json
 import os
 import re
 import sys
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -182,7 +183,13 @@ def _code(path):
 def _functions(code):
     """{function name: body} (a body runs to the next top-level fn)."""
     parts = re.split(r"^(?:pub(?:\(\w+\))? )?fn (\w+)", code, flags=re.M)
-    return {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
+    out = {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
+    # the code before the first top-level fn (impl blocks: a Params::from_plan there reads the plan too)
+    # (each method its own body, so one method's variable never borrows another's keys)
+    pre = re.split(r"^\s+(?:pub(?:\(\w+\))? )?fn (\w+)", parts[0], flags=re.M)
+    for i in range(1, len(pre), 2):
+        out["%s#%x" % (pre[i], zlib.crc32(pre[i + 1].encode()))] = pre[i + 1]
+    return out
 
 
 def executor_functions():
