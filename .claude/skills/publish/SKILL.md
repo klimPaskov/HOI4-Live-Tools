@@ -31,4 +31,8 @@ Issues (owner, 15 Dec: every open issue fixed, closed with the exact reason, or 
   `Fixes #N` with the exact commit. Close only with that commit or a stated reason (duplicate of #M, not
   reproducible on build X with the record, superseded by Y).
 - Re-verified but still open: a dated comment with what was checked and on which build. `gh issue ... -R` always.
-- Issues older than 14 days are listed by public_check.py; triage them, do not let them age silently.
+- `Fixes #N` only when the PR fully resolves the issue without a game; a fix a game must prove writes `Refs #N` and
+  the issue stays open with "fixed in PR #M, unit-tested; to be confirmed in the game".
+- A fault found in a game that a user of the public release would see gets an issue (component, build, steps, done).
+- Every open issue is re-verified at least every 30 days ("Verified <date> against <commit>: ..."); public_check.py
+  reports a missed one, or one still open after its `Fixes` PR merged, as DRIFT.
