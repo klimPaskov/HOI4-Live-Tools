@@ -497,7 +497,7 @@ mod tests {
             .collect();
         let _ = w;
         let mut o = Operation::new("op_multi", vec!["E".into()], axes, 0);
-        o.params.planning_ready = 0.0;
+        o.params.attack_line = 0.0;
         o
     }
 

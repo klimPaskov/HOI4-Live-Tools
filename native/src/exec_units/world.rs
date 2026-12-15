@@ -284,6 +284,8 @@ pub struct World {
     pub battles_read: bool,
     /// enemy -> (its surrender progress, its limit), from the wars read
     pub surrender: BTreeMap<String, (f64, f64)>,
+    /// enemies the wars read lists as capitulated (they stay in `enemies`)
+    pub capitulated: BTreeSet<String>,
     pub provs: HashMap<ProvId, Prov>,
     pub state_provs: HashMap<StateId, Vec<ProvId>>,
     /// expected army attack factor from the weather per state (-0.4 = 40% less), when read
@@ -648,6 +650,11 @@ impl World {
         for e in wars["enemies"].as_array().into_iter().flatten() {
             if let Some(t) = tag_of(e) {
                 self.enemies.insert(t);
+            }
+        }
+        for c in wars["capitulated"].as_array().into_iter().flatten() {
+            if let Some(t) = tag_of(c) {
+                self.capitulated.insert(t);
             }
         }
         for w in wars["wars"].as_array().into_iter().flatten() {

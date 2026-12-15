@@ -269,6 +269,17 @@ pub fn closed_form(att: &[Fighter], def: &[Fighter], g: &Ground, r: &GroundRules
     }
 }
 
+/// The odds of the same attack (closed form) had its attacker `to` planning instead of `from`:
+/// planning enters the ratio as exp(planning_gain x planning) in all (the multiplier's 1 +
+/// planning and the weight beyond it), so only that term moves and the rest of the read stands.
+pub fn at_planning(o: &Odds, from: f64, to: f64, r: &GroundRules) -> Odds {
+    if o.route == "none" || !o.ratio.is_finite() || o.ratio <= 0.0 {
+        return *o;
+    }
+    let ratio = o.ratio * (r.planning_gain * (to.max(0.0) - from.max(0.0))).exp();
+    Odds { p: p_of_ratio(ratio, r.sharpness), ratio, route: o.route }
+}
+
 /// The odds that `def` holds when `att` attacks it: 1 - attack odds.
 pub fn defence(att: &[Fighter], def: &[Fighter], g: &Ground, r: &GroundRules) -> Odds {
     let o = closed_form(att, def, g, r);

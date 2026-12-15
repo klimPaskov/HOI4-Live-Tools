@@ -194,6 +194,10 @@ fn eval(c: &Value, w: &World) -> Option<bool> {
                 Some(w.enemies.contains(t))
             } else if let Some(n) = s.strip_prefix("controls_state:") {
                 n.parse::<u32>().ok().map(|n| w.is_own(n))
+            } else if let Some(t) = s.strip_prefix("capitulated:") {
+                Some(w.capitulated.contains(t))
+            } else if let Some(d) = s.strip_prefix("date >=") {
+                crate::plan_predicate::date_hour(d).map(|at| w.hour >= at)
             } else {
                 None
             }
@@ -582,6 +586,18 @@ impl UnitsLane {
         self.mem.emergency = super::prepare::emergencies(&w, &m, &self.mem.ledger.prepare);
         // operations: plan rows, then a computed one for an uncovered war front
         ops::from_plan(plan, &mut self.mem.ops, hour);
+        // a plan operation owns armies only once it is due: its prepare_from holds and its war
+        // exists or its dated declaration is within the preparation horizon (ops::wake)
+        {
+            let prep = self.mem.ledger.prepare.clone();
+            let soon = ops::declarations_due(plan, hour, |_| prep.horizon(ops::lead_days(prep.cap, prep.gain) * DAY));
+            for op in self.mem.ops.iter_mut() {
+                let from = eval(&op.prepare_from, &w);
+                if let Some(row) = ops::wake(op, &w, from, &soon, hour) {
+                    rep.records.push(row);
+                }
+            }
+        }
         if plan["units"]["propose_operations"].as_bool() != Some(false) {
             // the plan's dated declaration prepared ahead by the planning figure: the operation
             // and its group stand before the war; at war it is the war's operation
@@ -673,7 +689,18 @@ impl UnitsLane {
         let me = w.player.clone().unwrap_or_default();
         let ap_assess = super::assess::AssessParams::default();
         self.mem.directives.hour(plan, &w, &m, &mut self.mem.ops, pic, hour, fp.attack_confidence, &mut rep.records);
+        // the odds an operation leaves Prepare on: the allocation's attack line, the rules the
+        // front was read with, the planning figure in use; its latest date the plan's
+        // `units.prepare_max_days`, else the whole planning lead (cap over the daily gain)
+        let prep = self.mem.ledger.prepare.clone();
+        let max_days = plan["units"]["prepare_max_days"].as_i64().filter(|d| *d >= 0).unwrap_or_else(|| ops::lead_days(prep.cap, prep.gain));
         for op in self.mem.ops.iter_mut() {
+            op.params.attack_line = fp.attack_confidence;
+            op.params.rules = self.rules.clone();
+            op.params.planning_cap = prep.cap;
+            op.params.planning_gain = prep.gain;
+            op.params.prepare_max_days = max_days;
+            op.params.emergency_defend = prep.emergency_defend;
             if op.kind == Kind::Sea && op.owns() && !self.mem.sea.contains_key(&op.id) {
                 let row = plan["operations"].as_array().into_iter().flatten().find(|r| r["id"].as_str() == Some(op.id.as_str()));
                 self.mem.sea.insert(op.id.clone(), row.map(SeaOp::from_row).unwrap_or_default());
@@ -870,12 +897,9 @@ impl UnitsLane {
                     .filter(|r| r["action"].as_str() == Some("declare") && r["target"].as_str().is_some_and(|t| p.enemies.iter().any(|e| e == t)))
                     .filter_map(|r| crate::plan_predicate::date_hour(r["expect"].as_str()?))
                     .min();
-                let latest = declare_at.map(|at| at + super::prepare::declare_wait(plan, &p.enemies));
-                let mine: BTreeSet<String> = p.armies.iter().cloned().collect();
-                let border: BTreeSet<u32> = p.border.iter().copied().collect();
-                let now = super::prepare::enemy_facing(&w, &m, &mine, &border);
-                let enemy = Some(super::prepare::watch(&mut self.mem.ledger.enemy_watch, &format!("ahead:{}", p.group), now, hour));
-                p.execute_ahead = Some(super::lines::ExecuteAhead { declare_at, planning_cap: cap, planning_gain: fig.gain, latest, enemy });
+                // the planning was built from the horizon on: the declaration is never delayed
+                // for it, and the operation's odds decide its start at war (ops.rs, Prepare)
+                p.execute_ahead = Some(super::lines::ExecuteAhead { declare_at, planning_cap: cap, planning_gain: fig.gain });
             }
         }
         // THE DECLARATION RULE'S INPUT: per neighbour, the divisions missing at its war need. The
