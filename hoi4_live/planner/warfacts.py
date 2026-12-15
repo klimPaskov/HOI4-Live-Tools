@@ -34,7 +34,10 @@ def rules(plan):
     r = (plan or {}).get(RULES_KEY) or {}
     out = {"stale_answer_days": r.get("stale_answer_days"),
            "idle_share": r.get("idle_share", DEFAULT_IDLE_SHARE),
-           "idle_days": r.get("idle_days", DEFAULT_IDLE_DAYS)}
+           "idle_days": r.get("idle_days", DEFAULT_IDLE_DAYS),
+           # adapt.advance: the game days ahead of today an advanced declaration is dated (unset: today; the
+           # executor still checks every other atom of its condition when it fires)
+           "declare_lead_days": r.get("declare_lead_days") or 0}
     return out
 
 
@@ -294,3 +297,22 @@ def measure(atom, snap):
     if kind == "divisions" and arg == "total":
         return sum(a.get("divisions") or 0 for a in (snap.get("armies") or {}).values())
     return None
+
+
+def holds(atom, snap):
+    """True / False when the planner's snapshot decides a plan predicate atom, None when it cannot be measured (an
+    army or a template the save does not have, a value not read). CAMP39 18b95510: two checkpoints whose atoms
+    measured None (an absent army, an absent template) pushed the Low Countries war past the end of the game."""
+    v = measure(atom, snap)
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return v
+    m = re.search(r"(>=|<=|>|<|==)\s*(-?[0-9.]+)\s*$", str(atom))
+    if not m:
+        return bool(v)
+    try:
+        x, lim = float(v), float(m.group(2))
+    except (TypeError, ValueError):
+        return None
+    return {">=": x >= lim, "<=": x <= lim, ">": x > lim, "<": x < lim, "==": x == lim}[m.group(1)]
