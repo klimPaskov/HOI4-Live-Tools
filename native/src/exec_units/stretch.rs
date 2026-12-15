@@ -217,10 +217,8 @@ pub fn row(s: &Stretch, hour: i64, held_divisions: u32) -> Value {
 /// The holding army's size for its stretch: divisions from armies outside any group (never one
 /// leaving a group), nearest first by march time, up to the war need the enemy next to it can
 /// attack with and the room under its general's limit; what it cannot meet is named. The front
-/// covers the whole stretch (a thin line beats none) unless the divisions it will have fall short
-/// of the need by the odds against the enemy read across, i.e. the read shows that line broken:
-/// then it covers what holds most, the stretch's port states first, then by victory points, as
-/// far as its divisions meet their need (at least the first), and the row names the states left.
+/// covers the whole stretch always (a thin line beats none; a state left unlined is open and gives
+/// the holder no axis to attack from); when short the row ranks where the shortage weighs most.
 /// A need above one commander's limit is named (a second holding army is allowed then; not built).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sizing {
@@ -287,33 +285,23 @@ pub fn size(w: &World, st: &Stretch, ports: &Ports, may_give: impl Fn(&super::wo
     }
     let total = have + taken;
     let short = st.need.saturating_sub(total);
-    // the front: everything when the need is met; else the port states, then by victory points
+    // THE FRONT COVERS EVERY STATE OF THE STRETCH, short or not (a live bed: a 24-division holder
+    // short by the odds held a one-province front over its port state, left the other state
+    // unlined, so its offensive had nothing to draw from and it stood idle 20 days): a state left
+    // without a line is open to the enemy and gives the holder no axis; shortness is named and
+    // fed by transfers, never answered by an uncovered state. The order below only ranks where
+    // the shortage weighs most (ports, then victory points) for the row.
     let mut order: Vec<StateId> = st.states.iter().copied().collect();
     let vp = |s: &StateId| w.states.get(s).map_or(0.0, |x| x.vp);
     order.sort_by(|a, b| ports.rank(*b).cmp(&ports.rank(*a)).then(vp(b).total_cmp(&vp(a))).then(a.cmp(b)));
-    let front_states: Vec<StateId> = if short == 0 {
-        st.states.iter().copied().collect()
-    } else {
-        let mut got = 0;
-        let mut out = Vec::new();
-        for s in order {
-            let n = st.need_by_state.get(&s).copied().unwrap_or(0);
-            if !out.is_empty() && got + n > total {
-                continue;
-            }
-            got += n;
-            out.push(s);
-        }
-        out.sort_unstable();
-        out
-    };
-    let left: Vec<StateId> = st.states.iter().copied().filter(|s| !front_states.contains(s)).collect();
+    let front_states: Vec<StateId> = st.states.iter().copied().collect();
+    let left: Vec<StateId> = Vec::new();
     let why = if short == 0 {
         format!("{} holds the stretch {:?}: {have} divisions, {taken} more from armies outside any group nearest by march, for a war need of {}", holder.name, st.states, st.need)
     } else {
         format!(
-            "{} holds the stretch {:?} short by {short}: war need {} (the enemy next to it: {} divisions), {have} divisions, {taken} more from armies outside any group (general's limit {limit}); by the odds against the enemy across, a line over the whole stretch breaks: its front holds {:?} (ports, coasts, then victory points) and leaves {:?}{}",
-            holder.name, st.states, st.need, st.enemy_divisions, front_states, left,
+            "{} holds the stretch {:?} short by {short}: war need {} (the enemy next to it: {} divisions), {have} divisions, {taken} more from armies outside any group (general's limit {limit}); its front still covers every state of the stretch, the shortage weighs most on {:?} (ports, coasts, then victory points){}",
+            holder.name, st.states, st.need, st.enemy_divisions, order,
             if st.need > limit { "; the need is above one commander's limit: a second holding army is allowed (not built)" } else { "" }
         )
     };
