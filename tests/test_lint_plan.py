@@ -110,7 +110,9 @@ EXECUTOR_RULES = {"planning_wait", "sea_theatre", "supply_floor", "pocket_thresh
                   # an operation's command (plan_structure.rs, plan_operation.rs prepare; L34)
                   "operation_command", "tick_read_once", "border_invariant", "still_game_hold",
                   "unmade_pause_resumed", "control_hold", "batch_budget", "guard_answered",
-                  "owed_turn", "newest_mission", "invasion_assessment", "lane_turn_bound"}
+                  "owed_turn", "newest_mission", "invasion_assessment", "lane_turn_bound",
+                  # an arrow's break before its make (exec_units/lines.rs arrow_clear; L45)
+                  "arrow_clear"}
 
 
 class Lessons(unittest.TestCase):
