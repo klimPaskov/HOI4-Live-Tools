@@ -2532,8 +2532,10 @@ fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
     for (h, a) in offs.iter().filter(|(_, a)| a["army"].as_str().is_some_and(|x| x.starts_with("Army Group"))) {
         assert!(a.get("states").is_none(), "a group offensive with a states list at {h}: {a}");
     }
+    // break before make (a live bed: a new arrow beside the stalled one holding the front's
+    // divisions was made empty 55 times): the stalled offensive goes first
     let del = dels.iter().find(|(h, _)| h >= h0).expect("the stalled offensive is removed");
-    assert!(del.0 > first.0, "removed after the new one: {} vs {}", del.0, first.0);
+    assert!(del.0 <= first.0, "removed before the new one: {} vs {}", del.0, first.0);
     // a stall after a complete re-plan is judged on a later day, never in the same one
     for (h, _) in stalls.iter().skip(1) {
         let last = done.iter().filter(|d| **d < *h).max().copied();

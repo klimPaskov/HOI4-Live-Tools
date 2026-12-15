@@ -39,6 +39,9 @@ pub const CORE_RULES: &[&str] = &["unchanged_cause", "stale_fact", "undo_pair", 
 
 /// How often a game day one order the core or the route did not deliver is decided again.
 pub const RETRIES_A_DAY: u32 = 3;
+/// A post judged diverged on a newer picture with no code from the game: delivered, its effect
+/// differs; the same cause goes again only a game day later, never on the retry bound.
+pub const JUDGED: &str = "diverged:judged";
 
 /// Whether an answer came from the game itself (its refusal, a verified not-applied or diverged
 /// with the game's reason, the game's own "cannot here") or names a route that cannot carry the
@@ -233,6 +236,9 @@ pub struct Ledger {
     /// group -> the hour its last re-plan was complete (a stall is judged on a day after it) and
     /// its re-plans so far
     pub replanned: BTreeMap<String, (GameHour, u32)>,
+    /// group -> the cause its last arrow was drawn under and the arrows drawn under it (one
+    /// drawing, one redraw, then a fault row and no more arrows for that cause)
+    pub arrow_draws: BTreeMap<String, (String, u32)>,
 }
 
 /// A group's re-plan after a stalled attack day: the new offensive goes first, the stalled
@@ -284,7 +290,7 @@ impl Ledger {
                 // input_busy once, never re-sent; then the core's same-cause rule held it four months)
                 SentState::Refused(c) if crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => hour > s.hour,
                 // not delivered past the day's bound: again a game day later
-                SentState::Refused(c) if c.starts_with("undelivered:") => s.cause != cause || hour - s.hour >= 24,
+                SentState::Refused(c) if c.starts_with("undelivered:") || c == JUDGED => s.cause != cause || hour - s.hour >= 24,
                 SentState::Refused(_) => s.cause != cause,
             },
         }
@@ -459,6 +465,10 @@ impl Ledger {
                         // the game's answer, or a route that cannot carry the form: held as it is
                         OutcomeResult::Refused(c) if from_game(c) || crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => SentState::Refused(c.clone()),
                         OutcomeResult::Diverged(c) if from_game(c) => SentState::Refused(format!("diverged:{c}")),
+                        // judged on a newer picture without a code: the post reached the game and
+                        // its effect differs (a live bed: 55 group offensives the game made without
+                        // divisions read as undelivered and went again three times a game day)
+                        OutcomeResult::Diverged(c) if c.is_empty() => SentState::Refused(JUDGED.into()),
                         // dropped, superseded or not delivered by the core or the route: decided again
                         OutcomeResult::Diverged(c) | OutcomeResult::Refused(c) => {
                             retry.push((k.clone(), c.clone()));
