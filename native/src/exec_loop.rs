@@ -34,6 +34,9 @@ use std::time::Instant;
 /// Newer pictures an order with an expectation may stay unseen before it is judged diverged: one
 /// picture for the game to take the order, one more for the image to carry it.
 pub const UNSEEN_PICTURES: u32 = 2;
+/// An order whose look the bridge lists as deferred (`deferred_looks`: the input controller is held by an input
+/// order's UI run) stays in flight up to this many newer pictures before it is closed as never_seen.
+pub const DEFERRED_PICTURES: u32 = 48;
 
 const DAY: GameHour = 24;
 
@@ -123,6 +126,12 @@ pub struct HourReport {
     /// the held speed's change this hour and why ([`SpeedPolicy::keep_up`]); the speed held
     pub speed_choice: Option<Value>,
     pub speed_held: Option<u8>,
+    /// since the loop started: orders closed as never_seen with neither a verdict nor a sign, the verdicts that
+    /// came after such a close (applied to the lane then), and the pictures an order was kept in flight because
+    /// the bridge listed its look as deferred (a held input controller)
+    pub unanswered_total: usize,
+    pub late_verdicts: usize,
+    pub deferred_kept: usize,
 }
 
 impl HourReport {
@@ -130,6 +139,7 @@ impl HourReport {
         json!({"hour": self.hour, "advanced": self.advanced, "hours_missed": self.hours_missed, "queued": self.queued,
             "posted": self.posted, "answers": self.answers, "in_flight": self.in_flight, "answered_orders": self.answered_orders, "post_ms_max": self.post_ms_max, "refusals": self.refusals,
             "ms": {"picture": self.picture_ms, "picture_parts": self.picture_parts, "decide": self.decide_ms, "lanes": self.lanes_ms, "records": self.records_ms, "send": self.send_ms, "total": self.total_ms, "between": self.between},
+            "unanswered_total": self.unanswered_total, "late_verdicts": self.late_verdicts, "deferred_kept": self.deferred_kept,
             "lanes": self.lanes_run, "sent": self.sent, "alone": self.alone, "unreceipted": self.unreceipted,
             "refused": self.refused, "deferred": self.deferred,
             "judged": self.judged, "settled_at_send": self.settled_at_send, "speed_order": self.speed_order, "missed_with_work": self.missed_with_work, "speed": self.speed, "speed_reason": self.speed_reason, "speed_verdict": self.speed_verdict, "speed_term": self.speed_term, "tick_wait": self.tick_wait, "shed": self.shed, "speed_hours": self.speed_hours, "faults": self.faults,
@@ -1297,6 +1307,11 @@ pub struct Core {
     ui_queue: Vec<(Order, GameHour)>,
     /// orders judged from same-hour pictures since the last hour's report
     judged_between: usize,
+    /// orders closed as never_seen while batched (their verdict may still come: applied once when it does)
+    faulted: Vec<Order>,
+    unanswered_total: usize,
+    late_verdicts: usize,
+    deferred_kept: usize,
     /// orders whose receipt was final at the send: the server hands their result over once more
     /// in the orders section (`at_send: true`), where they are judged and recorded
     settled: BTreeMap<String, (Order, Result_, GameHour)>,
@@ -1427,6 +1442,10 @@ impl Core {
             beside: false,
             ui_queue: Vec::new(),
             judged_between: 0,
+            faulted: Vec::new(),
+            unanswered_total: 0,
+            late_verdicts: 0,
+            deferred_kept: 0,
             settled: BTreeMap::new(),
             post: None,
             answers: None,
@@ -1628,6 +1647,9 @@ impl Core {
         rep.picture_parts = json!({"snapshot": snapshot_ms, "server": pic.server_ms, "extra": extra_ms});
         let (judged, unanswered) = self.judge(&pic, true);
         rep.judged = judged + std::mem::take(&mut self.judged_between);
+        rep.unanswered_total = self.unanswered_total;
+        rep.late_verdicts = self.late_verdicts;
+        rep.deferred_kept = self.deferred_kept;
         for (tool, id, since) in unanswered {
             // an order that went out and in two newer pictures had neither a verdict nor a sign in
             // the picture: nothing reached the game, or nothing reports it
@@ -1960,9 +1982,45 @@ impl Core {
             .into_iter()
             .filter_map(|v| Some((v["id"].as_str()?.to_string(), v)))
             .collect();
+        // the bridge's orders whose look was skipped for a held input controller: in progress, their verdict follows
+        let deferred: Vec<String> = pic
+            .get("orders")
+            .and_then(|b| b["deferred_looks"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|d| d["request_id"].as_str().map(str::to_string))
+            .collect();
+        let listed = |id: &str| {
+            let w = wire_id(id);
+            deferred.iter().any(|r| r == id || r == &w || r.ends_with(&format!(":{id}")) || r.ends_with(&format!(":{w}")))
+        };
         let mut keep = Vec::new();
         let mut n = 0;
         let mut unanswered = Vec::new();
+        // a verdict for an order already closed as never_seen: applied to its lane now, once, and its fault closed
+        if !self.faulted.is_empty() {
+            for o in std::mem::take(&mut self.faulted) {
+                let Some(v) = verdicts.get(&o.id).or_else(|| verdicts.get(&wire_id(&o.id))) else {
+                    self.faulted.push(o);
+                    continue;
+                };
+                let Some(r) = verdict(v) else {
+                    self.faulted.push(o);
+                    continue;
+                };
+                let mut rec = record(pic, &format!("lane:{}", o.lane), "verdict", Some(&o),
+                    &format!("{} after the order was closed unanswered", v["result"].as_str().unwrap_or("")), None);
+                rec["verdict"] = json!({"result": v["result"], "code": v["code"], "tool": o.tool, "at_send": false, "late": true});
+                self.judge_records.push(rec);
+                let key = format!("fault:order_unanswered:{}", o.tool);
+                if self.mem.get(&key).is_some_and(|f| f["order"] == json!(o.id)) {
+                    self.mem.remove(&key);
+                }
+                self.outcome(&o, pic.hour, r);
+                self.late_verdicts += 1;
+                n += 1;
+            }
+        }
         // results final at the send, handed over once in the orders section: judged now (the
         // outcome was taken at the send; the verdict is counted and recorded)
         for (id, v) in &verdicts {
@@ -2016,9 +2074,21 @@ impl Core {
                     self.outcome(&s.order, pic.hour, Result_::Applied);
                     n += 1;
                 }
+                _ if s.pictures >= UNSEEN_PICTURES && s.batched && s.pictures < DEFERRED_PICTURES && listed(&s.order.id) => {
+                    self.deferred_kept += 1;
+                    keep.push(s);
+                }
                 _ if s.pictures >= UNSEEN_PICTURES => {
                     if s.batched || s.order.expect.is_some() {
                         unanswered.push((s.order.tool.clone(), s.order.id.clone(), s.hour));
+                        self.unanswered_total += 1;
+                    }
+                    if s.batched {
+                        self.faulted.push(s.order.clone());
+                        let n = self.faulted.len();
+                        if n > 256 {
+                            self.faulted.drain(..n - 256);
+                        }
                     }
                     self.outcome(&s.order, pic.hour, Result_::Diverged(format!("never_seen since {}", s.hour)));
                     n += 1;
