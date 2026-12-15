@@ -18,30 +18,34 @@ COOLDOWN = {"horizon_low": 20, "horizon_low:production": 15, "checkpoint_due": 0
             "deviation:supply": 15, "deviation:casualties": 15, "war_changed": 0, "goal_at_risk": 30,
             "player_request": 10, "blocked": 10, "contingency": 10, "operation_failing": 3, "state_lost": 3,
             "regime_changed": 0, "slot_idle": 5, "key_refused": 10, "goal_impossible": 30, "goals_met": 30,
-            "expectation_missed": 20}
+            "expectation_missed": 20, "enemy_capitulated": 0}
 
 # CONSEQUENCE FIRST (J3b, 11 Dec 2026: the operational judge raised op_lowlands/op_france failing,
 # critical, six times from day 9.7; the planner never saw it, and every model call of the hour went
 # to blocked construction and trait orders): the rank of a trigger kind, lower first. A critical
 # kind (CRITICAL) is never refused the model for the ceiling while cheaper updates took it
 # (budget.Budget.allow), and blocked small orders wait to go together (worker.BLOCKED_BATCH_DAYS).
-RANK = {"directive": 0, "operation_failing": 0, "regime_changed": 0, "assumption_broken": 0, "goal_met": 3, "war_changed": 1, "state_lost": 1, "goal_impossible": 1,
+RANK = {"directive": 0, "enemy_capitulated": 0, "army_idle": 1, "operation_failing": 0, "regime_changed": 0, "assumption_broken": 0, "goal_met": 3, "war_changed": 1, "state_lost": 1, "goal_impossible": 1,
         "key_refused": 2, "slot_idle": 2, "expectation_missed": 2, "goals_met": 2, "checkpoint_due": 1, "contingency": 2, "goal_at_risk": 2,
         "player_request": 3, "deviation": 3, "horizon_end": 4, "horizon_low": 4, "schedule": 5, "blocked": 6}
-CRITICAL = ("operation_failing", "war_changed", "checkpoint_due", "state_lost", "regime_changed", "key_refused",
+CRITICAL = ("enemy_capitulated", "army_idle", "operation_failing", "war_changed", "checkpoint_due", "state_lost", "regime_changed", "key_refused",
             "goal_impossible", "assumption_broken", "directive")
 SMALL = ("blocked",)
 # URGENT facts always get their update (budget.decide); the owner, 13 Dec: an urgent fact (war, lost state,
 # regime change, a plan key refused by the game, a broken assumption) always gets its update. An idle slot is the
 # executor's owners' work (architecture plan 13 Dec, 3.6: the plan is a prior, owners fill slots): it still gets the
 # computed re-plan at once (adapt, no model) but no model call of its own.
-URGENT = ("operation_failing", "war_changed", "state_lost", "regime_changed", "key_refused", "goal_impossible",
+URGENT = ("enemy_capitulated", "army_idle", "operation_failing", "war_changed", "state_lost", "regime_changed", "key_refused", "goal_impossible",
           "assumption_broken", "directive")
 # The kinds that ask the campaign layer for a NEW goal and operation set (a `new_goals` request with a deadline and
 # a default), not a patch of dates.
-NEW_GOALS = ("directive", "assumption_broken", "regime_changed", "goals_met", "goal_impossible", "war_changed")
+NEW_GOALS = ("enemy_capitulated", "army_idle", "directive", "assumption_broken", "regime_changed", "goals_met", "goal_impossible", "war_changed")
+# The kinds that need the model itself, not only the computed default (CAMP39: Poland's capitulation and ~94 idle
+# divisions never reached a model answer while the one model lane was busy 1370 of 1532 s): while the lane is busy
+# they get the default at once and are asked the moment it is free (worker.model_queue).
+MODEL_LANE = ("enemy_capitulated", "army_idle")
 # What an update is worth, by its most valuable trigger (budget.decide spends the hour by it).
-VALUE = {"directive": 10, "regime_changed": 10, "operation_failing": 10, "assumption_broken": 10, "goal_met": 4, "war_changed": 9, "state_lost": 9, "goal_impossible": 9,
+VALUE = {"directive": 10, "enemy_capitulated": 10, "army_idle": 9, "regime_changed": 10, "operation_failing": 10, "assumption_broken": 10, "goal_met": 4, "war_changed": 9, "state_lost": 9, "goal_impossible": 9,
          "key_refused": 8, "slot_idle": 3, "checkpoint_due": 6, "goal_at_risk": 6, "player_request": 6,
          "expectation_missed": 6, "goals_met": 6, "contingency": 5, "deviation": 4, "horizon_end": 4,
          "horizon_low": 4, "schedule": 2, "blocked": 2}
@@ -246,6 +250,31 @@ class Triggers:
                     fire("deviation:casualties", "deviation", detail.get("message") or reason, "war", evidence=detail)
                 elif base in BLOCKED_REASONS:
                     fire("blocked:%s" % reason[:120], "blocked", detail.get("message") or reason, evidence=detail)
+        # 3b. the war as read (warfacts): an enemy capitulated (once per enemy), and the army idle at war: more than
+        # planner_rules.idle_share of the divisions next to no enemy and in no executing plan for idle_days game days
+        from . import warfacts as wfx
+        seen_cap = self.m.setdefault("capitulated_seen", [])
+        for tag in snap.get("capitulated") or []:
+            if tag in seen_cap:
+                continue
+            seen_cap.append(tag)
+            since = (((snap.get("war_facts") or {}).get("enemies") or {}).get(tag) or {}).get("capitulated_on")
+            fire("enemy_capitulated:%s" % tag, "enemy_capitulated", "%s capitulated (read %s): its operations are "
+                 "done; the divisions it held are free for the next goal" % (tag, since), "war", cls="strategy",
+                 evidence={"tag": tag, "since": since}, check_cool=False)
+        idle = snap.get("idle") or {}
+        r = wfx.rules(plan)
+        if idle.get("at_war") and isinstance(idle.get("share"), (int, float)) and idle["share"] > r["idle_share"]:
+            first = self.m.setdefault("idle_since", day)
+            if day - first >= r["idle_days"] and self._cool("army_idle", day):
+                fire("army_idle", "army_idle", "%s of %s divisions idle at war for %d days (next to no enemy, in no "
+                     "executing plan; more than %s for %s days)" % (idle.get("divisions"), idle.get("total"),
+                                                                     day - first, r["idle_share"], r["idle_days"]),
+                     "war", cls="strategy", evidence=dict(idle, since=first, idle_days=r["idle_days"],
+                                                          idle_share=r["idle_share"]), check_cool=False)
+                self.cooldown["army_idle"] = r["idle_days"]
+        else:
+            self.m.pop("idle_since", None)
         # 4. the schedule
         last = self.m.get("last_update")
         every = self.schedule["war" if snap.get("wars") else "peace"]

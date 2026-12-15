@@ -79,6 +79,8 @@ class PlannerWorker:
         self.counts = {"ticks": 0, "updates": 0, "applied": 0, "rejected": 0, "no_change": 0, "rollbacks": 0, "triggers": {},
                        "batched": 0}
         self.held = []          # blocked small-order triggers waiting for their batch
+        self.model_queue = []   # triggers that need the model (tg.MODEL_LANE) seen while its lane was busy
+        self.updater.now = self.state.snapshot     # the stale-answer guard judges an answer by the state read now
         self.hour = None
 
     def attach(self, facts, tools=None):
@@ -198,6 +200,11 @@ class PlannerWorker:
             t.setdefault("seen_at", now)
         self.read_offers(plan, snap, fired)
         if self.busy():
+            # a capitulation or an idle army needs the model, not only the computed default: queued for the model
+            # lane, asked the moment the update in flight ends (the fast lane still gives its default now)
+            need = [t for t in fired if t["kind"] in tg.MODEL_LANE]
+            known = {t["id"] for t in self.model_queue}
+            self.model_queue += [t for t in need if t["id"] not in known]
             urgent = [t for t in fired if t["kind"] in tg.URGENT]
             if urgent and not self.fast_busy():
                 self.triggers.fired(urgent, snap["day"])
@@ -211,6 +218,13 @@ class PlannerWorker:
                     return urgent
                 return self._update(urgent, snap, h, pstate, False)
             return None
+        # answers that came back stale and triggers queued while the model lane was busy are asked now
+        queued, self.model_queue = self.model_queue + list(self.updater.reask), []
+        self.updater.reask = []
+        if queued:
+            have = {t["id"] for t in fired}
+            fired = fired + [dict(t, queued=True) for t in queued if t["id"] not in have and not have.add(t["id"])]
+            self.counts["requeued"] = self.counts.get("requeued", 0) + len(queued)
         if fired:
             self.triggers.fired(fired, snap["day"])
             for t in fired:
