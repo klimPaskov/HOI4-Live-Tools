@@ -3619,3 +3619,7 @@ impl Lane for OfficerCorpsLane {
 #[cfg(test)]
 #[path = "exec_owner_lanes_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "exec_factories_tests.rs"]
+mod factories_tests;
