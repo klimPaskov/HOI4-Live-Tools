@@ -104,6 +104,37 @@ pub struct OpParams {
     /// pockets given up before the operation stops trying pockets and pushes on a broad front
     /// (the strongest method first; a change of approach by rule when it fails live)
     pub pocket_failures_max: usize,
+    /// an arm with no mobile division sends its strongest this many to close the neck (mobile
+    /// divisions, armour and motorised by their stats, are always preferred)
+    pub close_arm_divisions: usize,
+    /// pocket value per effort a closed pocket needs to be reduced before the line moves on;
+    /// below it the ring is left to the line
+    pub reduce_min_score: f64,
+}
+
+impl OpParams {
+    /// The plan's `units.pockets` keys over the defaults (each key optional).
+    pub fn apply_pockets(&mut self, v: &Value) {
+        let f = |k: &str| v[k].as_f64();
+        if let Some(x) = f("close_max_days") {
+            self.close_max_days = x.max(0.0) as i64;
+        }
+        if let Some(x) = f("reduce_max_days") {
+            self.reduce_max_days = x.max(0.0) as i64;
+        }
+        if let Some(x) = f("min_score") {
+            self.min_pocket_score = x.max(0.0);
+        }
+        if let Some(x) = f("failures_max") {
+            self.pocket_failures_max = x.max(0.0) as usize;
+        }
+        if let Some(x) = f("close_arm_divisions") {
+            self.close_arm_divisions = x.max(0.0) as usize;
+        }
+        if let Some(x) = f("reduce_min_score") {
+            self.reduce_min_score = x.max(0.0);
+        }
+    }
 }
 
 impl Default for OpParams {
@@ -123,6 +154,8 @@ impl Default for OpParams {
             decisive_odds: 0.75,
             error_band: 0.15,
             pocket_failures_max: 2,
+            close_arm_divisions: 4,
+            reduce_min_score: 0.0,
         }
     }
 }
@@ -168,6 +201,9 @@ pub struct Operation {
     /// the running operation this one displaces (its war's cause changed and it is worth more):
     /// the lane releases that one when this one starts
     pub displaces: Option<String>,
+    /// a side operation beside the main one: fought by its own border's armies, never the
+    /// allocation's focus
+    pub side: bool,
 }
 
 /// What an aborted attack stood on: a new operation on the same enemy needs a change of it.
@@ -206,6 +242,7 @@ impl Operation {
             ahead: false,
             at_abort: None,
             displaces: None,
+            side: false,
         }
     }
 
@@ -563,7 +600,18 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
         Phase::Close => {
             let pk = op.pocket.clone().unwrap_or_default();
             if pk.neck.iter().all(|s| w.is_own(*s)) {
-                op.to(Phase::Reduce, hour, format!("pocket {} closed", pk.key));
+                let encircled: f64 = pk.states.iter().filter(|s| !w.is_own(**s)).filter_map(|s| w.states.get(s).and_then(|x| x.enemy_divs)).sum();
+                let score = pk.value / pk.effort;
+                let reduce = score >= p.reduce_min_score && pk.states.iter().any(|s| !w.is_own(*s));
+                op.records.push(json!({"kind": "pocket_closed", "operation": op.id, "hour": hour, "pocket": pk.key, "divisions_encircled": encircled,
+                    "chosen": if reduce { "reduce" } else { "left_to_line" }, "value": score, "assumptions": {"reduce_min_score": p.reduce_min_score},
+                    "reason": if reduce { "the neck is ours: the ring holds and the surrounded are attacked before the line moves on" } else { "the neck is ours; the pocket's value per effort is below the reduce threshold (or nothing is left in it): the line takes it" }}));
+                if reduce {
+                    op.to(Phase::Reduce, hour, format!("pocket {} closed", pk.key));
+                } else {
+                    op.pocket = None;
+                    op.to(Phase::Exploit, hour, format!("pocket {} closed, left to the line", pk.key));
+                }
             } else if op.days(hour) >= p.close_max_days {
                 op.pocket = None;
                 op.pocket_failure(hour);
@@ -575,6 +623,8 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
             if pk.neck.iter().any(|s| !w.is_own(*s)) {
                 op.to(Phase::Close, hour, format!("the ring of {} opened again", pk.key));
             } else if pk.states.iter().all(|s| w.is_own(*s)) {
+                op.records.push(json!({"kind": "pocket_reduced", "operation": op.id, "hour": hour, "pocket": pk.key, "chosen": "reduced",
+                    "reason": "no state of the pocket is enemy-held any more"}));
                 op.pocket = None;
                 op.to(Phase::Exploit, hour, format!("pocket {} reduced", pk.key));
             } else if op.days(hour) >= p.reduce_max_days {
@@ -591,19 +641,54 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
     op.note_abort(w);
 }
 
+/// The mobile divisions among `divs` for a closing arm, best first (indices into `w.divs`):
+/// armour, motorised, mechanised by the template's real stats as the world read classes them
+/// (`fast`), ready ones only (organisation and strength at least 0.7), the strongest first.
+/// The one place the class is decided (the shape of the force module's classifier).
+pub fn mobile_divisions(w: &World, _book: &super::world::TemplateBook, divs: &[usize]) -> Vec<usize> {
+    let mut v: Vec<usize> = divs.iter().copied().filter(|i| w.divs[*i].fast && w.divs[*i].org >= 0.7 && w.divs[*i].strength >= 0.7).collect();
+    v.sort_by(|x, y| (w.divs[*y].strength * w.divs[*y].org).total_cmp(&(w.divs[*x].strength * w.divs[*x].org)).then(w.divs[*x].id.cmp(&w.divs[*y].id)));
+    v
+}
+
 /// Claims, intents and army wishes of every operation, from this picture (never stored).
-pub fn outputs(ops: &[Operation], w: &World, _m: &FrontModel) -> OpsOut {
+pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
     let mut out = OpsOut::default();
     for op in ops.iter().filter(|o| o.owns()) {
         let pk = op.pocket.as_ref();
-        let neck_prov: Vec<(StateId, u32)> = pk
-            .map(|p| p.neck.iter().filter_map(|s| Some((*s, province_of(w, *s)?))).collect())
-            .unwrap_or_default();
+        let neck: Vec<StateId> = pk.map(|p| p.neck.iter().copied().filter(|s| !w.is_own(*s)).collect()).unwrap_or_default();
+        let inside: Vec<StateId> = pk.map(|p| p.states.iter().copied().filter(|s| !w.is_own(*s)).collect()).unwrap_or_default();
         let arm_from: BTreeSet<StateId> = pk.map(|p| p.arms.iter().map(|a| a.0).collect()).unwrap_or_default();
+        // the province an army goes to for a target state: a province of that state across one of
+        // the army's own segments (adjacent), else the state's first province in the map read
+        // (adjacent = an attack: the division stays in its province until it wins, so no hole
+        // opens; otherwise a march that vacates its province)
+        let target = |a: &super::world::Army, targets: &[StateId]| -> Option<(StateId, u32, bool)> {
+            let across = a
+                .states
+                .keys()
+                .flat_map(|s| m.by_state.get(s).into_iter().flatten())
+                .map(|i| &m.segments[*i])
+                .find_map(|seg| {
+                    targets.iter().find_map(|t| {
+                        let provs = w.state_provs.get(t)?;
+                        seg.enemy_states.contains(t).then(|| seg.enemy_provinces.iter().find(|p| provs.contains(p)).map(|p| (*t, *p, true))).flatten()
+                    })
+                });
+            across.or_else(|| targets.iter().find_map(|t| Some((*t, province_of(w, *t)?, false))))
+        };
+        let faces = |a: &super::world::Army, targets: &[StateId]| -> bool {
+            a.states
+                .keys()
+                .flat_map(|s| m.by_state.get(s).into_iter().flatten())
+                .any(|i| m.segments[*i].enemy_states.iter().any(|e| targets.contains(e)))
+        };
         for army in op.armies() {
             let Some(&ai) = w.army_index.get(&army) else { continue };
             let a = &w.armies[ai];
-            let is_arm = a.states.keys().any(|s| arm_from.contains(s));
+            // an arm: the army the candidate read names by its own state, or one standing across
+            // the neck (the read's arms come from the candidate search, the armies move)
+            let is_arm = a.states.keys().any(|s| arm_from.contains(s)) || (!neck.is_empty() && faces(a, &neck));
             let role = match (op.phase, is_arm) {
                 (Phase::Close, true) => "arm",
                 (Phase::Reduce, true) => "wall",
@@ -614,22 +699,50 @@ pub fn outputs(ops: &[Operation], w: &World, _m: &FrontModel) -> OpsOut {
                 out.busy.insert(army.clone());
             }
             for &i in &a.divs {
-                let d = &w.divs[i];
-                out.claims.insert(d.id.clone(), (op.id.clone(), role.into()));
-                match (op.phase, role) {
-                    (Phase::Close, "arm") if d.fast => {
-                        // the nearest neck state's province (by the arm it starts from)
-                        if let Some((s, prov)) = neck_prov.first() {
-                            out.intents.insert(d.id.clone(), (Intent::Close { to: *prov }, format!("{}:close:{s}", op.id)));
-                        }
+                out.claims.insert(w.divs[i].id.clone(), (op.id.clone(), role.into()));
+            }
+            match (op.phase, role) {
+                (Phase::Close, "arm") if target(a, &neck).is_some() => {
+                    // the closing arm: its mobile divisions; with none, its strongest few
+                    let (s, prov, adjacent) = target(a, &neck).unwrap_or_default();
+                    let mut go: Vec<usize> = mobile_divisions(w, &super::world::TemplateBook::default(), &a.divs);
+                    // the line's own divisions close only by attacking out of it (adjacent): a
+                    // march would vacate the line
+                    if go.is_empty() && !adjacent {
+                        out.notes.push(format!("{}: arm {} has no mobile division and the neck is not adjacent: no march out of the line", op.id, a.name));
+                    } else if go.is_empty() {
+                        let mut by: Vec<usize> = a.divs.iter().copied().filter(|i| w.divs[*i].org > 0.0).collect();
+                        by.sort_by(|x, y| {
+                            let (dx, dy) = (&w.divs[*x], &w.divs[*y]);
+                            dx.in_combat.cmp(&dy.in_combat).then((dy.strength * dy.org).total_cmp(&(dx.strength * dx.org))).then(dx.id.cmp(&dy.id))
+                        });
+                        by.truncate(op.params.close_arm_divisions);
+                        go = by;
                     }
-                    (Phase::Reduce, "wall") => {
-                        if let Some(p) = d.province {
-                            out.intents.insert(d.id.clone(), (Intent::Wall { at: p }, format!("{}:wall", op.id)));
-                        }
+                    for i in go {
+                        out.intents.insert(w.divs[i].id.clone(), (Intent::Close { to: prov }, format!("{}:close:{s}", op.id)));
                     }
-                    _ => {}
                 }
+                (Phase::Reduce, "wall") => {
+                    for &i in &a.divs {
+                        if let Some(p) = w.divs[i].province {
+                            out.intents.insert(w.divs[i].id.clone(), (Intent::Wall { at: p }, format!("{}:wall", op.id)));
+                        }
+                    }
+                }
+                (Phase::Reduce, "reduce") if !inside.is_empty() && faces(a, &inside) => {
+                    // the surrounded are attacked by the divisions around them, not in a battle
+                    // already and with organisation to attack
+                    if let Some((s, prov, true)) = target(a, &inside) {
+                        for &i in &a.divs {
+                            let d = &w.divs[i];
+                            if !d.in_combat && d.org >= 0.5 {
+                                out.intents.insert(d.id.clone(), (Intent::Close { to: prov }, format!("{}:reduce:{s}", op.id)));
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
             let want = match (op.phase, role) {
                 (Phase::Prepare, _) => Some((false, format!("{}:prepare", op.id))),
@@ -1200,6 +1313,86 @@ mod tests {
         let after = outputs(&[op], &w, &m).claims;
         assert_eq!(after.len(), 23);
         assert!(!after.contains_key("d0"));
+    }
+
+    /// Cut from a live war's rows: the operation chose its pocket (value 133.4 per effort 4.6)
+    /// and sat in Close for 20 days with no move, its armies in a group whose plan stood (every
+    /// close move was held). Now the divisions the operation claims for the neck move, and the
+    /// group-plan guard passes exactly them; with no mobile division the arm's strongest go.
+    #[test]
+    fn a_close_inside_a_planned_group_emits_moves_the_guard_passes() {
+        use crate::exec_units::alloc::{allocate, AllocParams, Hops};
+        use crate::exec_units::control::{control, ControlParams, Ledger};
+        use crate::exec_units::emit_guard::{guard, GroupFacts};
+        let mut w = synth::line(3, 72, 2.0);
+        // no mobile division at first
+        for d in w.divs.iter_mut() {
+            d.fast = false;
+        }
+        // the neck state touches the arm's state by a province (the synthetic line links states
+        // only: in the game, state adjacency is a province border)
+        w.provs.get_mut(&11).unwrap().neighbours.push((10020, 0.0));
+        w.provs.get_mut(&10020).unwrap().neighbours.push((11, 0.0));
+        let m = model(&w);
+        let mut op = op_on(&w);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        w.states.get_mut(&1001).unwrap().enemy_divs = Some(0.0);
+        let m = model(&w);
+        step(&mut op, &w, &m, Some(true), &[], 24);
+        assert_eq!(op.phase, Phase::Exploit);
+        let pk = Pocket {
+            key: "1003-1002".into(),
+            states: vec![1003],
+            neck: vec![1002],
+            arms: vec![(1, 1002)],
+            value: 133.4,
+            effort: 4.6,
+        };
+        step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 48);
+        assert_eq!(op.phase, Phase::Close);
+        let out = outputs(std::slice::from_ref(&op), &w, &m);
+        let closing: Vec<&String> = out.intents.iter().filter(|(_, (i, _))| matches!(i, Intent::Close { .. })).map(|(d, _)| d).collect();
+        // no mobile division in the arm: its strongest `close_arm_divisions` go
+        assert_eq!(closing.len(), op.params.close_arm_divisions, "{:?} {:?}", out.intents, out.notes);
+        // every army in one group whose front stands
+        for a in w.armies.iter_mut() {
+            a.group = Some("G1".into());
+        }
+        let body = json!({"armies": w.armies.iter().map(|a| json!({"army": a.name, "army_group": "G1"})).collect::<Vec<_>>(),
+            "army_groups": [{"army_group": "G1", "plan": [{"kind": "front", "id": 1}]}]});
+        let mut facts = GroupFacts::from_armies(&body, &BTreeSet::new());
+        let cp = ControlParams { never_stop: w.armies.iter().map(|a| a.name.clone()).collect(), ..Default::default() };
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let alloc = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &out.claims, None, 48);
+        let mut ledger = Ledger::default();
+        let c = control(&w, &m, &alloc, &out.intents, &cp, &mut ledger, &mut Hops::new(&w), 48);
+        let moves: Vec<_> = c.orders.iter().filter(|o| o.tool == "hoi4_army_move" && o.cause.contains(":close:")).cloned().collect();
+        assert!(!moves.is_empty(), "held: {:?}", c.held);
+        // without the claim the guard refuses them (what the live war did); with it they pass
+        let mut rows = Vec::new();
+        assert!(guard(moves.clone(), &facts, &mut Ledger::default(), 48, &mut rows).is_empty());
+        facts.pocket_claimed = closing.iter().map(|d| d.to_string()).collect();
+        let mut rows = Vec::new();
+        let passed = guard(moves.clone(), &facts, &mut ledger, 48, &mut rows);
+        assert_eq!(passed.len(), moves.len());
+        assert!(rows.is_empty(), "{rows:?}");
+        // mobile divisions are preferred: with some fast, only they close
+        let fast: Vec<usize> = w.armies[0].divs.iter().copied().take(2).collect();
+        for i in &fast {
+            w.divs[*i].fast = true;
+            w.divs[*i].org = 1.0;
+            w.divs[*i].strength = 1.0;
+        }
+        let out = outputs(std::slice::from_ref(&op), &w, &m);
+        let ids: BTreeSet<String> = out.intents.iter().filter(|(_, (i, _))| matches!(i, Intent::Close { .. })).map(|(d, _)| d.clone()).collect();
+        assert_eq!(ids, fast.iter().map(|i| w.divs[*i].id.clone()).collect::<BTreeSet<_>>());
+        // the neck falls: closed, a row with the surrounded, and the reduce phase attacks them
+        w.states.get_mut(&1002).unwrap().controller = Some(synth::PLAYER.into());
+        let m = model(&w);
+        step(&mut op, &w, &m, Some(true), &[], 72);
+        assert_eq!(op.phase, Phase::Reduce);
+        assert!(op.records.iter().any(|r| r["kind"] == "pocket_closed" && r["chosen"] == "reduce"));
     }
 
     #[test]

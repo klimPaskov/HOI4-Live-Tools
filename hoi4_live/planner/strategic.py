@@ -425,6 +425,21 @@ def rule_outcomes(run_dir, limit=6):
             for r in rows[:limit]]
 
 
+def campaign_lessons(run_dir, limit=8):
+    """Lessons measured in earlier campaigns (RUN/campaign_lessons.jsonl, placed before the run from the history of
+    past runs by hoi4_live.analytics.series): measured inefficiency, the lane and plan key that own it, the action
+    code. Structured, never prose; the largest first."""
+    try:
+        with open(os.path.join(run_dir, "campaign_lessons.jsonl"), encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+    except (OSError, ValueError):
+        return []
+    rows = [r for r in rows if isinstance(r, dict) and r.get("do")]
+    rows.sort(key=lambda r: -float((r.get("measured") or {}).get("share") or 0))
+    return [{k: r.get(k) for k in ("id", "measured", "cause", "do", "runs") if r.get(k) is not None}
+            for r in rows[:limit]]
+
+
 def view(run_dir, plan):
     """The packet's "strategic" part: the model's memory, the answers to its last directives, the directives
     standing in the plan, its open queries and the evaluators' answers."""
@@ -434,5 +449,6 @@ def view(run_dir, plan):
                                                "until", "applied_on") if d.get(k) is not None}
                         for d in (st.get("directives") or []) if isinstance(d, dict)],
            "queries": st.get("queries") or [], "answers": read_answers(run_dir),
-           "run_lessons": run_lessons(run_dir), "rule_outcomes": rule_outcomes(run_dir)}
+           "run_lessons": run_lessons(run_dir), "rule_outcomes": rule_outcomes(run_dir),
+           "campaign_lessons": campaign_lessons(run_dir)}
     return {k: v for k, v in out.items() if v}

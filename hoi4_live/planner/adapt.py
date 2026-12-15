@@ -182,7 +182,7 @@ def _missed_checkpoints(plan, plan_state):
     return {k for k, v in unmet.items() if v}
 
 
-def drift(plan, snap, plan_state=None, window=400, since=None):
+def drift(plan, snap, plan_state=None, window=400, since=None, detail=False):
     """(days, evidence): how many days the game runs behind the plan's researched expectations, the median lateness
     of the expectations due in the last `window` days that are not met (focus deadlines not done, checkpoints the
     executor judged unmet). 0 when on time or unknown. `since`: the first day whose expectations count: a run that
@@ -190,24 +190,34 @@ def drift(plan, snap, plan_state=None, window=400, since=None):
     counted again (else every update moves the same lateness once more and the dated rows never come due)."""
     today = snap.get("day")
     if today is None:
-        return 0, []
+        return (0, [], []) if detail else (0, [])
     if since is not None:
         window = min(window, today - since)
+    from .warfacts import measure
+    rows = []
     done = set(snap.get("focuses_done") or [])
     late = []
     for key, date in (plan.get("focus_deadlines") or {}).items():
         d = day_of(date)
         if d is not None and today - window <= d < today and key not in done:
             late.append((today - d, "focus %s expected by %s" % (key, date)))
+            rows.append({"focus": key, "by": date, "days_late": today - d, "required": "focus_completed:%s" % key,
+                         "measured": False})
     missed = _missed_checkpoints(plan, plan_state)
     for ck in plan.get("checkpoints") or []:
         if isinstance(ck, dict) and ck.get("id") in missed:
             d = day_of(ck.get("by"))
             if d is not None and today - window <= d < today:
                 late.append((today - d, "checkpoint %s expected by %s" % (ck["id"], ck.get("by"))))
+                must = ck.get("must") if isinstance(ck.get("must"), list) else [ck.get("must")] if ck.get("must") else []
+                rows.append({"checkpoint": ck["id"], "by": ck.get("by"), "days_late": today - d,
+                             "required": must, "measured": {str(a): measure(a, snap) for a in must}})
     if not late:
-        return 0, []
+        return (0, [], []) if detail else (0, [])
     late.sort()
+    if detail:
+        rows.sort(key=lambda r: -r["days_late"])
+        return late[len(late) // 2][0], [w for _, w in late], rows
     return late[len(late) // 2][0], [w for _, w in late]
 
 
@@ -230,15 +240,17 @@ def _shift_cond(cond, start, days):
     return cond
 
 
-def shift(plan, snap, days, why, missed=()):
+def shift(plan, snap, days, why, missed=(), basis=None):
     """The dated war and strategy rules whose researched date is still ahead of the plan's progress (after today -
-    days) move by `days`; each moved row keeps its researched date in expect.date."""
+    days) move by `days`; each moved row keeps its researched date in expect.date. A declaration moves only with its
+    reason row (`basis`: drift(detail=True)'s late checkpoints and focuses, each required vs measured); without a
+    basis no declaration moves (CAMP39: the Low Countries declaration moved twice with no reason anyone could read)."""
     today = snap.get("day")
     if not days or today is None:
         return None
     start = today - days
     missed = set(missed or ())
-    ops, war_shifts, held = [], {}, []
+    ops, war_shifts, held, reasons = [], {}, [], []
     for key, fields in list(DATED_LISTS.items()) + list(COND_LISTS.items()):
         rows = plan.get(key)
         if not isinstance(rows, list):
@@ -250,7 +262,7 @@ def shift(plan, snap, days, why, missed=()):
                 continue
             rd = days
             if key == "diplomacy" and r.get("action") in DECLARE_ACTIONS:
-                rd = _war_room(r, fields, days)
+                rd = _war_room(r, fields, days) if basis else 0
                 if rd < days:
                     held.append(r.get("id"))
                 if rd <= 0:
@@ -279,6 +291,11 @@ def shift(plan, snap, days, why, missed=()):
                 why_r = why
             if r2 != r and key == "diplomacy" and r.get("action") in DECLARE_ACTIONS and r.get("id"):
                 war_shifts[r["id"]] = rd
+                reasons.append({"kind": "declaration_moved", "row": r["id"], "target": r.get("target"),
+                                "from": _first_date(r, fields) or r.get("expect"),
+                                "to": _first_date(r2, fields) or r2.get("expect"), "days": rd,
+                                "researched": _expected(r, fields), "date": snap.get("date"),
+                                "basis": (basis or [])[:4]})
             if r2 != r:
                 # the researched date stays: in prior_source (F1 lists; the moved date in `expect`) or the row's
                 # why, and first seen in RUN/planner/expectations.json (update.Updater._expectations)
@@ -308,7 +325,7 @@ def shift(plan, snap, days, why, missed=()):
         summary += "; declarations held at their researched latest (a later war needs a planner directive): %s" \
             % ", ".join(str(h) for h in held)
     return {"summary": summary, "reason": why, "escalated": True, "ops": ops, "war_shifts": war_shifts,
-            "war_held": held}
+            "war_held": held, "reasons": reasons}
 
 
 def _war_room(row, fields, days):
@@ -505,10 +522,10 @@ def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree
             patches.append(p)
             notes.append(p["summary"])
     if not is_def:
-        days, evidence = drift(plan, snap, plan_state, since=since)
+        days, evidence, basis = drift(plan, snap, plan_state, since=since, detail=True)
         if days >= MIN_DRIFT:
             p = shift(plan, snap, days, "the state runs %d days behind the researched expectations (%s)"
-                      % (days, "; ".join(evidence[:3])), _missed_checkpoints(plan, plan_state))
+                      % (days, "; ".join(evidence[:3])), _missed_checkpoints(plan, plan_state), basis)
             if p:
                 patches.append(p)
                 notes.append(p["summary"])
@@ -531,4 +548,6 @@ def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree
     for p in patches:
         if p.get("war_shifts") or p.get("war_held"):
             out["war_shifts"], out["war_held"] = p.get("war_shifts") or {}, p.get("war_held") or []
+        if p.get("reasons"):
+            out["reasons"] = p["reasons"]
     return out, notes

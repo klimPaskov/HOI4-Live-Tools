@@ -2660,6 +2660,13 @@ fn templates_step(
             if name.is_empty() || state.skipped(now, "warprio", &name) {
                 continue;
             }
+            // a template the game does not have yet has no priority to set (CAMP39: 46 priority
+            // edits refused template_unknown for a tank template never created): the create below
+            // comes first, its row is done once the game has it
+            let made = item_id(entry).map_or_else(|| format!("tpl:name:{name}"), |id| format!("tpl:id:{id}"));
+            if !state.done.contains_key(&made) {
+                continue;
+            }
             let at_war = *war.get_or_insert_with(|| at_war(state, tools, plan, now));
             let set = state.done.contains_key(&key);
             let priority = match (at_war, set) {
@@ -2704,6 +2711,11 @@ fn templates_step(
     let mut army_xp: Option<Option<f64>> = None;
     let mut waits: Vec<String> = Vec::new();
     let mut refused = false;
+    // the templates the force design or a training row names are made first (the experience
+    // goes to what the plan trains), the plan's order kept within each group
+    let named = templates_named(plan);
+    let mut entries: Vec<&Value> = entries.iter().collect();
+    entries.sort_by_key(|e| !named.contains(text(&e["name"]).trim()));
     for entry in entries {
         let mut extra: Vec<String> = Vec::new();
         let name = text(&entry["name"]).trim().to_string();
@@ -2717,6 +2729,7 @@ fn templates_step(
         }
         if state.skipped(now, "tpl", &key) {
             refused = true;
+            waits.push(format!("{name}: rests after a refused or waiting attempt"));
             continue;
         }
         if when_holds(state, tools, &entry["when"], now) != Truth::True {
@@ -2786,6 +2799,7 @@ fn templates_step(
             .cloned()
             .collect();
         if edit.is_none() && regiments.is_none() {
+            waits.push(format!("{name}: no regiments to create it from (rests 30 days)"));
             note(
                 state,
                 "templates",
@@ -2932,8 +2946,23 @@ fn templates_step(
         }
         return Ok(Some(format!("template {verb} {name}: {ok} {why}")));
     }
+    // a template the force design or a training row names that no templates row makes
+    let rows: HashSet<String> = list(plan, "templates").iter().map(|e| text(&e["name"]).trim().to_string()).collect();
+    let mut orphans: Vec<&String> = named.iter().filter(|n| !rows.contains(*n)).collect();
+    if !orphans.is_empty() {
+        if have.is_none() {
+            let read = tools.call("hoi4_division_templates", &json!({}))?;
+            have = Some(list(&read, "templates").iter().map(|t| text(&t["template"]).to_string()).collect());
+        }
+        orphans.retain(|n| have.as_ref().is_some_and(|h| !h.contains(*n)));
+        orphans.sort();
+        for n in orphans {
+            waits.push(format!("{n}: named by the force design or a training row, the game lacks it and no templates row makes it"));
+        }
+    }
     if !waits.is_empty() {
         note(state, "templates", waits.join("; "));
+        template_wait_records(state, now, &waits);
     }
     // everything done: weekly; an entry waiting (when, XP, a refusal's timer): daily
     let pending = refused || !waits.is_empty();
@@ -2965,6 +2994,35 @@ fn occupation_ladder(read: &Value) -> Vec<String> {
 
 /// The template names the plan's own steps still use: training entries and `templates[]`
 /// names and bases. Cleanup never deletes or renames one of them.
+/// The templates the plan trains: its `force_design.land` rows and its training rows.
+fn templates_named(plan: &Value) -> HashSet<String> {
+    let training: Vec<&Value> = match &plan["training"] {
+        entry @ Value::Object(_) => vec![entry],
+        Value::Array(items) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    training
+        .into_iter()
+        .chain(list(&plan["force_design"], "land").iter())
+        .map(|t| text(&t["template"]).trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// Each reason a plan template waits, as a hold row of the decision record (pool:templates), so
+/// a template never attempted shows why in the game record, not only in the step's note.
+fn template_wait_records(state: &State, now: GameHour, waits: &[String]) {
+    let rows: Vec<Value> = waits
+        .iter()
+        .map(|w| {
+            let (name, why) = w.split_once(": ").unwrap_or((w.as_str(), ""));
+            json!({"v": 1, "hour": now, "by": "pool:templates", "kind": "hold",
+                   "chose": {"id": name}, "why": why})
+        })
+        .collect();
+    crate::owners::append_records(state.issues.run_dir(), &rows);
+}
+
 fn templates_in_use(plan: &Value) -> HashSet<String> {
     let training: Vec<&Value> = match &plan["training"] {
         entry @ Value::Object(_) => vec![entry],
@@ -16636,6 +16694,57 @@ mod tests {
             .unwrap();
         assert!(state.manage.notes["training"].contains("infantry_equipment 900 >= 600"));
         assert_eq!(actions(&tools).len(), 2);
+    }
+
+    /// CAMP39 (1939-40): the plan's tank template (named by the force design and a training row)
+    /// never existed: 46 war-priority edits went to it and failed template_unknown, and why its
+    /// create waited was only in the step's note. Now the priority waits for the template, the
+    /// named templates go first, and every wait (experience, a named template no row makes) is a
+    /// hold row of the decision record.
+    #[test]
+    fn a_missing_plan_template_is_created_first_or_its_wait_is_recorded() {
+        let tools = fake(vec![
+            ("hoi4_wars", json!({"wars": {"validated": true, "at_war": true, "enemies": ["POL"]}})),
+            ("hoi4_division_templates", json!({"templates": [{"template": "Inf"}]})),
+            ("hoi4_doctrines", json!({"experience": {"army": {"value": 5.0}}})),
+        ]);
+        let plan = json!({"war": {"enemies": ["POL"]},
+            "force_design": {"land": [{"template": "Pz", "count": 10, "ready": "1939.9.1"}]},
+            "training": [{"template": "Ghost", "queue": 2}],
+            "templates": [
+                {"id": "g", "name": "Garrison", "role": "garrison", "xp": 10, "regiments": [["infantry", "infantry"]]},
+                {"id": "pz", "name": "Pz", "role": "armour", "xp": 10, "regiments": [["medium_armor", "medium_armor"]]}]});
+        let dir = std::env::temp_dir().join(format!("tplwait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        assert_eq!(templates_step(&mut state, &tools, &plan, "l", START).unwrap(), None);
+        assert!(
+            !actions(&tools).iter().any(|a| a.0 == "hoi4_template_edit"),
+            "no priority for a template the game lacks"
+        );
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap_or_default();
+        let rows: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        assert!(
+            rows.iter().any(|r| r["by"] == json!("pool:templates") && r["chose"]["id"] == json!("Pz")
+                && r["why"].as_str().is_some_and(|w| w.contains("army XP 5 < 10"))),
+            "the named template waits first and says why: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r["chose"]["id"] == json!("Ghost")
+                && r["why"].as_str().is_some_and(|w| w.contains("no templates row makes it"))),
+            "{rows:?}"
+        );
+        // with the experience the named template is created at once, before the garrison
+        tools.replies.borrow_mut().insert(
+            "hoi4_doctrines".into(),
+            json!({"experience": {"army": {"value": 50.0}}}),
+        );
+        let later = START + 2 * DAY;
+        let out = templates_step(&mut state, &tools, &plan, "l", later).unwrap();
+        assert!(out.as_deref().is_some_and(|o| o.starts_with("template create Pz")), "{out:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

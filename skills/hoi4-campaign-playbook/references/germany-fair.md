@@ -195,7 +195,7 @@ industry bonus and the rearmament focuses.
 - Do not declare before Danzig or War is complete, before July 1939 (FAIR), or with fewer than 30 equipped divisions west.
 - Do not leave the MEFO factor unwatched; do not take Reichswerke-chain focuses at 90%+ factor.
 - No mixed leg-infantry/tank divisions, no console, no event firing, no reload (FAIR).
-- Speed 3 all campaign, no pause after the start (the owner's run rule): before declarations, capitulations and Yalta-class events the gates (fronts on every border, reserve, events answered by rule) are met in advance; the game is never slowed to make up for a missing gate.
+- Speed 3 all campaign, no pause after the start: before declarations, capitulations and Yalta-class events the gates (fronts on every border, reserve, events answered by rule) are met in advance; the game is never slowed to make up for a missing gate.
 - Do not train divisions without a deployment state or beyond what rifle stock supports.
 
 ## 6. Laws, decisions, politics, advisors, research, production, army

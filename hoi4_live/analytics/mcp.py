@@ -65,6 +65,9 @@ def error(code, message):
     return {"isError": True, "body": {"error": {"code": code, "message": message}}}
 
 
+RUN_STORE = "analytics.sqlite"
+
+
 def _read_json(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -212,7 +215,10 @@ def main(argv=None, stdin=None, stdout=None):
     except ValueError:
         req = {}
     role = resolve_role(run_dir=a.run, default="player")
-    out = call(req.get("name"), req.get("arguments"), role, default_store())
+    store_path = default_store()
+    if not store_path and a.run and os.path.exists(os.path.join(a.run, RUN_STORE)):
+        store_path = os.path.join(a.run, RUN_STORE)      # the run's own series store, written live during the game
+    out = call(req.get("name"), req.get("arguments"), role, store_path)
     stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
     return 1 if out["isError"] else 0
 

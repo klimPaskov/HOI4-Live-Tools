@@ -444,7 +444,7 @@ CURATED = [
       why='admiral skills', commands=['CSetFleetLeaderCommand']),
     R('navy.naval_hq', NAVY, 'Naval headquarters (admirals at a naval HQ building, 1.20)', 'buildings naval_headquarters; CAssignAdmiralToNavyHeadquarter; alert_headquarter_admiral',
       [], ex=r'navy_headquarter|naval_headquarters|navyhq', imp='low', why='admiral bonuses', state='NOT HANDLED',
-      reason='LIVE_VALIDATION_QUEUE S20-NAVYHQ: command found, no read gives the HQ address', commands=['CAssignAdmiralToNavyHeadquarter', 'CRemoveAdmiralFromNavyHeadquarter']),
+      reason='command found, no read gives the HQ address', commands=['CAssignAdmiralToNavyHeadquarter', 'CRemoveAdmiralFromNavyHeadquarter']),
     R('navy.repair', NAVY, 'Repair: send damaged task forces to port, repair priority, max repair dockyards', 'CSetRepairOrderCommand, CNavyRepairNowCommand',
       ['hoi4_fleet_mission'], ex=r'repair_below', plan=r'repair_below', imp='medium', why='ships repaired survive; sunk ships take years',
       commands=['CSetRepairOrderCommand', 'CNavyRepairNowCommand', 'CChangeNavalBaseRepairPriorityCommand'], reason='repair by hold-at-port: plan_military navy step 1; repair settings have no tool'),

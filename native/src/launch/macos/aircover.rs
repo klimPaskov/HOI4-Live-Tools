@@ -6,8 +6,8 @@
 //! region's land provinces whose unit position (map/unitstacks.txt) lies within the range of the
 //! base province's position, at NDefines.NGame.MAP_SCALE_PIXEL_TO_KM km per map pixel (read from
 //! common/defines; 7.114 in vanilla). The range is the variant's air_range as the variant carries it
-//! (design stats; whether country bonuses such as an MIO range trait are already in it is a live
-//! check, LIVE_VALIDATION_QUEUE air-coverage). Nothing names a country or a map: any mod's map works.
+//! (design stats; whether country bonuses such as an MIO range trait are already in it is not yet
+//! checked live). Nothing names a country or a map: any mod's map works.
 //!
 //! The game's own rule (1.20.1, binary-read; coordinator 9, 05:58): the mission's region check
 //! (CStratAirEnableMissionCommand valid 0x100a22f90) asks 0x10002a000 / 0x100027840 -> 0x100da2070(region, wing),
@@ -262,7 +262,7 @@ pub(super) fn over_capacity(capacity: i32, stationed: i32) -> i32 {
     (stationed - capacity).max(0)
 }
 
-pub(super) const METHOD: &str = "coverage: share of the region's land provinces (map/unitstacks.txt positions) within the variant's air_range of the base province, at MAP_SCALE_PIXEL_TO_KM km per pixel; the game's own 'Coverage in this region' is the reference (live check: LIVE_VALIDATION_QUEUE air-coverage)";
+pub(super) const METHOD: &str = "coverage: share of the region's land provinces (map/unitstacks.txt positions) within the variant's air_range of the base province, at MAP_SCALE_PIXEL_TO_KM km per pixel; the game's own 'Coverage in this region' is the reference";
 
 #[cfg(test)]
 mod tests {
