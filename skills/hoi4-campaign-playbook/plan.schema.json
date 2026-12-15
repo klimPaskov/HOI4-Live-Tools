@@ -2577,6 +2577,13 @@
           "default": false,
           "description": "true: the wings no air_plan entry flies take their type's default war mission at every war hour (and over a prepared operation in peace); \"operations\": the same only while an operation executes or its declaration is being prepared (plan_run.rs default_war_missions_on); false: never"
         },
+        "landing_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.5,
+          "description": "the air lane (exec_air.rs): the share of the fighter planes it gives each sea landing that names air_regions, over those regions from the landing's start until its war ends (and the same share of the close support over the beachhead once the target is ours); split over the landing's regions"
+        },
         "why": {
           "type": "string",
           "description": "Free text for people and the player; never read by the executor."
