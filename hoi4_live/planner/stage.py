@@ -246,6 +246,16 @@ def packet(run, request, plan, run_spec, errors=None, budget_minutes=5):
     if rules:
         lines += ["", "## The owner's principles (admitted; follow them)"]
         lines += ["- [%s] %s Why: %s (%s)" % (p["domain"], p["principle"], p["why"], p["id"]) for p in rules]
+    # the war as the rolling planner last read it (warfacts.view, RUN/planner/war.json): capitulations, surrender,
+    # fronts, idle divisions, operations due; never cut (CAMP39: a stage plan named a beaten enemy)
+    try:
+        with open(os.path.join(run, "planner", "war.json"), encoding="utf-8") as f:
+            war = json.load(f)
+        if war:
+            lines += ["", "## The war now (read %s; a capitulated enemy is beaten)" % war.get("read"),
+                      json.dumps(war, ensure_ascii=False, sort_keys=True)[:READ_CHARS * 2]]
+    except (OSError, ValueError):
+        pass
     lookback = lookback_lines(run, spec.get("tag") or facts.get("player"), facts)
     head = "\n".join(lines) + "\n"
     end = "\n".join(tail) + "\n" if tail else ""
