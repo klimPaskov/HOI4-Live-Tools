@@ -560,6 +560,11 @@ Evidence for each line is named in brackets (W = the work folder of the macOS la
   stretch's share of the reserve, counted once across the front; only a hold assumes the whole reserve
   could arrive. Charging the whole reserve against every stretch made every attack look hopeless and none
   was funded.
+- **A battle is won over hours, not by the first line.** The divisions behind the battle width rotate in as
+  the first line loses organisation, and planning is worth far more than its attack bonus: over 1,078 battles
+  the beds read, the attacker's depth behind the width and its planning predicted who was winning much
+  better than the ratio of the first lines alone. Attack with a second line behind the first, from plans
+  near full planning; never judge an attack by the width-capped first line.
 - **An unreachable threshold must never mean no attack.** When no stretch reaches the attack confidence,
   fund the best attack that is still worth more than it costs and record the shortfall (`no_attack_funded`
   with its odds): a silent nothing looks like caution and loses the war's tempo.

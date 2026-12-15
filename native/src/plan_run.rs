@@ -403,7 +403,7 @@ mod plan_manage;
 pub(crate) use plan_manage::{dockyard_decide, family as equipment_family, role_families, DockAct, DockWant, Offered};
 /// Military domains (army groups, navy, naval invasions, casualty ratio, air superiority).
 #[path = "plan_military.rs"]
-mod plan_military;
+pub(crate) mod plan_military;
 /// The command structure: armies at the commanders' limits, task armies apart, a general for
 /// every army, every other army in a group (coordinator 9, J3d item 5).
 #[path = "plan_structure.rs"]
@@ -7198,6 +7198,11 @@ fn lanes_tick_inner(
             || peace_turn
             || (!owed
                 && (!state.round.war_last || plan["scheduler"]["war_every_tick"] == json!(true))));
+    if war_turn && !declaring {
+        if let Some(line) = starved_ahead_of_war(state, tools, plan, lease, now, &lanes)? {
+            return Ok(Tick::Acted(line));
+        }
+    }
     if war_turn {
         // AN OVERDUE WAR TAKES THE INPUT (war engineer 137): once the war has gone longer than
         // its limit without an acting turn while an operation executes, its turn is never by
@@ -7512,7 +7517,7 @@ fn overdue_turns(
             Some(at) => *at,
             None => *state.sched.fair_seen.entry(name).or_insert(now),
         };
-        if now.saturating_sub(since) > FAIR_MAX_WAIT {
+        if now.saturating_sub(since) > lane_turn_max_wait(plan) {
             due.push((since, i));
         }
     }
@@ -7553,6 +7558,44 @@ fn overdue_turns(
         trace_lanes(now, &format!("fair {name} quiet"));
     }
     Ok(None)
+}
+
+/// A LANE STARVED PAST ITS BOUND GOES AHEAD OF AN ACTING WAR TURN. The overdue lanes were offered
+/// only after a war turn that found nothing; a war turn that acts in every tick (a layout that
+/// re-forms armies, an operation's orders) returned the tick each time, and no pass lane had a
+/// turn for the whole war: a two-month bed with an operation executing gave the invasion and the
+/// navy no turn after the first day, so a started landing never had its fleet mission or its
+/// order. Now, once a lane has gone [`lane_turn_max_wait`] without a turn, the overdue lanes are
+/// offered before the war's turn, under the fairness's own rule ([`fair_turn_open`]: never two
+/// fairness ticks in a row, the war offered between), so the war keeps at least every other tick.
+fn starved_ahead_of_war(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lanes: &[Lane],
+) -> Result<Option<String>> {
+    if plan["scheduler"]["fair_turns"] == json!(false) || state.sched.events_blocked {
+        return Ok(None);
+    }
+    let names: Vec<&'static str> = lanes.iter().map(|(n, _)| *n).collect();
+    let max = lane_turn_max_wait(plan);
+    if !lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, now, max)
+        || !fair_turn_open(&state.sched, true, now)
+    {
+        return Ok(None);
+    }
+    let before = input_calls();
+    let out = overdue_turns(state, tools, plan, lease, now, lanes)?;
+    if out.is_some() && input_calls() != before {
+        state.round.war_last = false;
+        state.round.lanes_turn(now);
+    }
+    if out.is_some() {
+        trace_lanes(now, "starved lane ahead of the war");
+    }
+    Ok(out)
 }
 
 /// Whether this tick may go to an overdue lane (see [`overdue_turns`]); pure. Never two fairness
@@ -15546,6 +15589,33 @@ const LANE_MAX_WAIT: GameHour = DAY;
 /// [`overdue_turns`]).
 const FAIR_MAX_WAIT: GameHour = 3 * DAY;
 
+/// The longest a pass lane goes without a turn before [`overdue_turns`] offers it, and before it
+/// is offered ahead of an acting war turn (see [`starved_ahead_of_war`]): the plan's
+/// `scheduler.lane_turn_max_days`, else [`FAIR_MAX_WAIT`].
+fn lane_turn_max_wait(plan: &Value) -> GameHour {
+    plan["scheduler"]["lane_turn_max_days"]
+        .as_f64()
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map_or(FAIR_MAX_WAIT, |d| ((d * DAY as f64).round() as GameHour).max(1))
+}
+
+/// Whether some lane of `lanes` (by name) has gone without a turn longer than `max` at `now`;
+/// lanes never seen count from `seen`; pure.
+fn lanes_starved(
+    turns: &HashMap<&'static str, GameHour>,
+    seen: &HashMap<&'static str, GameHour>,
+    names: &[&'static str],
+    now: GameHour,
+    max: GameHour,
+) -> bool {
+    names.iter().any(|name| {
+        turns
+            .get(name)
+            .or(seen.get(name))
+            .is_some_and(|at| now.saturating_sub(*at) > max)
+    })
+}
+
 /// The wall time one tick may spend offering overdue lanes that find nothing to do: a quiet
 /// lane by command answers in milliseconds, a read through the game's interface in about a
 /// second, so a backlog clears over a few ticks without holding the war.
@@ -16143,7 +16213,10 @@ fn opening_holds(
     name: &str,
     now: GameHour,
 ) -> bool {
-    if name == "hold" || !(WAR_DEFERRED_LANES.contains(&name) || state.round.slow(name)) {
+    // the war's own work (navy, invasion, the hold posts...) never waits for the opening
+    if WAR_WORK_LANES.contains(&name)
+        || !(WAR_DEFERRED_LANES.contains(&name) || state.round.slow(name))
+    {
         return false;
     }
     // a slow order must also END before the window: its lead grows by the game time the lane's
@@ -24763,6 +24836,63 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_lane_starved_past_its_bound_goes_ahead_of_an_acting_war_turn() {
+        // a two-month bed with an operation executing: the war's turn acted in every tick, the
+        // overdue lanes were offered only after a quiet war turn, so the invasion and the navy
+        // had no turn after the first day and a started landing never had its fleet mission
+        fn acts(
+            _: &mut State,
+            _: &dyn Tools,
+            _: &Value,
+            _: &str,
+            _: GameHour,
+        ) -> Result<Option<String>> {
+            Ok(Some("fleet mission".into()))
+        }
+        let lanes: Vec<Lane> = vec![("invasion", acts), ("navy", acts)];
+        let names: Vec<&'static str> = vec!["invasion", "navy"];
+        let tools = fake(vec![]);
+        let plan = json!({});
+        let mut state = State::default();
+        state.sched.turns.insert("invasion", START);
+        state.sched.turns.insert("navy", START);
+        state.sched.tick_no = 10;
+        // within the bound: the war keeps its turn
+        let max = lane_turn_max_wait(&plan);
+        assert_eq!(max, FAIR_MAX_WAIT);
+        assert!(!lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, START + DAY, max));
+        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", START + DAY, &lanes)
+            .unwrap()
+            .is_none());
+        // past the bound: the starved lane takes this tick ahead of the war
+        let now = START + 4 * DAY;
+        assert!(lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, now, max));
+        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
+            .unwrap()
+            .is_some());
+        assert_eq!(state.sched.turns["invasion"], now);
+        // never two fairness ticks in a row: the next tick is the war's, the navy waits for it
+        state.sched.tick_no = 11;
+        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
+            .unwrap()
+            .is_none());
+        state.sched.war_tick = Some(11);
+        state.sched.tick_no = 12;
+        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
+            .unwrap()
+            .is_some());
+        assert_eq!(state.sched.turns["navy"], now);
+        // the bound is a plan key
+        let short = json!({"scheduler": {"lane_turn_max_days": 1}});
+        assert_eq!(lane_turn_max_wait(&short), DAY);
+        assert!(lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, now + DAY + 1, DAY));
+        // the war's own work never waits for an executing operation
+        assert!(WAR_WORK_LANES.contains(&"invasion") && WAR_WORK_LANES.contains(&"navy"));
+        assert!(!slow_lane_waits("navy", true, true, Some(now), now + 1));
+        assert!(!lane_waits_for_attack("invasion", true, Some(now), now + 1));
     }
 
     #[test]

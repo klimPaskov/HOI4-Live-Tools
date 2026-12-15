@@ -292,7 +292,9 @@ pub fn lanes() -> Vec<Box<dyn Lane>> {
         Box::new(Routed(TrainingLane::default())),
         Box::new(Routed(DecisionsLane::default())),
         Box::new(Routed(OfficerCorpsLane::default())),
-        // the wings' bases and missions over the units lane's operations (exec_air)
+        // every enemy at war with its reach (land, sea, air) and a sea enemy's landing assessment (exec_theatre)
+        Box::new(Routed(crate::exec_theatre::TheatreLane::default())),
+        // the wings' bases and missions over the units lane's operations and the sea theatres (exec_air)
         Box::new(Routed(crate::exec_air::AirLane::default())),
     ]
 }
@@ -1023,6 +1025,9 @@ pub struct DockyardsLane {
     convoys: Option<(GameHour, Value)>,
     /// family -> production signature a refusal of it was taken at
     resting: HashMap<String, u64>,
+    /// families the ownership gate refused: not sent again (one fault row), they wait for the
+    /// plan's facts to change rather than for the lines to
+    barred: HashSet<String>,
     sent: HashMap<String, String>,
     waiting: Option<(GameHour, u64)>,
     told: Option<GameHour>,
@@ -1138,7 +1143,12 @@ impl Lane for DockyardsLane {
         let sig = pic.sections.get("production").map_or(0, |s| s.counter);
         for o in outcomes {
             if let Some(fam) = self.sent.get(&o.id) {
-                if let Some(why) = games_refusal(&o.result) {
+                if matches!(&o.result, Result_::Refused(w) if w.starts_with("ownership_violation")) {
+                    if self.barred.insert(fam.clone()) {
+                        d.records.push(json!({"kind": "hold", "by": "pool:dockyards", "chose": {"id": fam},
+                            "why": format!("the ownership gate refused it ({}): {fam} is not sent again until the plan's facts change", games_refusal(&o.result).unwrap_or(""))}));
+                    }
+                } else if let Some(why) = games_refusal(&o.result) {
                     self.resting.insert(fam.clone(), sig);
                     d.records.push(json!({"kind": "hold", "by": "pool:dockyards", "chose": {"id": fam},
                         "why": format!("the game did not take it ({why}): {fam} rests until the lines change")}));
@@ -1198,7 +1208,7 @@ impl Lane for DockyardsLane {
                 None => "no dockyard stays free: convoys carry trade, supply over sea and landings (convoys unread)".into(),
             }));
         }
-        let resting: HashSet<String> = self.resting.keys().cloned().collect();
+        let resting: HashSet<String> = self.resting.keys().chain(self.barred.iter()).cloned().collect();
         let lines = Self::lines(pic);
         let (act, skipped) = crate::plan_run::dockyard_decide(&lines, &wants, &offered, &resting, idle);
         let passed = if skipped.is_empty() { String::new() } else { format!(" (passed over: {})", skipped.join("; ")) };

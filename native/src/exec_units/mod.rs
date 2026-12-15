@@ -32,6 +32,7 @@ pub mod directives;
 pub mod emit_guard;
 pub mod front;
 pub mod lane;
+pub mod layout;
 pub mod lines;
 pub mod march;
 pub mod odds;
