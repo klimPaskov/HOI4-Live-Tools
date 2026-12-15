@@ -1108,6 +1108,16 @@
       "x-owner": "executor",
       "description": "false pauses the runner"
     },
+    "strategy": {
+      "type": "object",
+      "x-owner": "planner",
+      "description": "the planning model's strategic directives kept as priors (hoi4_live/planner/strategic.py): directives [{id, kind (intent, operation, concentration, reserve, invasion, production_shift, research_emphasis, template_change, posture, react, query), intent, rationale, when, unless, until, ...}] read by the operation layer where a reader exists; queries the evaluators answer into RUN/planner/strategy/answers.jsonl",
+      "properties": {
+        "directives": {"type": "array", "description": "the model's standing directives: priors for the operation layer (operation shape, objectives, not_before; concentration; posture per theatre; template change; react), conditional ones applied by the planner when their condition holds", "items": {"type": "object", "required": ["id", "kind"]}},
+        "queries": {"type": "array", "description": "the model's open questions to the evaluators (compare_shapes, landing_needs, switch_cost, odds), answered into RUN/planner/strategy/answers.jsonl", "items": {"type": "object", "required": ["id", "ask"]}}
+      },
+      "additionalProperties": false
+    },
     "stop_on_date": {
       "$ref": "#/definitions/date_or_ymd",
       "x-owner": "executor",
@@ -1915,6 +1925,12 @@
           "default": true,
           "description": "true offers the lanes that own an open issue of the run monitor (RUN/issues_open.json, docs/dev/MONITORING.md) ahead of the routine pass, each at most once a game day; false leaves the pass order alone"
         },
+        "lane_turn_max_days": {
+          "type": "number",
+          "default": 3,
+          "exclusiveMinimum": 0,
+          "description": "game days a pass lane may go without a turn: past it the overdue lanes are offered, and offered ahead of a war turn that acts every tick (never two such ticks in a row, the war offered between); the war's own lanes (navy, invasion, hold) are never held by an executing operation (native/src/plan_run.rs starved_ahead_of_war)"
+        },
         "fair_turns": {
           "type": "boolean",
           "default": true,
@@ -2604,6 +2620,13 @@
           ],
           "default": false,
           "description": "true: the wings no air_plan entry flies take their type's default war mission at every war hour (and over a prepared operation in peace); \"operations\": the same only while an operation executes or its declaration is being prepared (plan_run.rs default_war_missions_on); false: never"
+        },
+        "landing_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.5,
+          "description": "the air lane (exec_air.rs): the share of the fighter planes it gives each sea landing that names air_regions, over those regions from the landing's start until its war ends (and the same share of the close support over the beachhead once the target is ours); split over the landing's regions"
         },
         "why": {
           "type": "string",
@@ -6251,6 +6274,64 @@
           "description": "divisions per invasion plan without invasion techs",
           "x-owner": "executor"
         },
+        "invasion_assess": {
+          "type": "object",
+          "default": {},
+          "description": "the invasion launch rule's thresholds: a landing starts when the free landing force beats the seen defence of the target state and the target is worth it, and sails when the route's naval dominance, the air over the zone and the convoys hold too; every decision is a feed row invasion_assessment",
+          "properties": {
+            "landable_per_defender": {
+              "type": "number",
+              "minimum": 0,
+              "default": 1.5,
+              "description": "divisions landed per enemy division seen in the target state",
+              "x-owner": "executor"
+            },
+            "unseen_defenders": {
+              "type": "number",
+              "minimum": 0,
+              "default": 3,
+              "description": "enemy divisions assumed in the target state when none are seen there",
+              "x-owner": "executor"
+            },
+            "min_dominance": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0.6,
+              "description": "the player's side's naval dominance share each route region needs (the game's controlled threshold is 0.60)",
+              "x-owner": "executor"
+            },
+            "min_air": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0.6,
+              "description": "air superiority over the landing zone (air_regions) the landing needs to sail",
+              "x-owner": "executor"
+            },
+            "min_value": {
+              "type": "number",
+              "minimum": 0,
+              "default": 1,
+              "description": "the target's worth (victory points, plus port_value for a port) a landing needs",
+              "x-owner": "executor"
+            },
+            "port_value": {
+              "type": "number",
+              "minimum": 0,
+              "default": 3,
+              "description": "worth of a port in the target state (reinforcement through it)",
+              "x-owner": "executor"
+            },
+            "prior_margin": {
+              "type": "number",
+              "minimum": 1,
+              "default": 1.5,
+              "description": "force factor while the row's prior_when does not hold (at least 1)",
+              "x-owner": "executor"
+            }
+          },
+          "additionalProperties": false,
+          "x-owner": "executor"
+        },
         "invasion_techs": {
           "type": "object",
           "default": {},
@@ -6912,6 +6993,20 @@
             "type": "array",
             "items": {"$ref": "#/definitions/sea_region"},
             "description": "sea regions the transports cross (facts navy.route_regions): added to `fleet`'s area before its invasion support (hoi4_fleet_region); their patrol time is the dominance proxy of `gates`. Never run live: absent, nothing changes"
+          },
+          "prior_when": {
+            "$ref": "#/definitions/predicate",
+            "description": "the plan's historical expectation for this landing (e.g. capitulated:<TAG>): a prior, never a gate; while it does not hold the launch rule (manage.invasion_assess) needs prior_margin times the force",
+            "x-owner": "executor"
+          },
+          "air_regions": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "strategic air regions over the landing zone: the launch rule reads the player's air superiority there (hoi4_air_regions, the lowest) before the landing sails; absent, the air is reported unread",
+            "x-owner": "executor"
           },
           "landing_states": {
             "type": "array",

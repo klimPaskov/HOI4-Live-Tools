@@ -100,7 +100,7 @@ TOOL_SOURCES = [os.path.join(ROOT, "scripts", *parts) for parts in (
 # The rolling planner: what reads a planner key.
 PLANNER_SOURCES = [os.path.join(ROOT, "hoi4_live", "planner", name) for name in (
     "targets.py", "triggers.py", "horizon.py", "patch.py", "packet.py", "menus.py", "adapt.py", "assumptions.py",
-    "directives.py")]
+    "directives.py", "strategic.py", "wake.py")]
 OWNERS = ("executor", "player", "lint", "planner", "text")
 TEXT_KEYS = ("why", "note")
 # Definitions whose inner keys are grammar, not plan keys of their own (the predicate tree, a date).
