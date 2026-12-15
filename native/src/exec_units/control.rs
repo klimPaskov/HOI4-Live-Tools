@@ -236,9 +236,14 @@ pub struct Ledger {
     /// group -> the hour its last re-plan was complete (a stall is judged on a day after it) and
     /// its re-plans so far
     pub replanned: BTreeMap<String, (GameHour, u32)>,
-    /// group -> the cause its last arrow was drawn under and the arrows drawn under it (one
-    /// drawing, one redraw, then a fault row and no more arrows for that cause)
-    pub arrow_draws: BTreeMap<String, (String, u32)>,
+    /// group -> the cause its last arrow was drawn under, the arrows drawn from its front since
+    /// the line last changed (one drawing, one redraw, then a fault row and no more arrows from
+    /// that front), and the line's signature
+    pub arrow_draws: BTreeMap<String, (String, u32, u64)>,
+    /// group -> the signature of its front line when the game last left a drawing and its
+    /// redraw without an arrow that holds divisions: no further arrow for any objective from that
+    /// front until the line changes (the cause of the refusal is the front, not the objective)
+    pub arrow_held: BTreeMap<String, u64>,
 }
 
 /// A group's re-plan after a stalled attack day: the new offensive goes first, the stalled

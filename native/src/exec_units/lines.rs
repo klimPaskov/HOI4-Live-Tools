@@ -908,7 +908,12 @@ pub fn group_executing(w: &World, p: &GroupPlan) -> bool {
         w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).filter(|o| o.kind == "front").collect();
     if !roots.is_empty() {
         let with_off: Vec<&&super::world::PlanOrder> = roots.iter().filter(|o| o.children.iter().any(|c| c.kind == "offensive")).collect();
-        return if with_off.is_empty() { roots.iter().any(|o| o.executing) } else { with_off.iter().all(|o| o.executing) };
+        // ... and every arrow under them that holds divisions executes too (two live Poland beds:
+        // a new arrow under the executing front read executing false with 39 and 44 divisions for
+        // days; the group was taken as executing and its execute, which restarts the card for
+        // unexecuted arrows, never went)
+        let arrows_run = with_off.iter().flat_map(|o| o.children.iter()).filter(|c| c.kind == "offensive" && c.divisions > 0).all(|c| c.executing);
+        return if with_off.is_empty() { roots.iter().any(|o| o.executing) } else { arrows_run && with_off.iter().all(|o| o.executing) };
     }
     p.armies.iter().all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
 }
@@ -918,17 +923,38 @@ pub fn group_front(w: &World, p: &GroupPlan) -> bool {
     w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).any(|o| o.kind == "front")
 }
 
+/// Whether a group arrow is live for this operation: an offensive with target states, not all
+/// ours, and not all known to belong to another country than the operation's enemies.
+/// (only an offensive into this operation's enemies: a live bed's group kept an offensive into
+/// another enemy from an earlier operation, and it counted as this war's) An owner the World has
+/// not read counts as the enemy's (a live Poland bed, war day 1: the group's executing
+/// 44-division arrow at Warsaw was judged ended, removed and replaced; the arrow into another
+/// enemy is told apart only by an owner read, the same test the removal of such arrows uses).
+fn arrow_live(w: &World, p: &GroupPlan, o: &super::world::PlanOrder) -> bool {
+    let other = |s: &StateId| w.states.get(s).and_then(|x| x.owner.as_deref()).is_some_and(|ow| !p.enemies.iter().any(|e| e == ow));
+    o.kind == "offensive" && !o.states.is_empty() && o.states.iter().any(|s| !w.is_own(*s)) && !o.states.iter().all(other)
+}
+
 /// The group's live offensive targets (an offensive whose states are not all ours).
 pub fn group_offensive(w: &World, p: &GroupPlan) -> Option<Vec<StateId>> {
-    // (only an offensive into this operation's enemies: a live bed's group kept an offensive into
-    // another enemy from an earlier operation, and it counted as this war's)
-    let theirs = |s: &StateId| w.states.get(s).and_then(|x| x.owner.as_deref()).is_some_and(|o| p.enemies.iter().any(|e| e == o));
-    let live = |o: &super::world::PlanOrder| o.kind == "offensive" && !o.states.is_empty() && o.states.iter().any(|s| !w.is_own(*s)) && o.states.iter().any(theirs);
-    let g: Vec<&super::world::PlanOrder> = w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).collect();
-    g.iter()
-        .flat_map(|o| std::iter::once(*o).chain(o.children.iter()))
-        .find(|o| live(o))
-        .map(|o| o.states.clone())
+    group_arrows(w, &p.group).into_iter().find(|o| arrow_live(w, p, o)).map(|o| o.states.clone())
+}
+
+/// What the group's arrows read and what `arrow_live` judged of each: the record of a decision
+/// that a group has no live offensive (its target states' owner, controller and ours).
+fn arrows_read(w: &World, p: &GroupPlan) -> Value {
+    Value::Array(
+        group_arrows(w, &p.group)
+            .into_iter()
+            .map(|o| {
+                let states: Vec<Value> = o.states.iter().map(|s| {
+                    let st = w.states.get(s);
+                    json!({"state": s, "owner": st.and_then(|x| x.owner.clone()), "controller": st.and_then(|x| x.controller.clone()), "own": w.is_own(*s)})
+                }).collect();
+                json!({"id": o.id, "divisions": o.divisions, "executing": o.executing, "states": states, "live": arrow_live(w, p, o)})
+            })
+            .collect(),
+    )
 }
 
 /// Hours after a group's arrow was drawn before its divisions are judged (the read that carries
@@ -944,8 +970,8 @@ fn group_arrows<'a>(w: &'a World, g: &str) -> Vec<&'a super::world::PlanOrder> {
 /// BREAK BEFORE MAKE (a live bed: 55 of 56 group offensives came back without divisions: each
 /// new arrow went onto a front whose divisions an older arrow still held, the game made the new
 /// one empty and the older one, to go "once it stands", never went). Every arrow of the group goes
-/// in the one pass, its removals ordered ahead of the new arrow: every one when `all` (a new arrow
-/// is about to be drawn), else only the empty ones. The orders of a pass run in sequence, so the
+/// in the one pass, its removals ordered ahead of the new arrow: when `all` (a new arrow is about
+/// to be drawn) the empty ones and those no longer live, else only the empty ones. The orders of a pass run in sequence, so the
 /// new arrow follows on a clear field in the same pass and the next objective loses no game hour
 /// to the clearing. True when no arrow is left that blocks a drawing (a removal from an earlier
 /// pass not yet answered, or one the game refused while the arrow holds divisions); nothing is
@@ -956,7 +982,13 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, al
     if ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Pending || hour - s.hour < ARROW_READ) {
         return false;
     }
-    let arrows: Vec<(i64, u32)> = group_arrows(w, g).iter().filter(|a| all || a.divisions == 0).map(|a| (a.id, a.divisions)).collect();
+    // A MANNED ARROW INTO THE ENEMY STAYS (a live Poland bed: the group's executing 44-division
+    // arrow at Warsaw was removed on war day 1 before the next arrow was drawn, and each stall
+    // re-plan removed the next one: attacks fell from 6 a day to 1, 6 provinces taken against 25):
+    // with `all` only the empty arrows and those whose targets are ours or another country's go;
+    // a manned live arrow is replaced by the re-plan only once its successor stands in the read
+    let arrows: Vec<(i64, u32)> =
+        group_arrows(w, g).iter().filter(|a| a.divisions == 0 || (all && !arrow_live(w, p, a))).map(|a| (a.id, a.divisions)).collect();
     let mut blocked = false;
     for (id, divisions) in &arrows {
         let key = format!("{gobj}|delete:{id}");
@@ -971,7 +1003,7 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, al
                 records.push(json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": "hoi4_army_plan", "group_plan": true,
                     "args": {"army": g, "delete_order": id}, "divisions": divisions,
                     "reason": if *divisions == 0 { format!("{}: the arrow {id} holds no division: removed", p.op) }
-                        else { format!("{}: the arrow {id} holds {divisions} divisions: removed before the group's new arrow is drawn (a new arrow beside it is made empty)", p.op) }}));
+                        else { format!("{}: the arrow {id} holds {divisions} divisions and its targets are ours or no enemy's: removed before the group's new arrow is drawn (a new arrow beside it is made empty)", p.op) }}));
                 orders.push(Order { id: oid, lane: LANE, tool: "hoi4_army_plan".into(), args: json!({"army": g, "delete_order": id}),
                     objects: vec![format!("army_group:{g}")], cause, value: 3.5, expect: None, undoes: vec![] });
             }
@@ -997,26 +1029,53 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, al
 
 /// The cause a group's new arrow is drawn under, once the field is clear: the cause itself the
 /// first time, `:redraw` the second (the first came back empty or went), then a fault row
-/// offensive_no_divisions and no further arrow for that cause.
-fn arrow_cause(ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, base: &str, records: &mut Vec<Value>) -> Option<String> {
+/// offensive_no_divisions and no further arrow from that front, for any objective, until the
+/// group's front line changes (`front`: its provinces).
+fn arrow_cause(ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, base: &str, front: &BTreeSet<super::world::ProvId>, manned: bool, records: &mut Vec<Value>) -> Option<String> {
     // the drawing not yet judged (pending, or taken less than a game day ago): its own cause,
     // which the send rule holds
     let okey = format!("group:{}|offensive", p.group);
     if ledger.sent.get(&okey).is_some_and(|s| s.cause.starts_with(base) && (s.state == SentState::Pending || (s.state == SentState::Applied && hour - s.hour < SETTLE))) {
         return ledger.sent.get(&okey).map(|s| s.cause.clone());
     }
-    let e = ledger.arrow_draws.entry(p.group.clone()).or_insert_with(|| (base.to_string(), 0));
-    if e.0 != base {
-        *e = (base.to_string(), 0);
+    // HELD PER GROUP AND FRONT (a live Poland bed: a group on a one-province front re-sent its
+    // offensive 53 times, every answer "its own path search found no way", because the stop was
+    // per cause and the objective rotated between three states): after the fault row nothing is
+    // drawn from the same front line; a changed line is a new situation and the count restarts
+    let sig = control::fxhash(&format!("{front:?}"));
+    // an arrow of the group holds divisions (the last drawing took): the count starts afresh
+    if manned {
+        ledger.arrow_held.remove(&p.group);
+        ledger.arrow_draws.insert(p.group.clone(), (base.to_string(), 0, sig));
     }
+    match ledger.arrow_held.get(&p.group) {
+        Some(h) if *h == sig => return None,
+        Some(_) => {
+            ledger.arrow_held.remove(&p.group);
+            ledger.arrow_draws.remove(&p.group);
+            records.push(json!({"kind": "arrow_hold_ended", "operation": p.op, "group": p.group, "hour": hour, "cause": base,
+                "reason": "the group's front line changed since the game left its drawings empty: arrows are drawn again"}));
+        }
+        None => {}
+    }
+    // the count runs per front line, not per cause: a new objective from the same line counts on,
+    // unless the game's answer took the last objective out (it is on our line or ours: an answer
+    // about the objective, not the front)
+    let objective_answer = ledger.sent.get(&okey).is_some_and(|s| matches!(&s.state, SentState::Refused(c) if c == "objective_on_front" || c == "objective_held"));
+    let e = ledger.arrow_draws.entry(p.group.clone()).or_insert_with(|| (base.to_string(), 0, sig));
+    if e.2 != sig || (e.0 != base && objective_answer) {
+        *e = (base.to_string(), 0, sig);
+    }
+    e.0 = base.to_string();
     match e.1 {
         0 => Some(base.to_string()),
         1 => Some(format!("{base}:redraw")),
         2 => {
             e.1 = 3;
+            ledger.arrow_held.insert(p.group.clone(), sig);
             records.push(json!({"kind": "fault", "fault": "offensive_no_divisions", "code": "offensive_no_divisions", "operation": p.op,
-                "group": p.group, "hour": hour, "cause": base,
-                "reason": "the arrow was drawn on a clear field and redrawn once and the game handed it no divisions: no further arrow for this cause"}));
+                "group": p.group, "hour": hour, "cause": base, "front_provinces": front.len(),
+                "reason": "the arrow was drawn on a clear field and redrawn once and the game handed it no arrow with divisions: no further arrow from this front, for any objective, until its line changes"}));
             None
         }
         _ => None,
@@ -1374,8 +1433,8 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             }
             if !per_army_off {
                 let base = format!("{}:offensive:{obj}", p.op);
-                let cause = if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) { arrow_cause(ledger, p, hour, &base, &mut records) } else { None };
-                if let Some((o, r)) = cause.and_then(|cause| push(
+                let cause = if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) { arrow_cause(ledger, p, hour, &base, &line, group_arrows(w, g).iter().any(|a| a.divisions > 0), &mut records) } else { None };
+                if let Some((o, mut r)) = cause.and_then(|cause| push(
                     ledger,
                     &gobj,
                     "offensive",
@@ -1388,6 +1447,10 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                         next.as_ref().map_or("the objective that ends the war".to_string(), |n| n.1.clone()),
                         if after_ended { "the group's offensives ended and the war is not won: the next objective" } else { "the first" }),
                 )) {
+                    // what the "no live offensive" judgement read: each arrow, its target
+                    // states' owner and controller, and the operation's enemies
+                    r["arrows_read"] = arrows_read(w, p);
+                    r["enemies"] = json!(p.enemies);
                     orders.push(o);
                     records.push(r);
                     ledger.arrow_draws.entry(g.clone()).or_default().1 += 1;
@@ -1545,9 +1608,23 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             let posted = ledger.sent.get(&okey).filter(|sv| sv.cause.starts_with(&format!("{}:replan{}:", p.op, rp.n)));
             match posted.map(|sv| sv.state.clone()) {
                 Some(SentState::Applied) => {
-                    // the stalled offensives go, one a pass; then the re-plan is complete
+                    // the stalled offensives go once their successor stands in the read (the game
+                    // hands a new arrow the divisions only when the arrow holding them goes: a live
+                    // Poland bed's new arrow read 0 beside the manned one and 39 once it went), one
+                    // a pass; then the re-plan is complete. A successor the read never shows within
+                    // a game day: the attack stands as it is, the stalled arrows keep their divisions
+                    let stands = group_arrows(w, g).iter().any(|o| !rp.stalled.contains(&o.id) && arrow_live(w, p, o));
+                    let since = posted.map_or(hour, |sv| sv.hour);
                     let next_del = rp.stalled.iter().find(|id| !ledger.sent.contains_key(&format!("{gobj}|delete:{id}")));
                     match next_del {
+                        Some(_) if !stands && hour - since < SETTLE => {}
+                        Some(_) if !stands => {
+                            ledger.replan.remove(g);
+                            ledger.replanned.insert(g.clone(), (hour, rp.n));
+                            records.push(json!({"kind": "replan_done", "operation": p.op, "group": g, "hour": hour, "replan": rp.n, "stalled": rp.stalled,
+                                "arrows_read": arrows_read(w, p),
+                                "reason": "the re-planned offensive was answered but the read shows no new arrow a game day later: the stalled arrows keep their divisions and the attack stands as it is"}));
+                        }
                         Some(id) => {
                             let key = format!("{gobj}|delete:{id}");
                             let cause = format!("{}:replan{}:remove:{id}", p.op, rp.n);
@@ -1616,14 +1693,14 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                     };
                     match form {
                         Some((name, args, why)) => {
-                            // (break before make: the stalled arrows go first, the new one is drawn
-                            // on a clear field)
+                            // (the empty and finished arrows go first; the stalled manned ones
+                            // stay until the new one stands: the Applied arm above)
                             let base = format!("{}:replan{}:{name}", p.op, rp.n);
                             if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) {
-                                match arrow_cause(ledger, p, hour, &base, &mut records) {
+                                match arrow_cause(ledger, p, hour, &base, &line, group_arrows(w, g).iter().any(|a| a.divisions > 0), &mut records) {
                                     Some(cause) => {
                                         if let Some((o, r)) = push(ledger, &gobj, "offensive", "hoi4_army_offensive", args, cause, 3.0, SETTLE,
-                                            format!("{}: the attack stalled (re-plan {}): {why}; the stalled offensives {:?} were removed first", p.op, rp.n, rp.stalled)) {
+                                            format!("{}: the attack stalled (re-plan {}): {why}; the stalled offensives {:?} go once it stands", p.op, rp.n, rp.stalled)) {
                                             orders.push(o);
                                             records.push(r);
                                             ledger.arrow_draws.entry(g.clone()).or_default().1 += 1;
@@ -1880,7 +1957,9 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
                 // A STALL: a whole day executing, the pace short of the deadline and the line
                 // where it stood at the day's start (no ground moved), on a day that began after
                 // the group's last re-plan was complete
-                let after_replan = ledger.replanned.get(g).is_none_or(|h| day.start > h.0);
+                // (and none still running: a re-plan whose successor is awaited a game day ends
+                // in the hour its stall day would be judged)
+                let after_replan = ledger.replanned.get(g).is_none_or(|h| day.start > h.0) && !ledger.replan.contains_key(g);
                 stalled = day.executing_hours == day.read_hours && !day.line.is_empty() && day.line == line_now && after_replan;
                 if stalled {
                     records.push(json!({"kind": "fault", "fault": "attack_stalled", "code": "attack_stalled", "operation": p.op, "group": g, "hour": hour,
@@ -1921,6 +2000,22 @@ mod arrow_tests {
         PlanOrder { id, kind: "offensive".into(), divisions, executing: true, states: vec![28], ..Default::default() }
     }
 
+    /// A group front carrying `arrows`; the states 28.. below `objective` are taken (ours), the
+    /// rest the enemy E's; the front's provinces follow the objective (the line moves forward).
+    fn test_world(group: &str, arrows: Vec<PlanOrder>, objective: StateId) -> World {
+        let mut w = World {
+            player: Some("US".into()),
+            groups: vec![Group { name: group.to_string(), orders: vec![PlanOrder { id: 15, kind: "front".into(), divisions: 24, provinces: vec![objective * 100],
+                children: arrows, ..Default::default() }], ..Default::default() }],
+            ..Default::default()
+        };
+        for s in 27..32 {
+            let c = if s < objective { "US" } else { "E" };
+            w.states.insert(s, super::super::world::StateInfo { id: s, owner: Some("E".into()), controller: Some(c.into()), ..Default::default() });
+        }
+        w
+    }
+
     /// Forty game days of a group whose executing arrow holds every division of its front (cut
     /// from a live Poland bed: 55 of 56 group offensives came back without divisions, each new
     /// arrow beside the one holding the front's 24 divisions, three a game day for 40 days; 30
@@ -1940,10 +2035,9 @@ mod arrow_tests {
         let mut draw_lag = Vec::new();
         for hour in (0..40 * 24).step_by(2) {
             let objective = if hour < 300 { 28 } else if hour < 600 { 29 } else { 30 };
-            let w = World {
-                groups: vec![Group { name: p.group.clone(), orders: vec![PlanOrder { id: 15, kind: "front".into(), divisions: 24, children: arrows.clone(), ..Default::default() }], ..Default::default() }],
-                ..Default::default()
-            };
+            // the objective changes because the last one was taken: its state is ours, and the
+            // front line moved with it
+            let w = test_world(&p.group, arrows.clone(), objective);
             // the game's answers to the last pass
             for s in ledger.sent.values_mut().filter(|s| s.state == SentState::Pending) {
                 s.state = if s.cause.contains(":remove:") { SentState::Applied } else { SentState::Refused(control::JUDGED.into()) };
@@ -1961,7 +2055,8 @@ mod arrow_tests {
                 arrows.retain(|a| a.id != id);
             }
             if clear {
-                if let Some(cause) = arrow_cause(&mut ledger, &p, hour, &format!("op:offensive:{objective}"), &mut records) {
+                let front: BTreeSet<super::super::world::ProvId> = w.groups[0].orders[0].provinces.iter().copied().collect();
+                if let Some(cause) = arrow_cause(&mut ledger, &p, hour, &format!("op:offensive:{objective}"), &front, w.groups[0].orders[0].children.iter().any(|a| a.divisions > 0), &mut records) {
                     let key = format!("{gobj}|offensive");
                     ledger.sent.insert(key, Sent { hour, cause, state: SentState::Pending, order_id: format!("o{hour}") });
                     ledger.arrow_draws.entry(p.group.clone()).or_default().1 += 1;
@@ -1989,6 +2084,53 @@ mod arrow_tests {
         assert_eq!(posts, 2, "one arrow per objective change (the first objective is carried by the holder)");
         assert!(removals >= 3, "the empty arrows and the holders went first: {removals}");
         assert!(!records.iter().any(|r| r["fault"] == "offensive_no_divisions"));
+    }
+
+    /// A group whose offensive the game does not make (a live Poland bed: "its own path search
+    /// found no way", 53 times, the objective rotating between three states): after the drawing
+    /// and its redraw nothing goes from the same front for any objective; a moved front draws again.
+    #[test]
+    fn an_offensive_the_game_does_not_make_is_not_sent_again_from_an_unchanged_front() {
+        let p = GroupPlan { op: "op".into(), group: "Army Group 1".into(), enemies: vec!["E".into()], armies: BTreeSet::new(), border: BTreeSet::new(),
+            objective: Some(72), deadline: None, ahead: false, covers: Vec::new(), execute_ahead: None };
+        let key = "group:Army Group 1|offensive".to_string();
+        let mut ledger = Ledger::default();
+        let mut records = Vec::new();
+        let front: BTreeSet<super::super::world::ProvId> = [3583].into_iter().collect();
+        let mut posts = Vec::new();
+        for (i, obj) in [72, 72, 10, 88, 72, 10, 88, 10].iter().enumerate() {
+            let hour = i as GameHour * SETTLE;
+            if let Some(cause) = arrow_cause(&mut ledger, &p, hour, &format!("op:offensive:{obj}"), &front, false, &mut records) {
+                posts.push(cause.clone());
+                ledger.sent.insert(key.clone(), Sent { hour, cause, state: SentState::Refused("no_order".into()), order_id: format!("o{i}") });
+                ledger.arrow_draws.entry(p.group.clone()).or_default().1 += 1;
+            }
+        }
+        let faults = records.iter().filter(|r| r["fault"] == "offensive_no_divisions").count();
+        assert_eq!(posts, vec!["op:offensive:72".to_string(), "op:offensive:72:redraw".to_string()], "re-sent while nothing changed: {posts:?}");
+        assert_eq!(faults, 1, "one fault row, never a repeat");
+        // the front line moved: the count restarts
+        let moved: BTreeSet<super::super::world::ProvId> = [3583, 3584].into_iter().collect();
+        assert_eq!(arrow_cause(&mut ledger, &p, 100 * SETTLE, "op:offensive:10", &moved, false, &mut records).as_deref(), Some("op:offensive:10"));
+    }
+
+    /// The arrow removal before a drawing keeps a manned arrow into the enemy and removes the
+    /// empty one and the manned one whose target is ours.
+    #[test]
+    fn a_manned_arrow_into_the_enemy_is_kept_by_the_clearing() {
+        let p = GroupPlan { op: "op".into(), group: "Army Group 1".into(), enemies: vec!["E".into()], armies: BTreeSet::new(), border: BTreeSet::new(),
+            objective: Some(29), deadline: None, ahead: false, covers: Vec::new(), execute_ahead: None };
+        let w = test_world(&p.group, vec![PlanOrder { states: vec![29], ..arrow(7, 44) }, arrow(8, 20), PlanOrder { states: vec![30], ..arrow(9, 0) }], 29);
+        let mut ledger = Ledger::default();
+        let (mut orders, mut records) = (Vec::new(), Vec::new());
+        assert!(arrow_clear(&w, &mut ledger, &p, 10, true, &mut orders, &mut records));
+        let gone: Vec<i64> = orders.iter().filter_map(|o| o.args["delete_order"].as_i64()).collect();
+        assert_eq!(gone, vec![8, 9], "the arrow at our state 28 and the empty one go; the manned arrow at the enemy's 29 stays");
+        assert_eq!(group_offensive(&w, &p), Some(vec![29]));
+        // an owner not read counts as the enemy's: the arrow stays live
+        let mut w2 = w.clone();
+        w2.states.remove(&29);
+        assert_eq!(group_offensive(&w2, &p), Some(vec![29]));
     }
 
     #[test]
