@@ -171,7 +171,7 @@ pub(super) fn focus_posted(
 
 /// Army identities taken from a `hoi4_armies`-shaped view. Movement, strength,
 /// states, commanders and plans are deliberately not captured: they drift.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Roster {
     names: BTreeSet<String>,
     /// Division id -> army name (None = unassigned).
@@ -235,7 +235,7 @@ impl Roster {
         }
         (out, pool)
     }
-    fn new_names<'a>(&'a self, before: &'a Roster) -> Vec<&'a String> {
+    pub(super) fn new_names<'a>(&'a self, before: &'a Roster) -> Vec<&'a String> {
         self.names.difference(&before.names).collect()
     }
     /// A division known to both snapshots now belongs to another army.

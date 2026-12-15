@@ -833,6 +833,8 @@ impl GameJournal {
                 crate::phase::sleep(self.poll.min(end.saturating_duration_since(now)));
             }
         };
+        // an expectation is kept only by a deferred verdict: one noted in this window would reach a later receipt
+        let _ = crate::image::take_expect();
         let (status, detail) = match outcome {
             Some(Outcome::Reached(v)) => (Status::Verified, v),
             Some(Outcome::Unchanged(v) | Outcome::TargetAbsent(v)) => (Status::NotApplied, v),
@@ -1054,6 +1056,73 @@ mod tests {
             panic!("replay")
         });
         assert_eq!(replay.unwrap().status, Status::Verified);
+    }
+
+    /// An offensive cut from bed u15-base-a 1146 (Army 4 toward state 10): the arrow took (order 21, 15 divisions
+    /// executing) and the look through the tool, its baseline re-taken after the order, closed it Diverged. Noted at
+    /// the post, the look judges it from the plan read now against the plan before, while an input run holds Control.
+    #[test]
+    fn an_offensive_look_judges_from_the_baseline_before_the_post_while_control_is_held() {
+        use crate::image::{with_verdict_mode, VerdictMode};
+        use std::sync::{mpsc, Arc, Mutex};
+        let offensive = json!({"division_ids": ["00000033:00000010"], "divisions": 15, "executing": true, "id": 21,
+            "path_ids": [11478, 388, 17, 11515, 548, 6259, 3544], "path_provinces": 7, "path_states": [68, 86, 87, 98, 10],
+            "progress": {"controlled": 0, "total": 1}, "target": {"ends": [3544, 3544], "provinces": 1, "states": [10]}});
+        let front = |offs: Vec<Value>| json!([{"division_ids": ["00000033:00000010"], "divisions": 15, "executing": true,
+            "id": 10, "kind": "front", "line": {"divisions_on_line": 0, "ends": [3532, 9387],
+            "ids": [3532, 11478, 6236, 9387], "provinces": 4, "states": [86, 68]}, "offensives": offs}]);
+        let (plan_before, plan_after) = (front(vec![]), front(vec![offensive]));
+        let expect = |plan: &Value, before: usize| json!({"kind": super::super::plan_judge::KIND,
+            "tool": "army_offensive", "army": "Army 4", "before": before, "plan_before": plan, "want": [10],
+            "spearhead": false, "replace_order": null, "group_post": false, "standing": null, "root_posts": [],
+            "root_contacts": {}});
+        // the old look: the tool re-read its baseline after the order, so nothing grew (and retry said Diverged)
+        assert!(matches!(super::super::offensive_verdict(&expect(&plan_after, 4), 4, &plan_after, false), Outcome::Unchanged(_)));
+        // a look through the tool now only settles a reached target
+        assert!(matches!(super::super::offensive_verdict(&expect(&plan_after, 4), 4, &plan_after, true), Outcome::Reached(_)));
+        let dir = dir("plan_look");
+        let mut j = journal(&dir);
+        let e = epoch();
+        let action = json!({"kind":"army_offensive","army":"Army 4","state_id":10});
+        // the post: one read right after it, the game has not run the command yet (an unchanged plan is not final)
+        let posted = with_verdict_mode(VerdictMode::Defer, || {
+            j.execute("off1", &e, action.clone(), &mut || {
+                super::super::plan_judge::note(expect(&plan_before, 3));
+                Ok(Outcome::Unknown)
+            }, &mut || Ok(()))
+        })
+        .unwrap();
+        assert_eq!(posted.status, Status::Posted);
+        assert_eq!(posted.detail["expect"]["plan_before"], plan_before, "the baseline is the plan before the post");
+        let outside = j.share();
+        let control = Arc::new(Mutex::new(j));
+        let (started, wait) = mpsc::channel();
+        let held = control.clone();
+        let ui = std::thread::spawn(move || {
+            let mut c = held.lock().unwrap();
+            c.execute("ui2", &epoch(), json!({"kind":"politics","slot":1}), &mut || Ok(Outcome::Reached(json!(1))), &mut || {
+                started.send(()).unwrap();
+                std::thread::sleep(Duration::from_secs(2));
+                Ok(())
+            })
+        });
+        wait.recv().unwrap();
+        assert!(control.try_lock().is_err(), "an input run holds Control");
+        let t = Instant::now();
+        let noted = outside.posted("off1").unwrap().detail["expect"].clone();
+        let out = super::super::offensive_verdict(&noted, 4, &plan_after, false);
+        let judged = outside.judge_posted("off1", out, false).unwrap();
+        assert_eq!(judged.status, Status::Verified);
+        assert!(t.elapsed() < Duration::from_millis(200), "{:?}", t.elapsed());
+        assert_eq!(ui.join().unwrap().unwrap().status, Status::Verified);
+        // an expectation noted in a windowed settlement (no deferral) never reaches a later receipt
+        j = Arc::try_unwrap(control).ok().unwrap().into_inner().unwrap();
+        j.execute("w1", &e, json!({"kind":"army_plan","army":"A","execute":true}), &mut || {
+            crate::image::note_expect(json!({"stale": true}));
+            Ok(Outcome::Reached(json!(1)))
+        }, &mut || Ok(()))
+        .unwrap();
+        assert!(crate::image::take_expect().is_none(), "a windowed settlement drops its noted expectation");
     }
 
     #[test]
