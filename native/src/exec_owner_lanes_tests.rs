@@ -1464,3 +1464,105 @@ fn spirit_window_indices_skip_a_category_that_offers_no_spirit() {
         vec![Some(0), Some(1), Some(2), None, Some(0), Some(1)]
     );
 }
+
+/// A training picture: the alerts given, the template reads, the stock, the manpower and a capital.
+fn train_pic(h: GameHour, alerts: &[&str], templates: &Value, details: &Value, stock: Value, manpower: f64) -> Picture {
+    let mut p = pic_of(h, alerts, &[("hoi4_division_templates", templates.clone()), ("hoi4_template_get", details.clone())]);
+    for (k, body) in [("wars", json!({"borders": [], "capital_land": {"capital_state": 9}})), ("stockpile", stock),
+        ("country", json!({"fields": {"manpower": {"value": manpower}}}))] {
+        p.sections.insert(k.into(), crate::exec_core::Section { counter: h as u64, body: std::sync::Arc::new(body), hour: h, error: None });
+    }
+    p
+}
+
+/// CAMP39 (1940): training decided only while the game's no-training alert stood, so the queue
+/// was refilled only when empty: 4 train orders in 441 days, 128 divisions for eight months with
+/// 27,000 rifles and 1.4M men in stock against a 207-division goal. The lane now decides once a
+/// game day with lines queued: the goal's gap, the stock less what the queued lines draw and the
+/// manpower bound the new lines; with the goal met nothing more is queued while lines train.
+#[test]
+fn training_decides_daily_with_lines_queued_against_the_force_goal() {
+    let plan = json!({"executor": {"core": true},
+        "_targets": [{"kind": "force.land", "need": {"attack_divisions": {"est": 200}}, "expect": "1940.6.1", "weight": 0.2}]});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h0 = crate::plan_predicate::date_hour("1940.1.17").unwrap();
+    let templates = json!({"templates": [{"template": "Inf A", "queued_lines": 10}]});
+    let details = |fielded: u64| json!({"templates": [{"template": "Inf A", "divisions_using_template": fielded,
+        "totals": {"training_days": 90.0, "manpower": 10000.0, "equipment_need": {"infantry_equipment": 1000.0}}}]});
+    let stock = json!({"equipment": [{"archetype": "infantry_equipment", "stockpile": 27000.0, "cover_after_shortfall": 27000.0, "produced_per_day": 0.0}]});
+    let mut lane = TrainingLane::default();
+    let pic = train_pic(h0, &[], &templates, &details(120), stock.clone(), 1.42e6);
+    assert!(lane.due(&pic, &mem), "due once a game day without the alert");
+    let d = lane.decide(&pic, &mem, &plan, &[], &[]);
+    let o = d.orders.iter().find(|o| o.tool == "hoi4_train").unwrap_or_else(|| panic!("a line with the alert down: {:?}", d.records));
+    // 27000 in stock less the 10 queued lines' 10000: 17 divisions; the goal lacks 70
+    assert_eq!(o.args["count"], json!(17), "{:?}", d.records);
+    let rec = d.records.iter().find(|r| r["kind"] == "choose").unwrap();
+    assert_eq!(rec["facts"]["no_training_alert"], json!(false));
+    assert!(rec["why"].as_str().unwrap().contains("70 short of the 200-division goal"), "{rec}");
+    // the order is out: nothing more until its outcome, then a template read made after it
+    let id = o.id.clone();
+    assert!(lane.decide(&train_pic(h0 + 1, &[], &templates, &details(120), stock.clone(), 1.42e6), &mem, &plan, &[], &[]).orders.is_empty());
+    let ok = Outcome { id, lane: "training", tool: "hoi4_train".into(), hour: h0 + 2, result: Result_::Applied };
+    let mut stale = train_pic(h0 + 2, &["no_divisions_in_training"], &templates, &details(120), stock.clone(), 1.42e6);
+    stale.extra.clear();
+    let d = lane.decide(&stale, &mem, &plan, &[ok], &[]);
+    assert!(d.orders.is_empty(), "the read from before the order still shows its lines unqueued: {:?}", d.records);
+    assert!(lane.extra_reads(&stale, &mem).iter().any(|(t, _)| t == "hoi4_division_templates"), "read again after the outcome");
+    // within the day, with the alert down and a fresh read: not due again
+    let later = train_pic(h0 + 5, &[], &json!({"templates": [{"template": "Inf A", "queued_lines": 27}]}), &details(120), stock.clone(), 1.42e6);
+    assert!(lane.decide(&later, &mem, &plan, &[], &[]).orders.is_empty());
+    // the goal met (190 fielded + 10 queued of 200): nothing more while lines train
+    let mut lane = TrainingLane::default();
+    let d = lane.decide(&train_pic(h0, &[], &templates, &details(190), stock.clone(), 1.42e6), &mem, &plan, &[], &[]);
+    assert!(d.orders.is_empty(), "{:?}", d.records);
+    assert!(d.records.iter().any(|r| r["why"].as_str().is_some_and(|w| w.contains("force goal lacks no division"))), "{:?}", d.records);
+    // a game day later the decision is due again
+    assert!(lane.due(&train_pic(h0 + 24, &[], &templates, &details(190), stock, 1.42e6), &mem));
+}
+
+/// CAMP39 (1939.12): the "by need" fallback trained 24 lines of a paratrooper template whose plan
+/// row capped it at 1 and whose `when` nobody judged; the game took 6 (its own cap), and the
+/// executor's already_stands refusal of the resent order was then held as the game's refusal. The
+/// fallback now trains a template its plan rows name only within those rows (their when, their
+/// cap), and an already_stands refusal holds nothing.
+#[test]
+fn the_by_need_fallback_keeps_a_rows_cap_and_when() {
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h0 = crate::plan_predicate::date_hour("1939.12.1").unwrap();
+    let templates = json!({"templates": [{"template": "Inf A", "queued_lines": 0}, {"template": "Para", "queued_lines": 0}]});
+    let details = |para: u64| json!({"templates": [
+        {"template": "Inf A", "divisions_using_template": 100, "totals": {"training_days": 90.0, "manpower": 10000.0, "equipment_need": {"infantry_equipment": 1000.0}}},
+        {"template": "Para", "divisions_using_template": para, "totals": {"training_days": 150.0, "manpower": 10000.0, "equipment_need": {"support_equipment": 100.0}}}]});
+    // rifles bind the infantry; the paratroopers' equipment is plentiful
+    let stock = json!({"equipment": [
+        {"archetype": "infantry_equipment", "stockpile": 0.0, "cover_after_shortfall": 0.0, "produced_per_day": 0.0},
+        {"archetype": "support_equipment", "stockpile": 100000.0, "cover_after_shortfall": 100000.0, "produced_per_day": 0.0}]});
+    let alert = ["no_divisions_in_training"];
+    let run = |row: Value, para: u64| {
+        let plan = json!({"executor": {"core": true}, "training": [row]});
+        let mut lane = TrainingLane::default();
+        lane.decide(&train_pic(h0, &alert, &templates, &details(para), stock.clone(), 1e7), &mem, &plan, &[], &[])
+    };
+    // its when unjudged: the fallback leaves it alone
+    let d = run(json!({"template": "Para", "cap": 1, "queue": 24, "when": "tech_researched:paratroopers"}), 0);
+    assert!(d.orders.is_empty(), "{:?}", d.records);
+    assert!(d.records.iter().any(|r| r["why"].as_str().is_some_and(|w| w.contains("Para: by need only within its plan rows"))), "{:?}", d.records);
+    // its when false: the same
+    assert!(run(json!({"template": "Para", "cap": 1, "when": "date >= 1941.1.1"}), 0).orders.is_empty());
+    // at its cap (1 fielded of 1): the row says so and the fallback does not train past it
+    assert!(run(json!({"template": "Para", "cap": 1}), 1).orders.is_empty());
+    // its queue full (0) and the cap leaves 2: the fallback trains 2, never 24
+    let d = run(json!({"template": "Para", "cap": 3, "queue": 0}), 1);
+    let o = d.orders.iter().find(|o| o.tool == "hoi4_train").unwrap_or_else(|| panic!("{:?}", d.records));
+    assert_eq!((o.args["template"].clone(), o.args["count"].clone()), (json!("Para"), json!(2)), "{:?}", d.records);
+    // an already_stands refusal (the executor's rule, the order resent on an old read) holds nothing
+    let plan = json!({"executor": {"core": true}});
+    let mut lane = TrainingLane::default();
+    let d = lane.decide(&train_pic(h0, &alert, &templates, &details(0), stock.clone(), 1e7), &mem, &plan, &[], &[]);
+    let o = d.orders.iter().find(|o| o.tool == "hoi4_train").expect("the fallback without rows");
+    let stands = Outcome { id: o.id.clone(), lane: "training", tool: "hoi4_train".into(), hour: h0 + 1,
+        result: Result_::Refused("already_stands: the same hoi4_train was read back applied".into()) };
+    lane.decide(&train_pic(h0 + 1, &alert, &templates, &details(0), stock, 1e7), &mem, &plan, &[stands], &[]);
+    assert!(lane.held.is_empty() && lane.refused_block.is_none(), "not the game's refusal");
+}
