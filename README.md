@@ -277,8 +277,7 @@ game's files or saves, and is off unless you start the game with it: [The in-gam
 
 ## Fair play and safety
 
-- **Your own game, on your own computer.** The tools drive your local single-player game. Do not use them in
-  multiplayer.
+- **Your own game, on your own computer.** The tools drive the game running on your machine, in single player.
 - **Your files.** Nothing changes your game files, settings or mods. A campaign writes its own run folder and the
   game's own saves.
 - **Your system.** Nothing changes a system security setting or asks for a password; the doctor prints the commands
