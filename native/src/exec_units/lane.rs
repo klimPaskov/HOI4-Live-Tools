@@ -576,7 +576,8 @@ impl UnitsLane {
                 rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "war",
                     "reason": "the war prepared ahead began: the operation executes"}));
             }
-            let proposed = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan))
+            let ratio = plan["units"]["war_displace_ratio"].as_f64().filter(|r| *r > 0.0).unwrap_or(ops::DISPLACE_RATIO);
+            let proposed = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan), ratio)
                 .or_else(|| ops::propose_ahead(&w, &m, &self.mem.ops, hour, &due, &lead_why));
             if let Some(mut op) = proposed {
                 // the front plan's best route from each axis's front gives its objectives in order
@@ -599,6 +600,13 @@ impl UnitsLane {
                     rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "restart",
                         "reason": "the war still exists after the operation ended: fought again by a new one at once"}));
                     self.mem.ops.remove(i);
+                }
+                if let Some(d) = op.displaces.clone() {
+                    if let Some(run) = self.mem.ops.iter_mut().find(|o| o.id == d && o.owns()) {
+                        run.displace(hour, &op.id);
+                        rep.records.push(json!({"kind": "operation", "operation": d, "hour": hour, "chosen": "displaced", "by": op.id,
+                            "reason": "a held war whose cause changed is worth far more than this one: this war is held on its border meanwhile"}));
+                    }
                 }
                 if !self.mem.ops.iter().any(|o| o.id == op.id) {
                     rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "start",
