@@ -597,12 +597,13 @@ int ipc_pure_read_op(const char *op) {
  * armies tracker's epoch and generation it was last answered with) and keeps the answer with its hour; a client bundle
  * request equal to it in that same live hour is answered at once, without waiting for a main-thread turn.
  * Bounded: at most one worker at a time; an hour whose previous bundle took more than PB_BUDGET_MS of main-thread time
- * is skipped (the next hour tries again); a worker that finds the read lock taken skips its hour; nothing here blocks
+ * is skipped (the next hour tries again); a worker that finds the read lock taken for 40 ms skips its hour; nothing here blocks
  * or holds the game's tick. Armed only while a client asked a bundle within PB_ARMED_MS of wall time, so a session
  * without a core pays nothing. Any op that may change the game drops the kept answer. */
 #define PB_BUDGET_MS 25.0
 #define PB_ARMED_MS 2000
 #define PB_MEMBERS 12
+#define PB_LOCK_TRIES 20
 static struct {
     pthread_mutex_t mu;
     const ipc_backend *b;
@@ -711,7 +712,14 @@ static void *pb_worker(void *arg) {
     pthread_mutex_unlock(&g_pb.mu);
     int made = 0, ok = 0; double main_ms = -1;
     if (nreq && b) {
-        if (pthread_mutex_trylock(rl) == 0) {
+        /* a client request holding the read lock ends within milliseconds: the worker (never the game's thread)
+         * tries again every 2 ms for up to PB_LOCK_TRIES before it skips its hour */
+        int locked = pthread_mutex_trylock(rl) == 0;
+        for (int t = 0; !locked && t < PB_LOCK_TRIES; t++) {
+            usleep(2000);
+            locked = pthread_mutex_trylock(rl) == 0;
+        }
+        if (locked) {
             buf[0] = 0;
             const char *err = ipc_bundle(b, req, nreq, buf, (size_t)IPC_FRAG_MAX, &ok);
             pthread_mutex_unlock(rl);
