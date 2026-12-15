@@ -17,9 +17,10 @@ type GameHour = i64;
 const DAY: GameHour = 24;
 
 /// The pools the core owns while `plan.executor.core` is true (the old tick lanes of these names
-/// stay off: one writer per pool). Military factories belong to the core only when the plan has
-/// no production rows (a dated allocation stays the tick's); then the tick's other military line
-/// writers (the stockpile and balance rules, the logistics train line) stand down with it.
+/// stay off: one writer per pool). Military factories belong to the core (the plan's production
+/// rows are the factories pool's prior needs, never a second writer); the tick's military line
+/// writers (the plan line, the stockpile and balance rules, the logistics train line) stand down.
+/// Dockyards belong to the core only when the plan has no production rows.
 pub const CORE_POOLS: [&str; 7] = [
     "research",
     "construction",
@@ -43,7 +44,7 @@ const TICK_RULE_POOLS: [&str; 1] = ["dockyards"];
 pub fn owned_by_core(plan: &Value, name: &str) -> bool {
     plan["executor"]["core"] == json!(true)
         && CORE_POOLS.contains(&name)
-        && (!matches!(name, "factories" | "dockyards") || !has_production_rows(plan))
+        && (name != "dockyards" || !has_production_rows(plan))
 }
 
 /// The writer of every core pool, from the one ownership function: "core" (a registered core
@@ -1252,8 +1253,11 @@ impl Lane for DockyardsLane {
 /// shortfall plus what the queued training lines still draw, less the stock (a lacking equipment
 /// no line makes gets a new line), then a stock a war drains; what no need takes goes to the
 /// running line at the highest efficiency: never a free factory. A line the game refused is held
-/// until the production section changes. The core owns the pool when the plan has no production
-/// rows; then the tick's stockpile, balance and train-line rules write no line.
+/// until the production section changes. The plan's production rows are prior needs
+/// ([`row_needs`]), after what the divisions lack now. With no factory idle, factories move to a
+/// lacking equipment only from an overstocked line and only when the move pays its efficiency loss
+/// ([`move_pays`]): the one line rule, so no line flips. The core owns the pool, rows or not; the
+/// tick's plan-line, stockpile, balance and train-line rules write no line.
 #[derive(Default)]
 pub struct FactoriesLane {
     economy: Option<(GameHour, Value)>,
@@ -1268,6 +1272,10 @@ pub struct FactoriesLane {
     designs: Option<(GameHour, Value)>,
     gate: Gate,
     watch: IdleWatch,
+    /// line index -> the hour factories were moved onto it (no donor inside its ramp)
+    moved_at: HashMap<i64, GameHour>,
+    /// the production signature a move was last judged at (judged once per change of the lines)
+    move_judged: Option<u64>,
 }
 
 /// The own designs read a new production line names its design from.
@@ -1316,6 +1324,118 @@ impl FactoriesLane {
             e["factory_trigger_count"]["military"].as_i64().unwrap_or(0)
         });
         total - Self::lines(pic).iter().map(|l| l.2).sum::<i64>()
+    }
+
+    /// No factory idle and an equipment the divisions lack (rank 0 or 1): factories move to it
+    /// from the overstocked line no need names (its stock covers more than
+    /// `production_rules.donor_cover_days` of its own output, nothing drains it), only when the
+    /// move pays its efficiency loss ([`move_pays`]); a line that just received factories is no
+    /// donor inside its ramp. One judgement per change of the lines, a row either way.
+    #[allow(clippy::too_many_arguments)]
+    fn move_step(&mut self, d: &mut Decision, pic: &Picture, plan: &Value, needs: &[FactoryNeed],
+        lines: &[(i64, String, i64, f64)], rows: &[Value], sig: u64) {
+        let Some(target) = needs.iter().find(|n| n.rank <= 1) else { return };
+        if self.move_judged == Some(sig) {
+            return;
+        }
+        self.move_judged = Some(sig);
+        let r = &plan["production_rules"];
+        let cover_floor = r["donor_cover_days"].as_f64().unwrap_or(180.0);
+        let ramp = (r["ramp_days"].as_f64().unwrap_or(90.0) * 24.0) as GameHour;
+        let eff = |e: f64| if e > 1.0 { e / 100.0 } else { e };
+        self.moved_at.retain(|_, at| pic.hour - *at < ramp);
+        let mut donors: Vec<(f64, &(i64, String, i64, f64))> = Vec::new();
+        let mut rejected: Vec<Value> = Vec::new();
+        for l in lines.iter().filter(|l| l.2 > 1) {
+            let a = archetype_of(&l.1);
+            if needs.iter().any(|n| archetype_of(&n.archetype) == a) {
+                continue;
+            }
+            let Some(st) = rows.iter().find(|x| x["archetype"].as_str().is_some_and(|x| archetype_of(x) == a)) else { continue };
+            let made = st["produced_per_day"].as_f64().unwrap_or(0.0);
+            let cover = st["stockpile"].as_f64().unwrap_or(0.0) / made.max(1e-6);
+            let why = if self.held.contains_key(&l.0) {
+                Some("the game refused its line".to_string())
+            } else if self.moved_at.contains_key(&l.0) {
+                Some("received factories inside its ramp".to_string())
+            } else if st["fielded_short"].as_f64().unwrap_or(0.0) > 0.0 || st["net_per_day"].as_f64().unwrap_or(0.0) < 0.0 {
+                Some("its stock is short or drains".to_string())
+            } else if cover <= cover_floor {
+                Some(format!("its stock covers {cover:.0} days, under {cover_floor:.0}"))
+            } else {
+                None
+            };
+            match why {
+                Some(w) => rejected.push(json!({"id": format!("line:{}", l.0), "value": cover, "why": w})),
+                None => donors.push((cover, l)),
+            }
+        }
+        donors.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let Some((cover, from)) = donors.first().copied() else {
+            d.records.push(json!({"kind": "hold", "by": "pool:factories", "chose": {"id": target.archetype},
+                "why": format!("no military factory idle; {}: no line is overstocked enough to give factories", target.why),
+                "rejected": rejected}));
+            return;
+        };
+        let horizon = r["horizon_days"].as_f64().unwrap_or(180.0);
+        let asked = target.want.or_else(|| target.factory_days.map(|fd| (fd / horizon).ceil() as i64)).unwrap_or(from.2 - 1);
+        let n = asked.clamp(1, from.2 - 1);
+        let to_eff = target.line.as_ref().and_then(|t| lines.iter().find(|l| l.0 == t.0)).map(|l| eff(l.3));
+        let (pays, gain, loss) = move_pays(plan, n, eff(from.3), to_eff, target.factory_days);
+        for (c, l) in donors.iter().skip(1) {
+            rejected.push(json!({"id": format!("line:{}", l.0), "value": c, "why": "a smaller overstock than the donor chosen"}));
+        }
+        if !pays {
+            rejected.push(json!({"id": format!("move:{}->{}", from.0, target.archetype), "value": gain - loss,
+                "why": format!("moving {n} factories delivers {gain:.0} factory-days against {loss:.0} lost to efficiency: under the margin")}));
+            d.records.push(json!({"kind": "hold", "by": "pool:factories", "chose": {"id": format!("line:{}", from.0), "value": 0.0},
+                "why": format!("no military factory idle; {}: the move does not pay its efficiency loss, the lines stay", target.why),
+                "rejected": rejected}));
+            return;
+        }
+        let set = |index: i64, equipment: &str, count: i64| {
+            let id = format!("factories:{index}:{count}");
+            let mut o = Order::new("factories", id, "hoi4_production_set",
+                json!({"line": index, "equipment": equipment, "factories": count}));
+            o.objects = vec![format!("line:{index}")];
+            o.cause = format!("{sig}:move:{index}");
+            o.facts = vec!["production".into()];
+            o.max_age = DAY;
+            o
+        };
+        let down = set(from.0, &from.1, from.2 - n);
+        self.sent.insert(down.id.clone(), from.0);
+        d.orders.push(down);
+        let up = match &target.line {
+            Some((index, equipment, have)) => {
+                self.moved_at.insert(*index, pic.hour);
+                let o = set(*index, equipment, have + n);
+                self.sent.insert(o.id.clone(), *index);
+                o
+            }
+            None => {
+                let id = format!("factories:add:{}:{n}", target.archetype);
+                let mut args = json!({"equipment": target.archetype, "factories": n});
+                if let Some(id) = self.designs.as_ref().and_then(|(_, r)| Self::design_for(r, &target.archetype)) {
+                    args["design"] = json!(id);
+                }
+                let mut o = Order::new("factories", id.clone(), "hoi4_production_add", args);
+                o.objects = vec![format!("equipment:{}", target.archetype)];
+                o.cause = format!("{sig}:add:{}", target.archetype);
+                o.facts = vec!["production".into()];
+                o.max_age = DAY;
+                self.added.insert(id, target.archetype.clone());
+                o
+            }
+        };
+        d.orders.push(up);
+        self.waiting = Some((pic.hour, sig));
+        d.records.push(json!({"kind": "choose", "by": "pool:factories",
+            "chose": {"id": format!("move:{}->{}", from.0, target.archetype), "value": gain - loss,
+                      "objects": d.orders.iter().flat_map(|o| o.objects.clone()).collect::<Vec<_>>()},
+            "why": format!("no military factory idle; {}: {n} factories from line {} ({}, stock covers {cover:.0} days) deliver {gain:.0} factory-days against {loss:.0} lost to efficiency",
+                target.why, from.0, from.1),
+            "rejected": rejected}));
     }
 }
 
@@ -1405,7 +1525,7 @@ impl Lane for FactoriesLane {
             return d;
         }
         let idle = self.idle(pic);
-        if idle <= 0 || self.economy.is_none() {
+        if self.economy.is_none() {
             return d;
         }
         let rows: Vec<Value> = pic
@@ -1420,7 +1540,14 @@ impl Lane for FactoriesLane {
             *draw.entry("motorized_equipment".into()).or_insert(0.0) += t;
         }
         let lines: Vec<(i64, String, i64, f64)> = Self::lines(pic);
-        let needs = factory_needs(&rows, &draw, &row["goal"], &lines, plan);
+        let mut needs = factory_needs(&rows, &draw, &row["goal"], &lines, plan);
+        let prior = row_needs(plan, pic.hour, &lines, &needs);
+        needs.extend(prior);
+        needs.sort_by_key(|n| n.rank);
+        if idle <= 0 {
+            self.move_step(&mut d, pic, plan, &needs, &lines, &rows, sig);
+            return d;
+        }
         let mut left = idle;
         let mut chosen: Vec<String> = Vec::new();
         let mut rejected: Vec<Value> = Vec::new();
@@ -1451,7 +1578,8 @@ impl Lane for FactoriesLane {
                 (Some(_), Some(fd)) if known > 0.0 => ((pool as f64) * fd / known).ceil() as i64,
                 _ => (pool + count - 1) / count.max(1),
             }
-            .clamp(1, left);
+            .clamp(1, left)
+            .min(n.want.unwrap_or(i64::MAX).max(1));
             let order = match &n.line {
                 Some((index, equipment, have)) if !self.held.contains_key(index) => {
                     let id = format!("factories:{index}:{}", have + share);
@@ -1537,6 +1665,8 @@ pub struct FactoryNeed {
     /// the line that makes it (index, equipment, factories), the largest
     pub line: Option<(i64, String, i64)>,
     pub why: String,
+    /// the factories the need asks at most (a production row's gap to its line size)
+    pub want: Option<i64>,
 }
 
 /// The equipment needs, most urgent first: what nothing makes yet, then the lack in factory-days,
@@ -1591,7 +1721,7 @@ pub fn factory_needs(
                 _ => {}
             }
             let (rank, key) = if line.is_none() { (0, lack) } else { (1, fd.unwrap_or(lack)) };
-            out.push((rank, key, FactoryNeed { rank, archetype: a.into(), lack, factory_days: fd, line, why }));
+            out.push((rank, key, FactoryNeed { rank, archetype: a.into(), lack, factory_days: fd, line, why, want: None }));
             continue;
         }
         // the force goal: its divisions' equipment by its date, beyond the spare stock and what
@@ -1613,7 +1743,7 @@ pub fn factory_needs(
                 why.push_str(": no line makes it");
             }
             let (rank, key) = if line.is_none() { (0, ahead) } else { (2, fd.unwrap_or(ahead)) };
-            out.push((rank, key, FactoryNeed { rank, archetype: a.into(), lack: ahead, factory_days: fd, line, why }));
+            out.push((rank, key, FactoryNeed { rank, archetype: a.into(), lack: ahead, factory_days: fd, line, why, want: None }));
             continue;
         }
         // a stock a war drains (the measured net is negative) runs out in its days of cover
@@ -1623,7 +1753,7 @@ pub fn factory_needs(
             let days = spare / -net;
             let fd = per_factory.map(|p| -net / p);
             out.push((3, -days, FactoryNeed { rank: 3, archetype: a.into(), lack: -net, factory_days: fd, line,
-                why: format!("{a} drains {:.1} a day: {spare:.0} spare lasts {days:.0} days", -net) }));
+                why: format!("{a} drains {:.1} a day: {spare:.0} spare lasts {days:.0} days", -net), want: None }));
         }
     }
     // the plan's logistics: a train line runs unless the plan declines it
@@ -1635,10 +1765,63 @@ pub fn factory_needs(
     {
         out.push((0, 0.0, FactoryNeed { rank: 0, archetype: "train_equipment".into(), lack: 0.0,
             factory_days: None, line: None,
-            why: "the plan's logistics asks a train line and none runs".into() }));
+            why: "the plan's logistics asks a train line and none runs".into(), want: None }));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
     out.into_iter().map(|(_, _, n)| n).collect()
+}
+
+/// The archetype of an equipment id ("infantry_equipment_1" -> "infantry_equipment").
+fn archetype_of(equipment: &str) -> &str {
+    equipment.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_')
+}
+
+/// The plan's production rows as prior needs of the factories pool (never an override): a row
+/// whose `from` has come, with `factories` above what its equipment's lines hold, asks the gap,
+/// ranked with the force goal (2), after what the divisions lack now; an equipment a computed need
+/// already names is left to it. `remove` rows ask nothing (a line is never emptied by a row).
+pub fn row_needs(plan: &Value, now: GameHour, lines: &[(i64, String, i64, f64)], computed: &[FactoryNeed]) -> Vec<FactoryNeed> {
+    let mut out: Vec<FactoryNeed> = Vec::new();
+    for r in plan["production"].as_array().into_iter().flatten() {
+        let (Some(eq), Some(n)) = (r["equipment"].as_str(), r["factories"].as_i64()) else { continue };
+        if r["remove"] == json!(true) || n <= 0 {
+            continue;
+        }
+        if r["from"].as_str().and_then(crate::plan_predicate::date_hour).is_some_and(|f| f > now) {
+            continue;
+        }
+        let a = archetype_of(eq);
+        if computed.iter().chain(out.iter()).any(|c| archetype_of(&c.archetype) == a) {
+            continue;
+        }
+        let mine: Vec<&(i64, String, i64, f64)> = lines.iter().filter(|l| archetype_of(&l.1) == a).collect();
+        let have: i64 = mine.iter().map(|l| l.2).sum();
+        if have >= n {
+            continue;
+        }
+        let line = mine.iter().max_by_key(|l| (l.2, -l.0)).map(|l| (l.0, l.1.clone(), l.2));
+        out.push(FactoryNeed { rank: 2, archetype: a.to_string(), lack: (n - have) as f64, factory_days: None,
+            why: format!("the plan's production row asks {n} factories on {a}, its lines hold {have} (a prior)"),
+            line, want: Some(n - have) });
+    }
+    out
+}
+
+/// The factories pool's one line rule, the price of a move: moving `n` factories to a line at
+/// `to_eff` efficiency (a new line: `production_rules.new_line_efficiency`) from one at
+/// `from_eff` loses the efficiency gap over the ramp (`ramp_days`, half of it on average) in
+/// factory-days; the move delivers at most `gain_fd` factory-days the receiving need lacks, within
+/// `horizon_days`. It pays when the gain passes the loss times `move_margin` (the hysteresis: a
+/// line moved back must pay the ramp again, so no line flips). Returns (pays, gain, loss).
+pub fn move_pays(plan: &Value, n: i64, from_eff: f64, to_eff: Option<f64>, gain_fd: Option<f64>) -> (bool, f64, f64) {
+    let r = &plan["production_rules"];
+    let k = |key: &str, d: f64| r[key].as_f64().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(d);
+    let to = to_eff.unwrap_or_else(|| k("new_line_efficiency", 0.1)).max(0.0);
+    let from = from_eff.max(to).max(1e-6);
+    let horizon = k("horizon_days", 180.0);
+    let loss = n as f64 * k("ramp_days", 90.0) * 0.5 * (from - to) / from;
+    let gain = gain_fd.unwrap_or(f64::INFINITY).min(n as f64 * horizon);
+    (n > 0 && gain > loss * k("move_margin", 1.5), gain, loss)
 }
 
 // ---------------------------------------------------------------------------------------------
