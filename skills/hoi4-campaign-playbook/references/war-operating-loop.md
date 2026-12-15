@@ -555,6 +555,14 @@ Evidence for each line is named in brackets (W = the work folder of the macOS la
 - **Organisation decides attacks.** Attack with organisation above about 50% of the template's max; rest at about
   30%, resume at about 80%, then attack again all at once on the same axis. Continuous weak attacks lose. Under
   objective strikes a worn army turns to another objective instead of resting in front of the same one (5c).
+- **Size an attack on the enemy expected there, hold against the worst case.** The enemy's unseen reserve
+  can be in one place, not in every place: an attack on a stretch counts what is seen there plus that
+  stretch's share of the reserve, counted once across the front; only a hold assumes the whole reserve
+  could arrive. Charging the whole reserve against every stretch made every attack look hopeless and none
+  was funded.
+- **An unreachable threshold must never mean no attack.** When no stretch reaches the attack confidence,
+  fund the best attack that is still worth more than it costs and record the shortfall (`no_attack_funded`
+  with its odds): a silent nothing looks like caution and loses the war's tempo.
 - **Exploit what the enemy lacks.** No air force: every fighter and CAS wing over the attack. No anti-tank: armour
   and fast divisions lead breakthroughs and pincers. Weak defence in open terrain: encircle there.
 - **Aim at victory points.** Capitulation comes from lost victory points; the capital and big cities end wars, so
@@ -598,3 +606,6 @@ Evidence for each line is named in brackets (W = the work folder of the macOS la
 | CP14 | Stack only what the head feeds | The strike sends the whole army into one province: plan one small army per road, sized to the supply where the road ends, with a fed assembly province first in the path | Planning strike armies | FAIR |
 | CP15 | Few, long-lived orders | A decision costs 5-15 game days at speed 3, so a six-month war has room for about twenty; rules carry the rest; never re-issue an order that is working | All war play at speed 3 | FAIR |
 | CP16 | Regrouping rules off ordered armies | The overdrawn rule and command merges undo a grouping someone is ordering: the strike step switches them off for its armies; hand-ordered armies go in `war.reserve` by exact name | Hand orders beside the executor | FAIR |
+| CP17 | Line the whole cut-off stretch | A holder of a border stretch with no land link fronts every state of it, short or not; a front over part of it is drawn again over all (a one-province front left the rest open and the holder idle) | Every exclave or cut-off border | FAIR |
+| CP18 | React to the answer, not to "refused" | Not applied (nothing changed): post once more, then the next objective; diverged (something else stands): keep the army's own offensive if the read shows one, else draw again once; unknown: wait for the read, never re-post | Every offensive order | FAIR |
+| CP19 | The bigger war comes back | A war aborted earlier whose cause changed displaces a running war worth far less (`units.war_displace_ratio` of its border gain); a war never fought starts beside the running one when its gain per enemy division facing it is that many times higher | Several wars at once | FAIR |

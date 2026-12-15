@@ -94,6 +94,9 @@ pub struct UnitsMemory {
     /// the hour they were last asked for while unanswered
     pub planning: Option<ops::PlanningFigure>,
     pub defines_asked: Option<GameHour>,
+    /// the odds' ground rules came from a defines answer (else vanilla, said once)
+    pub ground_read: bool,
+    pub ground_said: bool,
     /// the province graph as read (kept: the map does not change) and every own state the own
     /// states read listed: the land links of our territory (the disconnected stretch)
     pub graph: super::stretch::Graph,
@@ -204,6 +207,27 @@ fn eval(c: &Value, w: &World) -> Option<bool> {
         }
         _ => None,
     }
+}
+
+/// The cause of a stretch holder's front order (its operation and the states it covers).
+fn stretch_front_cause(st: &super::stretch::Stretch, front: &[u32]) -> String {
+    format!("{}:stretch:{:?}", st.op, front)
+}
+
+/// A stretch holder's front stands: a front of the army over every state of the stretch, or a
+/// front over part of it after our order over the whole stretch was applied (the game draws the
+/// line where the border lets it; the same order is not sent again for that).
+fn stretch_fronted(army: &super::world::Army, st: &super::stretch::Stretch, ledger: &Ledger) -> bool {
+    let fronts = || army.orders.iter().filter(|o| o.kind == "front");
+    if fronts().any(|o| st.states.iter().all(|s| o.states.contains(s))) {
+        return true;
+    }
+    let whole: Vec<u32> = st.states.iter().copied().collect();
+    let applied = ledger
+        .sent
+        .get(&format!("army:{}|stretch_front", army.name))
+        .is_some_and(|s| s.state == control::SentState::Applied && s.cause == stretch_front_cause(st, &whole));
+    applied && fronts().any(|o| o.states.iter().any(|s| st.states.contains(s)))
 }
 
 fn all<'a>(it: impl Iterator<Item = &'a Value>, w: &World) -> Option<bool> {
@@ -318,8 +342,9 @@ impl UnitsLane {
         }
         // the game's planning defines (mod-aware), once a run; asked again a game day later while
         // no answer came
-        if self.mem.planning.as_ref().is_none_or(|f| !f.read) && self.mem.defines_asked.is_none_or(|h| pic.hour - h >= DAY) {
-            out.push(("hoi4_defines".into(), json!({"names": ops::PLANNING_DEFINES})));
+        if (self.mem.planning.as_ref().is_none_or(|f| !f.read) || !self.mem.ground_read) && self.mem.defines_asked.is_none_or(|h| pic.hour - h >= DAY) {
+            let names: Vec<&str> = ops::PLANNING_DEFINES.iter().chain(super::odds::GROUND_DEFINES.iter()).copied().collect();
+            out.push(("hoi4_defines".into(), json!({"names": names})));
         }
         if self.mem.weather_day.is_none_or(|d| pic.hour - d >= DAY) {
             let axis: BTreeSet<u32> = self
@@ -498,6 +523,23 @@ impl UnitsLane {
             return rep;
         }
         let fp = FrontParams::from_plan(plan);
+        // the odds' ground rules from the game's defines (a mod changes them); vanilla only
+        // until a defines read answers, and a row says which is in use
+        if !self.mem.ground_read {
+            let body = pic.extra_of("hoi4_defines").next();
+            if body.is_some() || !self.mem.ground_said {
+                let (r, used) = GroundRules::from_read(body);
+                rep.records.push(json!({"kind": "ground_rules", "hour": hour, "source": if body.is_some() { "defines" } else { "vanilla" }, "defines": used,
+                    "reason": if body.is_some() { "the odds' ground rules from the game's defines as read (vanilla only where the read answered null)" }
+                        else { "no defines read answered yet: the vanilla ground rules until one does" }}));
+                self.rules = r;
+                self.mem.ground_read = body.is_some();
+                self.mem.ground_said = true;
+                if body.is_none() && self.defines_requested(pic) {
+                    self.mem.defines_asked = Some(hour);
+                }
+            }
+        }
         let mut m = FrontModel::build(&w, &self.book, &fp, &self.rules);
         // guard intents: the segments facing those countries are held at their war need now
         if !self.guards.is_empty() {
@@ -555,7 +597,8 @@ impl UnitsLane {
                 rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "war",
                     "reason": "the war prepared ahead began: the operation executes"}));
             }
-            let proposed = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan))
+            let ratio = plan["units"]["war_displace_ratio"].as_f64().filter(|r| *r > 0.0).unwrap_or(ops::DISPLACE_RATIO);
+            let proposed = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan), ratio)
                 .or_else(|| ops::propose_ahead(&w, &m, &self.mem.ops, hour, &due, &lead_why));
             if let Some(mut op) = proposed {
                 // the front plan's best route from each axis's front gives its objectives in order
@@ -578,6 +621,13 @@ impl UnitsLane {
                     rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "restart",
                         "reason": "the war still exists after the operation ended: fought again by a new one at once"}));
                     self.mem.ops.remove(i);
+                }
+                if let Some(d) = op.displaces.clone() {
+                    if let Some(run) = self.mem.ops.iter_mut().find(|o| o.id == d && o.owns()) {
+                        run.displace(hour, &op.id);
+                        rep.records.push(json!({"kind": "operation", "operation": d, "hour": hour, "chosen": "displaced", "by": op.id,
+                            "reason": "a held war whose cause changed is worth far more than this one: this war is held on its border meanwhile"}));
+                    }
                 }
                 if !self.mem.ops.iter().any(|o| o.id == op.id) {
                     rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "start",
@@ -746,6 +796,11 @@ impl UnitsLane {
                 "moved": a.moved, "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
                 "assumptions": {"hold_confidence": fp.hold_confidence, "quota_hysteresis": ap.quota_hysteresis,
                 "threat_from_enemy_reader": !w.threat.is_empty(), "caps": caps.as_ref().map(|c| c.len())}}));
+            for f in &a.faults {
+                let mut f = f.clone();
+                f["hour"] = json!(hour);
+                rep.records.push(f);
+            }
             for r in &a.raised {
                 rep.records.push(json!({"kind": "screen_raised", "hour": hour, "border": r["key"], "tag": r["tag"], "keeps": r["keeps"], "was": r["was"],
                     "enemy": r["enemy"], "reason": "the threat on a screened border grew: it pulls back what it needs from the operation"}));
@@ -1342,7 +1397,7 @@ impl UnitsLane {
         for st in &stretches {
             let Some(a) = &st.army else { continue };
             let Some(army) = w.army_index.get(a).map(|i| &w.armies[*i]) else { continue };
-            let fronted = army.orders.iter().any(|o| o.kind == "front" && o.states.iter().any(|s| st.states.contains(s)));
+            let fronted = stretch_fronted(army, st, &self.mem.ledger);
             let best = m
                 .segments
                 .iter()
@@ -1365,13 +1420,15 @@ impl UnitsLane {
         for st in &stretches {
             let Some(a) = &st.army else { continue };
             let Some(army) = w.army_index.get(a).map(|i| &w.armies[*i]) else { continue };
-            if army.orders.iter().any(|o| o.kind == "front" && o.states.iter().any(|s| st.states.contains(s))) {
+            // a front over part of the stretch is drawn again over all of it (a one-province front
+            // left the rest unlined and the holder idle)
+            if stretch_fronted(army, st, &self.mem.ledger) {
                 continue;
             }
-            // its front covers what the divisions it will have can hold (all of it when the need is met)
+            // its front covers every state of the stretch
             let front: Vec<u32> = sized.get(a).map_or_else(|| st.states.iter().copied().collect(), |z| z.front_states.clone());
             let key = format!("army:{a}|stretch_front");
-            let cause = format!("{}:stretch:{:?}", st.op, front);
+            let cause = stretch_front_cause(st, &front);
             if !self.mem.ledger.may_send_after(&key, &cause, hour, DAY) {
                 continue;
             }
