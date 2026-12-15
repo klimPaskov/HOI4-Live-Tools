@@ -300,6 +300,8 @@ impl UnitsLane {
         if self.mem.ops.iter().any(|o| o.owns() && o.phase >= Phase::Breakthrough && o.assess.last_check.is_none_or(|h| pic.hour - h >= DAY)) {
             out.push(("hoi4_war_stats".into(), json!({})));
         }
+        // the exact statistics of fielded templates (mobile divisions are classed by them)
+        out.extend(super::mobile::extra_reads(&self.book, pic));
         // the game's own invasion readiness while a wave is drawn and not launched
         if self.mem.sea.values().any(|s| s.drawn && !s.launched) {
             out.push(("hoi4_invasion_gates".into(), json!({})));
@@ -475,6 +477,7 @@ impl UnitsLane {
         self.reads_made(pic);
         self.mem.ledger.absorb(outcomes);
         rep.records.extend(std::mem::take(&mut self.mem.ledger.retry_rows));
+        super::mobile::absorb(&mut self.book, pic, plan);
         let mut w = World::from_picture(pic, &self.book, plan);
         // the reserve's place (the last allocation's) decides whether the enemy's worst case counts
         w.reserve_state = self
@@ -517,6 +520,8 @@ impl UnitsLane {
                 );
             }
         }
+        let owned = self.mem.ops.iter().filter(|o| o.owns() && !o.axes.is_empty()).count();
+        rep.records.extend(super::mobile::rows(&w, &mut self.book, plan, owned, None));
         let t_world = t0.elapsed().as_secs_f64() * 1e3;
         if w.unread.contains_key("armies") || w.unread.contains_key("wars") {
             rep.json = json!({"hour": hour, "skipped": w.unread});
