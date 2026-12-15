@@ -10228,7 +10228,23 @@ pub(super) fn politics_auto_step(
         // (a seat holding the entry's own top idea wants nothing here, so it chases nothing:
         // builder 217's bu193fa case, test a_seat_holding_its_own_ranked_idea_reads_no_other_seat)
         let chase = strings(entry, "ideas").is_empty() || (!wants_here.is_empty() && missing_here);
+        // this seat's own read, kept when the chase buys at another seat: without it the seat
+        // stays unmemoed and is listed again as "its first read" after every such buy
+        let mut own_memo: Option<SeatMemo> = None;
         if choice.is_err() && !current.is_empty() && chase {
+            own_memo = Some(memo_of(
+                &options,
+                &|o: &Value| wants_here.iter().any(|w| w == text(&o["idea"])),
+                missing_here,
+                free,
+                grow,
+                cat_orders,
+                &mut || {
+                    unlocks
+                        .get_or_insert_with(|| pp_unlocks(state, tools))
+                        .clone()
+                },
+            ));
             let vacant = state
                 .manage
                 .pp_vacant
@@ -10309,6 +10325,17 @@ pub(super) fn politics_auto_step(
             state.manage.pp_reads.remove(&slot_key);
             // the seat is no longer vacant: the default order reads the seats again
             state.manage.pp_vacant.remove(&category);
+            // a buy at another seat for this entry: this seat's own read stands, and our own buy
+            // is not a reason to read it again (the category's count already holds it)
+            if let Some(mut m) = own_memo {
+                m.cat_orders = state
+                    .manage
+                    .pp_cat_orders
+                    .get(&category)
+                    .copied()
+                    .unwrap_or(0);
+                state.manage.pp_memo.insert(memo_key, m);
+            }
         } else {
             // w126a: free_trade and one advisor were refused by the game's own check four and
             // three times, a week apart. A refusal by the game (its check, or a click that changed
@@ -20854,6 +20881,55 @@ mod tests {
             !seats.iter().any(|s| *s == json!(1) || *s == json!(5)),
             "{seats:?}"
         );
+    }
+
+    #[test]
+    fn a_seat_whose_entry_bought_at_another_seat_keeps_its_own_read() {
+        // seat 2 holds Beck and does not offer X; vacant seat 5 does: the entry buys X there.
+        // Seat 2's own read stands: our own buy elsewhere does not list it again each day.
+        let seat = |n: i64| format!("hoi4_politics_options military_staff:{n}");
+        let slots = |five: Value| json!([{"slot": 2, "current": "Beck"}, {"slot": 5, "current": five}]);
+        let tools = fake(vec![("hoi4_economy", pp(160.0))]);
+        tools.replies.borrow_mut().extend([
+            (
+                seat(2),
+                json!({"current": "Beck", "slots": slots(Value::Null),
+                    "options": [{"idea": "Beck", "enabled": true, "cost": 0.0}]}),
+            ),
+            (
+                seat(5),
+                json!({"current": null, "slots": slots(Value::Null),
+                    "options": [{"idea": "X", "enabled": true, "cost": 100.0}]}),
+            ),
+        ]);
+        let plan = json!({"politics_auto": {"fill_vacant": false, "idle_wake_days": 400, "order": [
+            {"category": "military_staff", "slot": 2, "ideas": ["X"], "cost": 100}]}});
+        let mut state = State::default();
+        state.inputs_changed();
+        politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
+        let bought: Vec<Value> = actions(&tools).iter().map(|(_, a)| a["slot"].clone()).collect();
+        assert_eq!(bought, vec![json!(5)]);
+        // the game took it: seat 5 holds X from now on
+        for n in [2, 5] {
+            let mut r = tools.replies.borrow()[&seat(n)].clone();
+            r["slots"] = slots(json!("X"));
+            if n == 5 {
+                r["current"] = json!("X");
+            }
+            tools.replies.borrow_mut().insert(seat(n), r);
+        }
+        let before = tools.calls.borrow().len();
+        for day in 1..30 {
+            state.inputs_changed();
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        let reread: Vec<Value> = tools.calls.borrow()[before..]
+            .iter()
+            .filter(|(n, a)| n == "hoi4_politics_options" && a["slot"] == json!(2))
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert!(reread.is_empty(), "{reread:?}");
+        assert_eq!(actions(&tools).len(), 1);
     }
 
     #[test]

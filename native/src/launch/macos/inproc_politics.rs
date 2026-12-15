@@ -126,9 +126,63 @@ pub(super) fn take(ch: &mut Channel, law: &Law) -> Routed {
     }
 }
 
+/// Officer corps spirits by the module: a spirit is an idea of a spirit category (common/idea_tags type army_spirit,
+/// navy_spirit or air_spirit), taken by the game's own AddIdea after its own check (the branch's experience, the
+/// spirit's conditions). False until a live bed reads a spirit taken this way; until then only a session whose trial
+/// list names `officer_corps` uses it.
+pub(super) const SPIRIT_LIVE_PASSED: bool = false;
+
+/// Whether spirits go by the module in this session (`trial`: HOI4_INPROC_TRIAL). Pure.
+pub(super) fn spirit_route_on(trial: &str) -> bool {
+    SPIRIT_LIVE_PASSED || trial.split(',').any(|t| t.trim() == "officer_corps")
+}
+
+/// A spirit's post: AddIdea into its slot (the idea's category) while the slot is free. A slot holding a spirit is
+/// refused before anything is sent: spirits are never replaced (the spirit slots' removal_cost is -1).
+pub(super) fn spirit_request(law: &Law) -> Result<Value> {
+    match &law.current {
+        Some((_, held)) => Err(Error::new(
+            "slot_taken",
+            format!("The spirit's officer corps slot already holds {held}"),
+        )),
+        None => request("politics.add", &[law.idea], &[], &[], None),
+    }
+}
+
+/// Post the spirit. A game refusal is final (the experience or the spirit's conditions): the window's entry would be
+/// disabled the same way.
+pub(super) fn take_spirit(ch: &mut Channel, law: &Law) -> Routed {
+    match spirit_request(law).and_then(|r| ch.post_raw(r)) {
+        Ok(reply) => routed(
+            reply,
+            "this spirit now (the branch's experience, the spirit's own conditions)",
+        ),
+        Err(e) => super::inproc::after_error(&e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spirit_is_added_into_a_free_slot_and_never_replaces_a_held_one() {
+        let r = spirit_request(&Law {
+            idea: 0x6000_2000,
+            current: None,
+        })
+        .unwrap();
+        assert_eq!(r["cmd"], "politics.add");
+        assert_eq!(r["objs"], "0x60002000");
+        let e = spirit_request(&Law {
+            idea: 0x6000_2000,
+            current: Some((0x6000_1000, "army_spirit_a".into())),
+        })
+        .unwrap_err();
+        assert_eq!(e.code, "slot_taken");
+        assert!(spirit_route_on("leader, officer_corps"));
+        assert_eq!(spirit_route_on("leader"), SPIRIT_LIVE_PASSED);
+    }
 
     #[test]
     fn a_law_replaces_the_active_idea_of_its_category_or_is_added() {
