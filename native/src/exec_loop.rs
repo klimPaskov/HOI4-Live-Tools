@@ -26,7 +26,7 @@ use crate::exec_core::{
 use crate::exec_rules::{check_all, rules, Ledger, Rule};
 use crate::plan_run::{GameHour, Tools};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -166,19 +166,34 @@ pub struct SpeedPolicy {
     /// THE SPEED HELD (internal 0..4, never above `max`): the fastest the core keeps up with
     /// ([`Self::keep_up`]); None until the first judgement (then `max`)
     pub held: Option<u8>,
-    /// consecutive rows behind, game hours of slack since, and the hour of the last change
-    behind_rows: u32,
+    /// the last [`KEEP_UP_WINDOW`] rows' signs since the last change (hours over, orders waiting
+    /// over their tolerance, orders cut stale), game hours of slack since, and the hour of the
+    /// last change
+    window: VecDeque<RowSigns>,
     slack_since: Option<GameHour>,
     changed_at: Option<GameHour>,
+}
+
+/// One row's signs of falling behind ([`SpeedPolicy::keep_up`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct RowSigns {
+    hours: bool,
+    queue: bool,
+    stale: bool,
 }
 
 /// What the core measured this hour for [`SpeedPolicy::keep_up`].
 #[derive(Clone, Debug, Default)]
 pub struct KeepUp {
-    /// the core's own work per row (ms, smoothed), and the game hours a row covered (smoothed:
-    /// 1.0 sees every hour)
+    /// the core's own work per row (ms, smoothed), the game hours this row covered (1: it saw
+    /// every hour) and the same smoothed (for the row's text)
     pub cycle_ms: f64,
+    pub advanced: GameHour,
     pub hours_a_row: f64,
+    /// the game hours a row may cover and still serve the work decided lately: half the smallest
+    /// post tolerance of the kinds decided within a game day (army orders: 3; only the economy's:
+    /// 12), never under [`KEEP_UP_HOURS`] (0: that floor)
+    pub hours_allowed: f64,
     /// the oldest decision waiting in the outbox, in game hours, and the smallest tolerance of
     /// the kinds waiting; orders cut stale this hour
     pub queue_age: GameHour,
@@ -188,12 +203,30 @@ pub struct KeepUp {
     pub post_age: GameHour,
 }
 
+/// The game hours a row may cover for the work decided lately (`kinds`: order kind -> the last
+/// hour one was decided): half the smallest post tolerance among the kinds decided within a game
+/// day, never under [`KEEP_UP_HOURS`]; nothing decided lately: the floor.
+pub fn hours_allowed(kinds: &BTreeMap<&'static str, GameHour>, now: GameHour) -> f64 {
+    let tol = |kind: &str| POST_TOLERANCE.iter().find(|(k, _, _)| *k == kind).map_or(POST_TOLERANCE_OTHER.0, |(_, t, _)| *t);
+    kinds
+        .iter()
+        .filter(|(_, at)| now - **at < DAY)
+        .map(|(k, _)| tol(k))
+        .min()
+        .map_or(KEEP_UP_HOURS, |t| (t as f64 / 2.0).max(KEEP_UP_HOURS))
+}
+
 /// A row sees this many game hours at most and still serves its orders within the hour they are
-/// decided or the next.
+/// decided or the next (the floor of [`hours_allowed`]).
 pub const KEEP_UP_HOURS: f64 = 2.0;
-/// Rows behind in a row before a step down; game hours of slack before a step up (and its margin
-/// on the next speed's predicted hours a row); game hours after a change before the next.
-pub const BEHIND_ROWS: u32 = 3;
+/// THE ROWS JUDGED TOGETHER: a step down needs more than half of the last this many rows behind
+/// on one sign (stale cuts: in two of them), all measured at the speed held. One slow row is no
+/// trend: a live France bed (q81) stepped from 5 down to 1 on single slow pictures (2 s once),
+/// each counted three times by a smoothed average, and on one long post; the game then ran at
+/// speeds 1-3 with the core idle most of each hour (7.9 s a game day against 2.5 at 5).
+pub const KEEP_UP_WINDOW: usize = 6;
+/// Game hours of slack before a step up (and its margin on the next speed's predicted hours a
+/// row); game hours after a change before the next.
 pub const SLACK_HOURS: GameHour = 12;
 pub const UP_MARGIN: f64 = 1.25;
 pub const CHANGE_DWELL_HOURS: GameHour = 6;
@@ -213,7 +246,7 @@ impl Default for SpeedPolicy {
             hours_at: BTreeMap::new(),
             counted: None,
             held: None,
-            behind_rows: 0,
+            window: VecDeque::new(),
             slack_since: None,
             changed_at: None,
         }
@@ -304,9 +337,10 @@ impl SpeedPolicy {
 
     /// THE SPEED BY WHAT THE CORE KEEPS UP WITH (the owner's decision: the fastest speed at which
     /// the core still sees the hours that matter and serves its orders; never a pause). Behind: a
-    /// row covers more than [`KEEP_UP_HOURS`] game hours at the speed held, or an order waited half
-    /// its kind's tolerance or was cut stale, or the post in hand has run longer than its
-    /// tolerance allows. [`BEHIND_ROWS`] rows behind step the held speed down one; [`SLACK_HOURS`]
+    /// row covers more than [`KEEP_UP_HOURS`] game hours at the speed held, or an order waited its
+    /// kind's tolerance or was cut stale, or the post in hand has run longer than its
+    /// tolerance allows. A sign on more than half of the last [`KEEP_UP_WINDOW`] rows measured at
+    /// the speed held (stale cuts: two of them) steps the held speed down one; [`SLACK_HOURS`]
     /// of slack where the next speed's predicted hours a row fit with [`UP_MARGIN`] step it up one;
     /// no change within [`CHANGE_DWELL_HOURS`] of the last. Returns the `speed_choice` row of a
     /// change (why, with the numbers).
@@ -320,41 +354,57 @@ impl SpeedPolicy {
         let hour_ms = self.hour_ms_at(held).unwrap_or(0.0);
         let per_row = k.hours_a_row;
         let tol = k.queue_tolerance.max(1);
+        let allowed = k.hours_allowed.max(KEEP_UP_HOURS);
+        let changed_at = self.changed_at;
+        let since_change = |age: GameHour| changed_at.is_none_or(|c| hour - age >= c);
+        self.window.push_back(RowSigns {
+            hours: k.advanced as f64 > allowed,
+            // an order at the edge of its kind's tolerance (the next cut drops it), not half of it:
+            // on the France bed a post in hand held the outbox 4-6 hours of a 6 for four rows and the
+            // half-tolerance sign took the speed a second step down while nothing was cut
+            // only waits and cuts of orders decided since the last change count: a wait that began
+            // at the old speed says nothing of the new one (the France bed: one post in hand took
+            // two steps down, the second on the same orders)
+            queue: (k.queue_age > tol && since_change(k.queue_age)) || (k.post_age > tol && since_change(k.post_age)),
+            stale: k.stale_cut > 0 && since_change(tol),
+        });
+        while self.window.len() > KEEP_UP_WINDOW {
+            self.window.pop_front();
+        }
+        let n = self.window.len();
+        let count = |f: fn(&RowSigns) -> bool| self.window.iter().filter(|r| f(r)).count();
+        let (hours, queue, stale) = (count(|r| r.hours), count(|r| r.queue), count(|r| r.stale));
         let mut why: Vec<String> = Vec::new();
-        if per_row > KEEP_UP_HOURS {
-            why.push(format!("a row takes {:.0} ms, {per_row:.1} game hours at speed {} ({hour_ms:.0} ms an hour), over {KEEP_UP_HOURS}", k.cycle_ms, held + 1));
+        if hours * 2 > n {
+            why.push(format!("{hours} of the last {n} rows covered over {allowed} game hours ({per_row:.1} smoothed) at speed {} ({hour_ms:.0} ms an hour), a row takes {:.0} ms", held + 1, k.cycle_ms));
         }
-        if k.queue_age * 2 > tol {
-            why.push(format!("an order waited {} game hours, over half its kind's {tol}", k.queue_age));
+        if queue * 2 > n {
+            why.push(format!("{queue} of the last {n} rows had an order waiting past its kind's {tol} game hours or a post in hand past it (now {} and {})", k.queue_age, k.post_age));
         }
-        if k.stale_cut > 0 {
-            why.push(format!("{} orders cut stale", k.stale_cut));
-        }
-        if k.post_age > tol {
-            why.push(format!("the post in hand has run {} game hours", k.post_age));
+        if stale >= 2 {
+            why.push(format!("orders cut stale in {stale} of the last {n} rows"));
         }
         let settled = self.changed_at.is_none_or(|c| hour - c >= CHANGE_DWELL_HOURS);
         if !why.is_empty() {
             self.slack_since = None;
-            self.behind_rows += 1;
-            if self.behind_rows >= BEHIND_ROWS && settled && held > 0 {
-                self.behind_rows = 0;
+            if n >= KEEP_UP_WINDOW && settled && held > 0 {
+                self.window.clear();
                 self.held = Some(held - 1);
                 self.changed_at = Some(hour);
-                return Some(json!({"from": held + 1, "to": held, "why": format!("behind for {BEHIND_ROWS} rows: {}", why.join("; ")),
+                return Some(json!({"from": held + 1, "to": held, "why": format!("behind: {}", why.join("; ")),
                     "cycle_ms": k.cycle_ms, "hour_ms": hour_ms, "hours_a_row": per_row}));
             }
             return None;
         }
-        self.behind_rows = 0;
         let since = *self.slack_since.get_or_insert(hour);
         if held < self.max && settled && hour - since >= SLACK_HOURS {
             let next = self.hour_ms_at(held + 1)?;
             let predicted = k.cycle_ms / next;
-            if predicted * UP_MARGIN <= KEEP_UP_HOURS {
+            if predicted * UP_MARGIN <= k.hours_allowed.max(KEEP_UP_HOURS) {
                 self.held = Some(held + 1);
                 self.changed_at = Some(hour);
                 self.slack_since = None;
+                self.window.clear();
                 return Some(json!({"from": held + 1, "to": held + 2, "why": format!(
                     "{} game hours with slack: a row takes {:.0} ms, {predicted:.1} game hours at speed {} ({next:.0} ms an hour)", hour - since, k.cycle_ms, held + 2),
                     "cycle_ms": k.cycle_ms, "hour_ms": next, "hours_a_row": predicted}));
@@ -1301,6 +1351,8 @@ pub struct Core {
     /// of the same kind on the same objects replaces one; one older than its kind's tolerance is
     /// cut (its lane decides again); the rest go as the next batch when the poster is free
     outbox: Vec<(Order, GameHour)>,
+    /// per order kind (`post_tolerance`), the last game hour an order of it was decided
+    decided_kinds: BTreeMap<&'static str, GameHour>,
     /// per lane, the game hour since which it has had orders waiting with none posted (the
     /// starvation bound: [`STARVE_HOURS`])
     lane_wait: BTreeMap<&'static str, GameHour>,
@@ -1401,6 +1453,7 @@ impl Core {
             pause_faults: Vec::new(),
             open_window: None,
             outbox: Vec::new(),
+            decided_kinds: BTreeMap::new(),
             lane_wait: BTreeMap::new(),
             order_ms: 0.0,
             last_speed: None,
@@ -1733,10 +1786,13 @@ impl Core {
         // never lowers it; what does not fit an hour is shed by priority in the decide step above.
         let waiting = self.in_flight.len() + self.pending.len() + deferred.len() + self.outbox.len();
         // THE CORE'S OWN WORK PER GAME HOUR, smoothed: the last hour's row less its clock write,
-        // plus the same-hour pictures and probes since (never the wall between rows: at a slow
-        // speed that is the game's own hour)
+        // plus the probes since. Never the wall between rows (at a slow speed that is the game's
+        // own hour) and never the same-hour pictures: they are looks taken only because the hour
+        // has not turned yet, more of them the slower the game runs, none at a faster speed (a
+        // live France bed at speed 1: 0.1-0.8 s of them an hour held the predicted next speed
+        // over its limit, and the speed stayed down with the core idle)
         if self.last_hour.is_some() {
-            let c = (self.last_loop_ms - self.last_speed_write_ms).max(0.0) + self.same_hour.1 + self.probes.1;
+            let c = (self.last_loop_ms - self.last_speed_write_ms).max(0.0) + self.probes.1;
             self.speed.cycle(c);
         }
         self.last_speed_write_ms = 0.0;
@@ -1752,7 +1808,9 @@ impl Core {
         // written; when not, the intent is a row and the shedding serves the hour)
         let k = KeepUp {
             cycle_ms: self.speed.cycle_ms,
+            advanced: rep.advanced,
             hours_a_row: self.hours_a_row,
+            hours_allowed: hours_allowed(&self.decided_kinds, pic.hour),
             queue_age: self.outbox.iter().map(|(_, d)| pic.hour - d).max().unwrap_or(0),
             queue_tolerance: self.outbox.iter().map(|(o, _)| post_tolerance(&o.tool).1).min().unwrap_or(DAY),
             stale_cut: self.stale_prev,
@@ -2171,6 +2229,7 @@ impl Core {
                 }
             }
             self.lane_wait.entry(o.lane).or_insert(hour);
+            self.decided_kinds.insert(post_tolerance(&o.tool).0, hour);
             self.outbox.push((o, hour));
         }
     }
