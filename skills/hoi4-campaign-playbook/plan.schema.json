@@ -2219,6 +2219,30 @@
       "additionalProperties": false,
       "x-owner": "executor"
     },
+    "enemy": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "The enemy reader's parameters (native/src/exec_enemy.rs Params::from_plan): what is believed about unseen enemy forces, FAIR (only what a player could see)",
+      "properties": {
+        "memory_half_life_h": {"type": "number", "minimum": 0, "description": "game hours after which a last-seen enemy division counts half"},
+        "memory_keep_h": {"type": "integer", "minimum": 0, "description": "game hours a sighting is kept at all"},
+        "unseen_share": {"type": "number", "minimum": 0, "description": "with no ledger and no learned prior: the unseen force as a share of what is seen"},
+        "unknown_hi_factor": {"type": "number", "minimum": 0, "description": "the band's top with no ledger: this many times the mean"},
+        "ledger_noise": {"type": "number", "minimum": 0, "description": "ledger noise at intel 0 (zero at intel 1)"},
+        "reserve_reach": {"type": "number", "minimum": 0, "description": "the share of a country's unseen force that can reach its stretches within the horizon, split across them (the mean an attack is sized on)"},
+        "concentration": {"type": "number", "minimum": 0, "description": "the worst case: the share of the unseen force the enemy could concentrate on one stretch (what a hold is sized on)"},
+        "horizon_h": {"type": "integer", "minimum": 0, "description": "the threat horizon for land stretches, game hours"},
+        "invasion_horizon_h": {"type": "integer", "minimum": 0, "description": "the horizon of a naval invasion, game hours"},
+        "landing_mean": {"type": "number", "minimum": 0, "description": "divisions one landing brings when nothing is learned"},
+        "landing_hi": {"type": "number", "minimum": 0, "description": "the worst landing when nothing is learned"},
+        "p_guarantor_joins": {"type": "number", "minimum": 0, "description": "p of a guarantor joining when its guarantee is attacked, before learning"},
+        "p_faction_joins": {"type": "number", "minimum": 0, "description": "p of a faction member answering its call, before learning"},
+        "report_p": {"type": "number", "minimum": 0, "description": "intents below this p are not reported"},
+        "own_class": {"type": "number", "minimum": 0, "description": "an own division counts as this many enemy divisions when a shortfall is computed"},
+        "history_len": {"type": "integer", "minimum": 1, "description": "pictures of history the reader keeps"}
+      },
+      "additionalProperties": false
+    },
     "units": {
       "type": "object",
       "x-owner": "executor",
@@ -2243,7 +2267,9 @@
           "rail_hops": {"type": "integer", "minimum": 0, "default": 6, "description": "the number of hops beyond which a move of a division between fronts goes by rail"},
           "settle_hours": {"type": "integer", "minimum": 0, "default": 24, "description": "the game hours an applied order settles before its cause may order the same object again"}
         }, "additionalProperties": false},
-        "front": {"type": "object", "description": "FrontParams: hold_confidence, per_province, frontage_default, enemy_class, attack_confidence, terrain_attack"},
+        "front": {"type": "object", "description": "FrontParams (native/src/exec_units/front.rs FrontParams::from_plan); each key optional, the lane's default otherwise", "properties": {"hold_confidence": {"type": "number", "description": "defence odds a hold is sized to reach (default 0.6)"}, "per_province": {"type": "number", "description": "divisions per contact province a held stretch keeps at least (default 1)"}, "frontage_default": {"type": "number", "description": "contact provinces assumed when the map read has none for a pair (default 2)"}, "enemy_class": {"type": "number", "description": "an unseen enemy division counts as this many line infantry (default 1)"}, "attack_confidence": {"type": "number", "description": "attack odds an attack package is sized to reach (default 0.65), against the enemy expected on the stretch (seen plus its share of the unseen reserve); when no stretch reaches it the best positive-value attack is funded and a no_attack_funded fault row records its odds"}, "terrain_attack": {"type": "object", "additionalProperties": {"type": "number"}, "description": "terrain key -> the attacker's attack modifier (common/terrain; empty: 0)"}}, "additionalProperties": false},
+        "allocation": {"type": "object", "description": "AllocParams (native/src/exec_units/alloc.rs AllocParams::from_plan)", "properties": {"quota_hysteresis": {"type": "number", "description": "a re-run's quota on a stretch stands when the new one differs by no more than this share (default 0.15)"}, "reserve_share": {"type": "number", "description": "share of the free force kept back as reserve before attacks are packaged when no operation runs (default 0.1)"}, "attack_cap": {"type": "integer", "description": "the most divisions one attack package may ask for (default 64)"}}, "additionalProperties": false},
+        "march": {"type": "object", "description": "MarchParams (native/src/exec_units/march.rs MarchParams::from_plan); positive numbers, defaults otherwise", "properties": {"km_per_pixel": {"type": "number", "description": "km per map pixel"}, "foot_kmh": {"type": "number", "description": "march speed of foot divisions when the template's speed is unknown [km/h]"}, "fast_kmh": {"type": "number", "description": "march speed of motorised and armour divisions when unknown [km/h]"}, "infra_impact": {"type": "number", "description": "the speed impact per infrastructure level below the maximum (zero or negative)"}, "infra_max": {"type": "number", "description": "the maximum infrastructure level"}, "strategic_kmh": {"type": "number", "description": "strategic redeployment speed [km/h]"}, "fallback_hours": {"type": "number", "description": "one state's crossing when a centre is unread [hours]"}}, "additionalProperties": false},
         "templates": {"type": "object", "additionalProperties": {"type": "object"}},
         "air_share": {},
         "capabilities_proven": {},

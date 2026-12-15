@@ -124,6 +124,12 @@ pub struct Segment {
     pub enemy: Option<f64>,
     /// the enemy divisions the reads show next to it (before the enemy reader's expectation)
     pub enemy_seen: Option<f64>,
+    /// the enemy an attack here is sized against: what is seen plus this stretch's share of the
+    /// enemy's unseen reserve (the reader's mean, which splits that reserve across the stretches
+    /// it can reach within the horizon, so it is counted once over the front). `enemy` is the
+    /// hold's worst case; charging that on every stretch charged the whole reserve everywhere
+    /// and no attack ever reached its confidence
+    pub enemy_attack: Option<f64>,
     pub terrain: f64,
     pub river: f64,
     pub enemy_forts: f64,
@@ -336,6 +342,7 @@ impl FrontModel {
                 None => theirs.iter().filter_map(|t| w.threat.get(t)).sum(),
             };
             let enemy_mean = enemy_seen.unwrap_or(0.0).max(expected_mean);
+            let enemy_attack = if enemy_seen.is_some() || expected_mean > 0.0 { Some(enemy_mean) } else { None };
             let enemy = match (enemy, expected > 0.0) {
                 (Some(e), true) => Some(e.max(expected)),
                 (None, true) => Some(expected),
@@ -421,6 +428,7 @@ impl FrontModel {
                 own,
                 enemy,
                 enemy_seen,
+                enemy_attack,
                 terrain,
                 river,
                 enemy_forts,

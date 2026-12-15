@@ -134,18 +134,24 @@ pub fn session() -> String {
     if s.is_empty() { "unknown".into() } else { s.clone() }
 }
 
-static SHARED: std::sync::Mutex<BTreeMap<String, (i32, u64, Value)>> = std::sync::Mutex::new(BTreeMap::new());
+/// Reads shared by the sections of one picture hour; the bodies are copied outside the lock (a large view copied
+/// under it held every other section thread).
+static SHARED: std::sync::Mutex<BTreeMap<String, (i32, u64, Arc<Value>)>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn shared_get(k: &str, hour: i32, epoch: u64) -> Option<Value> {
-    let g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    g.get(k).filter(|(h, e, _)| *h == hour && *e == epoch).map(|x| x.2.clone())
+    let hit = {
+        let g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(k).filter(|(h, e, _)| *h == hour && *e == epoch).map(|x| x.2.clone())
+    };
+    hit.map(|v| (*v).clone())
 }
 
 fn shared_put(k: String, hour: i32, epoch: u64, v: &Value) {
+    let v = Arc::new(v.clone());
     let mut g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     g.retain(|_, (h, e, _)| *h == hour && *e == epoch);
     if g.len() < 64 {
-        g.insert(k, (hour, epoch, v.clone()));
+        g.insert(k, (hour, epoch, v));
     }
 }
 
@@ -870,6 +876,10 @@ pub fn snapshot(
     row["changed"] = json!(changed.iter().filter(|c| *c.1).map(|c| c.0).collect::<Vec<_>>());
     row["unchanged"] = json!(changed.iter().filter(|c| !*c.1).map(|c| c.0).collect::<Vec<_>>());
     eprintln!("[snapshot] {row}");
+    let waits = std::mem::take(&mut *SECTION_WAIT.lock().unwrap_or_else(|e| e.into_inner()));
+    if !waits.is_empty() {
+        eprintln!("[section_wait] {}", json!({"hour": img.date_raw, "threads": picture_threads(), "sections": waits}));
+    }
     // once per game day: every section's age (game hours since its reader last ran) and whether it was re-read or
     // held, so a section held stale is read in the log, never guessed
     if day_turned(img.date_raw) {
@@ -957,11 +967,36 @@ fn picture_threads() -> bool {
 
 /// Read one section of a picture (on the calling thread: the image, trace and shared-read count are its own).
 fn run_section(ctx: &SectionCtx<'_>, name: &str) -> SectionOut {
-    if name == "divisions" {
+    let (wall, cpu) = (Instant::now(), thread_cpu_ms());
+    let _ = image::take_miss_reads();
+    let out = if name == "divisions" {
         divisions_section(ctx)
     } else {
         tool_section(ctx, name)
+    };
+    // where the section's time went on its thread: on the CPU, in live reads of what the image missed, or waiting
+    let (misses, miss_ms) = image::take_miss_reads();
+    let (wall, cpu) = (ms(wall), thread_cpu_ms() - cpu);
+    let row = json!({"wall": r2f(wall), "cpu": r2f(cpu), "miss_ms": r2f(miss_ms), "misses": misses,
+        "wait": r2f((wall - cpu.max(miss_ms)).max(0.0))});
+    SECTION_WAIT.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), row);
+    out
+}
+
+static SECTION_WAIT: std::sync::Mutex<BTreeMap<String, Value>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn r2f(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
+/// This thread's CPU time in ms (0 where the clock is not available).
+fn thread_cpu_ms() -> f64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime writes one timespec into `t`, a valid local
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } != 0 {
+        return 0.0;
     }
+    t.tv_sec as f64 * 1000.0 + t.tv_nsec as f64 / 1e6
 }
 
 /// The divisions section: composed from several reads (division_section), never kept.
