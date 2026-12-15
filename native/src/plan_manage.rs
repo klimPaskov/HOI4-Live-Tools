@@ -3348,10 +3348,12 @@ fn conference_losers(tools: &dyn Tools) -> Option<(BTreeSet<String>, BTreeMap<St
 }
 
 /// The plan's demands when it has no `peace` (seat 294): computed from the conference, never a
-/// stop. Every state a capitulated (or beaten) enemy owns and no longer controls is taken, in the
-/// read's order; with nothing readable the list is empty and the runner leaves the conference.
+/// stop. Every state a capitulated (or beaten) enemy owns and no longer controls is taken, the
+/// most valuable first (see [`peace_rank`]): the conference's points run out before the list
+/// does, so the order is the choice. With nothing readable the list is empty and the runner
+/// leaves the conference.
 fn computed_peace(tools: &dyn Tools, losers: &BTreeSet<String>) -> Value {
-    let mut take = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
     for tag in losers {
         let Ok(read) = tools.call("hoi4_states", &json!({"query": tag})) else {
             continue;
@@ -3359,14 +3361,37 @@ fn computed_peace(tools: &dyn Tools, losers: &BTreeSet<String>) -> Value {
         for r in list(&read, "states") {
             if r["owner"].as_str() == Some(tag.as_str())
                 && r["controller"].as_str().is_some_and(|c| c != tag)
+                && r["state_id"].as_i64().is_some()
             {
-                if let Some(id) = r["state_id"].as_i64() {
-                    take.push(json!(id));
-                }
+                rows.push(r.clone());
             }
         }
     }
-    json!({"take": take, "why": "computed: the plan has no `peace`; the states the beaten enemies own and no longer control"})
+    let take: Vec<Value> = peace_rank(&rows).into_iter().map(|id| json!(id)).collect();
+    json!({"take": take, "why": "computed: the plan has no `peace`; the states the beaten enemies own and no longer control, by value: factories, then resources, then victory points (hoi4_states)"})
+}
+
+/// The state ids of `rows` (hoi4_states rows) by value, highest first: the factories built
+/// (civilian, military and naval), then the resources the state yields, then its victory
+/// points; the read's order breaks ties. Only quantities the read gives, no weights. Pure.
+fn peace_rank(rows: &[Value]) -> Vec<i64> {
+    let worth = |r: &Value| {
+        let factories = r["factories"]["total"].as_f64().unwrap_or(0.0);
+        let resources: f64 = r["resources"]
+            .as_object()
+            .map_or(0.0, |m| m.values().filter_map(Value::as_f64).sum());
+        let points = r["victory_points_total"].as_f64().unwrap_or(0.0);
+        (factories, resources, points)
+    };
+    let mut ranked: Vec<(usize, &Value)> = rows.iter().enumerate().collect();
+    ranked.sort_by(|(i, a), (j, b)| {
+        let (a, b) = (worth(a), worth(b));
+        b.0.total_cmp(&a.0)
+            .then(b.1.total_cmp(&a.1))
+            .then(b.2.total_cmp(&a.2))
+            .then(i.cmp(j))
+    });
+    ranked.into_iter().filter_map(|(_, r)| r["state_id"].as_i64()).collect()
 }
 
 /// The conference's result in plain words for the panel and the narrator (seat 294), e.g.
@@ -17180,6 +17205,22 @@ mod tests {
         );
         let sent: Vec<String> = actions(&tools).into_iter().map(|a| a.0).collect();
         assert_eq!(sent, ["hoi4_peace_take", "hoi4_peace_exit"]);
+    }
+
+    /// No bed has reached a conference yet: the rows are the shape hoi4_states gives for a beaten
+    /// country (factories, resources, victory points): the conference's points go to the
+    /// industrial and resource states first, a bare state last, ties in the read's order.
+    #[test]
+    fn computed_peace_demands_the_most_valuable_states_first() {
+        let rows = vec![
+            json!({"state_id": 1, "factories": {"total": 0}, "victory_points_total": 1.0}),
+            json!({"state_id": 2, "factories": {"total": 6}, "resources": {"steel": 4.0}}),
+            json!({"state_id": 3, "factories": {"total": 0}, "resources": {"oil": 8.0, "rubber": 2.0}}),
+            json!({"state_id": 4, "factories": {"total": 6}, "resources": {"steel": 12.0}}),
+            json!({"state_id": 5}),
+            json!({"state_id": 6, "factories": {"total": 0}, "victory_points_total": 1.0}),
+        ];
+        assert_eq!(peace_rank(&rows), vec![4, 2, 3, 1, 6, 5]);
     }
 
     /// The plan's one list serves every enemy; a state of a country outside this conference (a
