@@ -228,7 +228,15 @@ mod tests {
         let fp = FrontParams::default();
         let gr = GroundRules::vanilla();
         let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
-        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 5);
+        let mut a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 5);
+        // the two divisions behind are the reserve; the front's six hold
+        for d in w.divs.iter() {
+            if d.state == Some(5) {
+                a.task.insert(d.id.clone(), Task::Reserve(String::new()));
+            } else if d.state == Some(1) {
+                a.task.insert(d.id.clone(), Task::Hold("1:E".into()));
+            }
+        }
         let p = DefendParams { fallback_max: 1, ..DefendParams::default() };
         let ans = answer_with(&w, &m, &a, &BTreeMap::new(), false, &p, &mut BTreeMap::new(), 5, &[vec![4, 6]]);
         let manned: Vec<(&String, StateId)> = ans

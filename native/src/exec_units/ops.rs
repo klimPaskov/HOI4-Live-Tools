@@ -1349,7 +1349,7 @@ mod tests {
         let out = outputs(std::slice::from_ref(&op), &w, &m);
         let closing: Vec<&String> = out.intents.iter().filter(|(_, (i, _))| matches!(i, Intent::Close { .. })).map(|(d, _)| d).collect();
         // no mobile division in the arm: its strongest `close_arm_divisions` go
-        assert_eq!(closing.len(), op.params.close_arm_divisions, "{:?}", out.intents);
+        assert_eq!(closing.len(), op.params.close_arm_divisions, "{:?} {:?} armies {:?}", out.intents, out.notes, op.armies().iter().map(|a| (a.clone(), w.army_index.get(a).map(|i| w.armies[*i].states.keys().copied().collect::<Vec<_>>()))).collect::<Vec<_>>());
         // every army in one group whose front stands
         for a in w.armies.iter_mut() {
             a.group = Some("G1".into());
