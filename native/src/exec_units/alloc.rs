@@ -77,6 +77,9 @@ pub struct Allocation {
     pub stretches: Vec<Value>,
     /// fault rows of the run (`no_attack_funded`)
     pub faults: Vec<Value>,
+    /// decision rows of the run (`operation_shape`: per front the shape funded, its value, the
+    /// runner-up and why)
+    pub decisions: Vec<Value>,
 }
 
 impl Allocation {
@@ -93,7 +96,7 @@ impl Allocation {
         }
         json!({"tasks": by, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
                "hold_shortfall": self.hold_shortfall, "moved": self.moved, "attack_ratio": self.attack_ratio,
-               "screens": self.screens, "raised": self.raised, "stretches": self.stretches,
+               "screens": self.screens, "raised": self.raised, "stretches": self.stretches, "shapes": self.decisions,
                "quota": self.quota.iter().filter(|(_, q)| q.0 + q.1 > 0).map(|(k, q)| json!([k, q.0, q.1])).collect::<Vec<_>>()})
     }
 }
@@ -109,6 +112,8 @@ pub struct AllocParams {
     /// the enemies of the running (or preparing) land operation: their borders get what the
     /// objective needs, every other border what its enemy actually threatens
     pub focus: BTreeSet<String>,
+    /// how the operation shapes are scored (plan `units.shapes`)
+    pub shapes: ShapeParams,
 }
 
 impl Default for AllocParams {
@@ -118,6 +123,7 @@ impl Default for AllocParams {
             reserve_share: 0.1,
             attack_cap: 64,
             focus: BTreeSet::new(),
+            shapes: ShapeParams::default(),
         }
     }
 }
@@ -131,6 +137,7 @@ impl AllocParams {
             reserve_share: a["reserve_share"].as_f64().unwrap_or(d.reserve_share),
             attack_cap: a["attack_cap"].as_u64().map(|x| x as usize).unwrap_or(d.attack_cap),
             focus: BTreeSet::new(),
+            shapes: ShapeParams::from_plan(plan),
         }
     }
 }
@@ -308,14 +315,14 @@ pub fn allocate(
             out.screens.push(json!({"key": s.key, "tag": s.tag, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
         }
     }
-    // attack packages
+    // attack: on each enemy front the operation shapes (broad offensive, concentrated
+    // spearheads, encirclement, hold) are scored with the same odds as expected progress toward
+    // the enemy's surrender minus expected losses over the horizon; the best allowed one is
+    // funded and a decision row names it, its value, the runner-up and why (November's live
+    // Poland was won with every line division attacking on one front: against a weak enemy the
+    // broad shape wins on these numbers, against a strong one the concentrated ones)
     let reserve_keep = if focused { 0 } else { ((left as f64) * ap.reserve_share).floor() as usize };
     let mut attackable = left.saturating_sub(reserve_keep);
-    struct Pkg {
-        seg: usize,
-        n: usize,
-        gain: f64,
-    }
     let ground = |s: &super::front::Segment| Ground {
         terrain: s.terrain,
         river: s.river,
@@ -326,78 +333,85 @@ pub fn allocate(
         frontage: s.frontage,
         entrenched: fp.entrenched,
     };
-    let mut pkgs: Vec<Pkg> = Vec::new();
-    // (stretch, attackers, gain, p) of the best attack that missed the confidence
-    let mut best_short: Option<(usize, usize, f64, f64)> = None;
+    let sp = &ap.shapes;
+    // with an operation only its enemy's borders attack (one offensive war at a time), its peace
+    // borders too while it prepares; otherwise every border at war
+    let mut by_tag: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for &i in &must {
         let s = &m.segments[i];
-        // with an operation only its enemy's borders take attack packages (one offensive war at a
-        // time), its peace borders too while it prepares
-        if if focused { !focus(s) } else { s.relation != Relation::War } {
-            continue;
-        }
-        let foes = vec![foe; s.enemy_attack.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize];
-        let holders = quota.get(&s.key).map_or(0, |q| q.0);
-        // the holders attack with the plan; the package is what has to come on top
-        let need = odds::attackers_needed(&foes, Fighter::infantry(), &ground(s), gr, fp.attack_confidence, ap.attack_cap);
-        if need > ap.attack_cap {
-            // the confidence is out of reach here: the best this stretch could do with what is
-            // free is remembered, so an unreachable threshold never silently means no attack
-            let n = attackable.min(ap.attack_cap).max(1);
-            let o = odds::closed_form(&vec![Fighter::infantry(); holders + n], &foes, &ground(s), gr);
-            let g = gain(s.value, o);
-            if g > 0.0 && best_short.as_ref().is_none_or(|b: &(usize, usize, f64, f64)| g > b.2) {
-                best_short = Some((i, n, g, o.p));
-            }
-            continue;
-        }
-        let n = need.saturating_sub(holders).max(1);
-        let o = odds::closed_form(&vec![Fighter::infantry(); holders + n], &foes, &ground(s), gr);
-        pkgs.push(Pkg {
-            seg: i,
-            n,
-            gain: gain(s.value, o),
-        });
-    }
-    // no stretch reaches the confidence: the best positive-value attack is funded instead of
-    // none, and the shortfall is a fault row (the threshold or the odds need a look)
-    if pkgs.is_empty() {
-        if let Some((seg, n, g, p)) = best_short.filter(|_| attackable > 0) {
-            let s = &m.segments[seg];
-            out.faults.push(json!({"kind": "fault", "fault": "no_attack_funded", "code": "no_attack_funded", "stretch": s.key, "tag": s.tag,
-                "best_p": p, "attackers": n, "confidence": fp.attack_confidence,
-                "why": "no stretch reached the attack confidence: the best positive-value attack is funded"}));
-            pkgs.push(Pkg { seg, n, gain: g });
+        if if focused { focus(s) } else { s.relation == Relation::War } {
+            by_tag.entry(s.tag.clone()).or_default().push(i);
         }
     }
-    pkgs.sort_by(|a, b| (b.gain / b.n as f64).total_cmp(&(a.gain / a.n as f64)));
+    let stretches_of = |segs: &[usize], quota: &BTreeMap<String, (usize, usize)>| -> Vec<Stretch> {
+        segs.iter()
+            .map(|&i| {
+                let s = &m.segments[i];
+                Stretch {
+                    seg: i,
+                    holders: quota.get(&s.key).map_or(0, |q| q.0),
+                    foes: vec![foe; s.enemy_attack.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize],
+                    ground: ground(s),
+                    value: s.value,
+                }
+            })
+            .collect()
+    };
+    // the fronts in the order of what their best shape makes of the whole free force
+    let mut fronts: Vec<(f64, String)> = by_tag
+        .iter()
+        .map(|(t, segs)| {
+            let sts = stretches_of(segs, &quota);
+            let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
+            let v = choose_shape(&sts, &own, attackable, ap.attack_cap, &mut hops, gr, sp).0.value;
+            (v, t.clone())
+        })
+        .collect();
+    fronts.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut opened: Vec<usize> = Vec::new();
-    for p in &pkgs {
-        if p.n <= attackable && p.gain > 0.0 {
-            attackable -= p.n;
-            quota.get_mut(&m.segments[p.seg].key).unwrap().1 = p.n;
-            opened.push(p.seg);
-            out.objective += p.gain;
-        }
-    }
-    // single extras by marginal gain on opened segments
-    while attackable > 0 && !opened.is_empty() {
-        let mut best: Option<(usize, f64)> = None;
-        for &i in &opened {
-            let s = &m.segments[i];
-            let q = quota[&s.key];
-            let foes = vec![foe; s.enemy_attack.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize];
-            let now = gain(s.value, odds::closed_form(&vec![Fighter::infantry(); q.0 + q.1], &foes, &ground(s), gr));
-            let next = gain(s.value, odds::closed_form(&vec![Fighter::infantry(); q.0 + q.1 + 1], &foes, &ground(s), gr));
-            let d = next - now;
-            if d > 1e-9 && best.is_none_or(|b| d > b.1) {
-                best = Some((i, d));
+    for (_, tag) in &fronts {
+        let segs = &by_tag[tag];
+        let sts = stretches_of(segs, &quota);
+        let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
+        let (best, runner, cands) = choose_shape(&sts, &own, attackable, ap.attack_cap, &mut hops, gr, sp);
+        let key = |i: usize| m.segments[sts[i].seg].key.clone();
+        let mut best_p: Option<(usize, usize, f64)> = None;
+        for &(i, n) in &best.attack {
+            let s = &m.segments[sts[i].seg];
+            quota.get_mut(&s.key).unwrap().1 = n;
+            attackable -= n;
+            if n > 0 {
+                opened.push(sts[i].seg);
+            }
+            let p = stretch_rate(&sts[i], n, None, gr, sp).2;
+            if best_p.is_none_or(|b| p > b.2) {
+                best_p = Some((i, n, p));
             }
         }
-        let Some((i, d)) = best else { break };
-        quota.get_mut(&m.segments[i].key).unwrap().1 += 1;
-        out.objective += d;
-        attackable -= 1;
+        out.objective += best.value.max(0.0);
+        let r2 = |x: f64| (x * 100.0).round() / 100.0;
+        let why = match &runner {
+            Some(r) => format!(
+                "{} {:.2} over {} {:.2}: progress {:.2}, losses {:.2}, pocket {:.2} over {} days (runner-up: progress {:.2}, losses {:.2}, pocket {:.2})",
+                best.shape.name(), best.value, r.shape.name(), r.value, best.progress, best.losses, best.pocket, sp.horizon_days, r.progress, r.losses, r.pocket
+            ),
+            None => format!("{} {:.2}: the only allowed shape", best.shape.name(), best.value),
+        };
+        out.decisions.push(json!({"kind": "operation_shape", "tag": tag, "shape": best.shape.name(), "value": r2(best.value),
+            "progress": r2(best.progress), "losses": r2(best.losses), "pocket": r2(best.pocket),
+            "attack": best.attack.iter().map(|(i, n)| json!([key(*i), sts[*i].holders, n])).collect::<Vec<_>>(),
+            "pocketed": best.pocketed.iter().map(|i| key(*i)).collect::<Vec<_>>(),
+            "runner_up": runner.as_ref().map(|r| r.shape.name()), "runner_up_value": runner.as_ref().map(|r| r2(r.value)),
+            "candidates": cands.iter().map(|c| json!({"shape": c.shape.name(), "value": r2(c.value)})).collect::<Vec<_>>(),
+            "allowed": sp.allowed.iter().map(|s| s.name()).collect::<Vec<_>>(), "free": attackable, "why": why}));
+        // an attack no stretch of which reaches the confidence is a fault row (the threshold or
+        // the odds need a look); the shape still attacks, the numbers chose it
+        if let Some((i, n, p)) = best_p.filter(|b| b.2 < fp.attack_confidence) {
+            let s = &m.segments[sts[i].seg];
+            out.faults.push(json!({"kind": "fault", "fault": "no_attack_funded", "code": "no_attack_funded", "stretch": s.key, "tag": s.tag,
+                "best_p": p, "attackers": n, "confidence": fp.attack_confidence, "shape": best.shape.name(),
+                "why": "no attacked stretch reaches the attack confidence: the best-valued shape attacks anyway"}));
+        }
     }
     // hysteresis on quotas: holds keep the previous quota only when the front did not change
     // materially (a hold must answer a new threat); attack quotas keep theirs within the band
@@ -557,6 +571,293 @@ pub fn allocate(
         None => 0,
     };
     out
+}
+
+// ------------------------------------------------------------------ operation shapes
+
+/// The operational shapes compared on each enemy front with the same odds: every line division
+/// of the front attacking everywhere, the free force concentrated on the best stretches, two
+/// spearheads closing on the stretches between them, or holding (no losses, planning grows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Shape {
+    Broad,
+    Spearhead,
+    Encirclement,
+    Hold,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 4] = [Shape::Broad, Shape::Spearhead, Shape::Encirclement, Shape::Hold];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shape::Broad => "broad",
+            Shape::Spearhead => "spearhead",
+            Shape::Encirclement => "encirclement",
+            Shape::Hold => "hold",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Shape> {
+        Shape::ALL.into_iter().find(|x| x.name() == s)
+    }
+}
+
+/// What the shapes are scored with (plan `units.shapes`; each key optional).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeParams {
+    /// the shapes the allocator may choose (default all)
+    pub allowed: Vec<Shape>,
+    /// days over which the shapes are compared
+    pub horizon_days: f64,
+    /// days a won attack takes to carry a stretch's value
+    pub days_per_stretch: f64,
+    /// divisions' worth lost per attacking division and day of a losing attack (times 1 - p)
+    pub loss_rate: f64,
+    /// one division in value units (victory points and states across)
+    pub division_value: f64,
+    /// share of the enemy divisions between two closing spearheads counted as cut off
+    pub pocket_share: f64,
+    /// the most spearheads of the concentrated shape
+    pub spearheads: usize,
+    /// the planning an attack waits for when holding, and the planning gained per day
+    pub planning_ready: f64,
+    pub planning_per_day: f64,
+}
+
+impl Default for ShapeParams {
+    fn default() -> Self {
+        ShapeParams {
+            allowed: Shape::ALL.to_vec(),
+            horizon_days: 14.0,
+            days_per_stretch: 7.0,
+            loss_rate: 0.05,
+            division_value: 1.0,
+            pocket_share: 0.5,
+            spearheads: 2,
+            planning_ready: 0.3,
+            planning_per_day: 0.03,
+        }
+    }
+}
+
+impl ShapeParams {
+    pub fn from_plan(plan: &Value) -> ShapeParams {
+        let d = ShapeParams::default();
+        let a = &plan["units"]["shapes"];
+        let f = |k: &str, x: f64| a[k].as_f64().unwrap_or(x);
+        let allowed: Vec<Shape> = a["allowed"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().and_then(Shape::parse)).collect()).unwrap_or_default();
+        ShapeParams {
+            allowed: if allowed.is_empty() { d.allowed.clone() } else { allowed },
+            horizon_days: f("horizon_days", d.horizon_days).max(1.0),
+            days_per_stretch: f("days_per_stretch", d.days_per_stretch).max(0.5),
+            loss_rate: f("loss_rate", d.loss_rate).max(0.0),
+            division_value: f("division_value", d.division_value).max(0.0),
+            pocket_share: f("pocket_share", d.pocket_share).clamp(0.0, 1.0),
+            spearheads: a["spearheads"].as_u64().map(|x| x as usize).unwrap_or(d.spearheads).max(1),
+            planning_ready: f("planning_ready", d.planning_ready).max(0.0),
+            planning_per_day: f("planning_per_day", d.planning_per_day).max(1e-6),
+        }
+    }
+}
+
+/// One stretch of a front as the shapes see it.
+struct Stretch {
+    seg: usize,
+    holders: usize,
+    foes: Vec<Fighter>,
+    ground: Ground,
+    value: f64,
+}
+
+/// Per day: (progress toward the enemy's surrender, divisions' worth lost, attack p) of the
+/// stretch's holders plus `extra` attacking, at `planning` when given.
+fn stretch_rate(st: &Stretch, extra: usize, planning: Option<f64>, gr: &GroundRules, sp: &ShapeParams) -> (f64, f64, f64) {
+    let n = st.holders + extra;
+    if n == 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let mut g = st.ground;
+    if let Some(p) = planning {
+        g.planning = g.planning.max(p);
+    }
+    let o = odds::closed_form(&vec![Fighter::infantry(); n], &st.foes, &g, gr);
+    let progress = st.value * o.p * (o.ratio.min(4.0) / 4.0) / sp.days_per_stretch;
+    let loss = n as f64 * (1.0 - o.p) * sp.loss_rate * sp.division_value;
+    (progress, loss, o.p)
+}
+
+fn stretch_net(st: &Stretch, extra: usize, planning: Option<f64>, gr: &GroundRules, sp: &ShapeParams) -> f64 {
+    let (g, l, _) = stretch_rate(st, extra, planning, gr, sp);
+    g - l
+}
+
+/// A scored candidate: the stretches it attacks with their extra attackers.
+#[derive(Clone, Debug)]
+struct Candidate {
+    shape: Shape,
+    /// (index into the front's stretches, extra attackers)
+    attack: Vec<(usize, usize)>,
+    value: f64,
+    progress: f64,
+    losses: f64,
+    pocket: f64,
+    /// the stretches a pocket closes on
+    pocketed: Vec<usize>,
+}
+
+/// The extra attackers of `pool` spread over the stretches `set` (each at least `min_each`
+/// while the pool lasts), the rest by marginal net value; what adds nothing stays back.
+fn fill(sts: &[Stretch], set: &[usize], pool: usize, min_each: usize, cap: usize, planning: Option<f64>, gr: &GroundRules, sp: &ShapeParams) -> Vec<(usize, usize)> {
+    let mut ex: Vec<usize> = vec![0; set.len()];
+    let mut left = pool;
+    for e in ex.iter_mut() {
+        let a = min_each.min(left).min(cap);
+        *e = a;
+        left -= a;
+    }
+    let step = (pool / 32).max(1);
+    while left > 0 {
+        let st = step.min(left);
+        let mut best: Option<(usize, f64)> = None;
+        for (k, &i) in set.iter().enumerate() {
+            if ex[k] + st > cap {
+                continue;
+            }
+            let d = stretch_net(&sts[i], ex[k] + st, planning, gr, sp) - stretch_net(&sts[i], ex[k], planning, gr, sp);
+            if d > 1e-9 && best.is_none_or(|b| d > b.1) {
+                best = Some((k, d));
+            }
+        }
+        let Some((k, _)) = best else { break };
+        ex[k] += st;
+        left -= st;
+    }
+    set.iter().copied().zip(ex).collect()
+}
+
+fn score(shape: Shape, sts: &[Stretch], attack: Vec<(usize, usize)>, pocketed: Vec<usize>, planning: Option<f64>, gr: &GroundRules, sp: &ShapeParams) -> Candidate {
+    let (mut progress, mut losses) = (0.0, 0.0);
+    let mut ps: Vec<f64> = Vec::new();
+    for &(i, n) in &attack {
+        let (g, l, p) = stretch_rate(&sts[i], n, planning, gr, sp);
+        progress += g;
+        losses += l;
+        ps.push(p);
+    }
+    // enemy divisions between two closing spearheads count once, at the chance both arms win
+    let pocket = if pocketed.is_empty() {
+        0.0
+    } else {
+        let cut: f64 = pocketed.iter().map(|i| sts[*i].foes.len() as f64).sum();
+        ps.iter().product::<f64>() * cut * sp.pocket_share * sp.division_value
+    };
+    let h = sp.horizon_days;
+    Candidate {
+        shape,
+        attack,
+        value: h * (progress - losses) + pocket,
+        progress: h * progress,
+        losses: h * losses,
+        pocket,
+        pocketed,
+    }
+}
+
+/// The attacking candidates of one front with `pool` extra attackers, at `planning` when given.
+fn attack_candidates(sts: &[Stretch], pool: usize, cap: usize, planning: Option<f64>, hops: &mut Hops, own: &[StateId], gr: &GroundRules, sp: &ShapeParams) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    let all: Vec<usize> = (0..sts.len()).collect();
+    if all.is_empty() {
+        return out;
+    }
+    // broad: every stretch attacks, holders with it, the free force spread over all
+    out.push(score(Shape::Broad, sts, fill(sts, &all, pool, 1, cap, planning, gr, sp), Vec::new(), planning, gr, sp));
+    // the stretches ranked by what one spearhead of the whole pool makes of them
+    let mut rank: Vec<(f64, usize)> = all.iter().map(|&i| (stretch_net(&sts[i], pool.min(cap), planning, gr, sp), i)).collect();
+    rank.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // spearheads: the best one, two, ... stretches take the free force, the rest hold
+    let mut best_spear: Option<Candidate> = None;
+    for k in 1..=sp.spearheads.min(sts.len()) {
+        let set: Vec<usize> = rank.iter().take(k).map(|x| x.1).collect();
+        let c = score(Shape::Spearhead, sts, fill(sts, &set, pool, 1, cap, planning, gr, sp), Vec::new(), planning, gr, sp);
+        if best_spear.as_ref().is_none_or(|b| c.value > b.value) {
+            best_spear = Some(c);
+        }
+    }
+    out.extend(best_spear);
+    // encirclement: two spearheads with stretches between them on the map (on a shortest path
+    // between the two), the pocket the enemy divisions there
+    let top: Vec<usize> = rank.iter().take(6).map(|x| x.1).collect();
+    let mut best_ring: Option<Candidate> = None;
+    for (x, &a) in top.iter().enumerate() {
+        for &b in &top[x + 1..] {
+            let ab = hops.between(Some(own[a]), own[b]);
+            if ab >= 64 {
+                continue;
+            }
+            let between: Vec<usize> = all
+                .iter()
+                .copied()
+                .filter(|&c| c != a && c != b && own[c] != own[a] && own[c] != own[b])
+                .filter(|&c| hops.between(Some(own[a]), own[c]) + hops.between(Some(own[c]), own[b]) == ab)
+                .collect();
+            if between.is_empty() {
+                continue;
+            }
+            let c = score(Shape::Encirclement, sts, fill(sts, &[a, b], pool, 1, cap, planning, gr, sp), between, planning, gr, sp);
+            if best_ring.as_ref().is_none_or(|r| c.value > r.value) {
+                best_ring = Some(c);
+            }
+        }
+    }
+    out.extend(best_ring);
+    out
+}
+
+/// The shapes of one front scored, the best allowed first: (best, runner-up, every candidate).
+/// Holding loses nothing now; its value is the best attack made once the planning it lacks is
+/// reached, over what is left of the horizon (never below zero: holding is the floor).
+fn choose_shape(sts: &[Stretch], own: &[StateId], pool: usize, cap: usize, hops: &mut Hops, gr: &GroundRules, sp: &ShapeParams) -> (Candidate, Option<Candidate>, Vec<Candidate>) {
+    let mut cands = attack_candidates(sts, pool, cap, None, hops, own, gr, sp);
+    let plan_now = sts.iter().map(|s| s.ground.planning).fold(0.0, f64::max);
+    let wait = ((sp.planning_ready - plan_now) / sp.planning_per_day).max(0.0);
+    let later = (wait > 0.0 && wait < sp.horizon_days)
+        .then(|| attack_candidates(sts, pool, cap, Some(sp.planning_ready), hops, own, gr, sp))
+        .into_iter()
+        .flatten()
+        .filter(|c| c.shape != Shape::Hold && sp.allowed.contains(&c.shape))
+        .max_by(|a, b| a.value.total_cmp(&b.value));
+    let f = (sp.horizon_days - wait).max(0.0) / sp.horizon_days;
+    cands.push(match later {
+        Some(c) if c.value > 0.0 => Candidate {
+            shape: Shape::Hold,
+            attack: Vec::new(),
+            value: c.value * f,
+            progress: c.progress * f,
+            losses: c.losses * f,
+            pocket: c.pocket * f,
+            pocketed: Vec::new(),
+        },
+        _ => Candidate {
+            shape: Shape::Hold,
+            attack: Vec::new(),
+            value: 0.0,
+            progress: 0.0,
+            losses: 0.0,
+            pocket: 0.0,
+            pocketed: Vec::new(),
+        },
+    });
+    cands.sort_by(|a, b| b.value.total_cmp(&a.value));
+    let mut allowed: Vec<Candidate> = cands.iter().filter(|c| sp.allowed.contains(&c.shape)).cloned().collect();
+    if allowed.is_empty() {
+        // a forced shape this front cannot take (no pocket to close): holding
+        allowed = cands.iter().filter(|c| c.shape == Shape::Hold).cloned().collect();
+    }
+    let best = allowed.remove(0);
+    let runner = (!allowed.is_empty()).then(|| allowed.remove(0));
+    (best, runner, cands)
 }
 
 // ------------------------------------------------------------------ command structure
@@ -1106,6 +1407,57 @@ mod tests {
     /// concentrated) about 21 on every stretch, no own reserve to answer it. Every stretch
     /// charged the worst case and no allocation funded an attack. Attacks are sized on the
     /// mean (the reserve counted once across the stretches); holds keep the worst case.
+    fn shape_of(a: &Allocation) -> String {
+        eprintln!("[shapes] {:?}", a.decisions);
+        a.decisions[0]["shape"].as_str().unwrap().to_string()
+    }
+
+    /// A strong enemy (10 a stretch) with two weak flank stretches (1 each).
+    fn strong_with_weak_flanks() -> World {
+        let mut w = synth::line(6, 90, 10.0);
+        for e in [1001, 1006] {
+            w.states.get_mut(&e).unwrap().enemy_divs = Some(1.0);
+        }
+        w
+    }
+
+    #[test]
+    fn a_weak_enemy_is_met_with_the_broad_offensive() {
+        let (_, a) = run(&synth::line(6, 120, 3.0), None);
+        assert_eq!(a.decisions.len(), 1, "one decision row a front");
+        assert_eq!(shape_of(&a), "broad", "{}", a.decisions[0]);
+        assert!(a.decisions[0]["runner_up"].is_string() && a.decisions[0]["why"].as_str().unwrap().contains("over"));
+    }
+
+    #[test]
+    fn a_strong_front_with_weak_flanks_is_met_with_concentration() {
+        let (m, a) = run(&strong_with_weak_flanks(), None);
+        let shape = shape_of(&a);
+        assert!(shape == "spearhead" || shape == "encirclement", "{}", a.decisions[0]);
+        let opened = a.quota.values().filter(|q| q.1 > 0).count();
+        assert!(opened >= 1 && opened < m.segments.len(), "concentrated: {:?}", a.quota);
+    }
+
+    #[test]
+    fn an_outnumbered_front_holds() {
+        let (_, a) = run(&synth::line(6, 40, 14.0), None);
+        assert_eq!(shape_of(&a), "hold", "{}", a.decisions[0]);
+        assert!(a.quota.values().all(|q| q.1 == 0), "{:?}", a.quota);
+    }
+
+    #[test]
+    fn a_forced_shape_is_obeyed() {
+        let w = strong_with_weak_flanks();
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let ap = AllocParams::from_plan(&json!({"units": {"shapes": {"allowed": ["broad"]}}}));
+        assert_eq!(ap.shapes.allowed, vec![Shape::Broad]);
+        let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 10);
+        assert_eq!(shape_of(&a), "broad");
+        assert!(a.decisions[0]["runner_up"].is_null());
+    }
+
     #[test]
     fn attacks_are_sized_on_the_reserve_share_not_the_worst_case() {
         let mut w = synth::line(6, 120, 3.0);
@@ -1117,7 +1469,10 @@ mod tests {
         let (m, a) = run(&w, None);
         for s in &m.segments {
             assert!(s.enemy >= Some(21.0), "the hold keeps the worst case: {:?}", s.enemy);
-            assert_eq!(s.enemy_attack, Some(4.5), "{}", s.key);
+            // what is seen plus the reinforcement that can reach it, never above the reader's mean
+            let seen = s.enemy_seen.unwrap();
+            let want = seen + (4.5 - seen).max(0.0).min(0.5 * seen.max(1.0));
+            assert!((s.enemy_attack.unwrap() - want).abs() < 1e-9 && want <= 4.5, "{}: {:?} vs {want}", s.key, s.enemy_attack);
         }
         let opened = a.quota.values().filter(|q| q.1 > 0).count();
         assert!(opened >= 1, "an attack is funded against the mean: {:?}", a.quota);
