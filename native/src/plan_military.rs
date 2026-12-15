@@ -2670,7 +2670,7 @@ fn invasion_lane(
         let mut args = json!({"state_id": beach, "army": army, "source_state_id": from});
         // the landing goes by its NAMED DIVISIONS (the game's own command, no battle-plan bar):
         // the army's divisions as hoi4_armies lists them, at the plan cap
-        let named: Vec<Value> = army_row(&roster, &army)
+        let named: Vec<Value> = army_row(&roster, army)
             .and_then(|r| r["divisions"].as_array())
             .map(|d| {
                 d.iter()
