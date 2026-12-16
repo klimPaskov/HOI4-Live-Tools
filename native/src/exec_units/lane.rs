@@ -96,6 +96,12 @@ pub struct UnitsMemory {
     /// the armies the last structure pass saw: a changed set (armies created, merged, lost) is
     /// structured again at once, not a day later
     pub structure_armies: BTreeSet<String>,
+    /// the armies the last structure pass (for `structure_armies`) still had an allowed order
+    /// for: an army outside it has nothing left the structure may do for it
+    pub structure_wants: Option<BTreeSet<String>>,
+    /// the front task map of the last hour ([`alloc::front_tasks`]): a division moved off its
+    /// group front for a defence answer keeps its task and rejoins when the answer ends
+    pub front_home: BTreeMap<String, alloc::FrontTask>,
     /// the hour an active land operation was first seen at war with no army group to fight it
     pub ungrouped_since: Option<GameHour>,
     /// army -> (hour its attack was stopped for supply, the supply then; the supply standing did
@@ -281,6 +287,16 @@ fn all<'a>(it: impl Iterator<Item = &'a Value>, w: &World) -> Option<bool> {
     } else {
         None
     }
+}
+
+/// An operation's armies are each in a group plan of its own (read in that plan's group), or
+/// the last structure pass over the present armies (`wants`, None when it saw another army set)
+/// had no allowed order naming the army: nothing is left the structure may do for them.
+pub(crate) fn structure_covers(op: &str, present: &[&super::world::Army], gp: &[super::lines::GroupPlan], wants: Option<&BTreeSet<String>>) -> bool {
+    present.iter().all(|a| {
+        gp.iter().any(|p| p.op == op && p.armies.contains(&a.name) && a.group.as_deref() == Some(p.group.as_str()))
+            || wants.is_some_and(|x| !x.contains(&a.name))
+    })
 }
 
 impl UnitsLane {
@@ -952,6 +968,8 @@ impl UnitsLane {
         ap.planned_war.extend(ops::declared_enemies(plan));
         ap.planned_war.extend(self.mem.ops.iter().filter(|o| o.owns() || o.waits_to_execute()).flat_map(|o| o.enemies.iter().cloned()));
         self.mem.directives.alloc(&mut ap);
+        self.mem.front_home = alloc::front_tasks(&w, &self.mem.front_home);
+        ap.front = self.mem.front_home.clone();
         let rerun = match &self.mem.alloc {
             None => true,
             Some(a) => {
@@ -960,13 +978,14 @@ impl UnitsLane {
                     || hour - a.made_at >= DAY
                     || a.focus != ap.focus
                     || a.task.values().filter(|t| matches!(t, Task::Op(..))).count() != out.claims.len()
+                    || a.front != ap.front
             }
         };
         if rerun {
             let a = alloc::allocate(&w, &m, &fp, &self.rules, &ap, &out.claims, self.mem.alloc.as_ref(), hour);
             rep.records.push(json!({"kind": "allocation", "hour": hour, "chosen": a.objective,
                 "value": a.hold_shortfall, "reason": "re-run: front changed materially, new divisions, claims changed or a day passed",
-                "moved": a.moved, "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
+                "moved": a.moved, "free": a.free, "front": a.front.len(), "covered": a.covered, "tasks": a.json()["tasks"], "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
                 "assumptions": {"hold_confidence": fp.hold_confidence, "quota_hysteresis": ap.quota_hysteresis,
                 "threat_from_enemy_reader": !w.threat.is_empty(), "caps": caps.as_ref().map(|c| c.len())}}));
             for f in a.faults.iter().chain(&a.decisions) {
@@ -984,7 +1003,7 @@ impl UnitsLane {
         let a = self.mem.alloc.clone().unwrap_or_default();
         let t_alloc = t0.elapsed().as_secs_f64() * 1e3;
         // port guards from the reserve (below the operations' intents)
-        let mut intents: OpIntents = OpIntents::new();
+        let mut arb = control::Arbiter::default();
         if plan["units"]["guard_ports"].as_bool() != Some(false) {
             let reserve: Vec<String> = a
                 .task
@@ -992,7 +1011,7 @@ impl UnitsLane {
                 .filter(|(_, t)| matches!(t, Task::Reserve(_)))
                 .map(|(d, _)| d.clone())
                 .collect();
-            intents.extend(theatre::port_guards(&w, &m, &reserve, plan));
+            arb.offer(theatre::port_guards(&w, &m, &reserve, plan), "port_guard", &a, hour);
         }
         // THE DEFENCE ANSWERS (below the operations' intents): undefended and lost own states
         // a fallback line whose army's group plan stands would be refused at the emit (the army
@@ -1003,7 +1022,7 @@ impl UnitsLane {
             let mut lines: Vec<Vec<super::world::StateId>> = Vec::new();
             if offered("fallback", &caps).is_ok() {
                 let facts0 = self.group_facts(pic);
-                for (army, states, _) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
+                for (army, states, _) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence, &a.front) {
                     if super::emit_guard::blocked("hoi4_army_fallback", &json!({"army": army}), &facts0).is_some() {
                         lines.push(states);
                         fallback_by_defence.insert(army);
@@ -1017,7 +1036,7 @@ impl UnitsLane {
             due.extend(declare_rows(plan).filter(|(_, at)| Some(*at) == next_at).map(|(t, _)| t));
             let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour, &lines, &due);
             self.mem.pocket_claimed.extend(ans.intents.keys().cloned());
-            intents.extend(ans.intents);
+            arb.offer(ans.intents, "defence", &a, hour);
             for r in ans.records {
                 // one row an answer a game day (the ledger keeps the orders from repeating)
                 if self.mem.stretch_rows.insert(format!("defend|{}|{}|{}|{}", r["event"], r["state"], r["chosen"], hour.div_euclid(DAY))) {
@@ -1025,7 +1044,13 @@ impl UnitsLane {
                 }
             }
         }
-        intents.extend(out.intents.clone());
+        arb.offer(out.intents.clone(), "operation", &a, hour);
+        for r in std::mem::take(&mut arb.rows) {
+            if self.mem.stretch_rows.insert(format!("arb|{}|{}|{}|{}", r["division"], r["chosen"], r["lost"], hour.div_euclid(DAY))) {
+                rep.records.push(r);
+            }
+        }
+        let intents: OpIntents = arb.intents;
         // the active operations' group plans (one group front, one group offensive, executed);
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
         let mut gp = super::lines::group_plans(&self.mem.ops, &w, &m, &self.mem.ledger.group_objective);
@@ -1278,13 +1303,11 @@ impl UnitsLane {
                     .iter()
                     .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
                     .collect();
-                let covered = present.iter().all(|a| {
-                    gp.iter().any(|p| {
-                        p.op == op.id
-                            && p.armies.contains(&a.name)
-                            && a.group.as_deref() == Some(p.group.as_str())
-                    })
-                });
+                // ... or the last structure pass over these armies had nothing left it is allowed
+                // to do for the army (a campaign game: 85 of 85 Prepare rows unsettled because one
+                // army had no group while the standing group plan held every structure order)
+                let wants = self.mem.structure_wants.as_ref().filter(|_| self.mem.structure_armies == army_set);
+                let covered = structure_covers(&op.id, &present, &gp, wants);
                 let named = |k: &str| present.iter().any(|a| k.contains(a.name.as_str()));
                 let pending = self.mem.ledger.sent.iter().any(|(k, s)| {
                     s.state == control::SentState::Pending
@@ -1473,6 +1496,18 @@ impl UnitsLane {
             for h in std::mem::take(&mut self.mem.held_structure) {
                 rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": "hold", "reason": h}));
             }
+            // the armies this pass may still reshape (an order deferred to a later pass counts)
+            self.mem.structure_wants = Some(
+                sp.orders
+                    .iter()
+                    .flat_map(|(o, _)| match o {
+                        StructOrder::Merge { from, into } | StructOrder::Detach { from, into, .. } => vec![from.clone(), into.clone()],
+                        StructOrder::Group { armies } => armies.clone(),
+                        StructOrder::Join { armies, group } => armies.iter().cloned().chain(std::iter::once(group.clone())).collect(),
+                    })
+                    .filter(|a| !a.is_empty())
+                    .collect(),
+            );
             // ONE STRUCTURE ORDER SET A PASS, NO TWO ON THE SAME ARMIES (a live bed: two groups
             // created in one hour from overlapping armies, one left nearly empty; merges then
             // refused army_unknown on armies an earlier order had changed): an order naming an
@@ -1755,7 +1790,7 @@ impl UnitsLane {
             rep.orders.push(Order { id, lane: control::LANE, tool: tool.into(), args, objects, cause, value: 2.5, expect: None, undoes: vec![] });
         };
         if offered("fallback", &caps).is_ok() {
-            for (army, states, cause) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence) {
+            for (army, states, cause) in theatre::fallback_lines(&w, &m, &self.mem.front_plan, fp.hold_confidence, &self.mem.alloc.as_ref().map(|a| a.front.clone()).unwrap_or_default()) {
                 // the defence mans this line (its army is its group's, the guard refuses it)
                 if fallback_by_defence.contains(&army) {
                     continue;
@@ -1820,6 +1855,27 @@ impl UnitsLane {
 mod tests {
     use super::*;
     use crate::exec_units::synth;
+
+    /// Cut from a campaign game (85 of 85 Prepare rows settled=false): one operation army had no
+    /// group while the standing group plan held every structure order, so Prepare ran its full
+    /// days. Settled: each army in the operation's group plan, or nothing left the last structure
+    /// pass over the same armies may do for it; an army a pass still wants, or no pass over this
+    /// army set, keeps it unsettled.
+    #[test]
+    fn structure_is_settled_when_nothing_is_left_it_may_do() {
+        use crate::exec_units::lines::GroupPlan;
+        use crate::exec_units::world::Army;
+        let grouped = Army { name: "A1".into(), group: Some("G".into()), ..Default::default() };
+        let alone = Army { name: "Nord".into(), ..Default::default() };
+        let gp = vec![GroupPlan { op: "op".into(), group: "G".into(), enemies: vec![], armies: ["A1".to_string()].into_iter().collect(),
+            border: BTreeSet::new(), objective: None, deadline: None, ahead: false, covers: vec![], execute_ahead: None }];
+        let present = [&grouped, &alone];
+        assert!(!structure_covers("op", &present, &gp, None), "no pass over these armies yet");
+        let wants: BTreeSet<String> = ["Nord".to_string()].into_iter().collect();
+        assert!(!structure_covers("op", &present, &gp, Some(&wants)), "the pass still has an order for Nord");
+        assert!(structure_covers("op", &present, &gp, Some(&BTreeSet::new())), "every structure order was held: settled");
+        assert!(structure_covers("op", &[&grouped], &gp, None));
+    }
 
     #[test]
     fn the_execute_conditions_of_plan_rows_evaluate() {

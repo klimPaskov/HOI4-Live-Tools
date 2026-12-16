@@ -101,9 +101,10 @@ pub fn answer(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<Strin
 /// The allocation's holds are delivered here: `due` names the countries a declaration is due
 /// against (the land operations' enemies, the next dated declaration's targets). An own border
 /// state facing one of them, or an enemy at war, that the allocation holds with divisions standing
-/// elsewhere and that has no own division is a `hold` event: its holders go, whatever army or
-/// operation they stand in (a hold on paper while the operation's armies keep them lost three
-/// border states the hour a war began). A hold no division can deliver is reported short with a
+/// elsewhere and that has no own division is a `hold` event: its holders go, whatever army they
+/// stand in (a hold on paper while the operation's armies keep them lost three border states the
+/// hour a war began); the allocation never gives a hold to a division with a front task, so a
+/// hold never draws from a group plan's front. A hold no division can deliver is reported short with a
 /// fault row, and a state next to the enemy empty for a game day raises one too.
 #[allow(clippy::too_many_arguments)]
 pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<String, (String, String)>, op_running: bool, p: &DefendParams,
@@ -144,9 +145,27 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
     // hold (only with no operation running); a division the allocation holds on the event's own
     // state comes first for it, whatever its tier (`holders`)
     let peace = |seg: &str| m.by_key.get(seg).is_some_and(|i| m.segments[*i].relation == Relation::Peace);
+    // ONE OWNER OF THE FRONT'S DIVISIONS (a campaign game: 39 defence moves out of the attacking
+    // group in two weeks took its front from 60 to 21 divisions for 170 days): a division with a
+    // front task (the allocation's task map, claimed by an operation or not) answers only an event
+    // on its own group front's states, after every free division; anywhere else it is kept
+    let mut front_of: BTreeMap<usize, BTreeSet<StateId>> = BTreeMap::new();
+    let mut front_states: BTreeMap<&str, BTreeSet<StateId>> = BTreeMap::new();
+    for (d, (g, _)) in &a.front {
+        let Some(&i) = w.div_index.get(d) else { continue };
+        let st = front_states.entry(g.as_str()).or_insert_with(|| super::alloc::front_states(w, g)).clone();
+        front_of.insert(i, st);
+    }
     let mut pool: Vec<(u8, usize)> = Vec::new();
     for (i, d) in w.divs.iter().enumerate() {
-        if claims.contains_key(&d.id) || d.in_combat || d.org < p.min_org || d.state.is_none() {
+        if d.in_combat || d.org < p.min_org || d.state.is_none() {
+            continue;
+        }
+        if front_of.contains_key(&i) {
+            pool.push((3, i));
+            continue;
+        }
+        if claims.contains_key(&d.id) {
             continue;
         }
         let tier = match a.task.get(&d.id) {
@@ -180,6 +199,7 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         let mut cands: Vec<(u8, u32, usize)> = pool
             .iter()
             .filter(|(_, i)| !used.contains(i))
+            .filter(|(_, i)| front_of.get(i).is_none_or(|st| st.contains(&s)))
             .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[*i].id.as_str())) { 0 } else { *t }, *i))
             // a war front's hold with an operation running goes only to its own state; a hold
             // event takes only the state's holders
@@ -190,6 +210,9 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             // a fallback line behind a front is never manned from that front's holds
             .filter(|(t, _, _)| kind != "fallback" || *t < 3)
             .collect();
+        // the front divisions near the state that stay on their own front (the loser of the
+        // arbitration is named in the row)
+        let kept_front = pool.iter().filter(|(_, i)| !used.contains(i) && front_of.get(i).is_some_and(|st| !st.contains(&s))).filter(|(_, i)| w.divs[*i].state.and_then(|x| dist.get(&x)).is_some_and(|h| *h <= 1)).count();
         cands.sort_by(|x, y| (x.0, x.1, &w.divs[x.2].id).cmp(&(y.0, y.1, &w.divs[y.2].id)));
         cands.truncate(want);
         // a state next to the enemy empty for a game day is a fault (the answer is not reaching it)
@@ -205,7 +228,7 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             continue;
         }
         if cands.is_empty() {
-            out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": "deferred", "want": want,
+            out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": "deferred", "want": want, "kept_front": kept_front,
                 "reason": if op_running { "no division the running operation does not need stands near: the offensive is worth more than drawing from it" } else { "no free division stands near" }}));
             continue;
         }
@@ -218,7 +241,8 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         }
         out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": if kind == "lost" { "retake" } else { "man" },
             "divisions": ids, "want": want, "reaction_hours": hour - first, "province_id": prov,
-            "held": held,
+            "held": held, "kept_front": kept_front,
+            "source": cands.iter().map(|c| match a.task.get(&w.divs[c.2].id) { Some(Task::Front(..)) => "front", Some(Task::Op(..)) => "operation", Some(Task::Hold(_)) => "hold", Some(Task::Attack(_)) => "attack", Some(Task::Reserve(_)) => "reserve", None => "none" }).collect::<Vec<_>>(),
             "reason": "the state's own holders first, then the nearest of the least needed divisions (free or reserve, then peaceful screens, then war holds with no operation running) go the same hour"}));
     }
     out
@@ -232,6 +256,98 @@ mod tests {
     use crate::exec_units::odds::GroundRules;
     use crate::exec_units::synth;
     use crate::exec_units::world::TemplateBook;
+
+    /// THE GAME-5 PATTERN (a campaign game lost Poland's 190 days this way): an attacking group's
+    /// front (8 divisions on state 1, across from the enemy) and two own border states (2, 3) the
+    /// enemy is next to with nobody in them, for many hours. The front keeps every one of its
+    /// divisions; the border is held by the free divisions behind it, and with none free it is
+    /// reported short (a deferred row naming the front divisions kept), never stripped from the
+    /// front. An operation's intent on a division outranks the defence's, the loser a row.
+    #[test]
+    fn an_attacking_group_under_defence_events_keeps_its_front() {
+        use crate::exec_units::alloc::{front_tasks, Task};
+        use crate::exec_units::control::Arbiter;
+        use crate::exec_units::world::{Group, PlanOrder};
+        let build = |free: usize| {
+            let mut w = synth::two_borders(&[(1, 8), (2, 0), (3, 0), (4, free)], &[(11, "E", Some(4.0))], &[(1, 11), (2, 11), (3, 11), (1, 2), (1, 3), (4, 2), (4, 3), (4, 1)]);
+            for (s, p) in [(1, 100), (2, 200), (3, 300), (4, 400), (11, 1100)] {
+                w.state_provs.insert(s, vec![p]);
+            }
+            let ids: Vec<String> = (0..8).map(|k| format!("d1-{k}")).collect();
+            w.groups.push(Group {
+                name: "G".into(),
+                orders: vec![PlanOrder { id: 10, kind: "front".into(), states: vec![1], division_ids: ids, ..Default::default() }],
+                ..Default::default()
+            });
+            w
+        };
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        for free in [3usize, 0] {
+            let w = build(free);
+            let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+            let ap = AllocParams { front: front_tasks(&w, &BTreeMap::new()), ..AllocParams::default() };
+            // the operation claims its group (role `group`), as ops::outputs does
+            let claims: BTreeMap<String, (String, String)> = ap.front.keys().map(|d| (d.clone(), ("op".to_string(), "group".to_string()))).collect();
+            let a = allocate(&w, &m, &fp, &gr, &ap, &claims, None, 5);
+            let mut seen = BTreeMap::new();
+            let mut front_moves = 0;
+            let mut guarded = BTreeSet::new();
+            let mut short = 0;
+            for hour in 5..5 + 48 {
+                let ans = answer_with(&w, &m, &a, &claims, true, &DefendParams::default(), &mut seen, hour, &[], &BTreeSet::new());
+                let mut arb = Arbiter::default();
+                arb.offer(ans.intents.clone(), "defence", &a, hour);
+                front_moves += arb.intents.keys().filter(|d| a.front.contains_key(*d)).count();
+                for (_, c) in arb.intents.values() {
+                    guarded.insert(c.clone());
+                }
+                short += ans.records.iter().filter(|r| r["chosen"] == "deferred" && r["kept_front"].as_u64().unwrap_or(0) > 0).count();
+            }
+            assert_eq!(front_moves, 0, "free {free}: no division of the attacking front is drawn for another state");
+            if free > 0 {
+                assert!(guarded.contains("defend:guard:2") && guarded.contains("defend:guard:3"), "free {free}: {guarded:?}");
+            } else {
+                assert!(short > 0, "with nothing free the border is reported short");
+            }
+            // an operation's order on a division the defence also wants: the operation keeps it
+            let mut arb = Arbiter::default();
+            let d = "d1-0".to_string();
+            let mut def = OpIntents::new();
+            def.insert(d.clone(), (Intent::Wall { at: 200 }, "defend:guard:2".into()));
+            let mut op = OpIntents::new();
+            op.insert(d.clone(), (Intent::Close { to: 1100 }, "op:axis".into()));
+            arb.offer(def, "defence", &a, 5);
+            arb.offer(op, "operation", &a, 5);
+            assert_eq!(arb.intents[&d].1, "op:axis");
+            assert!(arb.rows.iter().any(|r| r["chosen"] == "operation" && r["lost"] == "defence" && r["division"] == "d1-0"), "{:?}", arb.rows);
+            assert!(matches!(a.task.get(&d), Some(Task::Op(..))));
+        }
+    }
+
+    /// A front division answers an event on its own front's states (it stands there already).
+    #[test]
+    fn a_front_division_answers_only_on_its_own_front() {
+        use crate::exec_units::alloc::front_tasks;
+        use crate::exec_units::world::{Group, PlanOrder};
+        let mut w = synth::two_borders(&[(1, 4), (2, 0)], &[(11, "E", Some(2.0))], &[(1, 11), (2, 11), (1, 2)]);
+        for (s, p) in [(1, 100), (2, 200), (11, 1100)] {
+            w.state_provs.insert(s, vec![p]);
+        }
+        let ids: Vec<String> = (0..4).map(|k| format!("d1-{k}")).collect();
+        for states in [vec![1u32], vec![1, 2]] {
+            let mut w = w.clone();
+            w.groups.push(Group { name: "G".into(), orders: vec![PlanOrder { id: 10, kind: "front".into(), states: states.clone(), division_ids: ids.clone(), ..Default::default() }], ..Default::default() });
+            let fp = FrontParams::default();
+            let gr = GroundRules::vanilla();
+            let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+            let ap = AllocParams { front: front_tasks(&w, &BTreeMap::new()), ..AllocParams::default() };
+            let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 5);
+            let ans = answer(&w, &m, &a, &BTreeMap::new(), false, &DefendParams::default(), &mut BTreeMap::new(), 5);
+            let went = ans.intents.values().any(|(_, c)| c == "defend:guard:2");
+            assert_eq!(went, states.contains(&2), "front states {states:?}: {:?}", ans.records);
+        }
+    }
 
     /// Cut from a live war's rows: own states lost by day 6 and undefended states the alert named
     /// were never answered. Each event gets an order in the same hour, nearest first; claimed

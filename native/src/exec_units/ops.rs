@@ -953,6 +953,33 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                 .flat_map(|s| m.by_state.get(s).into_iter().flatten())
                 .any(|i| m.segments[*i].enemy_states.iter().any(|e| targets.contains(e)))
         };
+        // THE OPERATION'S CLAIM COVERS ITS GROUP PLAN (a campaign game: the claim named the plan's
+        // five armies, the group plan attacked with two more, and the defence took 39 divisions
+        // of those two in two weeks): every division of every army in a group of the operation's
+        // armies whose plan stands, and every division its front order carries, is the operation's
+        // (role `group`; the named armies' roles below stand over it)
+        // (a group whose plan stands: its front order is drawn)
+        let op_groups: BTreeSet<&str> = op
+            .armies()
+            .iter()
+            .filter_map(|n| w.army_index.get(n))
+            .filter_map(|i| w.armies[*i].group.as_deref())
+            .filter(|g| w.groups.iter().any(|x| x.name == *g && x.orders.iter().any(|o| o.kind == "front")))
+            .collect();
+        for a in w.armies.iter().filter(|a| a.group.as_deref().is_some_and(|g| op_groups.contains(g))) {
+            for &i in &a.divs {
+                out.claims.insert(w.divs[i].id.clone(), (op.id.clone(), "group".into()));
+            }
+        }
+        for g in w.groups.iter().filter(|g| op_groups.contains(g.name.as_str())) {
+            for o in g.orders.iter().filter(|o| o.kind == "front") {
+                for d in o.division_ids.iter().chain(o.children.iter().flat_map(|c| c.division_ids.iter())) {
+                    if w.div_index.contains_key(d) {
+                        out.claims.insert(d.clone(), (op.id.clone(), "group".into()));
+                    }
+                }
+            }
+        }
         for army in op.armies() {
             let Some(&ai) = w.army_index.get(&army) else { continue };
             let a = &w.armies[ai];

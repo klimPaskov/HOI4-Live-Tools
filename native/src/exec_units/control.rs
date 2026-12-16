@@ -529,6 +529,54 @@ impl Ledger {
 /// The operation layer's intents for divisions (division id -> intent, cause).
 pub type OpIntents = BTreeMap<String, (Intent, String)>;
 
+/// ONE DIVISION, ONE TASK AN HOUR (a campaign game: group plans, allocation holds, the defence,
+/// operation moves, fallback lines and port guards each moved divisions on their own and were
+/// merged by whichever came last): every source offers its intents here, a division taken twice
+/// goes to the source that owns its task in the allocation's task map (an operation's claim or a
+/// group front: the operation; else the defence over a port guard), and the loser is a row.
+#[derive(Debug, Default)]
+pub struct Arbiter {
+    pub intents: OpIntents,
+    owner: BTreeMap<String, &'static str>,
+    pub rows: Vec<Value>,
+}
+
+impl Arbiter {
+    fn rank(source: &str, task: Option<&Task>) -> u8 {
+        match (source, task) {
+            ("operation", _) => 3,
+            // a front or claimed division is its operation's: nothing else outranks it
+            (_, Some(Task::Front(..)) | Some(Task::Op(..))) => 0,
+            ("defence", _) => 2,
+            _ => 1,
+        }
+    }
+
+    pub fn offer(&mut self, from: OpIntents, source: &'static str, a: &Allocation, hour: GameHour) {
+        for (d, (it, cause)) in from {
+            let task = a.task.get(&d);
+            let Some(prev) = self.owner.get(&d).copied() else {
+                self.owner.insert(d.clone(), source);
+                self.intents.insert(d, (it, cause));
+                continue;
+            };
+            let (kept, lost) = if Self::rank(source, task) > Self::rank(prev, task) { (source, prev) } else { (prev, source) };
+            let (k_cause, l_cause) = if kept == source {
+                (cause.clone(), self.intents.get(&d).map(|x| x.1.clone()).unwrap_or_default())
+            } else {
+                (self.intents.get(&d).map(|x| x.1.clone()).unwrap_or_default(), cause.clone())
+            };
+            self.rows.push(json!({"kind": "intent_arbitrated", "hour": hour, "division": d, "chosen": kept, "kept_cause": k_cause,
+                "lost": lost, "lost_cause": l_cause, "task": task.map(|t| format!("{t:?}")),
+                "reason": "one division, one task an hour: the source owning its task in the allocation keeps it"}));
+            if kept == source {
+                self.owner.insert(d.clone(), source);
+                self.intents.insert(d, (it, cause));
+            }
+        }
+    }
+}
+
 /// The hour's result.
 #[derive(Clone, Debug, Default)]
 pub struct Control {
@@ -775,6 +823,11 @@ pub fn control_with(
                     }
                 }
             }
+            // A DIVISION MOVED FOR DEFENCE REJOINS ITS FRONT (a campaign game: 20 of the attacking
+            // group's divisions moved to defence answers in eight days and none came back): a
+            // front-task division on no order, not fighting and not marching, is assigned to its
+            // group front's order again
+            (Some(Task::Front(_, o)), _) if d.plan_order == Some(0) && !d.in_combat && d.heading.is_none() => Intent::Rejoin { order: *o },
             _ => Intent::Follow,
         };
         out.intents.insert(d.id.clone(), it);
@@ -806,7 +859,9 @@ pub fn control_with(
             // ... except a pocket's own orders: the divisions an operation claims to close,
             // wall or reduce its pocket move (its claim names them, nothing else of the group)
             let pocket_claim = matches!(it, Intent::Close { .. } | Intent::Wall { .. }) && ops.get(id).is_some_and(|(o, _)| o == it);
-            if p.never_stop.contains(army) && !pocket_claim {
+            // ... nor the rejoin of a front division to its own group front's order
+            let front_rejoin = matches!((&it, a.task.get(id)), (Intent::Rejoin { order }, Some(Task::Front(_, o))) if order == o);
+            if p.never_stop.contains(army) && !pocket_claim && !front_rejoin {
                 out.held.push((id.clone(), format!("{army} is in a group whose plan stands: no {} of its divisions", it.name())));
                 continue;
             }
@@ -875,8 +930,14 @@ pub fn control_with(
                 continue;
             }
             let chunk: Vec<String> = may.into_iter().cloned().collect();
+            // the divisions that may go, in the field the tool's form carries them (an assign
+            // carries them inside `assign`: a top-level `divisions` there is refused at the emit)
             let mut args = args;
-            args["divisions"] = json!(chunk);
+            if kind == "assign" {
+                args["assign"]["divisions"] = json!(chunk);
+            } else {
+                args["divisions"] = json!(chunk);
+            }
             let id = format!("u:{}:{}:{}:{}", it.name(), army, target, chunk.join(","));
             let id = format!("u:{hour}:{:016x}", fxhash(&id));
             for d in &chunk {
@@ -1222,6 +1283,31 @@ mod tests {
                 assert_eq!(o.args["state_id"], json!(r.w.state_of_prov(p).unwrap()), "{}", o.args);
             }
         }
+    }
+
+    /// Cut from a campaign game (4 rejoins refused at the emit: "Unexpected input argument
+    /// divisions"): an assign carries its divisions inside `assign` and nowhere else; a
+    /// front-task division on no order (its defence answer over) rejoins its group front's order,
+    /// through the guard of a group whose plan stands.
+    #[test]
+    fn a_front_division_off_its_order_rejoins_with_an_assign_the_tool_takes() {
+        let mut r = setup(synth::line(3, 30, 2.0));
+        let army = r.w.armies[0].name.clone();
+        let i = r.w.armies[0].divs[0];
+        let id = r.w.divs[i].id.clone();
+        r.w.divs[i].plan_order = Some(0);
+        r.w.divs[i].in_combat = false;
+        r.w.divs[i].heading = None;
+        r.a.task.insert(id.clone(), Task::Front("G".into(), 100));
+        let mut hops = Hops::new(&r.w);
+        let p = ControlParams { never_stop: [army.clone()].into_iter().collect(), ..ControlParams::default() };
+        let c = control(&r.w, &r.m, &r.a, &OpIntents::new(), &p, &mut Ledger::default(), &mut hops, 5);
+        assert!(matches!(c.intents[&id], Intent::Rejoin { order: 100 }), "{:?}", c.intents[&id]);
+        let o = c.orders.iter().find(|o| o.tool == "hoi4_army_plan" && o.args["assign"]["divisions"].as_array().is_some_and(|d| d.iter().any(|x| x == &json!(id))));
+        let o = o.unwrap_or_else(|| panic!("no assign for {id}: held {:?}", c.held));
+        assert!(o.args.get("divisions").is_none(), "{}", o.args);
+        assert_eq!(o.args["assign"]["order"], 100);
+        assert!(crate::arg_check::check(&o.tool, &o.args).is_ok(), "{}", o.args);
     }
 
     /// A move whose target province has no state in the graph is held with its reason, never sent
