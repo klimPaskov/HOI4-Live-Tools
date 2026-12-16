@@ -432,7 +432,8 @@ mod tests {
         // the plan's production rows are the factories pool's prior: the core still decides
         assert_eq!(owner_of("hoi4_production_set", rows).as_deref(), Some("core:factories"));
         assert!(check("tick:production", "hoi4_production_set", rows).is_err());
-        assert_eq!(owner_of("hoi4_naval_production_add", rows).as_deref(), Some("tick:naval_queue"));
+        // the dockyards too, rows or not (the rows' hulls are the core lane's wants)
+        assert_eq!(owner_of("hoi4_naval_production_add", rows).as_deref(), Some("core:dockyards"));
         let none = Facts::default();
         for f in FAMILIES {
             for t in f.tools {
@@ -594,6 +595,6 @@ mod tests {
         assert_eq!(owner_of_order("dockyards", "hoi4_production_add", HOSTED).as_deref(), Some("core:dockyards"));
         assert_eq!(owner_of_order("factories", "hoi4_production_add", HOSTED).as_deref(), Some("core:factories"));
         let rows = Facts { production_rows: true, ..HOSTED };
-        assert_eq!(owner_of_order("dockyards", "hoi4_production_set", rows).as_deref(), Some("tick:naval_queue"));
+        assert_eq!(owner_of_order("dockyards", "hoi4_production_set", rows).as_deref(), Some("core:dockyards"));
     }
 }
