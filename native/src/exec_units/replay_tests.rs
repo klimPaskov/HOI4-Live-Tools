@@ -1574,7 +1574,9 @@ fn run_war_bed_gated(bed: &Value, answer: &mut dyn FnMut(i64, &super::core_draft
             outcomes.clear();
             run.coverage.extend(r.writes.iter().filter(|(k, _)| k.starts_with("units:coverage:")).map(|(k, v)| (hour, k.clone(), v.clone())));
             run.blocked.extend(r.records.iter().filter(|x| x["fault"] == "blocked_beside_group_plan").cloned());
-            let facts = super::emit_guard::GroupFacts::of(&pic, &lane.mem.ledger);
+            // the exit's own facts: the divisions an operation or the defence claims pass it
+            let mut facts = super::emit_guard::GroupFacts::of(&pic, &lane.mem.ledger);
+            facts.pocket_claimed = lane.mem.pocket_claimed.clone();
             let cpic = crate::exec_core::Picture { hour, ..Default::default() };
             for o in &r.orders {
                 if let Some((army, _)) = super::emit_guard::blocked(&o.tool, &o.args, &facts) {
