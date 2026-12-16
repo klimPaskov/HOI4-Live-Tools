@@ -196,9 +196,13 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             _ => ((w.states.get(&s).and_then(|x| x.enemy_divs).unwrap_or(1.0) * 2.0).ceil() as usize).clamp(1, p.retake_max.max(1)),
         };
         let dist = hops.from(s).clone();
+        // only divisions that can march there: over land no other country controls (a war bed:
+        // 26 divisions of the western cover sent to hold an exclave walked the whole war)
+        let land = hops.by_land(s).clone();
         let mut cands: Vec<(u8, u32, usize)> = pool
             .iter()
             .filter(|(_, i)| !used.contains(i))
+            .filter(|(_, i)| w.divs[*i].state.is_some_and(|x| land.contains(&x)))
             .filter(|(_, i)| front_of.get(i).is_none_or(|st| st.contains(&s)))
             .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[*i].id.as_str())) { 0 } else { *t }, *i))
             // a war front's hold with an operation running goes only to its own state; a hold

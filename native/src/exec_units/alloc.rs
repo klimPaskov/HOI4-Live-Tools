@@ -256,6 +256,9 @@ pub fn diplomacy_sides(d: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
 pub struct Hops {
     graph: HashMap<StateId, BTreeSet<StateId>>,
     cache: HashMap<StateId, HashMap<StateId, u32>>,
+    /// states another country controls (a division of ours does not march through them)
+    foreign: HashSet<StateId>,
+    land: HashMap<StateId, HashSet<StateId>>,
 }
 
 impl Hops {
@@ -271,10 +274,38 @@ impl Hops {
                 }
             }
         }
+        let foreign = w.states.iter().filter(|(s, x)| x.controller.as_deref().is_some_and(|c| !c.is_empty()) && !w.is_own(**s)).map(|(s, _)| *s).collect();
         Hops {
             graph,
             cache: HashMap::new(),
+            foreign,
+            land: HashMap::new(),
         }
+    }
+
+    /// The states reachable from `s` over land no other country controls (`s` itself always).
+    pub fn by_land(&mut self, s: StateId) -> &HashSet<StateId> {
+        if !self.land.contains_key(&s) {
+            let mut seen = HashSet::from([s]);
+            let mut q = VecDeque::from([s]);
+            while let Some(x) = q.pop_front() {
+                for n in self.graph.get(&x).into_iter().flatten() {
+                    if !self.foreign.contains(n) && seen.insert(*n) {
+                        q.push_back(*n);
+                    }
+                }
+            }
+            self.land.insert(s, seen);
+        }
+        &self.land[&s]
+    }
+
+    /// A division standing at `a` is cut off from `b`: the reads give a path, but every one
+    /// crosses a state another country controls (an exclave, or a border behind an enemy's
+    /// land). No known path at all is not cut off (the reads are short, not the march).
+    pub fn cut_off(&mut self, a: Option<StateId>, b: StateId) -> bool {
+        let Some(a) = a else { return false };
+        self.from(b).contains_key(&a) && !self.by_land(b).contains(&a)
     }
 
     pub fn from(&mut self, s: StateId) -> &HashMap<StateId, u32> {
@@ -363,11 +394,55 @@ pub fn allocate(
             }
         }
     }
+    // A BORDER THE FREE FORCE CANNOT REACH KEEPS WHAT STANDS ON IT (a war bed: the exclave's
+    // divisions went with their group front to the main border in peace; the allocation then held
+    // the exclave with 26 divisions of the western cover that could never cross the enemy's land
+    // to it, and the enemy took 14 of its provinces): on each border of an enemy at war or due,
+    // the operation's own included, cut off from most of our divisions (fewer of them reach it
+    // over land no other country controls than not), the divisions standing there that only a
+    // group claim or a group front holds are released to its hold, up to its need less the free
+    // divisions that can reach it
+    let mut hops = Hops::new(w);
+    let mut cut_states: BTreeSet<StateId> = BTreeSet::new();
+    for s in m.segments.iter().filter(|s| s.relation == Relation::War || ap.war_due.contains(&s.tag)) {
+        if kept_for.contains_key(&s.key) {
+            continue;
+        }
+        let need = s.need_if_war.max(s.need);
+        let unbound = |id: &str| !claims.contains_key(id) && !out.front.contains_key(id) || out.war_due_kept.contains(id);
+        let (mut have, mut reach, mut cut) = (0, 0, 0);
+        for d in &w.divs {
+            if hops.cut_off(d.state, s.own_state) {
+                cut += 1;
+            } else {
+                reach += 1;
+                have += usize::from(unbound(&d.id));
+            }
+        }
+        if cut <= reach {
+            continue;
+        }
+        cut_states.insert(s.own_state);
+        for &i in &s.own {
+            if have >= need {
+                break;
+            }
+            let id = w.divs[i].id.clone();
+            let group_claim = claims.get(&id).is_some_and(|(_, role)| role == "group");
+            let front_only = !claims.contains_key(&id) && out.front.contains_key(&id);
+            if group_claim || front_only {
+                out.task.remove(&id);
+                out.front.remove(&id);
+                out.war_due_kept.insert(id);
+                *kept_for.entry(s.key.clone()).or_default() += 1;
+                have += 1;
+            }
+        }
+    }
     let free: Vec<usize> = (0..w.divs.len())
         .filter(|i| { let id = &w.divs[*i].id; out.war_due_kept.contains(id) || (!claims.contains_key(id) && !out.front.contains_key(id)) })
         .collect();
     out.free = free.len();
-    let mut hops = Hops::new(w);
     // ---- quotas
     let material = prev.is_none_or(|p| p.front_signature != m.signature);
     let mut quota: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -397,6 +472,11 @@ pub fn allocate(
     let mut covered: BTreeMap<usize, usize> = BTreeMap::new();
     for d in out.front.keys() {
         let Some(st) = w.div_index.get(d).and_then(|i| w.divs[*i].state) else { continue };
+        // on a border cut off from the main force its holds come from what was kept above, never
+        // from front divisions counted where they stand today
+        if cut_states.contains(&st) {
+            continue;
+        }
         if let Some(&si) = must.iter().find(|&&j| m.segments[j].own_state == st) {
             *covered.entry(si).or_default() += 1;
         }
@@ -455,6 +535,18 @@ pub fn allocate(
     order.sort_by_key(|i| std::cmp::Reverse(hold_need(&m.segments[*i]).0.saturating_sub(m.segments[*i].own.len())));
     let screen_at_peace = |s: &super::front::Segment| focused && !focus(s) && s.relation == Relation::Peace && !ap.war_due.contains(&s.tag);
     let mut need_of: BTreeMap<usize, (usize, &'static str)> = BTreeMap::new();
+    // A HOLD IS FUNDED FROM WHAT CAN REACH IT (the exclave above: its 26-division quota was spent on
+    // divisions that never arrived while the operation went short): a border some free divisions
+    // are cut off from gets at most the free divisions that reach it, less what the borders on the
+    // same land already took
+    let mut reach_cap: BTreeMap<usize, usize> = BTreeMap::new();
+    for &i in &must {
+        let st = m.segments[i].own_state;
+        let n = free.iter().filter(|j| !hops.cut_off(w.divs[**j].state, st)).count();
+        if n < free.len() {
+            reach_cap.insert(i, n);
+        }
+    }
     for pass in 0..3 {
         for &i in &order {
             let s = &m.segments[i];
@@ -467,7 +559,12 @@ pub fn allocate(
             };
             let want = want.saturating_sub(cov(i));
             let had = quota.get(&s.key).map_or(0, |q| q.0);
-            let q = want.saturating_sub(had).min(left);
+            let mut q = want.saturating_sub(had).min(left);
+            if let Some(&cap) = reach_cap.get(&i) {
+                let land = hops.by_land(s.own_state).clone();
+                let taken_here: usize = must.iter().filter(|j| land.contains(&m.segments[**j].own_state)).filter_map(|j| quota.get(&m.segments[*j].key)).map(|q| q.0).sum();
+                q = q.min(cap.saturating_sub(taken_here));
+            }
             left -= q;
             quota.insert(s.key.clone(), (had + q, 0));
         }
@@ -661,8 +758,10 @@ pub fn allocate(
     if let Some(p) = prev {
         for &i in &free {
             let id = &w.divs[i].id;
+            // a hold the division cannot reach is not kept (it was given before the way closed)
+            let reaches = |s: &String, hops: &mut Hops| m.by_key.get(s).is_none_or(|k| !hops.cut_off(w.divs[i].state, m.segments[*k].own_state));
             match p.task.get(id) {
-                Some(Task::Hold(s)) if room_hold.get(s).copied().unwrap_or(0) > 0 => {
+                Some(Task::Hold(s)) if room_hold.get(s).copied().unwrap_or(0) > 0 && reaches(s, &mut hops) => {
                     *room_hold.get_mut(s).unwrap() -= 1;
                     out.task.insert(id.clone(), Task::Hold(s.clone()));
                     taken.insert(i);
@@ -694,11 +793,13 @@ pub fn allocate(
         if room == 0 {
             continue;
         }
-        let mut cand: Vec<(u32, bool, usize)> = free
-            .iter()
-            .filter(|i| !taken.contains(i))
-            .map(|&i| (hops.between(w.divs[i].state, s.own_state), w.divs[i].fast, i))
-            .collect();
+        let mut cand: Vec<(u32, bool, usize)> = Vec::new();
+        for &i in free.iter().filter(|i| !taken.contains(i)) {
+            // never a division that cannot march there (it would walk for the whole war)
+            if !hops.cut_off(w.divs[i].state, s.own_state) {
+                cand.push((hops.between(w.divs[i].state, s.own_state), w.divs[i].fast, i));
+            }
+        }
         cand.sort();
         for (_, _, i) in cand {
             if room == 0 {
@@ -1759,6 +1860,60 @@ mod tests {
         for s in m.segments.iter().filter(|s| s.tag == tag) {
             assert!(a.quota.get(&s.key).map_or(0, |q| q.0) >= s.need_if_war, "{} holds {:?} of {}", s.key, a.quota.get(&s.key), s.need_if_war);
         }
+    }
+
+    /// A war bed (the gate's Poland war, 14 provinces lost): the exclave's 11 divisions, front
+    /// divisions of the group attacking from the main border, left it in peace; the allocation then
+    /// held it with 26 divisions of the western cover that walked toward it for the whole war (every
+    /// way crosses the enemy's land). An exclave keeps the front divisions standing on it for its
+    /// hold, is never held by a division that cannot reach it, and its hold quota is capped by what
+    /// can, so the rest stays with the operation; the defence answer sends only what can reach it.
+    #[test]
+    fn an_exclave_keeps_what_stands_on_it_and_is_never_held_from_across_the_enemy() {
+        let mut w = synth::line(6, 120, 3.0);
+        // the mainland 1..5 joined by own land; state 6 touches the rest only across the enemy
+        for o in 1..5u32 {
+            w.adj.entry(o).or_default().insert(o + 1);
+            w.adj.entry(o + 1).or_default().insert(o);
+        }
+        for d in w.divs.iter_mut() {
+            d.in_combat = false;
+        }
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let ex = m.segments.iter().position(|s| s.own_state == 6).expect("the exclave's stretch");
+        let key = m.segments[ex].key.clone();
+        let standing: Vec<String> = w.divs.iter().filter(|d| d.state == Some(6)).map(|d| d.id.clone()).collect();
+        assert!(!standing.is_empty());
+        // every division stands under the group front attacking from the mainland
+        let front: BTreeMap<String, FrontTask> = w.divs.iter().map(|d| (d.id.clone(), ("G0".to_string(), 1))).collect();
+        let mut hops = Hops::new(&w);
+        assert!(hops.cut_off(Some(1), 6) && !hops.cut_off(Some(1), 5) && !hops.cut_off(Some(6), 6));
+        // the free force (no front task): the mainland's divisions; the exclave's under the front
+        let free_front: BTreeMap<String, FrontTask> = front.iter().filter(|(d, _)| standing.contains(d)).map(|(d, t)| (d.clone(), t.clone())).collect();
+        for (fr, label) in [(&front, "all front"), (&free_front, "mainland free")] {
+            let ap = AllocParams { front: fr.clone(), ..Default::default() };
+            let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 10);
+            let held: Vec<&String> = a.task.iter().filter(|(_, t)| matches!(t, Task::Hold(k) if *k == key)).map(|(d, _)| d).collect();
+            assert!(held.iter().all(|d| standing.contains(d)), "{label}: the exclave held from across the enemy: {held:?}");
+            let need = m.segments[ex].need.max(m.segments[ex].need_if_war);
+            let covered = a.covered.get(&key).copied().unwrap_or(0);
+            assert!(!held.is_empty() && held.len() + covered >= need.min(standing.len()), "{label}: the exclave keeps what stands on it up to its need: {} + {covered} of {need}", held.len());
+            assert!(a.quota.get(&key).map_or(0, |q| q.0) <= standing.len(), "{label}: a quota no division can reach: {:?}", a.quota.get(&key));
+        }
+        // the defence answer: the exclave emptied, its hold goes only to divisions that can reach it
+        let mut empty = w.clone();
+        for d in empty.divs.iter_mut().filter(|d| d.state == Some(6)) {
+            d.state = Some(5);
+        }
+        let em = FrontModel::build(&empty, &TemplateBook::default(), &fp, &gr);
+        let mut a = allocate(&empty, &em, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 10);
+        a.task.insert(empty.divs[0].id.clone(), Task::Hold(key.clone()));
+        let mut seen = BTreeMap::new();
+        let ans = super::super::defend::answer(&empty, &em, &a, &BTreeMap::new(), false, &super::super::defend::DefendParams::default(), &mut seen, 10);
+        assert!(ans.intents.keys().all(|d| empty.divs[empty.div_index[d]].state.is_some_and(|s| !hops.cut_off(Some(s), 6))), "{:?}", ans.records);
+        assert!(ans.records.iter().any(|r| r["state"] == 6), "the exclave is answered (short): {:?}", ans.records);
     }
 
     /// A war bed: the Polish preparation's group claim took every division standing on France's
