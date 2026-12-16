@@ -237,7 +237,14 @@ def phases(record_rows):
     out = {}
     for r in record_rows or []:
         if isinstance(r, dict) and r.get("kind") == "operation_phase" and r.get("operation"):
+            keep = out.get(r["operation"], {}).get("waiting")
             out[r["operation"]] = {k: r.get(k) for k in ("chosen", "from", "date", "day", "reason") if r.get(k)}
+            if keep:
+                out[r["operation"]]["waiting"] = keep
+        elif isinstance(r, dict) and r.get("kind") == "operation_waiting" and r.get("operation"):
+            # the executor's ownership row: free (its execute condition does not hold: it owns nothing) or own
+            out.setdefault(r["operation"], {})["waiting"] = {k: r.get(k) for k in ("chosen", "reason", "hour", "value")
+                                                            if r.get(k) is not None}
     return out
 
 
@@ -262,14 +269,14 @@ class PhaseReader:
             return list(self.rows.values())
         self.offset += end + 1
         for line in data[:end].split(b"\n"):
-            if b'"operation_phase"' not in line:
+            if b'"operation_phase"' not in line and b'"operation_waiting"' not in line:
                 continue
             try:
                 r = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(r, dict) and r.get("kind") == "operation_phase" and r.get("operation"):
-                self.rows[r["operation"]] = r
+            if isinstance(r, dict) and r.get("kind") in ("operation_phase", "operation_waiting") and r.get("operation"):
+                self.rows[(r["kind"], r["operation"])] = r
         return list(self.rows.values())
 
 
@@ -294,12 +301,54 @@ def operations(plan, snap, record_rows=None):
             due = "late" if latest is not None and today is not None and today > latest else "not_due"
         row = {"id": o["id"], "enemies": enemies, "due": due,
                "capitulated": sorted(set(enemies) & cap) or None}
+        # THE OPERATION'S TRUE STATE (AU9 F4: the packet said op_france was due while its execute condition,
+        # at_war_with:HOL, could no longer hold after HOL capitulated and the op owned nothing for 153 days): its
+        # execute condition, whether it holds now (each at_war_with atom against the wars read, None unknown), and
+        # the executor's ownership row (free / own, why, its armies)
+        ex = o.get("execute_on")
+        if ex is not None:
+            row["execute_on"] = ex
+            row["execute_holds"] = _war_atoms_hold(ex, wars - cap)
         p = ph.get(o["id"])
         if p:
             row["phase"] = p.get("chosen")
             row["phase_since"] = p.get("date") or p.get("day")
+            w = p.get("waiting")
+            if w:
+                row["owner"] = w.get("chosen")
+                if w.get("chosen") == "free":
+                    row["due"] = "free"
+                    row["why_not_executing"] = w.get("reason")
+                    row["armies_released"] = w.get("value")
+        if due == "due" and row.get("execute_holds") is False:
+            row["due"] = "free" if row.get("due") == "free" else "blocked"
+            row.setdefault("why_not_executing", "its execute condition %s cannot hold: %s" % (
+                json.dumps(ex), "capitulated %s" % ", ".join(sorted(set(_war_tags(ex)) & cap))
+                if set(_war_tags(ex)) & cap else "not at war with the country it names"))
         out.append({k: v for k, v in row.items() if v is not None})
     return out
+
+
+def _war_tags(cond):
+    return re.findall(r"at_war_with:([A-Z][A-Z0-9]{2})", json.dumps(cond))
+
+
+def _war_atoms_hold(cond, wars):
+    """True / False for a condition made of at_war_with atoms (all / any / not), None when it has other atoms."""
+    if isinstance(cond, str):
+        m = re.match(r"^\s*at_war_with:([A-Z][A-Z0-9]{2})\s*$", cond)
+        return (m.group(1) in wars) if m else None
+    if isinstance(cond, dict):
+        if "not" in cond:
+            v = _war_atoms_hold(cond["not"], wars)
+            return None if v is None else not v
+        for k, f in (("all", all), ("any", any)):
+            if isinstance(cond.get(k), list):
+                vals = [_war_atoms_hold(x, wars) for x in cond[k]]
+                if None in vals:
+                    return None
+                return f(vals)
+    return None
 
 
 def view(plan, snap, record_rows=None):
