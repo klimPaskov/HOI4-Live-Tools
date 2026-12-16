@@ -3681,6 +3681,17 @@ fn declare_check(
             (Some(borders), side)
         }
     };
+    // THE JOINERS' BORDERS ARE THE WAR'S BORDERS (a war bed: France, a joiner, stood at 1-2 of
+    // its 9 on the declaration day): the joiners this check reads go to the unit layer
+    // (`intent:joins:<TAG>`, the core's memory), which holds their borders with the war due;
+    // the rows are this declaration's only (the last check's are replaced)
+    state.done.retain(|k, _| !k.starts_with("intent:joins:"));
+    for t in &side {
+        let t = t.trim().to_uppercase();
+        if !t.is_empty() && t != target.to_uppercase() {
+            state.done.insert(format!("intent:joins:{t}"), now);
+        }
+    }
     // `war.border_wait_days`: days past the planned day the wait for held borders and a ready
     // operation runs before each further check of it is a late wake (default 0); it never
     // sends the declaration (only the row's latest date does)
@@ -3734,9 +3745,33 @@ fn declare_check(
         hold_dip(state, now, key, wait, &check.why);
         return Ok(None);
     }
+    // THE CHECK THAT FIRED IS THE AUTHORITY OVER THE TOOL'S OWN FLOOR (bed v1203-declare-4: the
+    // check fired on Poland from 09.05 with its front prepared and France's border short, and
+    // every post came back war_would_widen, the tool's floor of two divisions in every border
+    // state, Poland's two empty states included, which the prepared operation holds; the war
+    // came on the bed's latest date): with the unit layer's reads the declaration goes past
+    // that floor, never past a border to a joiner with no division standing on it
+    let unmanned: Vec<String> = check.row["borders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["tag"].as_str() != Some(target.to_uppercase().as_str()) && b["standing"].as_u64() == Some(0) && b["need"].as_u64().is_some_and(|n| n > 0))
+        .filter_map(|b| b["tag"].as_str().map(str::to_string))
+        .collect();
+    let past_floor = widen.is_some() && !state.affairs.unit_borders.is_empty();
+    if past_floor && !unmanned.is_empty() {
+        let why = format!("{label}: waits: no division stands on the border with {}", unmanned.join(", "));
+        declare_row(state, now, json!({"chose": "wait_borders", "target": target, "item": label, "why": why, "unmanned": unmanned}));
+        for t in &unmanned {
+            state.done.entry(format!("intent:guard:{t}")).or_insert(now);
+        }
+        waits.push(why.clone());
+        hold_dip(state, now, key, DAY, &why);
+        return Ok(None);
+    }
     state.done.retain(|k, _| !k.starts_with("intent:guard:"));
     let mut args = json!({"action": "declare_war", "country": target, "confirm": "declare_war"});
-    if item["accept_widening"] == json!(true) {
+    if item["accept_widening"] == json!(true) || past_floor {
         args["accept_widening"] = json!(true);
     }
     Ok(Some(args))
@@ -8077,6 +8112,37 @@ mod tests {
         assert_eq!(out.as_deref(), Some("diplomacy declare_war POL: true Verified"), "fires on 1939.09.01");
         let r = declare_rows_of(&dir).last().cloned().unwrap();
         assert_eq!((r["chose"].clone(), r["fault"].clone()), (json!("fire"), json!("declared_joiner_border_short")), "{r}");
+        // BED v1203-declare-4 (its reads on the first firing check, 09.05): the war-risk read
+        // says the tool's floor is not met (France 3 divisions in 2 border states, Poland's
+        // front 111 in 7 with 2 empty, held by the prepared operation); every post went out
+        // without accept_widening and the tool refused war_would_widen until the latest date.
+        // Now the fired check posts past the tool's floor
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let mut borders = BTreeMap::new();
+        borders.insert("POL".to_string(), json!({"prepared": true, "operation": {"ready": true, "ops": []},
+            "segments": [["5:POL", "empty", 0, 58, 0], ["63:POL", "held", 29, 27, 27], ["66:POL", "held", 21, 21, 21], ["67:POL", "thin", 29, 32, 29],
+                ["68:POL", "held", 24, 11, 11], ["74:POL", "held", 8, 6, 6], ["763:POL", "empty", 0, 6, 0]]}));
+        borders.insert("FRA".to_string(), json!({"segments": [["42:FRA", "thin", 1, 22, 6], ["978:FRA", "thin", 2, 9, 0]], "operation": null}));
+        set_unit_borders(&mut state, borders.clone());
+        let floor = json!({"country": "POL", "would_join": ["ENG", "FRA"],
+            "borders_not_held": ["FRA: 3 divisions in 2 border states, 0 empty", "POL: 111 divisions in 7 border states, 2 empty"]});
+        let tools = fake(vec![("hoi4_diplomacy", declare_rows(true)), ("hoi4_war_risk", floor.clone())]);
+        let day5 = at + 4 * DAY + 8;
+        let out = declare_due_step(&mut state, &tools, &plan, "l", day5).unwrap();
+        assert_eq!(out.as_deref(), Some("diplomacy declare_war POL: true Verified"), "fires past the tool's floor");
+        let posted = actions(&tools);
+        assert_eq!(posted.last().map(|(_, a)| a["accept_widening"].clone()), Some(json!(true)), "{posted:?}");
+        assert!(state.done.contains_key("intent:joins:FRA") && !state.done.contains_key("intent:joins:POL"), "the joiner goes to the unit layer");
+        // a joiner's border with no division standing on it is never declared past
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        borders.insert("FRA".to_string(), json!({"segments": [["42:FRA", "empty", 0, 22, 6], ["978:FRA", "empty", 0, 9, 3]], "operation": null}));
+        set_unit_borders(&mut state, borders);
+        let tools = fake(vec![("hoi4_diplomacy", declare_rows(true)), ("hoi4_war_risk", floor)]);
+        assert_eq!(declare_due_step(&mut state, &tools, &plan, "l", day5).unwrap(), None);
+        assert!(actions(&tools).is_empty());
+        assert!(state.done.contains_key("intent:guard:FRA"));
         // the TARGET's border short with no operation holding it: it waits, and past its date
         // that wait is a fault row
         let mut state = State::default();

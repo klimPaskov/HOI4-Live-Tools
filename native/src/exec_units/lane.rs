@@ -199,6 +199,9 @@ pub struct UnitsLane {
     /// countries a refused declaration asked us to guard against (`intent:guard:<TAG>` rows):
     /// their segments are held at their war need even in peace
     pub guards: BTreeSet<String>,
+    /// countries the next declaration's war would bring in (`intent:joins:<TAG>` rows, written by
+    /// the declaration check from the war-risk read): due with that war
+    pub joiners: BTreeSet<String>,
 }
 
 impl Default for UnitsLane {
@@ -208,6 +211,7 @@ impl Default for UnitsLane {
             book: TemplateBook::default(),
             rules: GroundRules::vanilla(),
             guards: BTreeSet::new(),
+            joiners: BTreeSet::new(),
         }
     }
 }
@@ -988,6 +992,14 @@ impl UnitsLane {
             self.mem.war_due.extend(due);
             self.mem.war_due.retain(|t| declared.contains(t) && !w.enemies.contains(t) && !w.capitulated.contains(t));
             ap.war_due = self.mem.war_due.clone();
+            // EVERY BORDER THE WAR OPENS (a war bed: France, which joins the Polish war, was
+            // screened as a neutral at a quarter of its threat while the Polish preparation took
+            // the divisions standing on its border; on the declaration day 1-2 stood of the 9 held
+            // there): the joiners the declaration check reads (`intent:joins:<TAG>`) are due with
+            // the war, their borders held at the war need before the declaration
+            if !ap.war_due.is_empty() {
+                ap.war_due.extend(self.joiners.iter().filter(|t| !w.enemies.contains(*t) && !w.capitulated.contains(*t) && !ap.friendly.contains(*t)).cloned());
+            }
         }
         self.mem.directives.alloc(&mut ap);
         self.mem.front_home = alloc::front_tasks(&w, &self.mem.front_home);
@@ -999,6 +1011,7 @@ impl UnitsLane {
                     || w.divs.len() != self.mem.last_divs
                     || hour - a.made_at >= DAY
                     || a.focus != ap.focus
+                    || a.war_due_tags != ap.war_due
                     || a.task.values().filter(|t| matches!(t, Task::Op(..))).count() != out.claims.len()
                     || a.front != ap.front
             }
@@ -1008,6 +1021,7 @@ impl UnitsLane {
             rep.records.push(json!({"kind": "allocation", "hour": hour, "chosen": a.objective,
                 "value": a.hold_shortfall, "reason": "re-run: front changed materially, new divisions, claims changed or a day passed",
                 "moved": a.moved, "free": a.free, "front": a.front.len(), "covered": a.covered, "tasks": a.json()["tasks"], "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
+                "war_due": a.war_due, "war_due_tags": ap.war_due, "war_due_kept": a.war_due_kept.len(),
                 "assumptions": {"hold_confidence": fp.hold_confidence, "quota_hysteresis": ap.quota_hysteresis,
                 "threat_from_enemy_reader": !w.threat.is_empty(), "caps": caps.as_ref().map(|c| c.len())}}));
             for f in a.faults.iter().chain(&a.decisions) {

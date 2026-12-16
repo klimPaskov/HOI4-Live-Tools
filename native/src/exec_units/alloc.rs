@@ -139,6 +139,13 @@ pub struct Allocation {
     /// decision rows of the run (`operation_shape`: per front the shape funded, its value, the
     /// runner-up and why)
     pub decisions: Vec<Value>,
+    /// divisions standing on a border of a war due released from a group claim or a group
+    /// front to that border's hold
+    pub war_due_kept: BTreeSet<String>,
+    /// per border of a war due: its hold need, what stands, what the allocation holds there
+    pub war_due: Vec<Value>,
+    /// the countries of the war due this allocation was made for (a change re-runs it)
+    pub war_due_tags: BTreeSet<String>,
 }
 
 impl Allocation {
@@ -315,6 +322,7 @@ pub fn allocate(
     let mut out = Allocation {
         made_at: hour,
         front_signature: m.signature,
+        war_due_tags: ap.war_due.clone(),
         ..Default::default()
     };
     for (d, (op, role)) in claims {
@@ -329,7 +337,35 @@ pub fn allocate(
             out.task.insert(d.clone(), Task::Front(g.clone(), *o));
         }
     }
-    let free: Vec<usize> = (0..w.divs.len()).filter(|i| !claims.contains_key(&w.divs[*i].id) && !out.front.contains_key(&w.divs[*i].id)).collect();
+    // A BORDER THE DUE WAR OPENS KEEPS WHAT STANDS ON IT (a war bed: the Polish preparation's
+    // group took the divisions standing on France's border, a joiner's, and 1-2 of its 9 stood
+    // there on the declaration day): on each border of a war due that no operation attacks, the
+    // divisions standing there that only a group claim or a group front holds are released to
+    // its hold, up to its war need, before the operation's claims are counted
+    let focus_set = &ap.focus;
+    let mut kept_for: BTreeMap<String, usize> = BTreeMap::new();
+    for s in m.segments.iter().filter(|s| ap.war_due.contains(&s.tag) && !focus_set.contains(&s.tag)) {
+        let need = s.need_if_war.max(s.need);
+        let mut have = s.own.iter().filter(|i| { let id = &w.divs[**i].id; !claims.contains_key(id) && !out.front.contains_key(id) }).count();
+        for &i in &s.own {
+            if have >= need {
+                break;
+            }
+            let id = w.divs[i].id.clone();
+            let group_claim = claims.get(&id).is_some_and(|(_, role)| role == "group");
+            let front_only = !claims.contains_key(&id) && out.front.contains_key(&id);
+            if group_claim || front_only {
+                out.task.remove(&id);
+                out.front.remove(&id);
+                out.war_due_kept.insert(id);
+                *kept_for.entry(s.key.clone()).or_default() += 1;
+                have += 1;
+            }
+        }
+    }
+    let free: Vec<usize> = (0..w.divs.len())
+        .filter(|i| { let id = &w.divs[*i].id; out.war_due_kept.contains(id) || (!claims.contains_key(id) && !out.front.contains_key(id)) })
+        .collect();
     out.free = free.len();
     let mut hops = Hops::new(w);
     // ---- quotas
@@ -584,6 +620,34 @@ pub fn allocate(
                 out.raised.push(json!({"key": k, "tag": sc["tag"], "keeps": now, "was": before, "enemy": sc["enemy"], "why": sc["why"]}));
             }
         }
+    }
+    // EVERY BORDER THE DUE WAR OPENS, said per border (the declaration check reads the same
+    // need): its hold need, the divisions standing there, what the allocation holds there and
+    // what it released to it; short of its need with the army spent, one `war_due_short` row
+    // names each border's need and standing and the operation's attack ratio on the remainder
+    // (the plan's latest date or the planner decides: never silently short)
+    let mut short_borders: Vec<Value> = Vec::new();
+    let mut due_tags: Vec<&String> = ap.war_due.iter().filter(|t| !ap.focus.contains(*t)).collect();
+    due_tags.sort();
+    for t in due_tags {
+        let segs: Vec<usize> = (0..m.segments.len()).filter(|i| &m.segments[*i].tag == t).collect();
+        if segs.is_empty() {
+            continue;
+        }
+        let need: usize = segs.iter().map(|i| need_of.get(i).map_or_else(|| hold_need(&m.segments[*i]).0, |n| n.0)).sum();
+        let standing: usize = segs.iter().map(|i| m.segments[*i].own.len()).sum();
+        let held: usize = segs.iter().map(|i| quota.get(&m.segments[*i].key).map_or(0, |q| q.0) + cov(*i)).sum();
+        let kept: usize = segs.iter().map(|i| kept_for.get(&m.segments[*i].key).copied().unwrap_or(0)).sum();
+        let row = json!({"tag": t, "need": need, "standing": standing, "held": held, "kept_from_claims": kept, "short": need.saturating_sub(held)});
+        if held < need {
+            short_borders.push(row.clone());
+        }
+        out.war_due.push(row);
+    }
+    if !short_borders.is_empty() {
+        out.faults.push(json!({"kind": "fault", "fault": "war_due_short", "code": "war_due_short", "by": "lane:units", "borders": short_borders,
+            "free": left, "attack_ratio": out.attack_ratio, "focus": ap.focus,
+            "why": "a border the due war opens is short of its hold need with every free division placed: the operation attacks with the remainder at this ratio; the plan's latest date or the planner decides"}));
     }
     // the armour axis: the opened segment of the highest gain
     out.armour_axis = opened
@@ -1689,6 +1753,42 @@ mod tests {
         for s in m.segments.iter().filter(|s| s.tag == tag) {
             assert!(a.quota.get(&s.key).map_or(0, |q| q.0) >= s.need_if_war, "{} holds {:?} of {}", s.key, a.quota.get(&s.key), s.need_if_war);
         }
+    }
+
+    /// A war bed: the Polish preparation's group claim took every division standing on France's
+    /// border (a joiner's) and 1-2 of its 9 stood there on the declaration day. A border of a war
+    /// due keeps the divisions standing on it against a group claim, up to its war need, and
+    /// the row says per border need, standing and held; with too few there, `war_due_short`.
+    #[test]
+    fn a_border_of_a_war_due_keeps_what_stands_on_it_against_a_group_claim() {
+        let w = synth::line(6, 120, 3.0);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let mut m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let tag = m.segments[0].tag.clone();
+        for s in m.segments.iter_mut() {
+            s.relation = Relation::Peace;
+        }
+        let claims: BTreeMap<String, (String, String)> = w.divs.iter().map(|d| (d.id.clone(), ("op_x".to_string(), "group".to_string()))).collect();
+        let ap = AllocParams { war_due: [tag.clone()].into_iter().collect(), ..Default::default() };
+        let before = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &claims, None, 10);
+        assert_eq!(before.free, 0, "the group claim takes every division");
+        let a = allocate(&w, &m, &fp, &gr, &ap, &claims, None, 10);
+        for s in m.segments.iter().filter(|s| s.tag == tag) {
+            let want = s.need_if_war.max(s.need).min(s.own.len());
+            let held = s.own.iter().filter(|i| matches!(a.task.get(&w.divs[**i].id), Some(Task::Hold(k)) if *k == s.key)).count();
+            assert!(held >= want, "{} keeps {held} of {want} standing there: {:?}", s.key, a.quota.get(&s.key));
+        }
+        let row = a.war_due.iter().find(|r| r["tag"] == tag.as_str()).expect("a war_due row");
+        assert!(row["need"].as_u64().unwrap() > 0 && row["standing"].as_u64().is_some() && row["kept_from_claims"].as_u64().unwrap() > 0, "{row}");
+        // too few standing and nothing free: the shortfall is said, never silent
+        let mut thin = m.clone();
+        for s in thin.segments.iter_mut().filter(|s| s.tag == tag) {
+            s.own.truncate(1);
+        }
+        let a = allocate(&w, &thin, &fp, &gr, &ap, &claims, None, 10);
+        let f = a.faults.iter().find(|f| f["fault"] == "war_due_short").expect("war_due_short");
+        assert!(f["borders"][0]["short"].as_u64().unwrap() > 0, "{f}");
     }
 
     #[test]

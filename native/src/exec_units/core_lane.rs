@@ -96,6 +96,16 @@ fn guards(mem: &dyn Memory, keys: &[String]) -> std::collections::BTreeSet<Strin
         .collect()
 }
 
+/// The joiners of the next declaration's war (`intent:joins:<TAG>` rows the declaration check
+/// writes from its war-risk read), asked for every neighbour the guard keys name.
+fn joiners(mem: &dyn Memory, keys: &[String]) -> std::collections::BTreeSet<String> {
+    keys.iter()
+        .filter_map(|k| k.strip_prefix("intent:guard:"))
+        .filter(|t| mem.get(&format!("intent:joins:{t}")).is_some())
+        .map(str::to_string)
+        .collect()
+}
+
 impl UnitsCoreLane {
     /// The picture with the enemy estimate attached (unless one is there already or it is off).
     fn with_estimate(&mut self, p: &exec_core::Picture, plan: &Value) -> Option<exec_core::Picture> {
@@ -163,7 +173,7 @@ impl exec_core::Lane for UnitsCoreLane {
         if pic.get("orders").is_some_and(|b| b["verdicts"].as_array().is_some_and(|v| !v.is_empty())) {
             return true;
         }
-        guards(mem, &guard_keys(pic, &Value::Null)) != self.guards_seen
+        guards(mem, &guard_keys(pic, &Value::Null)) != self.guards_seen || joiners(mem, &guard_keys(pic, &Value::Null)) != self.inner.joiners
     }
 
     fn decide(
@@ -178,6 +188,7 @@ impl exec_core::Lane for UnitsCoreLane {
         let g = guards(mem, &keys);
         self.decided = Some(pic.hour);
         self.guards_seen = guards(mem, &guard_keys(pic, &Value::Null));
+        self.inner.joiners = joiners(mem, &keys);
         self.decide_with(pic, g, plan, outcomes)
     }
 }

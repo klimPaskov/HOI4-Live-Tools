@@ -18974,6 +18974,12 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
             .entry(plan_path.to_path_buf())
             .or_insert_with(|| new_core(plan_path));
         c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
+        // the joiners of the declaration the tick checks last (`intent:joins:<TAG>`): the unit
+        // layer holds their borders with the war due; the tick's rows replace the core's
+        c.mem.retain(|k, _| !k.starts_with("intent:joins:") || state.done.contains_key(k));
+        for (k, v) in state.done.iter().filter(|(k, _)| k.starts_with("intent:joins:")) {
+            c.mem.insert(k.clone(), json!(v));
+        }
         // the picks the tick's politics lane holds the power for, named in the decisions' rows
         c.mem.insert("politics:reserve".into(), json!({"pp": reserve, "picks": reserve_picks, "value": held.value, "unpriced": held.unpriced, "value_read_failed": held.read_failed, "writer": "tick:politics"}));
         if let Some(w) = &whens {
