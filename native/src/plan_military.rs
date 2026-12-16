@@ -4706,343 +4706,396 @@ fn navy_step(
     // THE PLAN'S FLEET ROWS GO BEFORE THE HOUSEKEEPING (LW-DENNOR 1940.03, f5fd782b: the
     // navy's three turns in 57 game days went to shape and admiral orders, one a turn, and the
     // Weser route rows never sailed): a mission row that holds (a war declared) sends its
-    // regions and mission first; the shape and the admirals follow once the fleets are on plan.
+    // regions and mission first (pass one); the shape and the admirals follow once the fleets
+    // are on plan, and only then the idle-training default row (pass two): a default is
+    // housekeeping too, it never jumps ahead of the shape.
     // 3. regions, then the planned mission per task force
     let mut on_plan = 0;
     let mut missing: Vec<String> = Vec::new();
     // the fuel ratio, read once per step and only when a task force would train
     let mut fuel: Option<Option<f64>> = None;
-    for fp in fleet_plans(cfg) {
-        let Some(row) = fleets
-            .iter()
-            .find(|f| same_name(&fp.fleet, text(&f["fleet"])))
-        else {
-            missing.push(fp.fleet.clone());
-            continue;
-        };
-        let fleet = text(&row["fleet"]).to_string();
-        if invasion_fleet
-            .as_deref()
-            .is_some_and(|f| same_name(f, &fleet))
-        {
-            continue;
+    for idle_pass in [false, true] {
+        if idle_pass {
+            // 1b, 2, 2b: shape and admirals
+            if let Some(line) =
+                navy_housekeeping(state, tools, plan, fleets, &invasion_fleet, lease, now)?
+            {
+                return Ok(Some(line));
+            }
+            on_plan = 0;
+            missing.clear();
         }
-        let assigned: Vec<(String, String)> = list(row, "assigned_regions")
-            .iter()
-            .map(|r| (text(&r["key"]).to_string(), text(&r["name"]).to_string()))
-            .collect();
-        let home = row["home_port"]["state_id"].as_i64();
-        for tf in list(row, "task_forces") {
-            let tname = text(&tf["task_force"]).to_string();
-            if tname.is_empty()
-                || state.done.contains_key(&format!("nrep:{tname}"))
-                || state.skipped(now, "navtf", &tname)
-                || invasion_tfs.contains(&tname)
+        for fp in fleet_plans(cfg) {
+            let Some(row) = fleets
+                .iter()
+                .find(|f| same_name(&fp.fleet, text(&f["fleet"])))
+            else {
+                missing.push(fp.fleet.clone());
+                continue;
+            };
+            let fleet = text(&row["fleet"]).to_string();
+            if invasion_fleet
+                .as_deref()
+                .is_some_and(|f| same_name(f, &fleet))
             {
                 continue;
             }
-            let Some(current) = tf["mission"]["name"].as_str() else {
-                continue;
-            };
-            if current == "reserve" {
-                continue;
-            }
-            let mut holding: Vec<(GameHour, usize)> = Vec::new();
-            for (i, (key, m)) in fp.missions.iter().enumerate() {
-                if m["task_force"]
-                    .as_str()
-                    .is_some_and(|t| !same_name(t, &tname))
+            let assigned: Vec<(String, String)> = list(row, "assigned_regions")
+                .iter()
+                .map(|r| (text(&r["key"]).to_string(), text(&r["name"]).to_string()))
+                .collect();
+            let home = row["home_port"]["state_id"].as_i64();
+            for tf in list(row, "task_forces") {
+                let tname = text(&tf["task_force"]).to_string();
+                if tname.is_empty()
+                    || state.done.contains_key(&format!("nrep:{tname}"))
+                    || state.skipped(now, "navtf", &tname)
+                    || invasion_tfs.contains(&tname)
                 {
                     continue;
                 }
-                let since = format!("nwhen:{fleet}|{key}");
-                if when_holds(state, tools, &m["when"], now) == Truth::True {
-                    holding.push((*state.done.entry(since).or_insert(now), i));
-                } else {
-                    state.done.remove(&since);
-                }
-            }
-            let Some(i) = newest_holding(&holding) else { continue };
-            let (key, m) = fp.missions[i].clone();
-            let Some(mission) = m["mission"].as_str().filter(|s| !s.trim().is_empty()) else {
-                continue;
-            };
-            // the entry's sea regions first
-            let mut waiting = false;
-            for spec in list(&m, "regions") {
-                let Some((region, sid)) = region_spec(spec) else {
+                let Some(current) = tf["mission"]["name"].as_str() else {
                     continue;
                 };
-                let rkey = format!("{fleet}|{region}");
-                if assigned
-                    .iter()
-                    .any(|(k, n)| same_name(n, &region) || same_name(k, &region))
-                    || state.done.contains_key(&format!("nreg:{rkey}"))
-                {
+                if current == "reserve" {
                     continue;
                 }
-                if state.skipped(now, "nreg", &rkey) {
-                    waiting = true;
+                let mut holding: Vec<(GameHour, usize)> = Vec::new();
+                for (i, (key, m)) in fp.missions.iter().enumerate() {
+                    if m["task_force"]
+                        .as_str()
+                        .is_some_and(|t| !same_name(t, &tname))
+                    {
+                        continue;
+                    }
+                    let since = format!("nwhen:{fleet}|{key}");
+                    if when_holds(state, tools, &m["when"], now) == Truth::True {
+                        holding.push((*state.done.entry(since).or_insert(now), i));
+                    } else {
+                        state.done.remove(&since);
+                    }
+                }
+                // pass one: only the plan's own rows; the idle-training default waits for pass two
+                if !idle_pass {
+                    holding.retain(|(_, j)| fp.missions[*j].0 != IDLE_TRAINING);
+                }
+                let Some(i) = newest_holding(&holding) else { continue };
+                let (key, m) = fp.missions[i].clone();
+                let Some(mission) = m["mission"].as_str().filter(|s| !s.trim().is_empty()) else {
+                    continue;
+                };
+                // the entry's sea regions first
+                let mut waiting = false;
+                for spec in list(&m, "regions") {
+                    let Some((region, sid)) = region_spec(spec) else {
+                        continue;
+                    };
+                    let rkey = format!("{fleet}|{region}");
+                    if assigned
+                        .iter()
+                        .any(|(k, n)| same_name(n, &region) || same_name(k, &region))
+                        || state.done.contains_key(&format!("nreg:{rkey}"))
+                    {
+                        continue;
+                    }
+                    if state.skipped(now, "nreg", &rkey) {
+                        waiting = true;
+                        continue;
+                    }
+                    let Some(sid) = sid.or(m["state_id"].as_i64()).or(fp.state_id).or(home) else {
+                        note(
+                            state,
+                            "navy",
+                            format!("{fleet}: no coastal state for region {region}"),
+                        );
+                        waiting = true;
+                        continue;
+                    };
+                    let (ok, why) = state.act(
+                        tools,
+                        lease,
+                        "hoi4_fleet_region",
+                        json!({"fleet": fleet, "region": region, "state_id": sid}),
+                        "nr",
+                    )?;
+                    if ok || code(&why) == "already_assigned" {
+                        state.done.insert(format!("nreg:{rkey}"), now);
+                    } else if code(&why) == "region_not_found" {
+                        // The sea does not move: the same name from the same state is not searched
+                        // for again this year (each search holds the input for most of a minute).
+                        state.skip(now, "nreg", &rkey, 365 * DAY);
+                        wake(
+                            state,
+                            plan,
+                            now,
+                            json!(31),
+                            &format!("sea_region:{rkey}"),
+                            format!(
+                                "fleet {fleet}: sea region {region} was not found from state {sid}"
+                            ),
+                            json!({"fleet": fleet, "region": region, "state_id": sid, "refusal": why}),
+                        );
+                    } else {
+                        state.skip(now, "nreg", &rkey, 7 * DAY);
+                    }
+                    return Ok(Some(format!(
+                        "navy: {fleet} region {region} (from state {sid}): {ok} {why}"
+                    )));
+                }
+                if waiting {
                     continue;
                 }
-                let Some(sid) = sid.or(m["state_id"].as_i64()).or(fp.state_id).or(home) else {
+                // T160-3: below the plan's fuel reserve in a quiet period (no operation executing) a
+                // task force burns no fuel on its mission: it goes on hold (one order) and takes its
+                // mission again once the stock is back above the reserve or an operation executes;
+                // an entry with `fuel_exempt` (a convoy escort the plan needs) keeps sailing
+                if m["fuel_exempt"] != json!(true) && !plan["manage"]["fuel_reserve"].is_null() {
+                    let ratio = *fuel.get_or_insert_with(|| {
+                        tools
+                            .call("hoi4_resources", &json!({}))
+                            .ok()
+                            .and_then(|r| r["fuel"]["ratio"].as_f64())
+                    });
+                    if let Some(held) = super::plan_manage::fuel_reserve_hold(state, plan, ratio) {
+                        note(state, "navy_wait", format!("navy waits: {held}"));
+                        if current == "hold" || state.skipped(now, "navres", &tname) {
+                            continue;
+                        }
+                        state.skip(now, "navres", &tname, 7 * DAY);
+                        let (ok, why) = state.act(
+                            tools,
+                            lease,
+                            "hoi4_fleet_mission",
+                            json!({"task_force": tname, "mission": "hold"}),
+                            "nm",
+                        )?;
+                        if ok || code(&why) == "nothing_to_change" {
+                            let prefix = format!("nmis:{tname}:");
+                            state.done.retain(|k, _| !k.starts_with(&prefix));
+                        }
+                        return Ok(Some(format!(
+                            "navy: {tname} ({fleet}) {current} -> hold: {held}: {ok} {why}"
+                        )));
+                    }
+                }
+                if mission == "training" {
+                    // g141a (29 Nov 2026): six training task forces burned the fuel 0.80 -> 0.23 in
+                    // 183 peace days (zero by September) while the air training was held. Ships
+                    // train only while the stock stays above the plan's training floor; below it a
+                    // training task force is put on hold (one order) and none starts training until
+                    // the ratio is back at the resume level.
+                    let ratio = *fuel.get_or_insert_with(|| {
+                        tools
+                            .call("hoi4_resources", &json!({}))
+                            .ok()
+                            .and_then(|r| r["fuel"]["ratio"].as_f64())
+                    });
+                    let (floor, resume) = fleet_training_fuel(plan);
+                    let training = current == "training";
+                    if let Some(r) = ratio.filter(|r| *r < if training { floor } else { resume }) {
+                        state.skip(now, "navtf", &tname, 7 * DAY);
+                        let wait = format!(
+                            "fleet training waits for fuel: {r:.2} of capacity, below the {} \
+                             {:.2} (manage.fleet_training_fuel{}); {tname} ({fleet}) {}; checked \
+                             again in 7 days",
+                            if training {
+                                "training floor"
+                            } else {
+                                "resume level"
+                            },
+                            if training { floor } else { resume },
+                            if training {
+                                ""
+                            } else {
+                                " / fleet_training_resume"
+                            },
+                            if training {
+                                "goes on hold"
+                            } else {
+                                "is not sent to train"
+                            }
+                        );
+                        note(state, "navy_wait", wait);
+                        if !training {
+                            continue;
+                        }
+                        let (ok, why) = state.act(
+                            tools,
+                            lease,
+                            "hoi4_fleet_mission",
+                            json!({"task_force": tname, "mission": "hold"}),
+                            "nm",
+                        )?;
+                        if ok || code(&why) == "nothing_to_change" {
+                            let prefix = format!("nmis:{tname}:");
+                            state.done.retain(|k, _| !k.starts_with(&prefix));
+                        }
+                        return Ok(Some(format!(
+                            "navy: {tname} ({fleet}) training -> hold, fuel {r:.2} below the \
+                             training floor {floor:.2}: {ok} {why}"
+                        )));
+                    }
+                }
+                if current == mission {
+                    on_plan += 1;
+                    continue;
+                }
+                let once = format!("nmis:{tname}:{key}");
+                if current != "hold" && state.done.contains_key(&once) {
+                    continue;
+                }
+                if returning_for_repair(tf, current) {
+                    // The game's own repair-and-return (fleet repair priority, NNavy
+                    // REPAIR_AND_RETURN_PRIO_*) took a damaged task force off its mission: it sails
+                    // home on hold and takes no order until repaired (pp5, 17 Nov 2026: a U-boat
+                    // flotilla hit by training accidents went hold at sea at 91% and the training
+                    // order "did not change"; in port at 100% it trains again).
+                    state.skip(now, "navtf", &tname, 3 * DAY);
                     note(
                         state,
-                        "navy",
-                        format!("{fleet}: no coastal state for region {region}"),
+                        "navy_wait",
+                        format!(
+                            "{tname} ({fleet}): held for repairs (hold, strength {}%); its mission is \
+                             given once it is back at full strength",
+                            tf["strength_percent"]
+                                .as_f64()
+                                .map_or("?".into(), |v| format!("{v:.0}"))
+                        ),
                     );
-                    waiting = true;
                     continue;
-                };
+                }
+                if mission == "training" {
+                    // Exercises raise crews to the training maximum and no further; the game drops
+                    // the order of a task force whose every ship holds it (pr3b: 20 orders "did not
+                    // change"). Such a task force is left on its current mission with the reason.
+                    let (trained, crews) = training_crews(tools, &fleet, &tname);
+                    if trained == Some(true) {
+                        state.skip(now, "navtf", &tname, 60 * DAY);
+                        note(
+                            state,
+                            "navy_wait",
+                            format!(
+                                "{tname} ({fleet}): no exercise, every crew is at the training \
+                                 maximum ({crews}); checked again in 60 days"
+                            ),
+                        );
+                        continue;
+                    }
+                }
                 let (ok, why) = state.act(
                     tools,
                     lease,
-                    "hoi4_fleet_region",
-                    json!({"fleet": fleet, "region": region, "state_id": sid}),
-                    "nr",
+                    "hoi4_fleet_mission",
+                    json!({"task_force": tname, "mission": mission}),
+                    "nm",
                 )?;
-                if ok || code(&why) == "already_assigned" {
-                    state.done.insert(format!("nreg:{rkey}"), now);
-                } else if code(&why) == "region_not_found" {
-                    // The sea does not move: the same name from the same state is not searched
-                    // for again this year (each search holds the input for most of a minute).
-                    state.skip(now, "nreg", &rkey, 365 * DAY);
+                if ok || code(&why) == "nothing_to_change" {
+                    let prefix = format!("nmis:{tname}:");
+                    state.done.retain(|k, _| !k.starts_with(&prefix));
+                    state.done.insert(once, now);
+                } else if mission == "training" && code(&why) == "input_readback_failed" {
+                    // The game takes the exercise order and drops it at once when the task force
+                    // has nothing to train (pr3b, 17 Nov 2026: 20 orders "did not change", each
+                    // between short Verified spells). Two causes are known: crews at the training
+                    // maximum (checked before ordering) and the game's repair-and-return after
+                    // training accidents (pp5). Crews at the maximum rest 60 days; anything else
+                    // (ships repairing in port) is tried again in a week. The reason, with the
+                    // crews' experience and strength, goes to the notes and the wake.
+                    let (trained, crews) = training_crews(tools, &fleet, &tname);
+                    let days = if trained == Some(true) { 60 } else { 7 };
+                    state.skip(now, "navtf", &tname, days * DAY);
+                    let why_text = format!(
+                        "task force {tname} ({fleet}): the game drops the exercise order at once \
+                         ({}); {crews}; next try in {days} days",
+                        if trained == Some(true) {
+                            "crews at the exercise maximum"
+                        } else {
+                            "ships damaged by training accidents under repair, or crews at the maximum"
+                        }
+                    );
+                    note(state, "navy", why_text.clone());
                     wake(
                         state,
                         plan,
                         now,
                         json!(31),
-                        &format!("sea_region:{rkey}"),
-                        format!(
-                            "fleet {fleet}: sea region {region} was not found from state {sid}"
-                        ),
-                        json!({"fleet": fleet, "region": region, "state_id": sid, "refusal": why}),
+                        &format!("fleet_training:{tname}"),
+                        why_text,
+                        json!({"fleet": fleet, "task_force": tname, "mission": mission,
+                               "refusal": why, "crews": crews}),
                     );
-                } else {
-                    state.skip(now, "nreg", &rkey, 7 * DAY);
-                }
-                return Ok(Some(format!(
-                    "navy: {fleet} region {region} (from state {sid}): {ok} {why}"
-                )));
-            }
-            if waiting {
-                continue;
-            }
-            // T160-3: below the plan's fuel reserve in a quiet period (no operation executing) a
-            // task force burns no fuel on its mission: it goes on hold (one order) and takes its
-            // mission again once the stock is back above the reserve or an operation executes;
-            // an entry with `fuel_exempt` (a convoy escort the plan needs) keeps sailing
-            if m["fuel_exempt"] != json!(true) && !plan["manage"]["fuel_reserve"].is_null() {
-                let ratio = *fuel.get_or_insert_with(|| {
-                    tools
-                        .call("hoi4_resources", &json!({}))
-                        .ok()
-                        .and_then(|r| r["fuel"]["ratio"].as_f64())
-                });
-                if let Some(held) = super::plan_manage::fuel_reserve_hold(state, plan, ratio) {
-                    note(state, "navy_wait", format!("navy waits: {held}"));
-                    if current == "hold" || state.skipped(now, "navres", &tname) {
-                        continue;
-                    }
-                    state.skip(now, "navres", &tname, 7 * DAY);
-                    let (ok, why) = state.act(
-                        tools,
-                        lease,
-                        "hoi4_fleet_mission",
-                        json!({"task_force": tname, "mission": "hold"}),
-                        "nm",
-                    )?;
-                    if ok || code(&why) == "nothing_to_change" {
-                        let prefix = format!("nmis:{tname}:");
-                        state.done.retain(|k, _| !k.starts_with(&prefix));
-                    }
-                    return Ok(Some(format!(
-                        "navy: {tname} ({fleet}) {current} -> hold: {held}: {ok} {why}"
-                    )));
-                }
-            }
-            if mission == "training" {
-                // g141a (29 Nov 2026): six training task forces burned the fuel 0.80 -> 0.23 in
-                // 183 peace days (zero by September) while the air training was held. Ships
-                // train only while the stock stays above the plan's training floor; below it a
-                // training task force is put on hold (one order) and none starts training until
-                // the ratio is back at the resume level.
-                let ratio = *fuel.get_or_insert_with(|| {
-                    tools
-                        .call("hoi4_resources", &json!({}))
-                        .ok()
-                        .and_then(|r| r["fuel"]["ratio"].as_f64())
-                });
-                let (floor, resume) = fleet_training_fuel(plan);
-                let training = current == "training";
-                if let Some(r) = ratio.filter(|r| *r < if training { floor } else { resume }) {
-                    state.skip(now, "navtf", &tname, 7 * DAY);
-                    let wait = format!(
-                        "fleet training waits for fuel: {r:.2} of capacity, below the {} \
-                         {:.2} (manage.fleet_training_fuel{}); {tname} ({fleet}) {}; checked \
-                         again in 7 days",
-                        if training {
-                            "training floor"
-                        } else {
-                            "resume level"
-                        },
-                        if training { floor } else { resume },
-                        if training {
-                            ""
-                        } else {
-                            " / fleet_training_resume"
-                        },
-                        if training {
-                            "goes on hold"
-                        } else {
-                            "is not sent to train"
-                        }
-                    );
-                    note(state, "navy_wait", wait);
-                    if !training {
-                        continue;
-                    }
-                    let (ok, why) = state.act(
-                        tools,
-                        lease,
-                        "hoi4_fleet_mission",
-                        json!({"task_force": tname, "mission": "hold"}),
-                        "nm",
-                    )?;
-                    if ok || code(&why) == "nothing_to_change" {
-                        let prefix = format!("nmis:{tname}:");
-                        state.done.retain(|k, _| !k.starts_with(&prefix));
-                    }
-                    return Ok(Some(format!(
-                        "navy: {tname} ({fleet}) training -> hold, fuel {r:.2} below the \
-                         training floor {floor:.2}: {ok} {why}"
-                    )));
-                }
-            }
-            if current == mission {
-                on_plan += 1;
-                continue;
-            }
-            let once = format!("nmis:{tname}:{key}");
-            if current != "hold" && state.done.contains_key(&once) {
-                continue;
-            }
-            if returning_for_repair(tf, current) {
-                // The game's own repair-and-return (fleet repair priority, NNavy
-                // REPAIR_AND_RETURN_PRIO_*) took a damaged task force off its mission: it sails
-                // home on hold and takes no order until repaired (pp5, 17 Nov 2026: a U-boat
-                // flotilla hit by training accidents went hold at sea at 91% and the training
-                // order "did not change"; in port at 100% it trains again).
-                state.skip(now, "navtf", &tname, 3 * DAY);
-                note(
-                    state,
-                    "navy_wait",
-                    format!(
-                        "{tname} ({fleet}): held for repairs (hold, strength {}%); its mission is \
-                         given once it is back at full strength",
-                        tf["strength_percent"]
-                            .as_f64()
-                            .map_or("?".into(), |v| format!("{v:.0}"))
-                    ),
-                );
-                continue;
-            }
-            if mission == "training" {
-                // Exercises raise crews to the training maximum and no further; the game drops
-                // the order of a task force whose every ship holds it (pr3b: 20 orders "did not
-                // change"). Such a task force is left on its current mission with the reason.
-                let (trained, crews) = training_crews(tools, &fleet, &tname);
-                if trained == Some(true) {
-                    state.skip(now, "navtf", &tname, 60 * DAY);
-                    note(
-                        state,
-                        "navy_wait",
-                        format!(
-                            "{tname} ({fleet}): no exercise, every crew is at the training \
-                             maximum ({crews}); checked again in 60 days"
-                        ),
-                    );
-                    continue;
-                }
-            }
-            let (ok, why) = state.act(
-                tools,
-                lease,
-                "hoi4_fleet_mission",
-                json!({"task_force": tname, "mission": mission}),
-                "nm",
-            )?;
-            if ok || code(&why) == "nothing_to_change" {
-                let prefix = format!("nmis:{tname}:");
-                state.done.retain(|k, _| !k.starts_with(&prefix));
-                state.done.insert(once, now);
-            } else if mission == "training" && code(&why) == "input_readback_failed" {
-                // The game takes the exercise order and drops it at once when the task force
-                // has nothing to train (pr3b, 17 Nov 2026: 20 orders "did not change", each
-                // between short Verified spells). Two causes are known: crews at the training
-                // maximum (checked before ordering) and the game's repair-and-return after
-                // training accidents (pp5). Crews at the maximum rest 60 days; anything else
-                // (ships repairing in port) is tried again in a week. The reason, with the
-                // crews' experience and strength, goes to the notes and the wake.
-                let (trained, crews) = training_crews(tools, &fleet, &tname);
-                let days = if trained == Some(true) { 60 } else { 7 };
-                state.skip(now, "navtf", &tname, days * DAY);
-                let why_text = format!(
-                    "task force {tname} ({fleet}): the game drops the exercise order at once \
-                     ({}); {crews}; next try in {days} days",
-                    if trained == Some(true) {
-                        "crews at the exercise maximum"
-                    } else {
-                        "ships damaged by training accidents under repair, or crews at the maximum"
-                    }
-                );
-                note(state, "navy", why_text.clone());
-                wake(
-                    state,
-                    plan,
-                    now,
-                    json!(31),
-                    &format!("fleet_training:{tname}"),
-                    why_text,
-                    json!({"fleet": fleet, "task_force": tname, "mission": mission,
-                           "refusal": why, "crews": crews}),
-                );
-            } else if code(&why) == "invalid_gui" {
-                // g141a (29 Nov 2026): the fleet panel's list did not match the task force
-                // (a sixth row) and the same order was refused four times: the panel does not
-                // change in a few days, so the task force rests a month and the plan is told.
-                state.skip(now, "navtf", &tname, 30 * DAY);
-                wake(
-                    state,
-                    plan,
-                    now,
-                    json!(31),
-                    &format!("fleet_mission:{tname}"),
-                    format!(
-                        "task force {tname} ({fleet}) cannot take {mission}: {why}; next try in \
-                         30 days"
-                    ),
-                    json!({"fleet": fleet, "task_force": tname, "mission": mission, "refusal": why}),
-                );
-            } else {
-                state.skip(now, "navtf", &tname, 3 * DAY);
-                if matches!(code(&why), "no_assigned_region" | "mission_unavailable") {
+                } else if code(&why) == "invalid_gui" {
+                    // g141a (29 Nov 2026): the fleet panel's list did not match the task force
+                    // (a sixth row) and the same order was refused four times: the panel does not
+                    // change in a few days, so the task force rests a month and the plan is told.
+                    state.skip(now, "navtf", &tname, 30 * DAY);
                     wake(
                         state,
                         plan,
                         now,
                         json!(31),
                         &format!("fleet_mission:{tname}"),
-                        format!("task force {tname} ({fleet}) cannot take {mission}: {why}"),
+                        format!(
+                            "task force {tname} ({fleet}) cannot take {mission}: {why}; next try in \
+                             30 days"
+                        ),
                         json!({"fleet": fleet, "task_force": tname, "mission": mission, "refusal": why}),
                     );
+                } else {
+                    state.skip(now, "navtf", &tname, 3 * DAY);
+                    if matches!(code(&why), "no_assigned_region" | "mission_unavailable") {
+                        wake(
+                            state,
+                            plan,
+                            now,
+                            json!(31),
+                            &format!("fleet_mission:{tname}"),
+                            format!("task force {tname} ({fleet}) cannot take {mission}: {why}"),
+                            json!({"fleet": fleet, "task_force": tname, "mission": mission, "refusal": why}),
+                        );
+                    }
                 }
+                return Ok(Some(format!(
+                    "navy: {tname} ({fleet}) {current} -> {mission}: {ok} {why}"
+                )));
             }
-            return Ok(Some(format!(
-                "navy: {tname} ({fleet}) {current} -> {mission}: {ok} {why}"
-            )));
         }
     }
+    // 4. a task force no planned mission covers (engineer 102, 28 Nov 2026: task forces of fleets
+    // the plan does not name sat on hold through the war)
+    if let Some(line) = composition_mission(
+        state,
+        tools,
+        cfg,
+        fleets,
+        invasion_fleet.as_deref(),
+        lease,
+        now,
+    )? {
+        return Ok(Some(line));
+    }
+    state.skip(now, "mnavy", "x", 3 * DAY);
+    let mut line = format!("{on_plan} task force(s) on their planned mission");
+    if !missing.is_empty() {
+        line.push_str(&format!("; fleets not found: {}", missing.join(", ")));
+    }
+    note(state, "navy", line);
+    Ok(None)
+}
+
+/// Steps 1b, 2 and 2b of navy_step: the task-force shape and the admirals, once the plan's due
+/// fleet rows have had the turn.
+fn navy_housekeeping(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    fleets: &[Value],
+    invasion_fleet: &Option<String>,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let empty = json!({});
+    let cfg = if plan["navy"].is_object() { &plan["navy"] } else { &empty };
     // 1b. task-force shape: assign, merge, split, reserve
     if let Some(line) = fleet_shape(
         state,
@@ -5252,25 +5305,6 @@ fn navy_step(
         }
         note(state, "admiral_assignable", line);
     }
-    // 4. a task force no planned mission covers (engineer 102, 28 Nov 2026: task forces of fleets
-    // the plan does not name sat on hold through the war)
-    if let Some(line) = composition_mission(
-        state,
-        tools,
-        cfg,
-        fleets,
-        invasion_fleet.as_deref(),
-        lease,
-        now,
-    )? {
-        return Ok(Some(line));
-    }
-    state.skip(now, "mnavy", "x", 3 * DAY);
-    let mut line = format!("{on_plan} task force(s) on their planned mission");
-    if !missing.is_empty() {
-        line.push_str(&format!("; fleets not found: {}", missing.join(", ")));
-    }
-    note(state, "navy", line);
     Ok(None)
 }
 
