@@ -299,7 +299,7 @@ mod tests {
                 let mut arb = Arbiter::default();
                 arb.offer(ans.intents.clone(), "defence", &a, hour);
                 front_moves += arb.intents.keys().filter(|d| a.front.contains_key(*d)).count();
-                for (_, (_, c)) in arb.intents.iter() {
+                for (_, c) in arb.intents.values() {
                     guarded.insert(c.clone());
                 }
                 short += ans.records.iter().filter(|r| r["chosen"] == "deferred" && r["kept_front"].as_u64().unwrap_or(0) > 0).count();
