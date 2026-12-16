@@ -196,7 +196,7 @@ pub struct Ledger {
     /// orders the core or the route dropped (no answer from the game), retried from the next
     /// picture: key -> (game day, retries that day)
     pub retried: BTreeMap<String, (GameHour, u32)>,
-    /// rows of those retries, drained into the lane's records each hour
+    /// rows of those retries and of the army execute check, drained into the lane's records each hour
     pub retry_rows: Vec<Value>,
     /// divisions withdrawn to recover (division id -> hour)
     pub recovering: BTreeMap<String, GameHour>,
@@ -231,6 +231,9 @@ pub struct Ledger {
     pub group_objective: BTreeMap<String, StateId>,
     /// group -> the execute gate's last sample (hour, divisions on the line, own border states)
     pub gate: BTreeMap<String, (GameHour, u32, usize)>,
+    /// army -> the army execute check's last `army_execute_check` row (hour, cause): a refusal
+    /// is written once a game day per army, and at once when its cause changes
+    pub army_check: BTreeMap<String, (GameHour, String)>,
     /// group -> the attack's day (start hour, attacking battles seen, hours executing, hours
     /// with an attacking battle, the enemy's surrender progress at the day's start)
     pub attack_day: BTreeMap<String, AttackDay>,
@@ -1110,17 +1113,36 @@ pub fn control_with(
         if war.is_empty() {
             continue;
         }
+        // THE ALLOCATION'S ATTACK IS JUDGED WHERE IT IS FUNDED (a live campaign: spearheads of
+        // 20-46 divisions funded on the enemy's open states in 800 of 996 rows, and the army
+        // check averaged them with every fortified stretch the army also stood on, never passed,
+        // and recorded nothing for 142 days): the odds and supply of the war segments the army's
+        // attack-task divisions are given; every war segment only when none is
+        let aimed: BTreeSet<&str> = army.divs.iter().filter_map(|i| match a.task.get(&w.divs[*i].id) {
+            Some(Task::Attack(k)) => Some(k.as_str()),
+            _ => None,
+        }).collect();
+        let attacking = !aimed.is_empty();
+        let on_aim: Vec<usize> = (0..m.segments.len()).filter(|s| m.segments[*s].relation == super::front::Relation::War && aimed.contains(m.segments[*s].key.as_str())).collect();
+        let war = if on_aim.is_empty() { war } else { on_aim };
         let odds = war.iter().map(|s| m.segments[*s].attack.p).sum::<f64>() / war.len() as f64;
         let supply = war.iter().filter_map(|s| m.segments[*s].own_supply).fold(1.0, f64::min);
-        let attacking = army.divs.iter().any(|i| matches!(a.task.get(&w.divs[*i].id), Some(Task::Attack(_))));
         let was = ledger.executing.get(&army.name).copied().unwrap_or(army.executing);
-        let want = if !attacking {
-            was
-        } else if was {
-            odds >= p.stop_odds && supply >= p.stop_supply
-        } else {
-            odds >= p.stop_odds + p.band && supply >= p.stop_supply + p.band
-        };
+        let (odds_line, supply_line) = if was { (p.stop_odds, p.stop_supply) } else { (p.stop_odds + p.band, p.stop_supply + p.band) };
+        let want = if !attacking { was } else { odds >= odds_line && supply >= supply_line };
+        // every refusal of an attack is a decision row with its reason
+        if attacking && !want {
+            let short: Vec<&str> = [(odds < odds_line, "odds"), (supply < supply_line, "supply")].into_iter().filter(|(on, _)| *on).map(|(_, x)| x).collect();
+            let cause = format!("{}:{}", short.join("+"), (odds * 10.0).round());
+            let due = ledger.army_check.get(&army.name).is_none_or(|(h, c)| *c != cause || hour - h >= super::core_draft::DAY);
+            if due {
+                ledger.army_check.insert(army.name.clone(), (hour, cause));
+                let keys: Vec<&str> = war.iter().map(|s| m.segments[*s].key.as_str()).collect();
+                ledger.retry_rows.push(json!({"kind": "army_execute_check", "army": army.name, "hour": hour, "chosen": if was { "stop" } else { "hold" },
+                    "value": {"odds": odds, "odds_line": odds_line, "supply": supply, "supply_line": supply_line}, "segments": keys,
+                    "reason": format!("its attack-task divisions' war segments judge {} under the line (odds {odds:.2} vs {odds_line:.2}, supply {supply:.2} vs {supply_line:.2})", short.join(" and "))}));
+            }
+        }
         if want != army.executing {
             let key = format!("army:{}|execute|{want}|plan:{plan_id}", army.name);
             let cause = format!("odds {:.2} supply {:.2} on {} segments", odds, supply, war.len());
@@ -1469,6 +1491,39 @@ mod tests {
         // the same picture again: not resent
         let c2 = go(&r, &OpIntents::new(), &mut l, 2);
         assert!(c2.orders.iter().all(|o| o.args.get("execute").is_none()));
+        // every refusal is a decision row with its reason, once a day per army and cause
+        let rows: Vec<&Value> = l.retry_rows.iter().filter(|x| x["kind"] == "army_execute_check").collect();
+        assert!(!rows.is_empty() && rows.iter().all(|x| x["reason"].as_str().unwrap().contains("odds")), "{rows:?}");
+        let n = rows.len();
+        let _ = go(&r, &OpIntents::new(), &mut l, 3);
+        assert_eq!(l.retry_rows.iter().filter(|x| x["kind"] == "army_execute_check").count(), n, "same cause within the day: no second row");
+        let _ = go(&r, &OpIntents::new(), &mut l, 3 + crate::exec_units::core_draft::DAY);
+        assert!(l.retry_rows.iter().filter(|x| x["kind"] == "army_execute_check").count() > n, "a day on: written again");
+    }
+
+    /// Campaign 8 (audit fault 3): the allocation funded spearheads on the enemy's open states,
+    /// but the army check averaged every war segment its divisions stood on (a fortified stretch
+    /// beside) and never executed. The check judges the segments its attack tasks are given.
+    #[test]
+    fn the_army_check_judges_the_odds_where_its_attack_is_funded() {
+        let mut w = synth::line(2, 24, 30.0);
+        for d in w.divs.iter_mut() {
+            d.in_combat = false;
+            d.org = 1.0;
+        }
+        // the second enemy state is empty: its segment is open, the first one hopeless
+        w.states.get_mut(&1002).unwrap().enemy_divs = Some(0.0);
+        let mut r = setup(w);
+        let open: Vec<String> = r.m.segments.iter().filter(|g| g.enemy_states.contains(&1002) && !g.enemy_states.contains(&1001)).map(|g| g.key.clone()).collect();
+        assert!(!open.is_empty(), "{:?}", r.m.segments.iter().map(|g| (&g.key, &g.enemy_states)).collect::<Vec<_>>());
+        // every division attacks the open segment (the allocation's funded spearhead)
+        for t in r.a.task.values_mut() {
+            *t = Task::Attack(open[0].clone());
+        }
+        let mut l = Ledger::default();
+        let c = go(&r, &OpIntents::new(), &mut l, 1);
+        assert!(c.orders.iter().all(|o| o.args["execute"] != false), "{:?} {:?}", c.orders, l.retry_rows);
+        assert!(!l.retry_rows.iter().any(|x| x["kind"] == "army_execute_check"), "{:?}", l.retry_rows);
     }
 
     #[test]
