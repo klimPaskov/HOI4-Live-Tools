@@ -4703,215 +4703,10 @@ fn navy_step(
             share * 100.0
         )));
     }
-    // 1b. task-force shape: assign, merge, split, reserve
-    if let Some(line) = fleet_shape(
-        state,
-        tools,
-        cfg,
-        fleets,
-        invasion_fleet.as_deref(),
-        lease,
-        now,
-    )? {
-        return Ok(Some(line));
-    }
-    // 2. admirals, once per fleet, never moved from another fleet
-    for (fleet, admiral) in admiral_plans(cfg) {
-        let Some(row) = fleets.iter().find(|f| same_name(&fleet, text(&f["fleet"]))) else {
-            continue;
-        };
-        let name = text(&row["fleet"]).to_string();
-        let key = format!("nadm:{name}");
-        if state.done.contains_key(&key) || state.skipped(now, "nadm", &name) {
-            continue;
-        }
-        if row["admiral"]
-            .as_str()
-            .is_some_and(|a| !a.trim().is_empty())
-        {
-            state.done.insert(key, now);
-            continue;
-        }
-        if let Some(other) = fleets.iter().find(|f| {
-            text(&f["fleet"]) != name
-                && f["admiral"]
-                    .as_str()
-                    .is_some_and(|a| same_name(a, &admiral))
-        }) {
-            let other = text(&other["fleet"]).to_string();
-            state.skip(now, "nadm", &name, 30 * DAY);
-            wake(
-                state,
-                plan,
-                now,
-                json!(31),
-                &format!("admiral:{name}"),
-                format!("fleet {name}: the planned admiral {admiral} leads {other}; he is not moved (no reassignment churn)"),
-                json!({"fleet": name, "admiral": admiral, "leads": other}),
-            );
-            continue;
-        }
-        let (ok, why) = state.act(
-            tools,
-            lease,
-            "hoi4_fleet_admiral",
-            json!({"fleet": name, "admiral": admiral}),
-            "na",
-        )?;
-        if ok || code(&why) == "nothing_to_change" {
-            state.done.insert(key, now);
-        } else if code(&why) == "unknown_commander" {
-            state.skip(now, "nadm", &name, 30 * DAY);
-            wake(
-                state,
-                plan,
-                now,
-                json!(31),
-                &format!("admiral:{name}"),
-                format!("fleet {name}: no admiral {admiral} is offered"),
-                json!({"fleet": name, "admiral": admiral, "refusal": why}),
-            );
-        } else {
-            state.skip(now, "nadm", &name, 7 * DAY);
-        }
-        return Ok(Some(format!(
-            "navy: admiral {admiral} -> {name}: {ok} {why}"
-        )));
-    }
-    // 2b. a fleet with no admiral that the plan does not name (the shape step founds fleets:
-    // pr3b, 17 Nov 2026, "German Reich Flotta 1" kept the admiral_assignable alert open): the
-    // most skilled admiral its commander list offers who leads no fleet and is planned for none,
-    // once (no reassignment churn).
-    let planned = admiral_plans(cfg);
-    // The reserve fleet has no admiral slot: the tool refuses it every time (g17a, 17 Nov 2026:
-    // "German Reich Flotta 1", reserve_fleet x8 until the ledger gave up).
-    let reserve = reserve_fleet(fleets);
-    let mut none_offered: Vec<String> = Vec::new();
-    for row in fleets {
-        let name = text(&row["fleet"]).to_string();
-        if name.trim().is_empty()
-            || reserve.is_some_and(|r| same_name(r, &name))
-            || row["admiral"]
-                .as_str()
-                .is_some_and(|a| !a.trim().is_empty())
-            || planned.iter().any(|(f, _)| same_name(f, &name))
-            || invasion_fleet
-                .as_deref()
-                .is_some_and(|f| same_name(f, &name))
-        {
-            continue;
-        }
-        let key = format!("nadmfree:{name}");
-        if state.done.contains_key(&key) || state.skipped(now, "nadmfree", &name) {
-            continue;
-        }
-        state.skip(now, "nadmfree", &name, 30 * DAY);
-        let busy: Vec<String> = fleets
-            .iter()
-            .filter_map(|f| f["admiral"].as_str())
-            .map(String::from)
-            .chain(planned.iter().map(|(_, a)| a.clone()))
-            .collect();
-        let Ok(offered) = tools.call(
-            "hoi4_fleet_admiral",
-            &json!({"fleet": name, "list": true,
-                    "request_id": format!("plan-nal-{}-{}", name.len(), now), "lease_token": lease}),
-        ) else {
-            continue;
-        };
-        let best = list(&offered, "admirals")
-            .iter()
-            .filter(|a| !text(&a["name"]).is_empty())
-            .filter(|a| !busy.iter().any(|b| same_name(b, text(&a["name"]))))
-            .max_by(|a, b| {
-                a["skill"]
-                    .as_f64()
-                    .unwrap_or(0.0)
-                    .total_cmp(&b["skill"].as_f64().unwrap_or(0.0))
-            })
-            .map(|a| text(&a["name"]).to_string());
-        let Some(admiral) = best else {
-            none_offered.push(name);
-            continue;
-        };
-        let (ok, why) = state.act(
-            tools,
-            lease,
-            "hoi4_fleet_admiral",
-            json!({"fleet": name, "admiral": admiral}),
-            "na",
-        )?;
-        if ok || code(&why) == "nothing_to_change" {
-            state.done.insert(key, now);
-        } else if code(&why) == "reserve_fleet" {
-            // read as a real fleet but the game calls it the reserve: never again
-            state.done.insert(key, now);
-        }
-        return Ok(Some(format!(
-            "navy: free admiral {admiral} -> {name} (the plan names none): {ok} {why}"
-        )));
-    }
-    // the admiral_assignable alert's reason (plan_manage.rs alerts): each fleet's admiral, or
-    // why it has none
-    let admirals: Vec<String> = fleets
-        .iter()
-        .filter(|row| !text(&row["fleet"]).trim().is_empty())
-        .map(|row| {
-            let name = text(&row["fleet"]);
-            match row["admiral"].as_str().filter(|a| !a.trim().is_empty()) {
-                Some(a) => format!("{name}: {a}"),
-                None if reserve.is_some_and(|r| same_name(r, name)) => {
-                    format!("{name}: the reserve fleet, no admiral slot")
-                }
-                None if invasion_fleet
-                    .as_deref()
-                    .is_some_and(|f| same_name(f, name)) =>
-                {
-                    format!("{name}: the invasion fleet, its admiral comes with the invasion")
-                }
-                None if none_offered.iter().any(|f| f.as_str() == name) => {
-                    format!("{name}: no admiral offered who leads no fleet and is planned for none")
-                }
-                None => format!(
-                    "{name}: none yet (the planned or best free admiral is tried again within \
-                     30 days)"
-                ),
-            }
-        })
-        .collect();
-    if !admirals.is_empty() {
-        // Every fleet that can take an admiral has one: say so, the alert then rests on the
-        // reserve fleet or on admirals with no fleet (g17b, 17 Nov 2026: open 724 days with
-        // every fleet listed as led).
-        let all_led = fleets.iter().all(|row| {
-            let name = text(&row["fleet"]);
-            name.trim().is_empty()
-                || row["admiral"]
-                    .as_str()
-                    .is_some_and(|a| !a.trim().is_empty())
-                || reserve.is_some_and(|r| same_name(r, name))
-        });
-        let mut line = admirals.join("; ");
-        if all_led {
-            // The game's alert is the naval headquarters' own (alert_headquarter_admiral: "Assign
-            // an admiral to increase effectiveness of Task Forces operating within the range of
-            // Naval Headquarters"): a headquarters building takes admirals of its own (up to the
-            // define MAX_ADMIRAL_HEADQUARTER_ASSIGNMENTS), and a led fleet never closes it
-            // (g92a, 27 Nov 2026: open 150.8 days). The game's command is found (engineer 102,
-            // 28 Nov: CAssignAdmiralToNavyHeadquarter, module op navyhq.admiral, its family off
-            // until it passes live); the headquarters read it needs (the country's headquarters
-            // items and the admirals they hold) is not built, and no mouse path is known, so the
-            // lane names the gap.
-            line.push_str(
-                "; every fleet that takes an admiral has one: the alert is a naval headquarters \
-                 without an admiral (the game's alert_headquarter_admiral), which no tool fills \
-                 yet (gap navy.hq_admiral: the game's command navyhq.admiral is found and off \
-                 until passed live; the headquarters read is missing); leave it open, it is a \
-                 tool gap, not a lane choice",
-            );
-        }
-        note(state, "admiral_assignable", line);
-    }
+    // THE PLAN'S FLEET ROWS GO BEFORE THE HOUSEKEEPING (LW-DENNOR 1940.03, f5fd782b: the
+    // navy's three turns in 57 game days went to shape and admiral orders, one a turn, and the
+    // Weser route rows never sailed): a mission row that holds (a war declared) sends its
+    // regions and mission first; the shape and the admirals follow once the fleets are on plan.
     // 3. regions, then the planned mission per task force
     let mut on_plan = 0;
     let mut missing: Vec<String> = Vec::new();
@@ -5247,6 +5042,215 @@ fn navy_step(
                 "navy: {tname} ({fleet}) {current} -> {mission}: {ok} {why}"
             )));
         }
+    }
+    // 1b. task-force shape: assign, merge, split, reserve
+    if let Some(line) = fleet_shape(
+        state,
+        tools,
+        cfg,
+        fleets,
+        invasion_fleet.as_deref(),
+        lease,
+        now,
+    )? {
+        return Ok(Some(line));
+    }
+    // 2. admirals, once per fleet, never moved from another fleet
+    for (fleet, admiral) in admiral_plans(cfg) {
+        let Some(row) = fleets.iter().find(|f| same_name(&fleet, text(&f["fleet"]))) else {
+            continue;
+        };
+        let name = text(&row["fleet"]).to_string();
+        let key = format!("nadm:{name}");
+        if state.done.contains_key(&key) || state.skipped(now, "nadm", &name) {
+            continue;
+        }
+        if row["admiral"]
+            .as_str()
+            .is_some_and(|a| !a.trim().is_empty())
+        {
+            state.done.insert(key, now);
+            continue;
+        }
+        if let Some(other) = fleets.iter().find(|f| {
+            text(&f["fleet"]) != name
+                && f["admiral"]
+                    .as_str()
+                    .is_some_and(|a| same_name(a, &admiral))
+        }) {
+            let other = text(&other["fleet"]).to_string();
+            state.skip(now, "nadm", &name, 30 * DAY);
+            wake(
+                state,
+                plan,
+                now,
+                json!(31),
+                &format!("admiral:{name}"),
+                format!("fleet {name}: the planned admiral {admiral} leads {other}; he is not moved (no reassignment churn)"),
+                json!({"fleet": name, "admiral": admiral, "leads": other}),
+            );
+            continue;
+        }
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_fleet_admiral",
+            json!({"fleet": name, "admiral": admiral}),
+            "na",
+        )?;
+        if ok || code(&why) == "nothing_to_change" {
+            state.done.insert(key, now);
+        } else if code(&why) == "unknown_commander" {
+            state.skip(now, "nadm", &name, 30 * DAY);
+            wake(
+                state,
+                plan,
+                now,
+                json!(31),
+                &format!("admiral:{name}"),
+                format!("fleet {name}: no admiral {admiral} is offered"),
+                json!({"fleet": name, "admiral": admiral, "refusal": why}),
+            );
+        } else {
+            state.skip(now, "nadm", &name, 7 * DAY);
+        }
+        return Ok(Some(format!(
+            "navy: admiral {admiral} -> {name}: {ok} {why}"
+        )));
+    }
+    // 2b. a fleet with no admiral that the plan does not name (the shape step founds fleets:
+    // pr3b, 17 Nov 2026, "German Reich Flotta 1" kept the admiral_assignable alert open): the
+    // most skilled admiral its commander list offers who leads no fleet and is planned for none,
+    // once (no reassignment churn).
+    let planned = admiral_plans(cfg);
+    // The reserve fleet has no admiral slot: the tool refuses it every time (g17a, 17 Nov 2026:
+    // "German Reich Flotta 1", reserve_fleet x8 until the ledger gave up).
+    let reserve = reserve_fleet(fleets);
+    let mut none_offered: Vec<String> = Vec::new();
+    for row in fleets {
+        let name = text(&row["fleet"]).to_string();
+        if name.trim().is_empty()
+            || reserve.is_some_and(|r| same_name(r, &name))
+            || row["admiral"]
+                .as_str()
+                .is_some_and(|a| !a.trim().is_empty())
+            || planned.iter().any(|(f, _)| same_name(f, &name))
+            || invasion_fleet
+                .as_deref()
+                .is_some_and(|f| same_name(f, &name))
+        {
+            continue;
+        }
+        let key = format!("nadmfree:{name}");
+        if state.done.contains_key(&key) || state.skipped(now, "nadmfree", &name) {
+            continue;
+        }
+        state.skip(now, "nadmfree", &name, 30 * DAY);
+        let busy: Vec<String> = fleets
+            .iter()
+            .filter_map(|f| f["admiral"].as_str())
+            .map(String::from)
+            .chain(planned.iter().map(|(_, a)| a.clone()))
+            .collect();
+        let Ok(offered) = tools.call(
+            "hoi4_fleet_admiral",
+            &json!({"fleet": name, "list": true,
+                    "request_id": format!("plan-nal-{}-{}", name.len(), now), "lease_token": lease}),
+        ) else {
+            continue;
+        };
+        let best = list(&offered, "admirals")
+            .iter()
+            .filter(|a| !text(&a["name"]).is_empty())
+            .filter(|a| !busy.iter().any(|b| same_name(b, text(&a["name"]))))
+            .max_by(|a, b| {
+                a["skill"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .total_cmp(&b["skill"].as_f64().unwrap_or(0.0))
+            })
+            .map(|a| text(&a["name"]).to_string());
+        let Some(admiral) = best else {
+            none_offered.push(name);
+            continue;
+        };
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_fleet_admiral",
+            json!({"fleet": name, "admiral": admiral}),
+            "na",
+        )?;
+        if ok || code(&why) == "nothing_to_change" {
+            state.done.insert(key, now);
+        } else if code(&why) == "reserve_fleet" {
+            // read as a real fleet but the game calls it the reserve: never again
+            state.done.insert(key, now);
+        }
+        return Ok(Some(format!(
+            "navy: free admiral {admiral} -> {name} (the plan names none): {ok} {why}"
+        )));
+    }
+    // the admiral_assignable alert's reason (plan_manage.rs alerts): each fleet's admiral, or
+    // why it has none
+    let admirals: Vec<String> = fleets
+        .iter()
+        .filter(|row| !text(&row["fleet"]).trim().is_empty())
+        .map(|row| {
+            let name = text(&row["fleet"]);
+            match row["admiral"].as_str().filter(|a| !a.trim().is_empty()) {
+                Some(a) => format!("{name}: {a}"),
+                None if reserve.is_some_and(|r| same_name(r, name)) => {
+                    format!("{name}: the reserve fleet, no admiral slot")
+                }
+                None if invasion_fleet
+                    .as_deref()
+                    .is_some_and(|f| same_name(f, name)) =>
+                {
+                    format!("{name}: the invasion fleet, its admiral comes with the invasion")
+                }
+                None if none_offered.iter().any(|f| f.as_str() == name) => {
+                    format!("{name}: no admiral offered who leads no fleet and is planned for none")
+                }
+                None => format!(
+                    "{name}: none yet (the planned or best free admiral is tried again within \
+                     30 days)"
+                ),
+            }
+        })
+        .collect();
+    if !admirals.is_empty() {
+        // Every fleet that can take an admiral has one: say so, the alert then rests on the
+        // reserve fleet or on admirals with no fleet (g17b, 17 Nov 2026: open 724 days with
+        // every fleet listed as led).
+        let all_led = fleets.iter().all(|row| {
+            let name = text(&row["fleet"]);
+            name.trim().is_empty()
+                || row["admiral"]
+                    .as_str()
+                    .is_some_and(|a| !a.trim().is_empty())
+                || reserve.is_some_and(|r| same_name(r, name))
+        });
+        let mut line = admirals.join("; ");
+        if all_led {
+            // The game's alert is the naval headquarters' own (alert_headquarter_admiral: "Assign
+            // an admiral to increase effectiveness of Task Forces operating within the range of
+            // Naval Headquarters"): a headquarters building takes admirals of its own (up to the
+            // define MAX_ADMIRAL_HEADQUARTER_ASSIGNMENTS), and a led fleet never closes it
+            // (g92a, 27 Nov 2026: open 150.8 days). The game's command is found (engineer 102,
+            // 28 Nov: CAssignAdmiralToNavyHeadquarter, module op navyhq.admiral, its family off
+            // until it passes live); the headquarters read it needs (the country's headquarters
+            // items and the admirals they hold) is not built, and no mouse path is known, so the
+            // lane names the gap.
+            line.push_str(
+                "; every fleet that takes an admiral has one: the alert is a naval headquarters \
+                 without an admiral (the game's alert_headquarter_admiral), which no tool fills \
+                 yet (gap navy.hq_admiral: the game's command navyhq.admiral is found and off \
+                 until passed live; the headquarters read is missing); leave it open, it is a \
+                 tool gap, not a lane choice",
+            );
+        }
+        note(state, "admiral_assignable", line);
     }
     // 4. a task force no planned mission covers (engineer 102, 28 Nov 2026: task forces of fleets
     // the plan does not name sat on hold through the war)

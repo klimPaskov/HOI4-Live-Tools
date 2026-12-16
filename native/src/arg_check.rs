@@ -20,6 +20,12 @@ pub const COVERED: &[&str] = &[
     "hoi4_air_rebase",
     // live F38 item 3 (w19b): division rows come only without summary:true; a mistyped flag is refused, not ignored
     "hoi4_supply",
+    // the tick's navy lane (LW-DENNOR 1940.03): its fleet orders pass the same check before they
+    // leave the lane (`plan_run` `State::act`), as the units lane's orders do at the emit
+    "hoi4_fleet_region",
+    "hoi4_fleet_mission",
+    "hoi4_fleet_assign",
+    "hoi4_fleet_admiral",
 ];
 
 pub fn covered(name: &str) -> bool {

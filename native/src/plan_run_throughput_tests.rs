@@ -2565,8 +2565,8 @@ fn a_lane_owed_the_input_past_the_fairness_wait_takes_the_input_while_the_war_wa
     owed.insert("fast:focus", (START - 10 * DAY, String::new()));
     owed.insert("designs", (START - 2 * DAY, String::new()));
     owed.insert("navy", (START - 5 * DAY, String::new()));
-    assert_eq!(owed_pick(&owed, START + 2 * DAY), Some("navy"));
-    assert_eq!(owed_pick(&owed, START - 5 * DAY + FAIR_MAX_WAIT), None, "owed exactly the promise: not yet");
+    assert_eq!(pick_owed(&owed, START + 2 * DAY), Some("navy"));
+    assert_eq!(pick_owed(&owed, START - 5 * DAY + FAIR_MAX_WAIT), None, "owed exactly the promise: not yet");
     // the bed's day row of 1940.4.20 (hours owed): navy 978, mio 811, templates 336, airborne 141,
     // politics 39 (a panel read), fast:focus: the navy is served first, politics not yet owed long
     let day = START + 1000;
@@ -2574,11 +2574,102 @@ fn a_lane_owed_the_input_past_the_fairness_wait_takes_the_input_while_the_war_wa
     for (lane, hours) in [("navy", 978), ("mio", 811), ("templates", 336), ("airborne", 141), ("politics", 39), ("fast:focus", 990)] {
         bed.insert(lane, (day - hours, String::new()));
     }
-    assert_eq!(owed_pick(&bed, day), Some("navy"));
+    assert_eq!(pick_owed(&bed, day), Some("navy"));
     bed.remove("navy");
-    assert_eq!(owed_pick(&bed, day), Some("mio"));
+    assert_eq!(pick_owed(&bed, day), Some("mio"));
     for lane in ["mio", "templates", "airborne"] {
         bed.remove(lane);
     }
-    assert_eq!(owed_pick(&bed, day), None, "39 hours is within the promise");
+    assert_eq!(pick_owed(&bed, day), None, "39 hours is within the promise");
+}
+
+/// `owed_pick` over a bare owed list (no ticks, nothing due): the hours' promise alone.
+fn pick_owed(owed: &HashMap<&'static str, (GameHour, String)>, now: GameHour) -> Option<&'static str> {
+    let mut sched = Sched::default();
+    sched.owed = owed.clone();
+    owed_pick(&sched, now)
+}
+
+/// LW-DENNOR 1940.03 (f5fd782b): the navy was owed the input from the war's first day while the
+/// core's army moves took the input in every old-tick run; it waited behind designs,
+/// intelligence and MIO lines owed as long, and its fleet rows never sailed. A lane whose plan
+/// rows just fell due goes ahead of lanes owed longer, and past the bound in ticks (the number of
+/// lanes owed) it has its turn although every tick's input went to another order.
+#[test]
+fn an_owed_lane_whose_rows_fell_due_has_the_input_within_the_bound_while_other_orders_take_every_tick() {
+    struct Navy(Game);
+    impl Tools for Navy {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            let out = self.0.call(name, args)?;
+            Ok(if name == "hoi4_fleets" {
+                json!({"fleets": [{"fleet": "Kriegsmarine", "admiral": "Erich Raeder", "task_forces": [
+                    {"task_force": "Hochseeflotte", "mission": {"name": "hold", "code": 0}, "strength": 1.0}]}]})
+            } else {
+                out
+            })
+        }
+    }
+    let game = Navy(Game::new(false));
+    let mut state = State::default();
+    let mut plan = json!({"navy": {"fleets": [{"fleet": "Kriegsmarine", "admiral": "Erich Raeder",
+        "missions": [{"id": "m_war", "mission": "convoy_raiding"}]}]}});
+    plan["executor"] = json!({"core": true});
+    let mut lines = Vec::new();
+    state.sched.begin_tick(START);
+    command_round(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
+    assert!(state.sched.owed.contains_key("navy"));
+    // two lanes owed longer (the bed's designs and MIO lines), nothing due for them
+    state.sched.owed.insert("designs", (START - 5 * DAY, "an order by the input".into()));
+    state.sched.owed.insert("mio", (START - 5 * DAY, "an order by the input".into()));
+    state.sched.owed_ticks.insert("designs", 0);
+    state.sched.owed_ticks.insert("mio", 0);
+    // the declaration turned the navy's rows true
+    state.sched.due_fresh.insert("navy", START);
+    state.sched.due.insert("navy", (START, 1));
+    assert_eq!(owed_pick(&state.sched, START + 1), Some("navy"), "rows just due go ahead of the older owed lanes");
+    let bound = owed_bound(&state.sched);
+    assert_eq!(bound, 3, "the bound is the number of lanes owed");
+    // every tick's input goes to another order (the units lane posting): the navy is served by the
+    // bound whatever takes the input, and sends its fleet order
+    let mut served = None;
+    for t in 1..=2 * bound + 1 {
+        let now = START + t as GameHour;
+        state.sched.begin_tick(now);
+        if owed_gate(&state.sched, false) && owed_turn(&mut state, &game, &plan, "l", now).unwrap().is_some() {
+            served = Some(t);
+            break;
+        }
+    }
+    let served = served.expect("the navy had its owed turn within the bound");
+    assert!(served <= bound + 1, "served at tick {served}, bound {bound}");
+    assert_eq!(game.0.count("hoi4_fleet_mission"), 1, "{:?}", game.0.calls.borrow());
+    assert!(!state.sched.owed.contains_key("navy"));
+}
+
+/// No owed lane starves: N lanes owed at once, every tick's input taken by other orders, the
+/// owed turn served one a tick past the bound: each lane has its turn within 2N ticks.
+#[test]
+fn n_owed_lanes_each_have_the_input_within_twice_their_count_of_ticks() {
+    for n in [1usize, 3, 8, 40] {
+        let names: Vec<&'static str> = (0..n).map(|i| &*Box::leak(format!("lane{i:02}").into_boxed_str())).collect();
+        let mut sched = Sched::default();
+        sched.begin_tick(START);
+        for (i, name) in names.iter().enumerate() {
+            sched.owed.insert(name, (START - i as GameHour, String::new()));
+            sched.owed_ticks.insert(name, sched.ticks);
+        }
+        let mut served: HashMap<&'static str, u64> = HashMap::new();
+        for t in 1..=(3 * n as u64 + 2) {
+            sched.begin_tick(START + t as GameHour);
+            // hours stay inside the promise: only the bound in ticks can serve them
+            if owed_gate(&sched, false) {
+                if let Some(name) = owed_pick(&sched, START + 1) {
+                    sched.owed.remove(name);
+                    served.insert(name, t);
+                }
+            }
+        }
+        assert_eq!(served.len(), n, "all {n} served: {served:?}");
+        assert!(served.values().all(|&t| t <= 2 * n as u64), "n {n}: {served:?}");
+    }
 }
