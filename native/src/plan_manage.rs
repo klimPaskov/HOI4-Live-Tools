@@ -12253,7 +12253,7 @@ pub(crate) fn role_families(role: &str) -> &'static [&'static str] {
 
 /// The `production[]` hull families due now, each as its latest due entry leaves it (see
 /// [`dock_wants`]); pure.
-fn production_hull_wants(plan: &Value, now: GameHour) -> Vec<DockWant> {
+pub(crate) fn production_hull_wants(plan: &Value, now: GameHour) -> Vec<DockWant> {
     let entries = list(plan, "production");
 
     let hull = |e: &Value| text(&e["equipment"]).starts_with("ship_hull");
