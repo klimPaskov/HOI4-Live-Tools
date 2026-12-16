@@ -1,4 +1,7 @@
-"""The west goes when ready and the strategist can re-aim the war (CAMP39 389ab5cb, audit AU9 faults 1, 4 and 7).
+"""The strategist can re-aim the war (CAMP39 389ab5cb, audit AU9 faults 1, 4 and 7) inside the run's working plan.
+
+The standing plan and what the plan producers emit do not change (owner, 16 Dec 2026 14:08: the historical dates stay,
+nothing is re-timed); the planner adapts only RUN/plan.json, the copy the campaign bed cuts from the standing file.
 
 Rows from the record c10/battery/out/v1203-c9int-389ab5cb-loop-campaign39-1216/CAMP39-v1203:
   plan.cut.json dip_declare_hol/bel/lux/fra (date >= 1940.5.10, capitulated:POL, focus_completed:GER_around_maginot),
@@ -18,113 +21,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from hoi4_live.planner import gates as gt  # noqa: E402
 from hoi4_live.planner import patch as pt  # noqa: E402
-from hoi4_live.planner import readiness as rd  # noqa: E402
+from hoi4_live.planner import store as st  # noqa: E402
 from hoi4_live.planner import strategic as sg  # noqa: E402
 from hoi4_live.planner import triggers as tg  # noqa: E402
 from hoi4_live.planner import update as up  # noqa: E402
 from hoi4_live.planner import warfacts as wf  # noqa: E402
-
-SOIL = {"all": ["controls_state:64", "controls_state:5"]}
-FOCUS = """
-focus_tree = {
-    focus = {
-        id = GER_around_maginot
-        prerequisite = { focus = GER_danzig_or_war }
-        cost = 4
-        completion_reward = {
-            if = { limit = { country_exists = BEL }
-                create_wargoal = { type = take_state_focus target = BEL expire = 0 generator = { 6 } } }
-            if = { limit = { country_exists = HOL }
-                create_wargoal = { type = take_state_focus target = HOL expire = 0 generator = { 7 } } }
-            create_wargoal = { type = take_state_focus target = LUX }
-        }
-    }
-    focus = {
-        id = GER_bonus_only
-        completion_reward = { add_political_power = 50 }
-    }
-}
-"""
-
-
-def west_plan():
-    def declare(t, extra):
-        return {"id": "dip_declare_%s" % t.lower(), "action": "declare", "target": t, "expect": "1940.05.24",
-                "latest": "1940.07.23", "when": {"all": [{"all": ["date >= 1940.5.10", "capitulated:POL"] + extra},
-                                                         SOIL]}}
-    return {
-        "diplomacy": [declare("HOL", ["focus_completed:GER_around_maginot"]),
-                      declare("BEL", ["focus_completed:GER_around_maginot"]),
-                      declare("FRA", [{"not": "at_war_with:FRA"}]),
-                      declare("DEN", ["focus_completed:GER_bonus_only"])],
-        "operations": [{"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"], "execute_on": "at_war_with:HOL"},
-                       {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"], "execute_on": "at_war_with:HOL"},
-                       {"id": "op_poland", "enemies": ["POL"], "execute_on": "at_war_with:POL"}],
-        "goals": [{"id": "g_poland", "done": "capitulated:POL", "by": "1939.9.20"}],
-        "focus_when": {"GER_around_maginot": {"all": ["date >= 1939.12.13", {"any": ["focus_completed:X",
-                                                                                     "date >= 1940.2.21"]}]}},
-        "focus_deadlines": {"GER_around_maginot": "1940.4.19"},
-    }
-
-
-class WestWhenReady(unittest.TestCase):
-    def setUp(self):
-        self.game = tempfile.mkdtemp()
-        os.makedirs(os.path.join(self.game, "common", "national_focus"))
-        os.makedirs(os.path.join(self.game, "common", "defines"))
-        with open(os.path.join(self.game, "common", "national_focus", "germany.txt"), "w") as f:
-            f.write(FOCUS)
-        with open(os.path.join(self.game, "common", "defines", "00_defines.lua"), "w") as f:
-            f.write("NMilitary = {\n\tPLANNING_GAIN = 0.02,\n\tPLANNING_MAX = 0.3, -- more from techs\n}\n")
-        rd._WARGOALS.clear()
-
-    def tearDown(self):
-        shutil.rmtree(self.game, ignore_errors=True)
-
-    def test_the_focus_that_creates_the_war_goal_is_read_from_the_files(self):
-        got = rd.wargoal_focuses(self.game)
-        self.assertEqual(got["GER_around_maginot"], {"BEL", "HOL", "LUX"})
-        self.assertNotIn("GER_bonus_only", got)
-
-    def test_the_west_has_no_copied_date_and_the_war_goal_is_the_gate(self):
-        new, changes = rd.apply(west_plan(), self.game, targets={"HOL", "BEL", "LUX", "FRA"})
-        rows = {r["id"]: r for r in new["diplomacy"]}
-        hol = json.dumps(rows["dip_declare_hol"]["when"])
-        self.assertNotIn("date >=", hol)
-        self.assertNotIn("focus_completed:GER_around_maginot", hol)
-        self.assertIn("wargoal_against:HOL", hol)
-        self.assertIn("capitulated:POL", hol)
-        self.assertIn("controls_state:64", hol)
-        # the copied date is the latest only; expect = Poland's planned end + planning 0.3 / 0.02 = 15 days
-        self.assertEqual(rows["dip_declare_hol"]["latest"], "1940.05.10")
-        self.assertEqual(rows["dip_declare_hol"]["expect"], "1939.10.05")
-        self.assertNotIn("date >=", json.dumps(rows["dip_declare_fra"]["when"]))
-        self.assertIn({"not": "at_war_with:FRA"}, rows["dip_declare_fra"]["when"]["all"][0]["all"])
-        # outside the targets nothing moves
-        self.assertIn("date >= 1940.5.10", json.dumps(rows["dip_declare_den"]["when"]))
-        # the war goal's focus may start when the game allows it and is due by the ready day
-        self.assertEqual(new["focus_when"]["GER_around_maginot"], {"all": [{"any": ["focus_completed:X",
-                                                                                    "date >= 1940.2.21"]}]})
-        self.assertEqual(new["focus_deadlines"]["GER_around_maginot"], "1939.10.05")
-        self.assertTrue(any(c.get("focus") == "GER_around_maginot" for c in changes))
-
-    def test_a_focus_that_only_gives_a_bonus_stays_as_it_is(self):
-        new, _ = rd.apply(west_plan(), self.game, targets={"DEN"})
-        den = json.dumps(new["diplomacy"][3]["when"])
-        self.assertNotIn("date >=", den)
-        self.assertIn("focus_completed:GER_bonus_only", den)
-
-    def test_op_france_executes_on_france_s_own_war(self):
-        new, _ = rd.apply(west_plan(), self.game)
-        ops = {o["id"]: o for o in new["operations"]}
-        self.assertEqual(ops["op_france"]["execute_on"]["any"][0], "at_war_with:FRA")
-        self.assertEqual(ops["op_lowlands"]["execute_on"], {"any": ["at_war_with:BEL", "at_war_with:HOL",
-                                                                    "at_war_with:LUX"]})
-        self.assertEqual(ops["op_poland"]["execute_on"], "at_war_with:POL")
-        # HOL capitulated, FRA fights on: the condition still holds (AU9 F1: op_france went free)
-        self.assertTrue(wf._war_atoms_hold(ops["op_france"]["execute_on"], {"FRA", "ENG"}))
-        self.assertFalse(wf._war_atoms_hold("at_war_with:HOL", {"FRA", "ENG"}))
-
 
 class StrategistReaims(unittest.TestCase):
     def test_a_set_of_goals_keeps_the_ids_it_leaves_out(self):
@@ -196,6 +97,40 @@ class StrategistReaims(unittest.TestCase):
         self.assertIn("units.shapes.allowed already holds this", acks2[0]["why"])
         _ops, acks3 = sg.translate(dict(plan2, units={}), [d], {"date": "1940.08.12", "day": 1}, ("units.shapes",))
         self.assertEqual(acks3[0]["status"], "adapted", acks3)
+
+    def test_the_re_arm_writes_only_the_run_s_working_plan(self):
+        # the campaign bed cuts RUN/plan.json from the standing file; the strategist's re-arm reaches the run's
+        # copy through the plan store and never the standing file (owner 16 Dec: the plan does not change)
+        top = tempfile.mkdtemp()
+        try:
+            standing = os.path.join(top, "plan-saturday.json")
+            plan = {"operations": [{"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"],
+                                    "execute_on": "at_war_with:HOL"}]}
+            with open(standing, "w") as f:
+                json.dump(plan, f)
+            run = os.path.join(top, "run")
+            os.makedirs(run)
+            shutil.copy(standing, os.path.join(run, "plan.json"))
+            before = open(standing, "rb").read()
+            store = st.PlanStore(run)
+            cur, sha = store.read()
+            d = {"kind": "operation", "enemy": "FRA", "shape": "broad", "why": "HOL capitulated"}
+            ops, _acks = sg.translate(cur, [d], {"date": "1940.08.12", "day": 1})
+            self.assertEqual(cur, plan)      # translate stages a copy
+            new = pt.apply(cur, {"escalated": True, "reason": "the strategist re-aims op_france",
+                                 "ops": [o for o in ops if not o["key"].startswith("strategy.")]})
+            store.apply(new, sha, "re-aim")
+            self.assertEqual(open(standing, "rb").read(), before)
+            got, _ = store.read()
+            self.assertEqual(got["operations"][0]["execute_on"], "at_war_with:FRA")
+            self.assertEqual(os.path.realpath(store.path), os.path.realpath(os.path.join(run, "plan.json")))
+        finally:
+            shutil.rmtree(top, ignore_errors=True)
+
+    def test_an_operation_on_any_of_its_enemies_war_holds_while_one_fights_on(self):
+        # warfacts reads an any-of execute condition (a re-armed op or a model edit): HOL out, FRA fights on
+        self.assertTrue(wf._war_atoms_hold({"any": ["at_war_with:FRA", "at_war_with:HOL"]}, {"FRA", "ENG"}))
+        self.assertFalse(wf._war_atoms_hold("at_war_with:HOL", {"FRA", "ENG"}))
 
     def test_operation_failing_waits_for_the_model_lane(self):
         # journal rows 20, 21: operation_failing:op_france in two updates with "model": false
