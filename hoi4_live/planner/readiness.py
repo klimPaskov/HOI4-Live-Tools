@@ -148,7 +148,7 @@ def previous_end(plan, enemies):
         for g in plan.get(key) or []:
             if not isinstance(g, dict):
                 continue
-            done = json.dumps(g.get("done") or g.get("condition") or "")
+            done = json.dumps(g.get("done") or g.get("condition") or g.get("must") or "")
             for t in enemies:
                 if '"capitulated:%s"' % t in done and _day(g.get("by")) is not None:
                     d = _day(g.get("by"))
