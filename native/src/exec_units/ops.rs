@@ -240,6 +240,8 @@ pub struct AbortCause {
     pub hour: GameHour,
     pub planning: f64,
     pub from: BTreeSet<StateId>,
+    /// own divisions standing in the states its axes started from
+    pub divs: usize,
 }
 
 impl Operation {
@@ -288,7 +290,9 @@ impl Operation {
     /// Records the abort's cause once, from the read of the hour it was aborted in.
     fn note_abort(&mut self, w: &World) {
         if self.at_abort.is_none() && self.outcome.as_deref().is_some_and(|o| o.starts_with("aborted")) {
-            self.at_abort = Some(AbortCause { hour: w.hour, planning: self.planning(w), from: self.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
+            let from: BTreeSet<StateId> = self.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect();
+            let divs = w.divs.iter().filter(|d| d.state.is_some_and(|s| from.contains(&s))).count();
+            self.at_abort = Some(AbortCause { hour: w.hour, planning: self.planning(w), from, divs });
         }
     }
 
@@ -1425,6 +1429,12 @@ pub fn propose_ahead(w: &World, m: &FrontModel, known: &[Operation], hour: GameH
 /// held by the armies on its border. The plan is a prior: the row says when the choice departs
 /// from it and why (the declared enemy has no border we stand on).
 pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String], displace_ratio: f64) -> Option<Operation> {
+    propose_with(w, m, known, hour, declared, displace_ratio, &mut Vec::new())
+}
+
+/// [`propose_for`], with the held-war guard's rows (`war_held`: chosen `held` or `back`, the
+/// named causes as read) in `rows`.
+pub fn propose_with(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String], displace_ratio: f64, rows: &mut Vec<Value>) -> Option<Operation> {
     // ONE OFFENSIVE WAR AT A TIME: while a land operation runs, every other war's border is held
     // (a front, no offensive) by the armies standing on it (live beds: a computed operation
     // against France started one hour after Poland's and drew offensives at Alsace-Lorraine with
@@ -1464,14 +1474,37 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
             })
             .collect();
         let odds_now = prepare_odds(&segs, m, &last.params, 0.0).map_or(0.0, |o| o.now);
-        let planned =
-            planning.is_finite() && planning > cause.planning && odds_now >= last.params.abort_odds;
+        // A WAR RELEASED IS HELD UNTIL A NAMED CAUSE CHANGES (a late-war bed: France released as
+        // not viable at odds 0.01 was proposed again 69 hours later and after the next
+        // declaration, odds 0.01 and 0.03, and released again each time; nothing said why it was
+        // let back): a broken enemy line lets it back; otherwise its odds must clear the abort
+        // line again AND a named cause must have changed (planning risen, a new axis, more force
+        // on its border); every pass of this guard writes a row
+        let planning_now = if planning.is_finite() { planning } else { 0.0 };
+        let risen = planning.is_finite() && planning > cause.planning;
         let other_axis = axes.iter().flat_map(|a| a.from_states.iter()).any(|s| !cause.from.contains(s));
+        let force: usize = segs.iter().map(|i| m.segments[*i].own.len()).sum();
+        let more_force = force > cause.divs;
         let broken = m.segments.iter().filter(|g| g.relation == Relation::War && g.tag == tag)
             .any(|g| g.enemy_states.iter().any(|s| w.states.get(s).and_then(|x| x.enemy_divs) == Some(0.0)));
-        if !(planned || other_axis || broken) {
-            held.push(format!("{tag}: aborted at hour {} ({}); planning {:.2} (at the abort {:.2}), odds {odds_now:.2} against the abort line {:.2}, same axes, no broken line", cause.hour,
-                last.outcome.clone().unwrap_or_default(), if planning.is_finite() { planning } else { 0.0 }, cause.planning, last.params.abort_odds));
+        let clears = odds_now >= last.params.abort_odds;
+        let back = broken || (clears && (risen || other_axis || more_force));
+        let mut named: Vec<&str> = Vec::new();
+        for (on, what) in [(broken, "enemy line broken"), (risen, "planning risen"), (other_axis, "a new axis"), (more_force, "more force on its border")] {
+            if on {
+                named.push(what);
+            }
+        }
+        let why = format!("{tag}: released at hour {} ({}); planning {planning_now:.2} (at the release {:.2}), odds {odds_now:.2} against the abort line {:.2}, force {force} (at the release {}); changed: {}",
+            cause.hour, last.outcome.clone().unwrap_or_default(), cause.planning, last.params.abort_odds, cause.divs,
+            if named.is_empty() { "nothing".to_string() } else { named.join(", ") });
+        rows.push(json!({"kind": "war_held", "operation": format!("computed:{tag}"), "tag": tag, "hour": hour,
+            "chosen": if back { "back" } else { "held" }, "value": odds_now,
+            "cause": {"planning": planning_now, "planning_at_release": cause.planning, "odds_now": odds_now, "abort_line": last.params.abort_odds,
+                "new_axis": other_axis, "broken": broken, "force": force, "force_at_release": cause.divs},
+            "reason": if back { format!("let back: {why}") } else { format!("held: {why}; its odds must clear the abort line with a changed cause, or its line break") }}));
+        if !back {
+            held.push(why);
             gain.remove(tag);
         }
     }
@@ -1501,14 +1534,28 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
         }
     }
     let at_war_declared: Vec<&String> = declared.iter().filter(|t| gain.contains_key(t.as_str()) && m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *t) && !covered.contains(t.as_str())).collect();
-    let planned = at_war_declared.iter().find_map(|t| gain.get_key_value(t.as_str()).map(|(k, v)| (*k, *v)));
+    // A DECLARED WAR LEADS ONLY WHILE IT CAN BE FOUGHT (a late-war bed: Denmark, at war and
+    // holding an own state, was never proposed while a hopeless attack on France kept the slot):
+    // a declared war at war whose odds at the current planning stay under the abort line yields
+    // the slot to the best other war by gain; the declared order then only breaks ties
+    let odds_of = |t: &str| {
+        let segs: Vec<usize> = (0..m.segments.len()).filter(|i| m.segments[*i].relation == Relation::War && m.segments[*i].tag == t && !m.segments[*i].own.is_empty()).collect();
+        let p = known.iter().find(|o| o.enemies.iter().any(|e| e == t)).map_or_else(OpParams::default, |o| o.params.clone());
+        (prepare_odds(&segs, m, &p, 0.0).map_or(0.0, |o| o.now), p.abort_odds)
+    };
+    let planned = at_war_declared.iter().filter(|t| { let (o, line) = odds_of(t); o >= line }).find_map(|t| gain.get_key_value(t.as_str()).map(|(k, v)| (*k, *v)));
     let departs: Option<String> = match (at_war_declared.first(), planned) {
+        (Some(t), None) if gain.contains_key(t.as_str()) => {
+            let (o, line) = odds_of(t);
+            Some(format!("the plan's declared war on {t} is not viable (odds {o:.2} under the abort line {line:.2}): the best war by gain leads"))
+        }
         (Some(t), None) => Some(format!("the plan declares war on {t}, but no division of ours stands on a border with it")),
         _ => None,
     };
+    let rank = |t: &str| declared.iter().position(|d| d == t).unwrap_or(usize::MAX);
     let (tag, g) = match planned {
         Some(x) => x,
-        None => gain.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?,
+        None => gain.into_iter().max_by(|a, b| a.1.total_cmp(&b.1).then(rank(b.0).cmp(&rank(a.0))))?,
     };
     let taken: BTreeSet<String> = known.iter().filter(|o| o.owns()).flat_map(|o| o.armies()).collect();
     let axes = axes_against(w, m, tag, &taken);
@@ -2550,7 +2597,8 @@ mod tests {
         let mut op = propose(&w, &m, &[], 0).unwrap();
         op.outcome = Some("aborted: casualties".into());
         op.phase = Phase::Done;
-        op.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: op.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
+        let force: usize = m.segments.iter().filter(|s| s.tag == "E").map(|s| s.own.len()).sum();
+        op.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: op.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect(), divs: force });
         let known = vec![op];
         assert!(propose(&w, &m, &known, DAY).is_none(), "same axes, no planning: held");
         for a in w.armies.iter_mut() {
@@ -2558,6 +2606,81 @@ mod tests {
         }
         let again = propose(&w, &m, &known, DAY).expect("planning regained: fought again");
         assert_eq!(again.id, "computed:E");
+    }
+
+    /// LW-DENNOR (late-war bed): France, released as not viable at odds 0.01, was proposed again
+    /// 69 hours later and released again, with no row saying why. The same World 69 hours later
+    /// proposes nothing and writes a held row naming the causes read; risen planning alone, with
+    /// the odds still under the abort line, does not let it back.
+    #[test]
+    fn a_war_released_as_not_viable_stays_held_until_a_named_cause_changes() {
+        let mut w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        let from: BTreeSet<StateId> = op.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect();
+        let force: usize = m.segments.iter().filter(|s| s.tag == "E").map(|s| s.own.len()).sum();
+        op.outcome = Some("aborted: prepare_not_viable".into());
+        op.phase = Phase::Done;
+        op.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from, divs: force });
+        for s in m.segments.iter_mut() {
+            s.attack_mean.p = 0.01;
+        }
+        let known = vec![op];
+        let mut rows = Vec::new();
+        assert!(propose_with(&w, &m, &known, 69, &["E".to_string()], DISPLACE_RATIO, &mut rows).is_none(), "same cause 69 hours on: held");
+        let r = rows.iter().find(|r| r["kind"] == "war_held").expect("a held row");
+        assert_eq!(r["chosen"], json!("held"), "{r}");
+        assert!(r["reason"].as_str().unwrap().contains("changed: nothing"), "{r}");
+        // planning risen but the odds still under the abort line: still held
+        for a in w.armies.iter_mut() {
+            a.planning = OpParams::default().planning_cap;
+        }
+        rows.clear();
+        assert!(propose_with(&w, &m, &known, 200, &["E".to_string()], DISPLACE_RATIO, &mut rows).is_none());
+        assert_eq!(rows[0]["chosen"], json!("held"));
+        // the odds clear the line with planning risen: let back, said so
+        for s in m.segments.iter_mut() {
+            s.attack_mean.p = 0.9;
+        }
+        rows.clear();
+        assert!(propose_with(&w, &m, &known, 300, &["E".to_string()], DISPLACE_RATIO, &mut rows).is_some());
+        assert_eq!(rows[0]["chosen"], json!("back"), "{}", rows[0]);
+        assert!(rows[0]["reason"].as_str().unwrap().contains("planning risen"));
+    }
+
+    /// LW-DENNOR: Denmark, at war and holding an own state, was never proposed while a hopeless
+    /// attack on the first declared war kept the slot. A declared war held at an unchanged cause,
+    /// or not viable, yields to the best other war by gain.
+    #[test]
+    fn a_declared_war_held_or_not_viable_yields_the_slot_to_the_best_other_war() {
+        let w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        let mut b = m.segments[0].clone();
+        b.tag = "B".into();
+        b.key = format!("{}:B", b.own_state);
+        m.segments.push(b);
+        let declared = ["E".to_string(), "B".to_string()];
+        // E not viable (its odds under the abort line), never fought: B leads
+        for s in m.segments.iter_mut().filter(|s| s.tag == "E") {
+            s.attack_mean.p = 0.01;
+        }
+        let op = propose_for(&w, &m, &[], 0, &declared, DISPLACE_RATIO).expect("a war is proposed");
+        assert_eq!(op.id, "computed:B", "{}", op.source);
+        assert!(op.source.contains("not viable"), "{}", op.source);
+        // E held at an unchanged cause: B leads
+        for s in m.segments.iter_mut() {
+            s.attack_mean.p = 0.9;
+        }
+        let mut e = Operation::new("computed:E", vec!["E".into()], vec![], 0);
+        e.outcome = Some("aborted: prepare_not_viable".into());
+        e.phase = Phase::Done;
+        let from: BTreeSet<StateId> = m.segments.iter().filter(|s| s.tag == "E").map(|s| s.own_state).collect();
+        e.at_abort = Some(AbortCause { hour: 0, planning: 1.0, from, divs: usize::MAX });
+        let op = propose_for(&w, &m, &[e], DAY, &declared, DISPLACE_RATIO).expect("the other war is proposed");
+        assert_eq!(op.id, "computed:B", "{}", op.source);
+        // both viable, nothing held: the first declared war leads
+        let op = propose_for(&w, &m, &[], 0, &declared, DISPLACE_RATIO).unwrap();
+        assert_eq!(op.id, "computed:E");
     }
 
     /// A held war whose cause changed displaces a running war of far lower value (a live bed:
@@ -2577,7 +2700,7 @@ mod tests {
         assert_eq!(aborted.id, "computed:E");
         aborted.outcome = Some("aborted: casualties".into());
         aborted.phase = Phase::Done;
-        aborted.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: aborted.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
+        aborted.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: aborted.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect(), divs: 0 });
         let mut running = Operation::new("computed:F", vec!["F".into()], vec![], 0);
         running.phase = Phase::Breakthrough;
         for a in w.armies.iter_mut() {

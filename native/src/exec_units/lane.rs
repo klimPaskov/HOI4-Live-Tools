@@ -717,8 +717,15 @@ impl UnitsLane {
                     "reason": "the war prepared ahead began: the operation executes"}));
             }
             let ratio = plan["units"]["war_displace_ratio"].as_f64().filter(|r| *r > 0.0).unwrap_or(ops::DISPLACE_RATIO);
-            let proposed = ops::propose_for(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan), ratio)
+            let mut held_rows = Vec::new();
+            let proposed = ops::propose_with(&w, &m, &self.mem.ops, hour, &ops::declared_enemies(plan), ratio, &mut held_rows)
                 .or_else(|| ops::propose_ahead(&w, &m, &self.mem.ops, hour, &due, &lead_why));
+            // the held-war guard's rows: one a day per war and verdict
+            for r in held_rows {
+                if self.mem.stretch_rows.insert(format!("{}|war_{}|{}", r["tag"].as_str().unwrap_or(""), r["chosen"].as_str().unwrap_or(""), hour.div_euclid(DAY))) {
+                    rep.records.push(r);
+                }
+            }
             // A SIDE OPERATION NEEDS AN ADVANTAGE THERE AND TAKES NOTHING FROM THE MAIN ONE (a live
             // bed: an offensive on a second enemy opened during the main operation and aborted at
             // odds 0.22): beside a running land operation, it starts only when the attack odds on
