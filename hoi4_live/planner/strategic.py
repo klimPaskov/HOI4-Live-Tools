@@ -152,6 +152,25 @@ def _did(d, i):
     return str(d.get("id") or "%s_%d" % (d.get("kind"), i))
 
 
+def _get(plan, dotted):
+    node = plan
+    for p in dotted.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(p)
+    return node
+
+
+def _put(plan, dotted, value):
+    parts = dotted.split(".")
+    node = plan
+    for p in parts[:-1]:
+        if not isinstance(node.get(p), dict):
+            node[p] = {}
+        node = node[p]
+    node[parts[-1]] = value
+
+
 def _prior(plan, d, did):
     """The op keeping the directive in plan.strategy.directives (replacing one with the same id)."""
     have = [x for x in ((plan.get("strategy") or {}).get("directives") or []) if x.get("id") != did]
@@ -223,10 +242,18 @@ def translate(plan, directives, snap, schema_has=()):
             rows = staged.get("operations") or []
             hit = [j for j, r in enumerate(rows) if isinstance(r, dict) and (
                 r.get("war") == d["enemy"] or d["enemy"] in (r.get("enemies") or []))]
+            new = copy.deepcopy(rows)
             if hit and d.get("stop") is not None:
-                new = copy.deepcopy(rows)
                 for j in hit:
                     new[j]["abort"] = d["stop"]
+            # RE-AIM (AU9 F4): an operation against the enemy whose execute condition names another country's war
+            # executes on this enemy's war (and the directive's not_before)
+            for j in hit:
+                own = "at_war_with:%s" % d["enemy"]
+                if own not in json.dumps(new[j].get("execute_on") or ""):
+                    nb = d.get("not_before")
+                    new[j]["execute_on"] = {"all": [own, nb]} if nb else own
+            if new != rows:
                 mine.append({"op": "set", "key": "operations", "value": new})
             if "units.shapes" in schema_has:
                 allowed = [d["shape"]] + [x for x in (d.get("shapes_allowed") or []) if x != d["shape"]]
@@ -250,10 +277,22 @@ def translate(plan, directives, snap, schema_has=()):
         else:
             mine.append(_prior(staged, d, did))
             status, lacks = "cannot_express", reader
+        changed = []
         for o in mine:
             o["directive"] = did
-            if o["key"].startswith("strategy."):
-                staged.setdefault("strategy", {})[o["key"].split(".", 1)[1]] = o["value"]
+            if not o["key"].startswith("strategy.") and _get(staged, o["key"]) != o.get("value"):
+                changed.append(o["key"])
+            _put(staged, o["key"], o.get("value"))
+        # AN ACK SAYS WHAT CHANGED (CAMP39 389ab5cb, AU9 F4: directives to attack France were acked "adapted" while
+        # every key they set already held the value, so nothing the runtime reads moved): applied or adapted only
+        # when a key outside the strategy prior changes; else no_effect, with the keys that already held it
+        if status in ("applied", "adapted") and not changed:
+            keys = [o["key"] for o in mine if not o["key"].startswith("strategy.")]
+            status = "no_effect"
+            note = "no key the runtime reads changes%s; kept as a prior only%s" % (
+                (": %s already hold%s this" % (", ".join(keys), "" if len(keys) > 1 else "s")) if keys else "",
+                ("; " + note) if note else "")
+            lacks = lacks or reader
         ops += mine
         ack = {"id": did, "kind": kind, "status": status, "why": note, "alternative": alt,
                "keys": sorted({o["key"] for o in mine})}
@@ -378,7 +417,8 @@ numbers and tells you the outcome. The kinds are a floor, not a fence: every dir
   {"kind": "query", "ask": "compare_shapes|landing_needs|switch_cost|odds|<free>", "subject": "..."}: the
     evaluators answer in a later packet ("strategy".answers); reason with their numbers instead of guessing
   {"kind": "withdraw", "target": "<directive id>"}
-Each gets one answer in the next packet ("strategy".acks): applied, adapted (how), overruled (by an evaluator, with
+Each gets one answer in the next packet ("strategy".acks): applied, adapted (how), no_effect (every key it would set
+already holds that value: nothing the runtime reads changed; say it with an edit that changes something), overruled (by an evaluator, with
 its numbers and the alternative it chose), cannot_express (what is lacking), refused (why). Revise or withdraw any
 directive at any update. Keep your standing intents, priorities and lessons of this campaign and their outcomes in
 patch "memory": {"intents": [...], "priorities": [...], "lessons": [...]} (intents and priorities replace, lessons

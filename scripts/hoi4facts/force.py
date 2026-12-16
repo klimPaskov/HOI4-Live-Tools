@@ -441,6 +441,9 @@ def plan_wars(lint, tl):
             continue
         ds = tl.lint_dates(e["when"]) if e.get("when") is not None else []
         day = max(ds) if ds else None
+        if day is None and isinstance(e.get("expect"), str):
+            # a row that goes when ready (no date atom: hoi4_live.planner.readiness) is dated by its prior
+            day = derive.day(e["expect"])
         g = groups.setdefault(day if day is not None else f"undated-{i}", {
             "start": day, "targets": [], "joiners": set(), "source": [], "gone": set()})
         g["targets"].append(e["target"])

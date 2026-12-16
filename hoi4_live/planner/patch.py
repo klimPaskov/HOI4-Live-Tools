@@ -191,8 +191,10 @@ def _apply_op(out, op, i, done, next_id):
         raise PatchError("ops[%d]: %s has no parent object in the plan" % (i, op["key"]))
     kind = op["op"]
     if kind == "set":
-        node[last] = copy.deepcopy(op["value"])
-        return
+        value = copy.deepcopy(op["value"])
+        carried = _carry_ids(node.get(last), value, op["key"])
+        node[last] = carried + value if carried else value
+        return [x["id"] for x in carried]
     current = node.get(last)
     if current is None:
         current = node[last] = []
@@ -225,6 +227,21 @@ def _apply_op(out, op, i, done, next_id):
         if _done(hit[0], done):
             raise PatchError("ops[%d]: %s is done; a done item stays in the plan" % (i, op["id"]))
         current.remove(hit[0])
+
+
+# THE MERGE KEEPS ITEM IDS (CAMP39 389ab5cb, AU9 F4: three of four model proposals to aim the war at France were
+# refused because a `set` of goals, operations or phases left out ids the executor keys its memory on; the model
+# was asked to repeat every old item it did not mean to change). A `set` of a top-level list of id'd items carries
+# the items whose ids the new list leaves out, in their order, ahead of the new ones; an item goes only by an
+# explicit `remove` op. research_path is a plain order and is replaced whole.
+CARRY_EXEMPT = ("research_path",)
+
+
+def _carry_ids(current, value, key):
+    if "." in key or key in CARRY_EXEMPT or not isinstance(current, list) or not isinstance(value, list):
+        return []
+    new_ids = {x.get("id") for x in value if isinstance(x, dict) and x.get("id")}
+    return [copy.deepcopy(x) for x in current if isinstance(x, dict) and x.get("id") and x["id"] not in new_ids]
 
 
 def _id_maker(new_id):
@@ -277,10 +294,12 @@ def apply_each(plan, patch, done=(), new_id=None, allowed=None, check=None):
         if root in trial:
             trial[root] = copy.deepcopy(trial[root])
         try:
-            _apply_op(trial, op, i, done, next_id)
+            carried = _apply_op(trial, op, i, done, next_id)
         except PatchError as exc:
             row["why"] = str(exc)
             continue
+        if carried:
+            row["carried_ids"] = carried
         if check is not None:
             sub = {"ops": [op], "escalated": escalated, "reason": reason, "summary": patch.get("summary")}
             errs = check(out, trial, sub)
