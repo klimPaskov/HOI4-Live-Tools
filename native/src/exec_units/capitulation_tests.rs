@@ -163,3 +163,36 @@ fn no_operation_against_a_capitulated_enemy_restarts_in_a_year() {
     }
     assert!(restarted.is_empty(), "{restarted:?}");
 }
+
+#[test]
+fn a_capitulation_is_released_once_and_its_operation_never_wakes_on_a_past_declaration() {
+    // the plan also dates its declaration on E (before the capitulation): past, it stays in the plan
+    let mut plan = plan();
+    plan["diplomacy"] = json!([{"action": "declare", "target": "E", "expect": "1939.8.1"}]);
+    let mut lane = UnitsLane::default();
+    let mut outcomes: Vec<Outcome> = Vec::new();
+    for h in 0..48 {
+        let r = lane.decide(&bed(T0 + h, false, true), &plan, &outcomes);
+        outcomes = r.orders.iter().map(|o| Outcome { id: o.id.clone(), result: OutcomeResult::Applied }).collect();
+    }
+    assert!(lane.mem.ops.iter().any(|o| o.id == "op_e" && o.owns()));
+    let t1 = T0 + 48;
+    let mut released = 0;
+    let mut woken = Vec::new();
+    let mut capitulated = 0;
+    // the read keeps showing G0's plan for three days (a delete the game did not carry out at once)
+    for h in 0..(120 * DAY) {
+        let hour = t1 + h;
+        if h > 3 * DAY && h % 6 != 0 {
+            continue;
+        }
+        let r = lane.decide(&bed(hour, true, h < 3 * DAY), &plan, &outcomes);
+        released += r.records.iter().filter(|x| x["kind"] == "group_plan_released" && x["group"] == "G0").count();
+        capitulated += r.records.iter().filter(|x| x["kind"] == "enemy_capitulated").count();
+        woken.extend(r.records.iter().filter(|x| x["kind"] == "operation_due" && x["operation"] == "op_e").cloned());
+        outcomes = r.orders.iter().map(|o| Outcome { id: o.id.clone(), result: OutcomeResult::Applied }).collect();
+    }
+    assert_eq!(capitulated, 1);
+    assert_eq!(released, 1, "one release row for G0's plan");
+    assert!(woken.is_empty(), "{woken:?}");
+}
