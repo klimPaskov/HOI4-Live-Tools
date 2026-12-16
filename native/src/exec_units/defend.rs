@@ -101,9 +101,10 @@ pub fn answer(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<Strin
 /// The allocation's holds are delivered here: `due` names the countries a declaration is due
 /// against (the land operations' enemies, the next dated declaration's targets). An own border
 /// state facing one of them, or an enemy at war, that the allocation holds with divisions standing
-/// elsewhere and that has no own division is a `hold` event: its holders go, whatever army or
-/// operation they stand in (a hold on paper while the operation's armies keep them lost three
-/// border states the hour a war began). A hold no division can deliver is reported short with a
+/// elsewhere and that has no own division is a `hold` event: its holders go, whatever army they
+/// stand in (a hold on paper while the operation's armies keep them lost three border states the
+/// hour a war began); the allocation never gives a hold to a division with a front task, so a
+/// hold never draws from a group plan's front. A hold no division can deliver is reported short with a
 /// fault row, and a state next to the enemy empty for a game day raises one too.
 #[allow(clippy::too_many_arguments)]
 pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<String, (String, String)>, op_running: bool, p: &DefendParams,
@@ -144,9 +145,27 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
     // hold (only with no operation running); a division the allocation holds on the event's own
     // state comes first for it, whatever its tier (`holders`)
     let peace = |seg: &str| m.by_key.get(seg).is_some_and(|i| m.segments[*i].relation == Relation::Peace);
+    // ONE OWNER OF THE FRONT'S DIVISIONS (a campaign game: 39 defence moves out of the attacking
+    // group in two weeks took its front from 60 to 21 divisions for 170 days): a division with a
+    // front task (the allocation's task map, claimed by an operation or not) answers only an event
+    // on its own group front's states, after every free division; anywhere else it is kept
+    let mut front_of: BTreeMap<usize, BTreeSet<StateId>> = BTreeMap::new();
+    let mut front_states: BTreeMap<&str, BTreeSet<StateId>> = BTreeMap::new();
+    for (d, (g, _)) in &a.front {
+        let Some(&i) = w.div_index.get(d) else { continue };
+        let st = front_states.entry(g.as_str()).or_insert_with(|| super::alloc::front_states(w, g)).clone();
+        front_of.insert(i, st);
+    }
     let mut pool: Vec<(u8, usize)> = Vec::new();
     for (i, d) in w.divs.iter().enumerate() {
-        if claims.contains_key(&d.id) || d.in_combat || d.org < p.min_org || d.state.is_none() {
+        if d.in_combat || d.org < p.min_org || d.state.is_none() {
+            continue;
+        }
+        if front_of.contains_key(&i) {
+            pool.push((3, i));
+            continue;
+        }
+        if claims.contains_key(&d.id) {
             continue;
         }
         let tier = match a.task.get(&d.id) {
@@ -180,6 +199,7 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         let mut cands: Vec<(u8, u32, usize)> = pool
             .iter()
             .filter(|(_, i)| !used.contains(i))
+            .filter(|(_, i)| front_of.get(i).is_none_or(|st| st.contains(&s)))
             .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[*i].id.as_str())) { 0 } else { *t }, *i))
             // a war front's hold with an operation running goes only to its own state; a hold
             // event takes only the state's holders
@@ -190,6 +210,9 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             // a fallback line behind a front is never manned from that front's holds
             .filter(|(t, _, _)| kind != "fallback" || *t < 3)
             .collect();
+        // the front divisions near the state that stay on their own front (the loser of the
+        // arbitration is named in the row)
+        let kept_front = pool.iter().filter(|(_, i)| !used.contains(i) && front_of.get(i).is_some_and(|st| !st.contains(&s))).filter(|(_, i)| w.divs[*i].state.and_then(|x| dist.get(&x)).is_some_and(|h| *h <= 1)).count();
         cands.sort_by(|x, y| (x.0, x.1, &w.divs[x.2].id).cmp(&(y.0, y.1, &w.divs[y.2].id)));
         cands.truncate(want);
         // a state next to the enemy empty for a game day is a fault (the answer is not reaching it)
@@ -205,7 +228,7 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             continue;
         }
         if cands.is_empty() {
-            out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": "deferred", "want": want,
+            out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": "deferred", "want": want, "kept_front": kept_front,
                 "reason": if op_running { "no division the running operation does not need stands near: the offensive is worth more than drawing from it" } else { "no free division stands near" }}));
             continue;
         }
@@ -218,7 +241,8 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         }
         out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": if kind == "lost" { "retake" } else { "man" },
             "divisions": ids, "want": want, "reaction_hours": hour - first, "province_id": prov,
-            "held": held,
+            "held": held, "kept_front": kept_front,
+            "source": cands.iter().map(|c| match a.task.get(&w.divs[c.2].id) { Some(Task::Front(..)) => "front", Some(Task::Op(..)) => "operation", Some(Task::Hold(_)) => "hold", Some(Task::Attack(_)) => "attack", Some(Task::Reserve(_)) => "reserve", None => "none" }).collect::<Vec<_>>(),
             "reason": "the state's own holders first, then the nearest of the least needed divisions (free or reserve, then peaceful screens, then war holds with no operation running) go the same hour"}));
     }
     out

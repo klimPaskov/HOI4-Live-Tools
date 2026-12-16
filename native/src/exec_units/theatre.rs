@@ -374,7 +374,12 @@ impl FrontPlanRead {
 /// line for that enemy, else through its own states one step back from the border (adjacent to the
 /// segment's own state, touching no enemy state). The game moves the army there when the plan
 /// executes and the front breaks. Returns (army, states, cause).
-pub fn fallback_lines(w: &World, m: &FrontModel, fp: &FrontPlanRead, hold_confidence: f64) -> Vec<(String, Vec<StateId>, String)> {
+///
+/// The task map decides (a campaign game: a fallback line pulled an army off a border it held
+/// against an enemy, another drew from the attacking group): no line for an army most of whose
+/// divisions carry a front task (`front`, the group plan owns where they stand), nor for one that
+/// holds another at-war segment with enemy divisions seen across.
+pub fn fallback_lines(w: &World, m: &FrontModel, fp: &FrontPlanRead, hold_confidence: f64, front: &BTreeMap<String, super::alloc::FrontTask>) -> Vec<(String, Vec<StateId>, String)> {
     let mut out: BTreeMap<String, (Vec<StateId>, String)> = BTreeMap::new();
     for s in m.segments.iter().filter(|s| s.relation == Relation::War) {
         let weak = s.coverage != super::front::Coverage::Held || s.defend.p < hold_confidence;
@@ -389,6 +394,17 @@ pub fn fallback_lines(w: &World, m: &FrontModel, fp: &FrontPlanRead, hold_confid
         }
         let Some(army) = n.into_iter().max_by_key(|x| x.1).map(|x| x.0.to_string()) else { continue };
         if out.contains_key(&army) {
+            continue;
+        }
+        let Some(a) = w.army_index.get(&army).map(|i| &w.armies[*i]) else { continue };
+        let on_front = a.divs.iter().filter(|i| front.contains_key(&w.divs[**i].id)).count();
+        if on_front * 2 > a.divs.len() {
+            continue;
+        }
+        let holds_other = m.segments.iter().any(|o| {
+            o.key != s.key && o.relation == Relation::War && o.enemy_seen.is_some_and(|e| e > 0.0) && o.own.iter().any(|i| w.divs[*i].army.as_deref() == Some(army.as_str()))
+        });
+        if holds_other {
             continue;
         }
         let mut states: Vec<StateId> = fp
@@ -648,7 +664,7 @@ mod tests {
             w.adj.entry(500).or_default().insert(o);
         }
         let m = model(&w);
-        let lines = fallback_lines(&w, &m, &FrontPlanRead::default(), 0.6);
+        let lines = fallback_lines(&w, &m, &FrontPlanRead::default(), 0.6, &BTreeMap::new());
         assert!(lines.iter().all(|l| l.1 == vec![500]), "{lines:?}");
         assert!(!lines.is_empty());
         for (_, states, cause) in &lines {
@@ -658,7 +674,7 @@ mod tests {
         let fp = FrontPlanRead::from_body(&json!({"fronts": [{"enemy": "E", "second_line": [{"state_id": 2}, {"state_id": 3}],
             "axes": [{"route": [{"state_id": 1001}, {"state_id": 1002}], "score": 4.0}]}]}));
         assert_eq!(fp.routes["E"][0].0, vec![1001, 1002]);
-        let lines = fallback_lines(&w, &m, &fp, 0.6);
+        let lines = fallback_lines(&w, &m, &fp, 0.6, &BTreeMap::new());
         assert!(lines.iter().all(|l| l.1 == vec![2, 3]));
     }
 

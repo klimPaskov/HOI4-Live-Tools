@@ -38,13 +38,63 @@ pub enum Task {
     Reserve(String),
     /// claimed by an operation: (operation id, role)
     Op(String, String),
+    /// on a group plan's front or offensive: (army group, the order that carries it)
+    Front(String, i64),
+}
+
+/// A division's front task: (army group, order id).
+pub type FrontTask = (String, i64);
+
+/// THE TASK MAP KNOWS THE FRONT (a campaign game: the defence took 39 divisions out of the
+/// attacking group in two weeks, its front went from 60 to 21 of 75 divisions and stayed there
+/// 170 days, because nothing knew which division was on the group's front): every division a
+/// group's front order or one of its offensives carries (the read's `division_ids`) has a front
+/// task (the group, the most specific order). `kept` is the previous map: a division that left
+/// the order (moved for a defence answer) keeps its front task while its group still has that
+/// order and it carries no other, so it rejoins when that answer ends.
+pub fn front_tasks(w: &World, kept: &BTreeMap<String, FrontTask>) -> BTreeMap<String, FrontTask> {
+    let mut out: BTreeMap<String, FrontTask> = BTreeMap::new();
+    let mut orders: BTreeMap<i64, String> = BTreeMap::new();
+    for g in &w.groups {
+        for root in g.orders.iter().filter(|o| o.kind == "front") {
+            orders.insert(root.id, g.name.clone());
+            for c in &root.children {
+                orders.insert(c.id, g.name.clone());
+                for d in &c.division_ids {
+                    out.insert(d.clone(), (g.name.clone(), c.id));
+                }
+            }
+            for d in &root.division_ids {
+                out.entry(d.clone()).or_insert((g.name.clone(), root.id));
+            }
+        }
+    }
+    for (d, (g, o)) in kept {
+        let Some(&i) = w.div_index.get(d) else { continue };
+        let free_of_orders = w.divs[i].plan_order.is_none_or(|x| x == 0 || x == *o);
+        if !out.contains_key(d) && orders.get(o) == Some(g) && free_of_orders {
+            out.insert(d.clone(), (g.clone(), *o));
+        }
+    }
+    out.retain(|d, _| w.div_index.contains_key(d));
+    out
+}
+
+/// The own states a group's front covers (its front orders' states).
+pub fn front_states(w: &World, group: &str) -> BTreeSet<StateId> {
+    w.groups
+        .iter()
+        .filter(|g| g.name == group)
+        .flat_map(|g| g.orders.iter().filter(|o| o.kind == "front"))
+        .flat_map(|o| o.states.iter().copied().chain(o.children.iter().flat_map(|c| c.states.iter().copied())))
+        .collect()
 }
 
 impl Task {
     pub fn segment(&self) -> Option<&str> {
         match self {
             Task::Hold(s) | Task::Attack(s) | Task::Reserve(s) => Some(s),
-            Task::Op(..) => None,
+            Task::Op(..) | Task::Front(..) => None,
         }
     }
 }
@@ -65,6 +115,12 @@ pub struct Allocation {
     pub front_signature: u64,
     /// divisions whose task changed against the previous allocation
     pub moved: usize,
+    /// every division on a group plan's front (claimed by an operation or not): (group, order)
+    pub front: BTreeMap<String, FrontTask>,
+    /// divisions the allocation spends (no claim, no front task)
+    pub free: usize,
+    /// per segment key: front-task divisions standing on it, counted toward its hold
+    pub covered: BTreeMap<String, usize>,
     /// with an operation: own divisions on its borders (hold + attack quotas) over the enemy's
     pub attack_ratio: Option<f64>,
     /// with an operation: what each other border keeps and why ({key, tag, keeps, enemy, why})
@@ -91,10 +147,11 @@ impl Allocation {
                 Task::Attack(_) => "attack",
                 Task::Reserve(_) => "reserve",
                 Task::Op(..) => "operation",
+                Task::Front(..) => "front",
             };
             *by.entry(k.into()).or_default() += 1;
         }
-        json!({"tasks": by, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
+        json!({"tasks": by, "free": self.free, "front": self.front.len(), "covered": self.covered, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
                "hold_shortfall": self.hold_shortfall, "moved": self.moved, "attack_ratio": self.attack_ratio,
                "screens": self.screens, "raised": self.raised, "stretches": self.stretches, "shapes": self.decisions,
                "quota": self.quota.iter().filter(|(_, q)| q.0 + q.1 > 0).map(|(k, q)| json!([k, q.0, q.1])).collect::<Vec<_>>()})
@@ -122,6 +179,10 @@ pub struct AllocParams {
     /// a neutral with no planned war keeps this share of the defenders its seen divisions need
     /// (0: no screen)
     pub neutral_share: f64,
+    /// the front task map ([`front_tasks`]): those divisions are the group plans', never the
+    /// allocation's to hold, attack or keep in reserve, and they count toward the hold of the
+    /// segment they stand on (they hold the line they attack from)
+    pub front: BTreeMap<String, FrontTask>,
 }
 
 impl Default for AllocParams {
@@ -135,6 +196,7 @@ impl Default for AllocParams {
             friendly: BTreeSet::new(),
             planned_war: BTreeSet::new(),
             neutral_share: 0.25,
+            front: BTreeMap::new(),
         }
     }
 }
@@ -253,7 +315,15 @@ pub fn allocate(
             out.task.insert(d.clone(), Task::Op(op.clone(), role.clone()));
         }
     }
-    let free: Vec<usize> = (0..w.divs.len()).filter(|i| !claims.contains_key(&w.divs[*i].id)).collect();
+    // the group plans' divisions keep their front task (an operation's claim stands over it)
+    out.front = ap.front.iter().filter(|(d, _)| w.div_index.contains_key(*d)).map(|(d, t)| (d.clone(), t.clone())).collect();
+    for (d, (g, o)) in &out.front {
+        if !claims.contains_key(d) {
+            out.task.insert(d.clone(), Task::Front(g.clone(), *o));
+        }
+    }
+    let free: Vec<usize> = (0..w.divs.len()).filter(|i| !claims.contains_key(&w.divs[*i].id) && !out.front.contains_key(&w.divs[*i].id)).collect();
+    out.free = free.len();
     let mut hops = Hops::new(w);
     // ---- quotas
     let material = prev.is_none_or(|p| p.front_signature != m.signature);
@@ -276,6 +346,20 @@ pub fn allocate(
     let must: Vec<usize> = (0..m.segments.len())
         .filter(|i| m.segments[*i].relation != Relation::Peace || (focused && (focus(&m.segments[*i]) || (armed(&m.segments[*i]) && !ap.friendly.contains(&m.segments[*i].tag)))))
         .collect();
+    // THE FRONT HOLDS THE LINE IT ATTACKS FROM (every operation_shape row of a campaign game had
+    // `free 0` and attack 0: the operation's own border was held at its full need from the free
+    // force, 58 divisions on one Polish stretch, while the group front's divisions standing there
+    // were not counted, so nothing was left to attack with): a front-task division counts toward
+    // the hold of the segment it stands on, each once
+    let mut covered: BTreeMap<usize, usize> = BTreeMap::new();
+    for d in out.front.keys() {
+        let Some(st) = w.div_index.get(d).and_then(|i| w.divs[*i].state) else { continue };
+        if let Some(&si) = must.iter().find(|&&j| m.segments[j].own_state == st) {
+            *covered.entry(si).or_default() += 1;
+        }
+    }
+    let cov = |i: usize| covered.get(&i).copied().unwrap_or(0);
+    out.covered = covered.iter().map(|(i, n)| (m.segments[*i].key.clone(), *n)).collect();
     let foe = Fighter {
         class: fp.enemy_class,
         ..Fighter::infantry()
@@ -335,6 +419,7 @@ pub fn allocate(
                 2 if screen_at_peace(s) => need,
                 _ => continue,
             };
+            let want = want.saturating_sub(cov(i));
             let had = quota.get(&s.key).map_or(0, |q| q.0);
             let q = want.saturating_sub(had).min(left);
             left -= q;
@@ -345,7 +430,7 @@ pub fn allocate(
         let s = &m.segments[i];
         let (need, why) = need_of[&i];
         let q = quota.get(&s.key).map_or(0, |q| q.0);
-        out.hold_shortfall += need.saturating_sub(q);
+        out.hold_shortfall += need.saturating_sub(q + cov(i));
         if focused && !focus(s) {
             let side = if s.relation != Relation::Peace { "hostile" } else if ap.friendly.contains(&s.tag) { "friendly" } else { "neutral" };
             out.screens.push(json!({"key": s.key, "tag": s.tag, "side": side, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
@@ -385,7 +470,7 @@ pub fn allocate(
                 let s = &m.segments[i];
                 Stretch {
                     seg: i,
-                    holders: quota.get(&s.key).map_or(0, |q| q.0),
+                    holders: quota.get(&s.key).map_or(0, |q| q.0) + cov(i),
                     foes: vec![foe; s.enemy_attack.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize],
                     ground: ground(s),
                     value: s.value,
@@ -471,7 +556,7 @@ pub fn allocate(
     if focused {
         let (own, enemy) = m.segments.iter().filter(|s| focus(s)).fold((0usize, 0.0f64), |(o, e), s| {
             let q = quota.get(&s.key).copied().unwrap_or((0, 0));
-            (o + q.0 + q.1, e + s.enemy.unwrap_or(0.0))
+            (o + q.0 + q.1 + out.covered.get(&s.key).copied().unwrap_or(0), e + s.enemy.unwrap_or(0.0))
         });
         out.attack_ratio = (enemy > 0.0).then(|| (own as f64 / enemy * 100.0).round() / 100.0);
         // every stretch that touches the enemy holds first (its hold need against what is next
@@ -479,7 +564,7 @@ pub fn allocate(
         // state on the operation's own border)
         out.stretches = m.segments.iter().filter(|s| focus(s)).map(|s| {
             let q = quota.get(&s.key).copied().unwrap_or((0, 0));
-            json!({"key": s.key, "hold": q.0, "attack": q.1, "need": hold_need(s).0, "enemy_seen": s.enemy_seen, "enemy": s.enemy, "enemy_attack": s.enemy_attack})
+            json!({"key": s.key, "hold": q.0, "attack": q.1, "front": out.covered.get(&s.key), "need": hold_need(s).0, "enemy_seen": s.enemy_seen, "enemy": s.enemy, "enemy_attack": s.enemy_attack})
         }).collect();
         for sc in &out.screens {
             let k = sc["key"].as_str().unwrap_or("");
