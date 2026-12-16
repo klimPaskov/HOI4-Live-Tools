@@ -3090,3 +3090,121 @@ fn a_manned_arrow_into_the_enemy_is_never_removed_before_its_successor_stands() 
         assert_eq!(deletes_of_7(&orders), 1, "the stalled arrow goes once its successor stands");
     }
 }
+
+/// The hour of the war-day-1 Poland read.
+fn manned_arrow_t1() -> i64 {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_day1_manned_arrow_1939.json")).unwrap();
+    f["reads"][0]["hour"].as_i64().unwrap()
+}
+
+/// The war-day-1 Poland read with the group's plan: front 4 holds the arrows `arrows` (id,
+/// divisions, target state) in place of the fixture's arrow 7.
+fn manned_arrow_read(arrows: &[(i64, u32, u32)], hour: i64) -> (World, super::lines::GroupPlan) {
+    use super::lines::{war_objective, GroupPlan};
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_day1_manned_arrow_1939.json")).unwrap();
+    let read = &f["reads"][0];
+    let t1 = read["hour"].as_i64().unwrap();
+    let g = "Army Group 2".to_string();
+    let mut armies = read["armies"].clone();
+    for gr in armies["army_groups"].as_array_mut().unwrap().iter_mut().filter(|x| x["army_group"] == g.as_str()) {
+        for fr in gr["plan"].as_array_mut().unwrap().iter_mut().filter(|x| x["id"] == 4) {
+            fr["offensives"] = Value::Array(arrows.iter().map(|(id, d, s)| json!({"id": id, "divisions": d, "executing": *d > 0,
+                "target": {"states": [s], "provinces": 1}})).collect());
+        }
+    }
+    let pic = read_picture(hour, &armies, &read["wars"], Some(&f["states"]));
+    let (w, m) = front(&pic);
+    let grp = w.groups.iter().find(|x| x.name == g).expect("the group").clone();
+    let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
+    let obj = war_objective(&w, &m, &["POL".to_string()]);
+    let p = GroupPlan { op: "op_pol".into(), group: g, enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None,
+        armies: grp.armies.iter().cloned().collect(), border, objective: obj, deadline: Some(t1 + 30 * 24) };
+    (w, p)
+}
+
+/// A RE-PLANNED ARROW THE GAME MAKES EMPTY IS THE SUCCESSOR (a live campaign, head 18b95510: 629
+/// group arrows answered Diverged, each the game's new arrow with no division beside the stalled
+/// one holding the front's 62; the answer was taken as a refusal, the empty successor cleared and
+/// a new one drawn every few hours for 230 days, the stalled arrow never went). Here the drawing
+/// is answered as there (judged diverged) and the read shows it empty: the stalled arrow goes, no
+/// second arrow is drawn, and the re-plan ends once the successor holds the divisions.
+#[test]
+fn a_re_planned_arrow_the_game_makes_empty_replaces_the_stalled_one() {
+    use super::control::{Ledger, Replan, Sent, SentState, JUDGED};
+    use super::lines::simple_war;
+    let t1 = manned_arrow_t1();
+    let g = "Army Group 2".to_string();
+    let (w, p) = manned_arrow_read(&[(7, 44, 10)], t1);
+    let mut ledger = Ledger::default();
+    for (k, cause) in [("front", "op_pol:group_front"), ("offensive", "op_pol:offensive:10")] {
+        ledger.sent.insert(format!("group:{g}|{k}"), Sent { hour: t1 - 12 * 24, cause: cause.into(), state: SentState::Applied, order_id: format!("x{k}") });
+    }
+    ledger.replan.insert(g.clone(), Replan { hour: t1, n: 1, stalled: vec![7], stalled_states: [10].into_iter().collect() });
+    let offs = |o: &[super::core_draft::Order]| o.iter().filter(|o| o.tool == "hoi4_army_offensive").count();
+    let dels = |o: &[super::core_draft::Order], id: i64| o.iter().filter(|o| o.args["delete_order"].as_i64() == Some(id)).count();
+    let (orders, _) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, t1 + 1);
+    assert_eq!(offs(&orders), 1, "the re-plan draws its arrow");
+    // the game made it without divisions: Diverged, judged on a newer picture
+    for s in ledger.sent.values_mut().filter(|s| s.state == SentState::Pending) {
+        s.state = SentState::Refused(JUDGED.into());
+    }
+    let (w2, p2) = manned_arrow_read(&[(7, 44, 10), (99, 0, 72)], t1 + 4);
+    let mut drawn = 0;
+    let mut gone = 0;
+    for h in 4..12 {
+        let (orders, _) = simple_war(std::slice::from_ref(&p2), &w2, &mut ledger, t1 + h);
+        drawn += offs(&orders);
+        gone += dels(&orders, 7);
+        assert_eq!(dels(&orders, 99), 0, "hour {h}: the empty successor was cleared");
+        for s in ledger.sent.values_mut().filter(|s| s.state == SentState::Pending) {
+            s.state = SentState::Applied;
+        }
+    }
+    assert_eq!(drawn, 0, "no second arrow while the successor stands");
+    assert_eq!(gone, 1, "the stalled arrow goes once");
+    assert!(ledger.replan.contains_key(&g), "the re-plan waits for the hand-over");
+    // the game hands the successor the divisions
+    let (w3, p3) = manned_arrow_read(&[(99, 44, 72)], t1 + 14);
+    let (orders, recs) = simple_war(std::slice::from_ref(&p3), &w3, &mut ledger, t1 + 14);
+    assert_eq!(offs(&orders), 0);
+    assert!(recs.iter().any(|r| r["kind"] == "replan_done" && r["successor_manned"] == json!(true)), "the re-plan ends with the successor manned");
+    assert!(!ledger.replan.contains_key(&g));
+}
+
+/// THE DRAWING STOP HOLDS ACROSS RE-PLANS (the same campaign: Army Group 1 sent 496 arrows
+/// against France under re-plans 1..21; the stalled arrow's divisions counted as "the last drawing
+/// took" and restarted the count each time). The game makes no successor at all: after a drawing
+/// and its redraw, one fault row, and no further arrow from that front for any re-plan.
+#[test]
+fn the_arrow_stop_holds_across_re_plans_while_the_stalled_arrow_holds_the_front() {
+    use super::control::{Ledger, Replan, Sent, SentState, JUDGED};
+    use super::lines::simple_war;
+    let t1 = manned_arrow_t1();
+    let g = "Army Group 2".to_string();
+    let (w, p) = manned_arrow_read(&[(7, 44, 10)], t1);
+    let mut ledger = Ledger::default();
+    for (k, cause) in [("front", "op_pol:group_front"), ("offensive", "op_pol:offensive:10")] {
+        ledger.sent.insert(format!("group:{g}|{k}"), Sent { hour: t1 - 12 * 24, cause: cause.into(), state: SentState::Applied, order_id: format!("x{k}") });
+    }
+    let mut drawn = Vec::new();
+    let mut faults = 0;
+    for n in 1..=8u32 {
+        let start = t1 + i64::from(n) * 48;
+        ledger.replan.insert(g.clone(), Replan { hour: start, n, stalled: vec![7], stalled_states: [10].into_iter().collect() });
+        for h in 0..30 {
+            if !ledger.replan.contains_key(&g) {
+                break;
+            }
+            let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, start + h);
+            faults += recs.iter().filter(|r| r["fault"] == "offensive_no_divisions").count();
+            drawn.extend(orders.iter().filter(|o| o.tool == "hoi4_army_offensive").map(|o| o.cause.clone()));
+            assert!(!orders.iter().any(|o| o.args["delete_order"].as_i64() == Some(7)), "the stalled manned arrow went with no successor");
+            for s in ledger.sent.values_mut().filter(|s| s.state == SentState::Pending) {
+                s.state = SentState::Refused(JUDGED.into());
+            }
+        }
+        ledger.replan.remove(&g);
+    }
+    assert!(drawn.len() <= 2, "arrows drawn from one unchanged front: {drawn:?}");
+    assert_eq!(faults, 1, "one fault row for the group and front");
+}
