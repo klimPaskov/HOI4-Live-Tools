@@ -176,6 +176,7 @@ class Updater:
         self.count = sum(1 for n in os.listdir(self.dir) if n.startswith("update-"))
         self.deferred = []      # triggers of updates the budget skipped: they go with the next model update
         self.offers = None      # what the game offers now (offers.read), set by the worker for urgent updates
+        self.trim_level = 0     # packet trim after a timed-out call (packet.trim), reset by an answer
         self.retries = {}       # trigger id -> model answers it went without (no patch), retried up to MAX_RETRIES
         self.health = read_json(os.path.join(self.dir, "health.json")) or {}
         self.now = None         # the game state as read now (the worker's StateBuilder.snapshot): the stale guard
@@ -712,11 +713,15 @@ class Updater:
         write_json(os.path.join(folder, "packet.full.json"), packet)
         self._full_packet = packet
         last = read_json(os.path.join(sg.strategy_dir(self.run_dir), "last_answered.json"))
-        write_json(os.path.join(folder, "packet.json"), pk.compact(packet, last))
+        shown = pk.compact(packet, last)
+        if self.trim_level:
+            shown = pk.trim(shown, self.trim_level)
+        write_json(os.path.join(folder, "packet.json"), shown)
         with open(os.path.join(folder, "prompt.md"), "w", encoding="utf-8") as f:
             f.write(pk.prompt(os.path.join(folder, "packet.json"), os.path.join(folder, "patch.json"), escalated,
                               request))
         entry = {"update": number, "folder": os.path.basename(folder), "date": snap.get("date"), "day": snap.get("day"),
+                 "packet": {"tokens": pk.tokens(shown), "trim": self.trim_level},
                  "model": bool(model and self.proposer is not None),
                  "triggers": [t["id"] for t in triggers], "escalated": escalated, "proposals": [],
                  "principles": [p["id"] for p in packet["principles"]], "latency": {},
@@ -770,6 +775,7 @@ class Updater:
                     self.budget.record(got["seconds"], got.get("tokens"), escalated, got.get("role"),
                                        ok=got.get("patch") is not None, critical=dear)
                 if isinstance(got.get("patch"), dict):
+                    self.trim_level = 0
                     self._model(entry, folder, got, escalated, snap, triggers, menus, done, dear)
                     # the events are answered (a failed answer is not: its triggers are retried; a stale one is
                     # asked again, so it does not count as asked)
@@ -787,6 +793,8 @@ class Updater:
                                                    "cost_usd", "exit", "note", "attempts") if got.get(k) is not None}
                     entry["proposals"].append(dict(info, proposer=self.proposer.name, result="no patch",
                                                    failure=self._failure_class(got)))
+                    if self._failure_class(got) == "timeout":
+                        self.trim_level = min(self.trim_level + 1, 2)      # the retry reads a trimmed packet
                     # the answer failed (out of format, timed out, an error): its triggers go with the next model
                     # update, each at most MAX_RETRIES times (the default is in force meanwhile)
                     again = []

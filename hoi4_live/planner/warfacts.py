@@ -384,6 +384,23 @@ def measure(atom, snap):
     return None
 
 
+# the atom kinds measure() reads from a snapshot (the plan-cut lint reports a checkpoint atom of any other kind)
+MEASURED_KINDS = ("factories", "tech_researched", "focus_completed", "capitulated", "won", "at_war_with",
+                  "controls_state", "equipment_fill", "divisions")
+
+
+def measurable(atom):
+    """False when the planner can never measure the atom (a kind or a form measure() has no reader for, e.g.
+    divisions:<template>): a checkpoint of it moves nothing and reports checkpoint_unmeasurable."""
+    a = str(atom)
+    if re.match(r"\s*pp\s*(>=|<=|>|<)", a):
+        return True
+    m = re.match(r"\s*(\w+):([^<>=!]+?)\s*(?:(>=|<=|>|<|==)\s*\S+)?\s*$", a)
+    if not m or m.group(1) not in MEASURED_KINDS:
+        return False
+    return m.group(1) != "divisions" or m.group(2).strip() == "total"
+
+
 def holds(atom, snap):
     """True / False when the planner's snapshot decides a plan predicate atom, None when it cannot be measured (an
     army or a template the save does not have, a value not read). CAMP39 18b95510: two checkpoints whose atoms

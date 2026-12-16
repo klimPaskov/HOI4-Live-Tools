@@ -89,5 +89,16 @@ class TheEarliestDate(unittest.TestCase):
             warfacts._DEFINES.clear()
 
 
+class TrimmedRetry(unittest.TestCase):
+    def test_a_trim_keeps_the_war_and_summarizes_the_rest(self):
+        from hoi4_live.planner import packet as pk
+        big = {"date": "1940.02.27", "triggers": [{"id": "t"}], "war": {"idle": 1}, "state": {"armies": {}},
+               "menus": [{"id": "m%d" % i, "x": "y" * 400} for i in range(40)], "plan_now": {"a": list(range(100))}}
+        t = pk.trim(big, 1)
+        self.assertEqual((t["war"], t["triggers"]), (big["war"], big["triggers"]))
+        self.assertLess(pk.tokens(t), pk.tokens(big) // 3)
+        self.assertEqual(t["trimmed"]["level"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
