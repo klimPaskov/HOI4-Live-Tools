@@ -259,6 +259,9 @@ pub struct Hops {
     /// states another country controls (a division of ours does not march through them)
     foreign: HashSet<StateId>,
     land: HashMap<StateId, HashSet<StateId>>,
+    /// own states the province graph has not been read for: while any is missing the links
+    /// between our states are not known, and no border reads as cut off
+    unmapped: BTreeSet<StateId>,
 }
 
 impl Hops {
@@ -275,12 +278,20 @@ impl Hops {
             }
         }
         let foreign = w.states.iter().filter(|(s, x)| x.controller.as_deref().is_some_and(|c| !c.is_empty()) && !w.is_own(**s)).map(|(s, _)| *s).collect();
+        let mapped: HashSet<StateId> = w.provs.values().map(|p| p.state).collect();
+        let unmapped = w.states.keys().filter(|s| w.is_own(**s) && !mapped.contains(s)).copied().collect();
         Hops {
             graph,
             cache: HashMap::new(),
             foreign,
             land: HashMap::new(),
+            unmapped,
         }
+    }
+
+    /// Own states without a province graph read (empty: our land's links are known).
+    pub fn unmapped(&self) -> &BTreeSet<StateId> {
+        &self.unmapped
     }
 
     /// The states reachable from `s` over land no other country controls (`s` itself always).
@@ -302,9 +313,14 @@ impl Hops {
 
     /// A division standing at `a` is cut off from `b`: the reads give a path, but every one
     /// crosses a state another country controls (an exclave, or a border behind an enemy's
-    /// land). No known path at all is not cut off (the reads are short, not the march).
+    /// land). No known path at all is not cut off (the reads are short, not the march), and
+    /// nothing is while an own state's provinces are unread (the own-to-own links come only from
+    /// the province graph: without it every border reads as reachable only across its enemy).
     pub fn cut_off(&mut self, a: Option<StateId>, b: StateId) -> bool {
         let Some(a) = a else { return false };
+        if !self.unmapped.is_empty() {
+            return false;
+        }
         self.from(b).contains_key(&a) && !self.by_land(b).contains(&a)
     }
 
@@ -404,6 +420,12 @@ pub fn allocate(
     // divisions that can reach it
     let mut hops = Hops::new(w);
     let mut cut_states: BTreeSet<StateId> = BTreeSet::new();
+    let at_stake = m.segments.iter().any(|s| s.relation == Relation::War || ap.war_due.contains(&s.tag));
+    if at_stake && !hops.unmapped().is_empty() {
+        let u = hops.unmapped();
+        out.decisions.push(json!({"kind": "reach_unread", "own_states_unmapped": u.len(), "states": u.iter().take(12).collect::<Vec<_>>(),
+            "reason": "an own state's province graph is not read: our land's links are unknown, so every border counts as reachable (no exclave kept)"}));
+    }
     for s in m.segments.iter().filter(|s| s.relation == Relation::War || ap.war_due.contains(&s.tag)) {
         if kept_for.contains_key(&s.key) {
             continue;
@@ -438,6 +460,9 @@ pub fn allocate(
                 have += 1;
             }
         }
+        out.decisions.push(json!({"kind": "cut_off_border", "stretch": s.key, "tag": s.tag, "state": s.own_state, "reach": reach, "cut": cut,
+            "need": need, "kept": kept_for.get(&s.key).copied().unwrap_or(0),
+            "reason": "most of our divisions reach this border only across land another country controls: it keeps what stands on it"}));
     }
     let free: Vec<usize> = (0..w.divs.len())
         .filter(|i| { let id = &w.divs[*i].id; out.war_due_kept.contains(id) || (!claims.contains_key(id) && !out.front.contains_key(id)) })
@@ -1914,6 +1939,22 @@ mod tests {
         let ans = super::super::defend::answer(&empty, &em, &a, &BTreeMap::new(), false, &super::super::defend::DefendParams::default(), &mut seen, 10);
         assert!(ans.intents.keys().all(|d| empty.divs[empty.div_index[d]].state.is_some_and(|s| !hops.cut_off(Some(s), 6))), "{:?}", ans.records);
         assert!(ans.records.iter().any(|r| r["state"] == 6), "the exclave is answered (short): {:?}", ans.records);
+        // the record names the exclave and what it kept
+        let ap = AllocParams { front: front.clone(), ..Default::default() };
+        let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 10);
+        assert!(a.decisions.iter().any(|d| d["kind"] == "cut_off_border" && d["state"] == 6 && d["kept"].as_u64() > Some(0)), "{:?}", a.decisions);
+        assert!(!a.decisions.iter().any(|d| d["kind"] == "cut_off_border" && d["state"] != 6), "{:?}", a.decisions);
+        // MISSING DATA IS NOT A CUT (a recorded war bed without the province graph read every
+        // mainland border as reachable only across the enemy and released its front divisions):
+        // with an own state's provinces unread no border is cut off, and the row says the read is missing
+        let mut blind = w.clone();
+        blind.provs.retain(|_, p| p.state != 3);
+        let mut bh = Hops::new(&blind);
+        assert!(!bh.cut_off(Some(1), 6) && bh.unmapped().contains(&3));
+        let bm = FrontModel::build(&blind, &TemplateBook::default(), &fp, &gr);
+        let a = allocate(&blind, &bm, &fp, &gr, &ap, &BTreeMap::new(), None, 10);
+        assert!(a.war_due_kept.is_empty() && !a.decisions.iter().any(|d| d["kind"] == "cut_off_border"), "{:?}", a.decisions);
+        assert!(a.decisions.iter().any(|d| d["kind"] == "reach_unread" && d["states"].as_array().is_some_and(|s| s.contains(&json!(3)))), "{:?}", a.decisions);
     }
 
     /// A war bed: the Polish preparation's group claim took every division standing on France's
