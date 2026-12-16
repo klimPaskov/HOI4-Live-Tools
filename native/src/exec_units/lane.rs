@@ -265,6 +265,69 @@ fn eval(c: &Value, w: &World) -> Option<bool> {
     }
 }
 
+/// EVERY GROUP ON AN ENEMY'S BORDER AT WAR HAS A FRONT (a live war bed: a group of two cover
+/// armies, 27 divisions, stood on the second enemy's border for its whole war with no front and
+/// no task; group plans take only groups with an attacking army, and the cover holds were given
+/// to none of its armies). A group in no group plan whose divisions stand on a border at war, with
+/// no front of its own or of any of its armies in the read and none ordered this hour, holds the
+/// border of the enemy most of them face: one group front over those states. Still without a front
+/// a day after it was first seen so, one fault row a day names why (the order unread, refused, or
+/// another order holding it).
+pub(crate) fn group_tasks(w: &World, m: &FrontModel, gp: &[super::lines::GroupPlan], ledger: &mut Ledger, hour: GameHour, now: &[Order]) -> (Vec<Order>, Vec<Value>) {
+    let (mut orders, mut records) = (Vec::new(), Vec::new());
+    for g in &w.groups {
+        let armies: Vec<&super::world::Army> = g.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.divs.is_empty()).collect();
+        let idle_key = format!("untasked:{}", g.name);
+        let planned = gp.iter().any(|p| p.group == g.name || armies.iter().any(|a| p.armies.contains(&a.name)));
+        // divisions of the group per enemy at war across, and the own states they stand on
+        let mut by_tag: BTreeMap<&str, (u32, BTreeSet<u32>)> = BTreeMap::new();
+        for s in m.segments.iter().filter(|s| s.relation == super::front::Relation::War && w.enemies.contains(&s.tag)) {
+            let n: u32 = armies.iter().map(|a| a.states.get(&s.own_state).copied().unwrap_or(0)).sum();
+            if n > 0 {
+                let e = by_tag.entry(s.tag.as_str()).or_default();
+                if e.1.insert(s.own_state) {
+                    e.0 += n;
+                }
+            }
+        }
+        let fronted = g.orders.iter().any(|o| o.kind == "front") || armies.iter().any(|a| a.orders.iter().any(|o| o.kind == "front"));
+        if planned || fronted || by_tag.is_empty() {
+            ledger.gate.remove(&idle_key);
+            continue;
+        }
+        let Some((tag, (_, states))) = by_tag.iter().max_by(|a, b| a.1 .0.cmp(&b.1 .0).then(b.0.cmp(a.0))) else { continue };
+        let since = ledger.gate.entry(idle_key).or_insert((hour, 0, 0)).0;
+        let objects: BTreeSet<String> = armies.iter().map(|a| format!("army:{}", a.name)).chain([format!("army_group:{}", g.name)]).collect();
+        let other = now.iter().find(|o| o.objects.iter().any(|x| objects.contains(x)));
+        let key = format!("group:{}|hold_front", g.name);
+        let own: Vec<u32> = states.iter().copied().collect();
+        let cause = format!("group_task:{tag}:{own:?}");
+        if other.is_none() && ledger.may_send_after(&key, &cause, hour, DAY) {
+            let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
+            ledger.sent.insert(key.clone(), control::Sent { hour, cause: cause.clone(), state: control::SentState::Pending, order_id: id.clone() });
+            let args = json!({"army": g.name, "against": tag, "own_states": own});
+            records.push(json!({"kind": "battle_line", "hour": hour, "chosen": "hoi4_army_front", "args": args, "group_task": "hold", "group": g.name,
+                "reason": format!("{} stands on the border of {tag} at war in no group plan and with no front: it holds that border", g.name)}));
+            orders.push(Order { id, lane: control::LANE, tool: "hoi4_army_front".into(), args, objects: vec![format!("army_group:{}", g.name)], cause, value: 3.0, expect: None, undoes: vec![] });
+        }
+        let day = hour.div_euclid(DAY);
+        let fault_key = format!("untasked_fault:{}", g.name);
+        if hour - since >= DAY && ledger.gate.get(&fault_key).is_none_or(|d| d.0 != day) {
+            ledger.gate.insert(fault_key, (day, 0, 0));
+            let why = match (other, ledger.sent.get(&key).map(|s| &s.state)) {
+                (Some(o), _) => format!("another order holds it this hour ({} {})", o.tool, o.cause),
+                (None, Some(control::SentState::Refused(r))) => format!("its hold front was refused: {r}"),
+                (None, Some(control::SentState::Pending)) => "its hold front was ordered and is not read back".to_string(),
+                (None, Some(control::SentState::Applied)) => "its hold front was applied and the read shows no front".to_string(),
+                (None, None) => "no hold front was ordered".to_string(),
+            };
+            records.push(json!({"kind": "fault", "fault": "group_untasked", "code": "group_untasked", "group": g.name, "hour": hour, "since": since,
+                "against": tag, "own_states": own, "reason": format!("{} stands on the border of {tag} at war with no front a day on: {why}", g.name)}));
+        }
+    }
+    (orders, records)
+}
+
 /// The cause of a stretch holder's front order (its operation and the states it covers).
 fn stretch_front_cause(st: &super::stretch::Stretch, front: &[u32]) -> String {
     format!("{}:stretch:{:?}", st.op, front)
@@ -497,6 +560,18 @@ impl UnitsLane {
 
     /// The group facts the guard and the lines decide on: a group released by a capitulation
     /// (its plan being deleted) is not a standing plan.
+    /// Each own border state's side for the command structure and the layout: the land operations'
+    /// targets are attacked; before any land operation, the plan's next dated war on land is (its armies
+    /// form apart from the first hour); the borders of a war due and of the war's joiners are covers.
+    fn structure_sides(&self, plan: &Value, w: &super::world::World, m: &super::front::FrontModel) -> BTreeMap<u32, alloc::Side> {
+        let mut targets: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == ops::Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
+        if targets.is_empty() {
+            targets.extend(ops::next_dated_war(plan, w, m));
+        }
+        let cover: BTreeSet<String> = self.mem.war_due.iter().chain(&self.joiners).filter(|t| !targets.contains(*t)).cloned().collect();
+        alloc::state_sides_covering(m, &targets, &cover)
+    }
+
     fn group_facts(&self, pic: &Picture) -> super::emit_guard::GroupFacts {
         let mut f = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
         let released = super::capitulation::released_groups(&self.mem.cap);
@@ -1387,8 +1462,7 @@ impl UnitsLane {
             self.mem.structure_armies = army_set;
             // by border and role: the land operations' targets are attacked, every other
             // neighbour with divisions across keeps its cover
-            let targets: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == ops::Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
-            let sides = alloc::state_sides(&m, &targets);
+            let sides = self.structure_sides(plan, &w, &m);
             let mut sp = alloc::structure_sided(&w, &out.task_armies, &out.busy, &alloc::hold_needs(&w, &m), &sides);
             // at war the structure never strips a border: a merge or transfer out of an army on a
             // hostile border state goes only to an army on the same piece (a shared state);
@@ -1813,6 +1887,11 @@ impl UnitsLane {
         let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &skip, &gp);
         rep.orders.extend(lo);
         rep.records.extend(lr);
+        // a group on a border at war that no plan and no line above took holds that border
+        let (to, tr) = group_tasks(&w, &m, &gp, &mut self.mem.ledger, hour, &rep.orders);
+        rep.war_path.extend(to.iter().map(|o| o.id.clone()));
+        rep.orders.extend(to);
+        rep.records.extend(tr);
         // sea operations: draw in Prepare, launch at the attack, then build up
         for op in self.mem.ops.iter().filter(|o| o.kind == Kind::Sea && o.owns()) {
             let Some(sea) = self.mem.sea.get_mut(&op.id) else { continue };
@@ -1866,7 +1945,9 @@ impl UnitsLane {
             self.mem.creates.retain(|(h, _)| hour - *h < DAY.max(lp.recreate_hours()));
             let today = self.mem.creates.iter().filter(|(h, _)| hour - *h < DAY).count();
             let unsettled = self.mem.creates.iter().filter(|(h, s)| hour - *h < DAY && !shown(s)).count();
-            for fold in super::layout::unassigned(&w, &lp, unsettled, today) {
+            // by border side: a division on the cover never joins the attack's army (structure_sides)
+            let sides = self.structure_sides(plan, &w, &m);
+            for fold in super::layout::unassigned_sided(&w, &lp, unsettled, today, &sides) {
                 match fold {
                     super::layout::Fold::Assign(state) => once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}"),
                         "hoi4_army_assign", json!({"state_id": state}), vec![format!("state:{state}")], settle),
@@ -1928,6 +2009,44 @@ mod tests {
         assert!(!structure_covers("op", &present, &gp, Some(&wants)), "the pass still has an order for Nord");
         assert!(structure_covers("op", &present, &gp, Some(&BTreeSet::new())), "every structure order was held: settled");
         assert!(structure_covers("op", &[&grouped], &gp, None));
+    }
+
+    /// Cut from a live war bed: a group of cover armies stood on an enemy's border at war for the
+    /// whole war with no front and no task. Such a group holds that border by one group front;
+    /// planned or fronted groups get nothing; a day without a front gives one fault row naming why.
+    #[test]
+    fn a_group_on_a_border_at_war_with_no_plan_holds_it() {
+        use crate::exec_units::lines::GroupPlan;
+        use crate::exec_units::world::PlanOrder;
+        let w = synth::line(2, 24, 2.0);
+        let m = FrontModel::build(&w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
+        let g = w.groups[0].name.clone();
+        let mut ledger = Ledger::default();
+        let (o, r) = group_tasks(&w, &m, &[], &mut ledger, 100, &[]);
+        assert_eq!(o.len(), 1, "{r:?}");
+        assert_eq!(o[0].tool, "hoi4_army_front");
+        assert_eq!(o[0].args["army"], json!(g));
+        assert_eq!(o[0].args["against"], json!("E"));
+        assert!(!o[0].args["own_states"].as_array().unwrap().is_empty());
+        // the next hour, its order pending: nothing again, no fault yet
+        let (o2, r2) = group_tasks(&w, &m, &[], &mut ledger, 101, &[]);
+        assert!(o2.is_empty() && !r2.iter().any(|x| x["kind"] == "fault"), "{r2:?}");
+        // a day on with no front read: one fault row naming the unread order
+        let (_, r3) = group_tasks(&w, &m, &[], &mut ledger, 100 + DAY, &[]);
+        let f: Vec<&Value> = r3.iter().filter(|x| x["fault"] == "group_untasked").collect();
+        assert_eq!(f.len(), 1, "{r3:?}");
+        assert!(f[0]["reason"].as_str().unwrap().contains("not read back"), "{f:?}");
+        // the front read back: nothing, the idle hour forgotten
+        let mut fronted = w.clone();
+        fronted.groups[0].orders.push(PlanOrder { kind: "front".into(), ..Default::default() });
+        let (o4, r4) = group_tasks(&fronted, &m, &[], &mut ledger, 100 + DAY + 1, &[]);
+        assert!(o4.is_empty() && r4.is_empty(), "{r4:?}");
+        assert!(!ledger.gate.contains_key(&format!("untasked:{g}")));
+        // a group in a group plan: nothing
+        let gp = vec![GroupPlan { op: "op".into(), group: g.clone(), enemies: vec!["E".into()], armies: BTreeSet::new(),
+            border: BTreeSet::new(), objective: None, deadline: None, ahead: false, covers: vec![], execute_ahead: None }];
+        let (o5, r5) = group_tasks(&w, &m, &gp, &mut Ledger::default(), 100, &[]);
+        assert!(o5.is_empty() && r5.is_empty());
     }
 
     #[test]

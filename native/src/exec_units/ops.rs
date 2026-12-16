@@ -964,6 +964,18 @@ pub fn mobile_divisions(w: &World, _book: &super::world::TemplateBook, divs: &[u
     v
 }
 
+/// Whether the group of army `a` has an arrow (an offensive, top or child) whose targets include
+/// a neck state not ours: the group's own attack closes the pocket, so the arm moves nothing aside.
+pub fn group_arrow_over(w: &World, a: &super::world::Army, neck: &[StateId]) -> bool {
+    let Some(g) = a.group.as_deref() else { return false };
+    w.groups
+        .iter()
+        .filter(|x| x.name == g)
+        .flat_map(|x| x.orders.iter())
+        .flat_map(|o| std::iter::once(o).chain(o.children.iter()))
+        .any(|o| o.kind == "offensive" && o.states.iter().any(|s| neck.contains(s) && !w.is_own(*s)))
+}
+
 /// Claims, intents and army wishes of every operation, from this picture (never stored).
 pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
     let mut out = OpsOut::default();
@@ -1042,6 +1054,12 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                 out.claims.insert(w.divs[i].id.clone(), (op.id.clone(), role.into()));
             }
             match (op.phase, role) {
+                // THE GROUP'S ARROW CLOSES THE NECK (a live war bed: 186 close moves pulled the arm's
+                // divisions off its group's executing arrow, which already went over the neck): the
+                // arm keeps its role and its claims, and no division of it is moved aside
+                (Phase::Close, "arm") if group_arrow_over(w, a, &neck) => {
+                    out.notes.push(format!("{}: arm {} closes by its group's arrow over the neck {:?}: no side move", op.id, a.name, neck));
+                }
                 (Phase::Close, "arm") if target(a, &neck).is_some() => {
                     // the closing arm: its mobile divisions; with none, its strongest few
                     let (s, prov, adjacent) = target(a, &neck).unwrap_or_default();
@@ -1376,6 +1394,24 @@ pub fn march_to_border(w: &World, m: &FrontModel, tag: &str) -> (GameHour, Optio
         }
     }
     (0, None)
+}
+
+/// The plan's next dated war on land: the target of the earliest dated `declare` row that we are not
+/// at war with, that has not capitulated and that we border. Before any operation exists, the
+/// command structure sides by it (a war bed: the first armies and the first group formed by state, one
+/// army holding 14 French-border and 9 Polish-border divisions, both in one group, and what still
+/// stood on France on the declaration day was chance: 8, 5, 9 and 0 in four beds).
+pub fn next_dated_war(plan: &Value, w: &World, m: &FrontModel) -> Option<String> {
+    let mut rows: Vec<(GameHour, String)> = plan["diplomacy"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["action"].as_str() == Some("declare"))
+        .filter_map(|r| Some((crate::plan_predicate::date_hour(r["expect"].as_str()?)?, r["target"].as_str()?.to_string())))
+        .filter(|(_, t)| !w.enemies.contains(t) && !w.capitulated.contains(t) && m.segments.iter().any(|s| &s.tag == t))
+        .collect();
+    rows.sort();
+    rows.into_iter().next().map(|(_, t)| t)
 }
 
 /// The plan's dated declarations due for preparation at `hour`: targets of `declare` rows whose
@@ -1726,6 +1762,45 @@ mod tests {
     /// and sat in Close for 20 days with no move, its armies in a group whose plan stood (every
     /// close move was held). Now the divisions the operation claims for the neck move, and the
     /// group-plan guard passes exactly them; with no mobile division the arm's strongest go.
+    /// Cut from a live war bed (186 close moves pulled an arm's divisions off its group's executing
+    /// arrow): when the arm's group has an arrow over the neck, the arm keeps its role and claims
+    /// and no division of it gets a close move; without the arrow the close moves stand.
+    #[test]
+    fn an_arm_whose_group_arrow_covers_the_neck_moves_nothing_aside() {
+        use crate::exec_units::world::PlanOrder;
+        let mut w = synth::line(3, 72, 2.0);
+        w.provs.get_mut(&11).unwrap().neighbours.push((10020, 0.0));
+        w.provs.get_mut(&10020).unwrap().neighbours.push((11, 0.0));
+        let m = model(&w);
+        let mut op = op_on(&w);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        w.states.get_mut(&1001).unwrap().enemy_divs = Some(0.0);
+        let m = model(&w);
+        step(&mut op, &w, &m, Some(true), &[], 24);
+        let pk = Pocket { key: "1003-1002".into(), states: vec![1003], neck: vec![1002], arms: vec![(1, 1002)], value: 133.4, effort: 4.6 };
+        step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 48);
+        assert_eq!(op.phase, Phase::Close);
+        let closes = |w: &World| {
+            let out = outputs(std::slice::from_ref(&op), w, &model(w));
+            let n = out.intents.values().filter(|(i, _)| matches!(i, Intent::Close { .. })).count();
+            let arms = out.claims.values().filter(|(_, r)| r.as_str() == "arm").count();
+            (n, arms, out.notes)
+        };
+        let (n, arms, notes) = closes(&w);
+        assert!(n > 0 && arms > 0, "{notes:?}");
+        // every army in the group whose arrow goes over the neck
+        let g = w.groups[0].name.clone();
+        for a in w.armies.iter_mut() {
+            a.group = Some(g.clone());
+        }
+        w.groups[0].armies = w.armies.iter().map(|a| a.name.clone()).collect();
+        w.groups[0].orders.push(PlanOrder { kind: "front".into(), children: vec![PlanOrder { kind: "offensive".into(), states: vec![1002, 1003], ..Default::default() }], ..Default::default() });
+        let (n, arms, notes) = closes(&w);
+        assert_eq!(n, 0, "no close move off the group's arrow: {notes:?}");
+        assert!(arms > 0, "the arm keeps its role");
+        assert!(notes.iter().any(|x| x.contains("group's arrow over the neck")), "{notes:?}");
+    }
+
     #[test]
     fn a_close_inside_a_planned_group_emits_moves_the_guard_passes() {
         use crate::exec_units::alloc::{allocate, AllocParams, Hops};
