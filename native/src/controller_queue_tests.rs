@@ -131,3 +131,23 @@ fn the_caller_sets_priority_and_deadline_and_a_call_without_gets_the_kind_defaul
     assert_eq!(Priority::of_tool("hoi4_event_choose"), Priority::Urgent);
     assert_eq!(Priority::of_tool("hoi4_production_set"), Priority::Economy);
 }
+
+#[test]
+fn an_order_that_would_miss_its_deadline_behind_one_more_hold_goes_before_unit_orders() {
+    // a late-war bed: the diplomacy lane ran once in 121 game hours, its acts waiting behind a
+    // stream of unit orders until their deadline answered input_busy
+    let now = Instant::now();
+    let hold = Some(Duration::from_millis(300));
+    let unit = (Priority::Urgent, 1, now + Duration::from_secs(8));
+    let declaration_fresh = (Priority::Economy, 2, now + Duration::from_secs(4));
+    let declaration_due = (Priority::Economy, 3, now + Duration::from_millis(200));
+    // with time to spare, priority then arrival: the unit order first
+    assert_eq!(first_waiting(&[unit, declaration_fresh], now, hold), Some(unit));
+    // one more hold would pass its deadline: it goes first
+    assert_eq!(first_waiting(&[unit, declaration_fresh, declaration_due], now, hold), Some(declaration_due));
+    // two due: the earlier deadline first
+    let unit_due = (Priority::Urgent, 4, now + Duration::from_millis(100));
+    assert_eq!(first_waiting(&[declaration_due, unit_due, unit], now, hold), Some(unit_due));
+    // no hold measured yet: priority then arrival, as before
+    assert_eq!(first_waiting(&[declaration_due, unit], now, None), Some(unit));
+}

@@ -135,6 +135,8 @@ pub mod daily_observation;
 
 mod controller_queue;
 mod daily_worker;
+/// The input's day row (who waited for the shared input, what it carried).
+pub mod input_day;
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod daily_navigation;

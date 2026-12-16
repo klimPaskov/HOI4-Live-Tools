@@ -132,6 +132,9 @@ pub struct ControlParams {
     /// armies of an operation's group whose plan runs: never stood down on odds or supply alone
     /// (a stop is the operation's decision, with its reason)
     pub never_stop: BTreeSet<String>,
+    /// the march model: a placement move's own march time is its damping window (see
+    /// [`Ledger::last_move`])
+    pub march: super::march::MarchParams,
 }
 
 impl Default for ControlParams {
@@ -146,6 +149,7 @@ impl Default for ControlParams {
             rail_hops: 6,
             settle_hours: 24,
             never_stop: BTreeSet::new(),
+            march: super::march::MarchParams::default(),
         }
     }
 }
@@ -165,6 +169,7 @@ impl ControlParams {
             rail_hops: c["rail_hops"].as_u64().map(|x| x as u32).unwrap_or(d.rail_hops),
             settle_hours: c["settle_hours"].as_i64().unwrap_or(d.settle_hours),
             never_stop: BTreeSet::new(),
+            march: super::march::MarchParams::from_plan(plan),
         }
     }
 }
@@ -247,6 +252,39 @@ pub struct Ledger {
     /// redraw without an arrow that holds divisions: no further arrow for any objective from that
     /// front until the line changes (the cause of the refusal is the front, not the objective)
     pub arrow_held: BTreeMap<String, u64>,
+    /// division -> its last placement move (Reserve, Man, Guard) sent: (hour, target province,
+    /// that march's own hours). Another placement target is not sent before the march's hours
+    /// have passed: a reserve's own arrival changes the comparison that placed it, and without
+    /// this window it flips back and forth while still on the road (a late-war bed: 392 of 789
+    /// division moves sent a division back to the target it had two orders before)
+    pub last_move: BTreeMap<String, (GameHour, ProvId, GameHour)>,
+    /// placement moves held by that window (counted per division, like `suppressed`)
+    pub damped: u64,
+}
+
+/// A placement move (a reserve, a line to man, a guard): damped by its march time. Withdraw,
+/// Close, Exploit, Wall and Rail answer the fight and are never damped.
+pub fn is_placement(it: &Intent) -> bool {
+    matches!(it, Intent::Reserve { .. } | Intent::Man { .. } | Intent::Guard { .. })
+}
+
+/// The game hours division `d` marches from where it stands to province `to` by the march model
+/// (its own speed class over own states); the model's per-state fallback when either end or the
+/// route is unknown.
+pub fn placement_march(w: &World, p: &ControlParams, d: &str, to: ProvId) -> GameHour {
+    let div = w.div_index.get(d).map(|&i| &w.divs[i]);
+    let mover = super::march::Mover { kmh: None, fast: div.is_some_and(|x| x.fast), rail: false };
+    let hours = match (div.and_then(|x| x.state), w.state_of_prov(to)) {
+        (Some(a), Some(b)) => super::march::hours(w, &p.march, &mover, a, b),
+        _ => None,
+    };
+    hours.unwrap_or(p.march.fallback_hours).ceil() as GameHour
+}
+
+/// Whether a placement move of division `d` to `to` would reverse or redirect its last
+/// placement move while that march is still within its own hours (pure).
+pub fn damped_by_march(last: Option<&(GameHour, ProvId, GameHour)>, to: ProvId, hour: GameHour) -> bool {
+    last.is_some_and(|&(sent, prev, march)| prev != to && hour - sent < march)
 }
 
 /// A group's re-plan after a stalled attack day: the new offensive goes first, the stalled
@@ -587,7 +625,16 @@ pub struct Control {
     pub orders: Vec<Order>,
     /// (division or army, why nothing was sent although the intent differs)
     pub held: Vec<(String, String)>,
+    /// division moves held this hour by their placement march window, and division moves the
+    /// ledger held as already sent for the same target and cause (orders that change nothing)
+    pub damped: usize,
+    pub unchanged: usize,
 }
+
+/// Division orders the lane did not emit because they would change nothing (the ledger's same
+/// target and cause, a placement inside its own march window), since the core's day row last
+/// took the count.
+pub static DROPPED_UNCHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Control {
     pub fn counts(&self) -> Value {
@@ -595,7 +642,7 @@ impl Control {
         for i in self.intents.values() {
             *by.entry(i.name()).or_default() += 1;
         }
-        json!({"intents": by, "orders": self.orders.len(), "held": self.held.len()})
+        json!({"intents": by, "orders": self.orders.len(), "held": self.held.len(), "damped": self.damped, "unchanged": self.unchanged})
     }
 }
 
@@ -851,6 +898,19 @@ pub fn control_with(
         if done {
             continue;
         }
+        if is_placement(it) {
+            if let Some(to) = it.province() {
+                if damped_by_march(ledger.last_move.get(id), to, hour) {
+                    ledger.damped += 1;
+                    out.damped += 1;
+                    DROPPED_UNCHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let (sent, prev, march) = ledger.last_move[id];
+                    out.held.push((id.clone(), format!(
+                        "{} to {to} damped: its {} to {prev} sent at hour {sent} marches {march} h", it.name(), it.name())));
+                    continue;
+                }
+            }
+        }
         if let Some(army) = &d.army {
             // no division leaves an army of a running operation's group, for an army outside it
             // or inside it: the group front spreads its divisions itself (a live war bed: Army
@@ -928,6 +988,9 @@ pub fn control_with(
                 .iter()
                 .filter(|d| ledger.may_send(&format!("division:{d}|{kind}|{target}"), &cause, hour, p.settle_hours))
                 .collect();
+            let held = chunk.len() - may.len();
+            out.unchanged += held;
+            DROPPED_UNCHANGED.fetch_add(held as u64, std::sync::atomic::Ordering::Relaxed);
             if may.is_empty() {
                 ledger.suppressed += chunk.len() as u64;
                 continue;
@@ -955,6 +1018,12 @@ pub fn control_with(
                 );
                 if matches!(it, Intent::Withdraw { .. }) {
                     ledger.recovering.insert(d.clone(), hour);
+                }
+                if let (true, Some(to)) = (is_placement(&it), it.province()) {
+                    ledger.last_move.insert(d.clone(), (hour, to, placement_march(w, p, d, to)));
+                } else if it.province().is_some() {
+                    // a fight move ends the placement's window: the next placement starts afresh
+                    ledger.last_move.remove(d);
                 }
             }
             // the divisions are the objects: several orders on one army's divisions go in one hour
@@ -1440,5 +1509,74 @@ mod tests {
         let c = go(&r, &OpIntents::new(), &mut l, 1);
         assert!(c.orders.iter().all(|o| o.args["execute"] != false), "{:?} {:?}", c.orders, l.retry_rows);
         assert!(!l.retry_rows.iter().any(|x| x["kind"] == "army_execute_check"), "{:?}", l.retry_rows);
+    }
+
+    #[test]
+    fn a_placement_move_is_not_redirected_within_its_own_march_time() {
+        // a late-war bed: a reserve's own arrival made the other segment the weakest, and the same
+        // divisions went A -> B -> A ten times while still on the road
+        let r = setup(breaking_world());
+        let guard = r.w.divs[5].id.clone();
+        let other = r.w.provs.keys().copied().filter(|&p| p != 22 && r.w.state_of_prov(p).is_some()).min().expect("a second province with a state");
+        let mut l = Ledger::default();
+        let mut ops = OpIntents::new();
+        ops.insert(guard.clone(), (Intent::Guard { at: 22 }, "port:22:threat".into()));
+        let carries = |c: &Control| c.orders.iter().any(|o| o.args["divisions"].as_array().is_some_and(|a| a.contains(&json!(guard))));
+        assert!(carries(&go(&r, &ops, &mut l, 0)));
+        let march = l.last_move[&guard].2;
+        assert!(march > 0, "the window is the march's own hours");
+        ops.insert(guard.clone(), (Intent::Guard { at: other }, "port:other:threat".into()));
+        let c = go(&r, &ops, &mut l, 1);
+        assert!(!carries(&c), "redirected within its march: damped");
+        assert!(c.held.iter().any(|(d, why)| d == &guard && why.contains("damped")));
+        assert_eq!(c.damped, 1);
+        // a fight move is never damped: a withdraw goes at once (pure check of the rule)
+        assert!(!is_placement(&Intent::Withdraw { to: other }));
+        // past the march's hours the new placement goes
+        assert!(carries(&go(&r, &ops, &mut l, march)));
+    }
+
+    #[test]
+    fn replay_of_a_late_war_beds_moves_cuts_the_placement_flips_and_keeps_every_fight_move() {
+        // every army move the units lane sent in a late-war Denmark-Norway bed (179 orders, 789
+        // division moves; 134 reserve and 33 man orders). Replayed through the damping window
+        // with the march model's own fallback hours (the bed's map is not in the fixture)
+        let f: Value = serde_json::from_str(include_str!("fixtures/input_moves_dennor_1940.json")).unwrap();
+        let window = crate::exec_units::march::MarchParams::default().fallback_hours.ceil() as GameHour;
+        let mut last: BTreeMap<String, (GameHour, ProvId, GameHour)> = BTreeMap::new();
+        let (mut orders, mut divs, mut sent_orders, mut sent_divs, mut fight) = (0, 0, 0, 0, 0);
+        for m in f["moves"].as_array().unwrap() {
+            let (h, to) = (m["h"].as_i64().unwrap(), m["to"].as_u64().unwrap() as ProvId);
+            let placement = matches!(m["why"].as_str(), Some("reserve") | Some("man"));
+            orders += 1;
+            let mut keep = Vec::new();
+            for d in m["divs"].as_array().unwrap() {
+                let d = d.as_str().unwrap().to_string();
+                divs += 1;
+                if placement && damped_by_march(last.get(&d), to, h) {
+                    continue;
+                }
+                keep.push(d);
+            }
+            if !placement {
+                fight += 1;
+                assert_eq!(keep.len(), m["divs"].as_array().unwrap().len(), "a fight move is never damped");
+            }
+            for d in &keep {
+                if placement {
+                    last.insert(d.clone(), (h, to, window));
+                } else {
+                    last.remove(d);
+                }
+            }
+            if !keep.is_empty() {
+                sent_orders += 1;
+                sent_divs += keep.len();
+            }
+        }
+        assert_eq!((orders, divs, fight), (179, 789, 12));
+        // the cut on the stream as it was sent (a lower bound: a damped reserve also stops the
+        // flips its own arrival would have caused)
+        assert_eq!((sent_orders, sent_divs), (155, 609), "orders {orders} -> {sent_orders}, division moves {divs} -> {sent_divs}");
     }
 }
