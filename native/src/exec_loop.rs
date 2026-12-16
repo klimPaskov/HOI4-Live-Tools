@@ -1420,6 +1420,8 @@ pub struct Core {
     post_cap: Option<usize>,
     /// game hours a row covers, smoothed (the keep-up judgement)
     hours_a_row: f64,
+    /// the input's day row (lanes posted, waits, busy share, orders past their validity)
+    input_day: crate::input_day::InputDay,
 }
 
 /// THE STARVATION BOUND: a lane whose orders have waited this many game hours with none posted
@@ -1519,6 +1521,7 @@ impl Core {
             stale_prev: 0,
             post_cap: None,
             hours_a_row: 1.0,
+            input_day: crate::input_day::InputDay::default(),
         }
     }
 
@@ -1978,6 +1981,7 @@ impl Core {
         self.stale_prev = rep.stale_cut;
         rep.post_cap = self.post_cap;
         rep.input_queue = self.ui_queue.len();
+        self.input_day_row(pic.hour);
         self.last_hour = Some(pic.hour);
         rep.total_ms = began.elapsed().as_secs_f64() * 1000.0;
         rep.between = json!({
@@ -1991,6 +1995,20 @@ impl Core {
         self.row_ended = Some(Instant::now());
         self.last_loop_ms = rep.total_ms;
         Ok(Some(rep))
+    }
+
+    /// At a new game day: the input's row of the day before, to stderr and the record.
+    fn input_day_row(&mut self, hour: GameHour) {
+        let held = crate::controller_queue::HELD_MS.load(std::sync::atomic::Ordering::Relaxed);
+        let dropped = crate::exec_units::control::DROPPED_UNCHANGED.load(std::sync::atomic::Ordering::Relaxed);
+        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let hour_ms = self.last_speed.and_then(|v| self.speed.hour_ms_at(v));
+        if let Some(mut row) = self.input_day.roll(hour, held, dropped, wall, hour_ms) {
+            row["v"] = json!(1);
+            row["by"] = json!("core:input");
+            eprintln!("[input_day] {row}");
+            self.write_records(&[row]);
+        }
     }
 
     fn outcome(&mut self, o: &Order, hour: GameHour, result: Result_) {
@@ -2371,6 +2389,7 @@ impl Core {
         for (o, decided) in &batch {
             let kind = post_tolerance(&o.tool).0;
             *self.post_lag.entry(kind).or_default().entry(now - decided).or_insert(0) += 1;
+            self.input_day.posted(o.lane, now - decided);
             self.lane_wait.remove(o.lane);
         }
         // a lane still waiting keeps its start; one with nothing left waits no more
@@ -2560,6 +2579,7 @@ impl Core {
             return false;
         }
         *self.post_lag.entry(kind).or_default().entry(lag).or_insert(0) += 1;
+        self.input_day.posted(o.lane, lag);
         true
     }
 
@@ -2569,6 +2589,7 @@ impl Core {
     /// refusal and never sent it again for the same cause: 16 days without a unit order.)
     fn stale_out(&mut self, o: &Order, st: &StaleOrder) {
         let why = order_tolerance(o).2;
+        self.input_day.past_validity(o.lane, &o.tool, st.now - st.decided, st.tolerance);
         self.judge_records.push(json!({"v": 1, "hour": st.now, "by": "core:post", "kind": "stale_at_post", "lane": o.lane, "id": o.id,
             "tool": o.tool, "order_kind": st.kind, "decided_hour": st.decided, "post_hour": st.now, "tolerance_hours": st.tolerance,
             "why": format!("decided {} game hours before its post, over its kind's {}: {why}; its lane decides again", st.now - st.decided, st.tolerance)}));
