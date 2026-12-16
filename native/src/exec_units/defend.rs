@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use super::alloc::{Allocation, Hops, Task};
 use super::control::{Intent, OpIntents};
-use super::core_draft::GameHour;
+use super::core_draft::{GameHour, DAY};
 use super::front::{FrontModel, Relation};
 use super::world::{StateId, World};
 
@@ -90,18 +90,43 @@ pub fn events(w: &World) -> Vec<(&'static str, StateId)> {
 #[allow(clippy::too_many_arguments)]
 pub fn answer(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<String, (String, String)>, op_running: bool, p: &DefendParams,
     seen: &mut BTreeMap<(String, StateId), GameHour>, hour: GameHour) -> Answer {
-    answer_with(w, m, a, claims, op_running, p, seen, hour, &[])
+    answer_with(w, m, a, claims, op_running, p, seen, hour, &[], &BTreeSet::new())
 }
 
 /// [`answer`] with fallback lines to man: `fallback` holds the states of each fallback line whose
 /// own army the emit guard keeps out (its group's plan stands); the line's empty states (at most
 /// `fallback_max` a line, nearest the front first as given) are walled by claimed divisions,
 /// which the guard passes like a pocket's.
+///
+/// The allocation's holds are delivered here: `due` names the countries a declaration is due
+/// against (the land operations' enemies, the next dated declaration's targets). An own border
+/// state facing one of them, or an enemy at war, that the allocation holds with divisions standing
+/// elsewhere and that has no own division is a `hold` event: its holders go, whatever army or
+/// operation they stand in (a hold on paper while the operation's armies keep them lost three
+/// border states the hour a war began). A hold no division can deliver is reported short with a
+/// fault row, and a state next to the enemy empty for a game day raises one too.
 #[allow(clippy::too_many_arguments)]
 pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<String, (String, String)>, op_running: bool, p: &DefendParams,
-    seen: &mut BTreeMap<(String, StateId), GameHour>, hour: GameHour, fallback: &[Vec<StateId>]) -> Answer {
+    seen: &mut BTreeMap<(String, StateId), GameHour>, hour: GameHour, fallback: &[Vec<StateId>], due: &BTreeSet<String>) -> Answer {
     let mut out = Answer::default();
     let mut evs = events(w);
+    // the divisions each own state is held with (the allocation's holds of its segments)
+    let mut holders: BTreeMap<StateId, BTreeSet<&str>> = BTreeMap::new();
+    for (d, t) in &a.task {
+        if let Task::Hold(k) = t {
+            if let Some(i) = m.by_key.get(k) {
+                holders.entry(m.segments[*i].own_state).or_default().insert(d.as_str());
+            }
+        }
+    }
+    let me = w.player.as_deref();
+    for sg in m.segments.iter().filter(|sg| sg.relation == Relation::War || due.contains(&sg.tag)) {
+        let s = sg.own_state;
+        let ours = w.states.get(&s).is_some_and(|x| me.is_some() && x.owner.as_deref() == me && x.controller.as_deref() == me);
+        if ours && holders.contains_key(&s) && !w.divs.iter().any(|d| d.state == Some(s)) && !evs.iter().any(|(_, x)| *x == s) {
+            evs.push(("hold", s));
+        }
+    }
     for line in fallback {
         let empty = line.iter().copied().filter(|s| w.is_own(*s) && !w.divs.iter().any(|d| d.state == Some(*s)));
         for s in empty.take(p.fallback_max) {
@@ -116,7 +141,8 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         return out;
     }
     // the pool by tier: 0 no task or a reserve, 1 a peaceful border's screen, 2 a war front's
-    // hold (only with no operation running)
+    // hold (only with no operation running); a division the allocation holds on the event's own
+    // state comes first for it, whatever its tier (`holders`)
     let peace = |seg: &str| m.by_key.get(seg).is_some_and(|i| m.segments[*i].relation == Relation::Peace);
     let mut pool: Vec<(u8, usize)> = Vec::new();
     for (i, d) in w.divs.iter().enumerate() {
@@ -124,9 +150,10 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             continue;
         }
         let tier = match a.task.get(&d.id) {
-            None | Some(Task::Reserve(_)) => 0,
-            Some(Task::Hold(s)) if peace(s) => 1,
-            Some(Task::Hold(_)) if !op_running => 2,
+            None | Some(Task::Reserve(_)) => 1,
+            Some(Task::Hold(s)) if peace(s) => 2,
+            Some(Task::Hold(_)) if !op_running => 3,
+            Some(Task::Hold(_)) => u8::MAX,
             _ => continue,
         };
         pool.push((tier, i));
@@ -141,8 +168,11 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             continue;
         };
         let enemy_near: f64 = w.adj.get(&s).into_iter().flatten().filter_map(|n| w.states.get(n)).filter(|x| x.controller.as_deref().is_some_and(|c| w.hostile.contains(c))).filter_map(|x| x.enemy_divs).sum();
+        // the divisions the allocation holds this state with (its own number: never fewer go)
+        let held = holders.get(&s).map_or(0, |h| h.len());
         let want = match kind {
-            "undefended" => ((enemy_near / 2.0).ceil() as usize).clamp(1, p.guard_max.max(1)),
+            "undefended" => ((enemy_near / 2.0).ceil() as usize).clamp(1, p.guard_max.max(1)).max(held),
+            "hold" => held,
             "fallback" => 1,
             _ => ((w.states.get(&s).and_then(|x| x.enemy_divs).unwrap_or(1.0) * 2.0).ceil() as usize).clamp(1, p.retake_max.max(1)),
         };
@@ -150,14 +180,30 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         let mut cands: Vec<(u8, u32, usize)> = pool
             .iter()
             .filter(|(_, i)| !used.contains(i))
-            .filter_map(|(t, i)| Some((*t, *dist.get(&w.divs[*i].state?)?, *i)))
+            .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[*i].id.as_str())) { 0 } else { *t }, *i))
+            // a war front's hold with an operation running goes only to its own state; a hold
+            // event takes only the state's holders
+            .filter(|(t, _)| *t < u8::MAX && (kind != "hold" || *t == 0))
+            .filter_map(|(t, i)| Some((t, *dist.get(&w.divs[i].state?)?, i)))
             // a retake attacks from next to the state
             .filter(|(_, h, _)| kind != "lost" || *h <= 1)
             // a fallback line behind a front is never manned from that front's holds
-            .filter(|(t, _, _)| kind != "fallback" || *t < 2)
+            .filter(|(t, _, _)| kind != "fallback" || *t < 3)
             .collect();
         cands.sort_by(|x, y| (x.0, x.1, &w.divs[x.2].id).cmp(&(y.0, y.1, &w.divs[y.2].id)));
         cands.truncate(want);
+        // a state next to the enemy empty for a game day is a fault (the answer is not reaching it)
+        if kind == "undefended" && hour - first >= DAY && !w.divs.iter().any(|d| d.state == Some(s)) {
+            out.records.push(json!({"kind": "fault", "fault": "border_state_empty", "code": "border_state_empty", "hour": hour, "event": "undefended_day", "chosen": "fault",
+                "state": s, "since": first, "held": held, "candidates": cands.len(),
+                "reason": "an own state next to an enemy at war stood with no own division for a game day"}));
+        }
+        if cands.is_empty() && kind == "hold" {
+            out.records.push(json!({"kind": "fault", "fault": "hold_not_delivered", "code": "hold_not_delivered", "hour": hour, "event": kind, "chosen": "short",
+                "state": s, "since": first, "short": want,
+                "reason": "the allocation holds this border state but none of its holders can go (in combat, claimed, worn out or cut off): the stretch is short"}));
+            continue;
+        }
         if cands.is_empty() {
             out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": "deferred", "want": want,
                 "reason": if op_running { "no division the running operation does not need stands near: the offensive is worth more than drawing from it" } else { "no free division stands near" }}));
@@ -172,7 +218,8 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         }
         out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": if kind == "lost" { "retake" } else { "man" },
             "divisions": ids, "want": want, "reaction_hours": hour - first, "province_id": prov,
-            "reason": "the nearest of the least needed divisions (free or reserve, then peaceful screens, then war holds with no operation running) go the same hour"}));
+            "held": held,
+            "reason": "the state's own holders first, then the nearest of the least needed divisions (free or reserve, then peaceful screens, then war holds with no operation running) go the same hour"}));
     }
     out
 }
@@ -217,6 +264,87 @@ mod tests {
         assert!(ans.records.iter().any(|r| r["reaction_hours"] == 1));
     }
 
+    /// Cut from a lost campaign: the province graph is asked once per new state and kept by the
+    /// lane, so on every later hour the picture carries no graph; 1028 of 1028 defence answers
+    /// chose nothing ("province graph not read") while the Rhine states fell. The world of a later
+    /// hour, given the kept graph, answers with a province.
+    #[test]
+    fn a_graph_read_an_hour_earlier_still_gives_the_answer_a_province() {
+        use crate::exec_units::core_draft::Picture;
+        use crate::exec_units::lane::UnitsLane;
+        use serde_json::json;
+        let mut w = synth::two_borders(&[(1, 6), (2, 0), (3, 0)], &[(11, "E", Some(2.0))], &[(1, 11), (2, 11), (1, 2), (1, 3), (3, 11)]);
+        w.states.get_mut(&3).unwrap().controller = Some("E".into());
+        w.states.get_mut(&3).unwrap().enemy_divs = Some(1.0);
+        let rows: Vec<_> = [(100, 1, vec![200, 300, 1100]), (200, 2, vec![100, 1100]), (300, 3, vec![100, 1100]), (1100, 11, vec![100, 200, 300])]
+            .into_iter()
+            .map(|(p, s, n)| json!({"province": p, "state_id": s, "neighbours": n, "terrain": "plains"}))
+            .collect();
+        let mut lane = UnitsLane::default();
+        let earlier = Picture::from_bodies(4, &[], &[("hoi4_province_graph", json!({"states": [1, 2, 3, 11]}), json!({"provinces": rows}))]);
+        lane.reads_made(&earlier);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 5);
+        // this hour's picture has no graph: without the kept rows nothing is chosen (the fault)
+        let before = answer(&w, &m, &a, &BTreeMap::new(), false, &DefendParams::default(), &mut BTreeMap::new(), 5);
+        assert!(before.intents.is_empty() && before.records.iter().all(|r| r["chosen"] == "none"), "{:?}", before.records);
+        w.add_kept_graph(&lane.mem.graph_rows);
+        assert_eq!(w.state_provs.get(&2), Some(&vec![200]));
+        let ans = answer(&w, &m, &a, &BTreeMap::new(), false, &DefendParams::default(), &mut BTreeMap::new(), 5);
+        assert!(ans.intents.values().any(|(i, c)| matches!(i, Intent::Wall { at: 200 }) && c == "defend:guard:2"), "{:?}", ans.records);
+        assert!(ans.intents.values().any(|(i, c)| matches!(i, Intent::Close { to: 300 }) && c == "defend:retake:3"), "{:?}", ans.records);
+        // a second call adds nothing twice
+        w.add_kept_graph(&lane.mem.graph_rows);
+        assert_eq!(w.state_provs.get(&2), Some(&vec![200]));
+    }
+
+    /// Cut from a lost campaign: the allocation held three border states facing a new enemy
+    /// with divisions standing in the operation's armies elsewhere (moved 0), and nothing ordered
+    /// them there; the war began with the states empty. The holders go to their state, with an
+    /// operation running and before the declaration (a due target); a hold none can deliver is
+    /// short with a fault row; a state next to the enemy empty for a day raises a fault row.
+    #[test]
+    fn a_hold_is_delivered_by_its_holders_or_reported_short() {
+        let mut w = synth::two_borders(&[(1, 4), (2, 0), (3, 0)], &[(11, "E", Some(2.0)), (12, "NX", Some(3.0))], &[(1, 11), (1, 2), (2, 11), (1, 3), (3, 12)]);
+        for (s, p) in [(1, 100), (2, 200), (3, 300), (11, 1100), (12, 1200)] {
+            w.state_provs.insert(s, vec![p]);
+        }
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        assert!(m.by_key.contains_key("2:E") && m.by_key.contains_key("3:NX"), "{:?}", m.by_key.keys().collect::<Vec<_>>());
+        let mut a = Allocation::default();
+        for (d, k) in [("d1-0", "2:E"), ("d1-1", "3:NX"), ("d1-2", "1:E"), ("d1-3", "1:E")] {
+            a.task.insert(d.into(), Task::Hold(k.into()));
+        }
+        let p = DefendParams::default();
+        let wall = |ans: &Answer, d: &str| ans.intents.get(d).map(|(i, c)| (i.clone(), c.clone()));
+        // at war, an operation running: the state's own holder goes; the front's other holds stay
+        let ans = answer_with(&w, &m, &a, &BTreeMap::new(), true, &p, &mut BTreeMap::new(), 5, &[], &BTreeSet::new());
+        assert_eq!(wall(&ans, "d1-0"), Some((Intent::Wall { at: 200 }, "defend:guard:2".to_string())), "{:?}", ans.records);
+        assert!(!ans.intents.contains_key("d1-2") && !ans.intents.contains_key("d1-3"), "{:?}", ans.intents);
+        assert!(!ans.intents.contains_key("d1-1"), "a peaceful border with no declaration due is not moved to");
+        // a declaration due against the neighbour: its border state's holder goes before the war
+        let due: BTreeSet<String> = ["NX".to_string()].into();
+        let ans = answer_with(&w, &m, &a, &BTreeMap::new(), true, &p, &mut BTreeMap::new(), 5, &[], &due);
+        assert_eq!(wall(&ans, "d1-1"), Some((Intent::Wall { at: 300 }, "defend:guard:3".to_string())), "{:?}", ans.records);
+        assert!(ans.records.iter().any(|r| r["event"] == "hold" && r["chosen"] == "man" && r["held"] == 1), "{:?}", ans.records);
+        // its holder in combat: the hold is short, a fault row says so
+        let i = w.div_index["d1-1"];
+        w.divs[i].in_combat = true;
+        let ans = answer_with(&w, &m, &a, &BTreeMap::new(), true, &p, &mut BTreeMap::new(), 5, &[], &due);
+        assert!(ans.records.iter().any(|r| r["fault"] == "hold_not_delivered" && r["state"] == 3 && r["short"] == 1), "{:?}", ans.records);
+        // the state next to the enemy seen empty a game day ago: a fault row
+        let mut seen = BTreeMap::new();
+        seen.insert(("undefended".to_string(), 2), 5);
+        let ans = answer_with(&w, &m, &a, &BTreeMap::new(), true, &p, &mut seen, 5 + DAY, &[], &BTreeSet::new());
+        assert!(ans.records.iter().any(|r| r["fault"] == "border_state_empty" && r["state"] == 2 && r["since"] == 5), "{:?}", ans.records);
+        let ans = answer_with(&w, &m, &a, &BTreeMap::new(), true, &p, &mut BTreeMap::new(), 5, &[], &BTreeSet::new());
+        assert!(!ans.records.iter().any(|r| r["kind"] == "fault"), "no fault in the first hour: {:?}", ans.records);
+    }
+
     /// A fallback line the group plan keeps its army from is manned by claimed divisions from
     /// behind (never the front's holds), one a state, up to fallback_max states.
     #[test]
@@ -238,7 +366,7 @@ mod tests {
             }
         }
         let p = DefendParams { fallback_max: 1, ..DefendParams::default() };
-        let ans = answer_with(&w, &m, &a, &BTreeMap::new(), false, &p, &mut BTreeMap::new(), 5, &[vec![4, 6]]);
+        let ans = answer_with(&w, &m, &a, &BTreeMap::new(), false, &p, &mut BTreeMap::new(), 5, &[vec![4, 6]], &BTreeSet::new());
         let manned: Vec<(&String, StateId)> = ans
             .intents
             .iter()

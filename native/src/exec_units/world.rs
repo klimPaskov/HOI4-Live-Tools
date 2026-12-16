@@ -868,43 +868,59 @@ impl World {
 
     fn read_graph(&mut self, g: &Value) {
         for p in g["provinces"].as_array().into_iter().flatten() {
-            let Some(id) = u32_of(&p["province"]) else { continue };
-            let state = u32_of(&p["state_id"]).unwrap_or(0);
-            let rivers: HashMap<u32, f64> = p["borders"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|b| Some((u32_of(&b["province"])?, b["river_attack_penalty"].as_f64().unwrap_or(0.0))))
-                .collect();
-            let neighbours = p["neighbours"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(u32_of)
-                .map(|n| (n, rivers.get(&n).copied().unwrap_or(0.0)))
-                .collect();
-            let forts = p["forts_in_history"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|f| f["level"].as_f64().or(f.as_f64())).fold(0.0, f64::max))
-                .unwrap_or(0.0);
-            self.provs.insert(
-                id,
-                Prov {
-                    id,
-                    state,
-                    terrain: p["terrain"].as_str().unwrap_or("").to_string(),
-                    neighbours,
-                    coastal: p["coastal"].as_bool().unwrap_or(false),
-                    forts,
-                    attack_mod: p["attack_modifier"].as_f64(),
-                    movement_cost: p["movement_cost"].as_f64(),
-                    width: p["combat_width"].as_f64(),
-                },
-            );
-            let v = self.state_provs.entry(state).or_default();
-            if !v.contains(&id) {
-                v.push(id);
+            self.read_graph_row(p);
+        }
+    }
+
+    /// The province graph kept from earlier hours (the map does not change; the graph is asked
+    /// once per new state): every kept province this hour's answer did not carry. Without it the
+    /// state-to-province map holds only the states asked this hour, and every later defence
+    /// answer finds no province.
+    pub fn add_kept_graph(&mut self, rows: &BTreeMap<u32, Value>) {
+        for (id, p) in rows {
+            if !self.provs.contains_key(id) {
+                self.read_graph_row(p);
             }
+        }
+    }
+
+    fn read_graph_row(&mut self, p: &Value) {
+        let Some(id) = u32_of(&p["province"]) else { return };
+        let state = u32_of(&p["state_id"]).unwrap_or(0);
+        let rivers: HashMap<u32, f64> = p["borders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| Some((u32_of(&b["province"])?, b["river_attack_penalty"].as_f64().unwrap_or(0.0))))
+            .collect();
+        let neighbours = p["neighbours"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(u32_of)
+            .map(|n| (n, rivers.get(&n).copied().unwrap_or(0.0)))
+            .collect();
+        let forts = p["forts_in_history"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|f| f["level"].as_f64().or(f.as_f64())).fold(0.0, f64::max))
+            .unwrap_or(0.0);
+        self.provs.insert(
+            id,
+            Prov {
+                id,
+                state,
+                terrain: p["terrain"].as_str().unwrap_or("").to_string(),
+                neighbours,
+                coastal: p["coastal"].as_bool().unwrap_or(false),
+                forts,
+                attack_mod: p["attack_modifier"].as_f64(),
+                movement_cost: p["movement_cost"].as_f64(),
+                width: p["combat_width"].as_f64(),
+            },
+        );
+        let v = self.state_provs.entry(state).or_default();
+        if !v.contains(&id) {
+            v.push(id);
         }
     }
 
