@@ -62,6 +62,8 @@ pub fn offered(method: &str, caps: &Option<BTreeSet<String>>) -> Result<(), Vec<
 
 #[derive(Clone, Debug, Default)]
 pub struct UnitsMemory {
+    /// the recovery pass's open faults and detector clocks ([`super::recover`])
+    pub recovery: super::recover::Recovery,
     /// neighbours whose dated declaration came within its preparation and march lead: their
     /// borders are screened at the war need until the war comes (kept once in: a border filled
     /// to its need shortens the march and must not drop the screen it stands on)
@@ -607,6 +609,8 @@ impl UnitsLane {
         facts.pocket_claimed = self.mem.pocket_claimed.clone();
         let orders = std::mem::take(&mut rep.orders);
         rep.orders = super::emit_guard::guard(orders, &facts, &mut self.mem.ledger, pic.hour, &mut rep.records);
+        // every fault row of the hour (the guard's included) turned into an action with a deadline
+        super::recover::run(&mut self.mem, pic.body("armies"), plan, pic.hour, rep.at_war, &mut rep.records);
         // the pocket's own orders this hour (close, wall, reduce): one row when any go
         let pocket: Vec<Value> = rep
             .orders

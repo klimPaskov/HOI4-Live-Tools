@@ -40,6 +40,7 @@ pub mod march;
 pub mod mobile;
 pub mod odds;
 pub mod ops;
+pub mod recover;
 pub mod stretch;
 pub mod synth;
 pub mod theatre;
