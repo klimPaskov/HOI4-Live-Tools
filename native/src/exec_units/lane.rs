@@ -289,6 +289,16 @@ fn all<'a>(it: impl Iterator<Item = &'a Value>, w: &World) -> Option<bool> {
     }
 }
 
+/// An operation's armies are each in a group plan of its own (read in that plan's group), or
+/// the last structure pass over the present armies (`wants`, None when it saw another army set)
+/// had no allowed order naming the army: nothing is left the structure may do for them.
+pub(crate) fn structure_covers(op: &str, present: &[&super::world::Army], gp: &[super::lines::GroupPlan], wants: Option<&BTreeSet<String>>) -> bool {
+    present.iter().all(|a| {
+        gp.iter().any(|p| p.op == op && p.armies.contains(&a.name) && a.group.as_deref() == Some(p.group.as_str()))
+            || wants.is_some_and(|x| !x.contains(&a.name))
+    })
+}
+
 impl UnitsLane {
     pub fn sections(&self) -> &'static [&'static str] {
         SECTIONS
@@ -1296,16 +1306,8 @@ impl UnitsLane {
                 // ... or the last structure pass over these armies had nothing left it is allowed
                 // to do for the army (a campaign game: 85 of 85 Prepare rows unsettled because one
                 // army had no group while the standing group plan held every structure order)
-                let nothing_left = |a: &super::world::Army| {
-                    self.mem.structure_armies == army_set && self.mem.structure_wants.as_ref().is_some_and(|x| !x.contains(&a.name))
-                };
-                let covered = present.iter().all(|a| {
-                    gp.iter().any(|p| {
-                        p.op == op.id
-                            && p.armies.contains(&a.name)
-                            && a.group.as_deref() == Some(p.group.as_str())
-                    }) || nothing_left(a)
-                });
+                let wants = self.mem.structure_wants.as_ref().filter(|_| self.mem.structure_armies == army_set);
+                let covered = structure_covers(&op.id, &present, &gp, wants);
                 let named = |k: &str| present.iter().any(|a| k.contains(a.name.as_str()));
                 let pending = self.mem.ledger.sent.iter().any(|(k, s)| {
                     s.state == control::SentState::Pending
@@ -1853,6 +1855,27 @@ impl UnitsLane {
 mod tests {
     use super::*;
     use crate::exec_units::synth;
+
+    /// Cut from a campaign game (85 of 85 Prepare rows settled=false): one operation army had no
+    /// group while the standing group plan held every structure order, so Prepare ran its full
+    /// days. Settled: each army in the operation's group plan, or nothing left the last structure
+    /// pass over the same armies may do for it; an army a pass still wants, or no pass over this
+    /// army set, keeps it unsettled.
+    #[test]
+    fn structure_is_settled_when_nothing_is_left_it_may_do() {
+        use crate::exec_units::lines::GroupPlan;
+        use crate::exec_units::world::Army;
+        let grouped = Army { name: "A1".into(), group: Some("G".into()), ..Default::default() };
+        let alone = Army { name: "Nord".into(), ..Default::default() };
+        let gp = vec![GroupPlan { op: "op".into(), group: "G".into(), enemies: vec![], armies: ["A1".to_string()].into_iter().collect(),
+            border: BTreeSet::new(), objective: None, deadline: None, ahead: false, covers: vec![], execute_ahead: None }];
+        let present = [&grouped, &alone];
+        assert!(!structure_covers("op", &present, &gp, None), "no pass over these armies yet");
+        let wants: BTreeSet<String> = ["Nord".to_string()].into_iter().collect();
+        assert!(!structure_covers("op", &present, &gp, Some(&wants)), "the pass still has an order for Nord");
+        assert!(structure_covers("op", &present, &gp, Some(&BTreeSet::new())), "every structure order was held: settled");
+        assert!(structure_covers("op", &[&grouped], &gp, None));
+    }
 
     #[test]
     fn the_execute_conditions_of_plan_rows_evaluate() {

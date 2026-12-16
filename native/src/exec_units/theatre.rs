@@ -378,7 +378,7 @@ impl FrontPlanRead {
 /// The task map decides (a campaign game: a fallback line pulled an army off a border it held
 /// against an enemy, another drew from the attacking group): no line for an army most of whose
 /// divisions carry a front task (`front`, the group plan owns where they stand), nor for one that
-/// holds another at-war segment with enemy divisions seen across.
+/// holds another at-war segment, held, with enemy divisions seen across.
 pub fn fallback_lines(w: &World, m: &FrontModel, fp: &FrontPlanRead, hold_confidence: f64, front: &BTreeMap<String, super::alloc::FrontTask>) -> Vec<(String, Vec<StateId>, String)> {
     let mut out: BTreeMap<String, (Vec<StateId>, String)> = BTreeMap::new();
     for s in m.segments.iter().filter(|s| s.relation == Relation::War) {
@@ -402,7 +402,7 @@ pub fn fallback_lines(w: &World, m: &FrontModel, fp: &FrontPlanRead, hold_confid
             continue;
         }
         let holds_other = m.segments.iter().any(|o| {
-            o.key != s.key && o.relation == Relation::War && o.enemy_seen.is_some_and(|e| e > 0.0) && o.own.iter().any(|i| w.divs[*i].army.as_deref() == Some(army.as_str()))
+            o.key != s.key && o.relation == Relation::War && o.coverage == super::front::Coverage::Held && o.enemy_seen.is_some_and(|e| e > 0.0) && o.own.iter().any(|i| w.divs[*i].army.as_deref() == Some(army.as_str()))
         });
         if holds_other {
             continue;
@@ -667,6 +667,9 @@ mod tests {
         let lines = fallback_lines(&w, &m, &FrontPlanRead::default(), 0.6, &BTreeMap::new());
         assert!(lines.iter().all(|l| l.1 == vec![500]), "{lines:?}");
         assert!(!lines.is_empty());
+        // an army whose divisions are on a group front gets no line: the group plan owns them
+        let front: BTreeMap<String, crate::exec_units::alloc::FrontTask> = w.divs.iter().map(|d| (d.id.clone(), ("G".to_string(), 1))).collect();
+        assert!(fallback_lines(&w, &m, &FrontPlanRead::default(), 0.6, &front).is_empty());
         for (_, states, cause) in &lines {
             assert!(states.iter().all(|s| w.is_own(*s)));
             assert!(cause.starts_with("fallback:"));

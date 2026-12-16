@@ -1285,6 +1285,31 @@ mod tests {
         }
     }
 
+    /// Cut from a campaign game (4 rejoins refused at the emit: "Unexpected input argument
+    /// divisions"): an assign carries its divisions inside `assign` and nowhere else; a
+    /// front-task division on no order (its defence answer over) rejoins its group front's order,
+    /// through the guard of a group whose plan stands.
+    #[test]
+    fn a_front_division_off_its_order_rejoins_with_an_assign_the_tool_takes() {
+        let mut r = setup(synth::line(3, 30, 2.0));
+        let army = r.w.armies[0].name.clone();
+        let i = r.w.armies[0].divs[0];
+        let id = r.w.divs[i].id.clone();
+        r.w.divs[i].plan_order = Some(0);
+        r.w.divs[i].in_combat = false;
+        r.w.divs[i].heading = None;
+        r.a.task.insert(id.clone(), Task::Front("G".into(), 100));
+        let mut hops = Hops::new(&r.w);
+        let p = ControlParams { never_stop: [army.clone()].into_iter().collect(), ..ControlParams::default() };
+        let c = control(&r.w, &r.m, &r.a, &OpIntents::new(), &p, &mut Ledger::default(), &mut hops, 5);
+        assert!(matches!(c.intents[&id], Intent::Rejoin { order: 100 }), "{:?}", c.intents[&id]);
+        let o = c.orders.iter().find(|o| o.tool == "hoi4_army_plan" && o.args["assign"]["divisions"].as_array().is_some_and(|d| d.iter().any(|x| x == &json!(id))));
+        let o = o.unwrap_or_else(|| panic!("no assign for {id}: held {:?}", c.held));
+        assert!(o.args.get("divisions").is_none(), "{}", o.args);
+        assert_eq!(o.args["assign"]["order"], 100);
+        assert!(crate::arg_check::check(&o.tool, &o.args).is_ok(), "{}", o.args);
+    }
+
     /// A move whose target province has no state in the graph is held with its reason, never sent
     /// for the tool to refuse.
     #[test]

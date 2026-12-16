@@ -1494,6 +1494,78 @@ mod tests {
     use crate::exec_units::synth;
     use crate::exec_units::world::{Army, TemplateBook};
 
+    /// A group whose front order (id 10) carries divisions directly and through its offensive (id 11).
+    pub(crate) fn with_group_front(w: &mut World, root: &[&str], offensive: &[&str], states: &[u32]) {
+        use crate::exec_units::world::{Group, PlanOrder};
+        let ids = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        w.groups.push(Group {
+            name: "G".into(),
+            orders: vec![PlanOrder {
+                id: 10,
+                kind: "front".into(),
+                states: states.to_vec(),
+                division_ids: ids(root),
+                children: vec![PlanOrder { id: 11, kind: "offensive".into(), division_ids: ids(offensive), ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+
+    /// The task map reads the group fronts' division lists (the offensive's order first), and a
+    /// division moved off the front (on no order now) keeps its task while the order stands.
+    #[test]
+    fn the_task_map_reads_the_group_fronts_and_keeps_a_division_moved_off_it() {
+        let mut w = synth::two_borders(&[(1, 6), (2, 4)], &[(11, "E", Some(2.0))], &[(1, 11), (1, 2)]);
+        with_group_front(&mut w, &["d1-0", "d1-1", "ghost"], &["d1-1", "d1-2"], &[1]);
+        let f = front_tasks(&w, &BTreeMap::new());
+        assert_eq!(f.get("d1-0"), Some(&("G".to_string(), 10)));
+        assert_eq!(f.get("d1-1"), Some(&("G".to_string(), 11)));
+        assert!(!f.contains_key("ghost") && f.len() == 3, "{f:?}");
+        // d2-0 was on the front last hour and was moved for a defence answer: on no order now
+        let mut kept = f.clone();
+        kept.insert("d2-0".into(), ("G".into(), 10));
+        kept.insert("d2-1".into(), ("G".into(), 99));
+        let i = w.div_index["d2-0"];
+        w.divs[i].plan_order = Some(0);
+        let f2 = front_tasks(&w, &kept);
+        assert_eq!(f2.get("d2-0"), Some(&("G".to_string(), 10)), "kept while its order stands");
+        assert!(!f2.contains_key("d2-1"), "an order that is gone releases the division");
+        // on another order now: it is that order's, not the front's
+        w.divs[i].plan_order = Some(55);
+        assert!(!front_tasks(&w, &kept).contains_key("d2-0"));
+    }
+
+    /// Cut from a campaign game (1853 of 1853 allocation rows free 0, attack 0): the operation's
+    /// own border was held at its full need from the free force while the group front's divisions
+    /// standing on it were not counted. A front division carries its task, is never free, and
+    /// counts toward the hold of the segment it stands on; the free force is what is left.
+    #[test]
+    fn front_divisions_are_not_free_and_hold_the_line_they_stand_on() {
+        let w = synth::two_borders(&[(1, 6), (2, 6)], &[(11, "E", Some(3.0))], &[(1, 11), (1, 2)]);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let plain = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 1);
+        let mut w2 = w.clone();
+        with_group_front(&mut w2, &["d1-0", "d1-1", "d1-2", "d1-3", "d1-4", "d1-5"], &[], &[1]);
+        let ap = AllocParams { front: front_tasks(&w2, &BTreeMap::new()), ..AllocParams::default() };
+        let a = allocate(&w2, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 1);
+        assert_eq!(a.free, 6);
+        assert_eq!(a.front.len(), 6);
+        for k in 0..6 {
+            assert_eq!(a.task.get(&format!("d1-{k}")), Some(&Task::Front("G".into(), 10)));
+        }
+        let key = &m.segments.iter().find(|s| s.own_state == 1).unwrap().key;
+        assert_eq!(a.covered.get(key), Some(&6));
+        let need = m.segments[m.by_key[key]].need;
+        assert_eq!(a.quota.get(key).map_or(0, |q| q.0), need.saturating_sub(6), "the free force holds only what the front does not");
+        assert!(a.hold_shortfall <= plain.hold_shortfall);
+        // every free division has a task of the allocation's own
+        assert!((0..6).all(|k| a.task.get(&format!("d2-{k}")).is_some_and(|t| !matches!(t, Task::Front(..) | Task::Op(..)))));
+        assert_eq!(a.json()["free"], 6);
+    }
+
     /// Cut from a live war's screen rows: with the operation on one enemy, 42 divisions stood on
     /// borders that were no threat (a neutral asked 32; faction members and subjects screened).
     /// A friendly border keeps none, a neutral with no war planned its threat share, one a war
