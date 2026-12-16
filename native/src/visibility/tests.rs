@@ -205,10 +205,10 @@ fn foreign_states_lose_live_buildings_factories_and_slots_and_keep_what_the_map_
     let before = own.clone();
     reduce("hoi4_states", &mut own, Some("GER")).unwrap();
     assert_eq!(own, before);
-    // no tag read: nothing returned
+    // no tag read: nothing returned, as a read failure (the caller reads again), never as fog
     assert_eq!(
         reduce("hoi4_states", &mut v, None).unwrap_err().code,
-        "hidden_by_fog"
+        "torn_read"
     );
     assert!(needs_player("hoi4_states") && !needs_player("hoi4_battles"));
 }
@@ -275,4 +275,27 @@ fn the_player_view_of_wars_keeps_the_seen_border_counts_and_drops_the_true_ones(
     assert_eq!(out["borders"][0]["neighbour_divisions_in_border_states"], 1);
     assert!(out["borders"][0].get("hidden_true").is_none());
     assert_eq!(class_of("hoi4_wars"), Some(Class::Restricted));
+}
+
+/// Bed v1203war 02c2e328-1027 (last war day): the tag snapshot failed once and hoi4_states returned
+/// nothing, so the day's ground read 0. A failed read takes the tag the same process last read; a new
+/// process (another image base) never inherits it; with no tag ever read the read fails as torn_read.
+#[test]
+fn a_failed_tag_read_keeps_the_same_process_tag() {
+    let mut last = None;
+    assert_eq!(remember_player(&mut last, 7, None), None);
+    assert_eq!(
+        remember_player(&mut last, 7, Some("GER".into())).as_deref(),
+        Some("GER")
+    );
+    assert_eq!(remember_player(&mut last, 7, None).as_deref(), Some("GER"));
+    assert_eq!(remember_player(&mut last, 7, Some(String::new())).as_deref(), Some("GER"));
+    assert_eq!(remember_player(&mut last, 9, None), None, "another process");
+    assert_eq!(
+        remember_player(&mut last, 9, Some("ITA".into())).as_deref(),
+        Some("ITA")
+    );
+    assert_eq!(remember_player(&mut last, 7, None), None, "the older process's tag was replaced");
+    let mut v = serde_json::json!({"tag":"POL","states":[]});
+    assert_eq!(reduce("hoi4_states", &mut v, None).unwrap_err().code, "torn_read");
 }
