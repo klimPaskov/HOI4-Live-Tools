@@ -17,8 +17,9 @@
 //! in-line action is watched), the deadline set; a fault still standing at its deadline is
 //! acted on again, and past `units.recovery.retries` attempts it is escalated with a loud
 //! `recovery_overdue` fault row the bed verdict can fail on. Every step is one `recovery` row
-//! {fault, object, cause, action, by, deadline, outcome}, so a bed shows every fault closed or
-//! escalated.
+//! {fault_code, object, cause, action, by, deadline, outcome}, so a bed shows every fault closed
+//! or escalated (`fault_code`, not `fault`: readers that count fault rows by that field alone
+//! must not count these).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -292,7 +293,7 @@ impl Recovery {
         for key in closed {
             let e = self.open.remove(&key).expect("listed");
             let (by, _, _) = e.class.plan();
-            records.push(json!({"kind": "recovery", "hour": hour, "class": e.class.name(), "fault": e.fault, "object": key.1, "cause": e.cause,
+            records.push(json!({"kind": "recovery", "hour": hour, "class": e.class.name(), "fault_code": e.fault, "object": key.1, "cause": e.cause,
                 "action": "none", "by": by, "since": e.since, "deadline": e.deadline, "attempts": e.attempts,
                 "outcome": if e.escalated { "closed_after_escalation" } else { "closed" },
                 "reason": "the fault was not written again for a game day"}));
@@ -361,7 +362,7 @@ impl Recovery {
             }
         }
         let e = &self.open[key];
-        records.push(json!({"kind": "recovery", "hour": hour, "class": e.class.name(), "fault": e.fault, "object": key.1, "cause": e.cause,
+        records.push(json!({"kind": "recovery", "hour": hour, "class": e.class.name(), "fault_code": e.fault, "object": key.1, "cause": e.cause,
             "action": action.name(), "by": if action == Action::Escalate { "strategist" } else { by }, "since": e.since, "deadline": e.deadline,
             "attempts": e.attempts, "outcome": outcome, "reason": done}));
     }
