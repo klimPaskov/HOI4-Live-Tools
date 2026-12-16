@@ -3193,12 +3193,15 @@ fn a_re_plan_whose_successor_stays_empty_draws_the_groups_offensive_again() {
     ledger.replan.insert(g.clone(), Replan { hour: t1 - 30, n: 4, stalled: vec![7], stalled_states: [10].into_iter().collect() });
     // the front's drawing stop already held (earlier drawings came back empty)
     let (w, p) = manned_arrow_read(&[(99, 0, 72)], t1);
+    // the read once the empty successor is removed: no arrow of the group
+    let (w_clear, _) = manned_arrow_read(&[], t1);
     ledger.arrow_held.insert(g.clone(), 1);
     let mut recovered = false;
     let mut drawn = Vec::new();
     let mut removed_99 = false;
-    for h in 0..6 {
-        let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, t1 + h);
+    for h in 0..8 {
+        let read = if removed_99 { &w_clear } else { &w };
+        let (orders, recs) = simple_war(std::slice::from_ref(&p), read, &mut ledger, t1 + h);
         recovered |= recs.iter().any(|r| r["kind"] == "group_offensive_recovery");
         if recs.iter().any(|r| r["kind"] == "replan_done") {
             assert!(recs.iter().any(|r| r["kind"] == "replan_done" && r["successor_manned"] == json!(false)));
