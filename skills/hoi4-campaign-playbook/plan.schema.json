@@ -2342,7 +2342,8 @@
         "ramp_days": {"type": "number", "description": "days a moved factory takes to reach the receiving line's efficiency (default 90)"},
         "new_line_efficiency": {"type": "number", "description": "starting efficiency of a new line, 0..1 (default 0.1)"},
         "donor_cover_days": {"type": "number", "description": "a line gives factories only while its stock covers more days than this (default 180) and nothing lacks it"},
-        "horizon_days": {"type": "number", "description": "days a move's gain is counted over when no operation date is nearer (default 180)"}
+        "horizon_days": {"type": "number", "description": "days a move's gain is counted over when no operation date is nearer (default 180); a stock covering more days of its output while another equipment is short is a fault row"},
+        "draw_cover_days": {"type": "number", "description": "a needed line still gives factories while its stock and output cover its deficits and queued training draws within this many days (default: the shortage it gives to, the balance of the two waits)"}
       }
     },
     "construction_costs": {
