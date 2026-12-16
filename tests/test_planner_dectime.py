@@ -69,20 +69,31 @@ class Earlier(unittest.TestCase):
         plan["diplomacy"][0] = copy.deepcopy(doc["declaration"])                # as the run left it: 1940.07.09
         return plan
 
-    def test_an_idle_army_with_a_flat_force_moves_the_declaration_earlier(self):
+    def _ready(self):
+        """The pushed plan with its checkpoints measurable and the Low Countries operation's armies at its border."""
         plan = self._pushed()
+        plan["checkpoints"] = [{"id": "cp_e111_force_1939", "by": "1940.02.22", "must": ["tech_researched:artillery1"]}]
+        plan["operations"] = [{"id": "op_lowlands", "enemies": ["HOL"], "execute_on": "at_war_with:HOL",
+                               "front": {"own_states": [56, 57]},
+                               "formations": [{"army": "Army 4", "divisions": {"X": 24}}]}]
         idle = {"divisions": 78, "total": 125, "share": 0.624, "at_war": True}
-        flat = [{"id": "force.flat_growth", "value": 0.0}]
-        snap = snap_at("1940.02.28", idle=idle, series_signals=flat)
+        snap = snap_at("1940.02.28", idle=idle, defines={"PLANNING_MAX": 0.3, "PLANNING_GAIN": 0.02},
+                       research_done=["artillery1"])
+        snap["armies"]["Army 4"]["states"] = {"56": 14, "57": 10}
+        snap["controllers"] = {str(x): "GER" for x in (64, 5, 61, 62, 63, 66, 67, 68, 188, 763)}
+        return plan, snap
+
+    def test_an_idle_army_moves_the_declaration_earlier_by_its_preparation(self):
+        plan, snap = self._ready()
         patch, notes = adapt.adapt(plan, snap, None, [], {}, kinds={"army_idle"})
-        self.assertEqual(patch["war_shifts"]["dip_declare_hol"], day_of("1940.02.28") - day_of("1940.07.09"))
+        to = snap["day"] + 15                                                # PLANNING_MAX over PLANNING_GAIN
+        self.assertEqual(patch["war_shifts"]["dip_declare_hol"], to - day_of("1940.07.09"))
         r = [x for x in patch["reasons"] if x["row"] == "dip_declare_hol"][0]
-        self.assertEqual((r["kind"], r["direction"], r["to"]), ("declaration_moved", "earlier", "1940.02.28"))
+        self.assertEqual((r["kind"], r["direction"], r["to"]), ("declaration_moved", "earlier", adapt.date_text(to)))
         self.assertEqual((r["measured"]["idle_divisions"], r["measured"]["divisions"]), (78, 125))
-        self.assertEqual(r["measured"]["force_gain_flat"], 0.0)
-        self.assertIn("cp_e111_force_1939: tech_researched:artillery1", r["measured"]["force_unmet"])
+        self.assertTrue(r["measured"]["manning"]["manned"])
         row = [op for op in patch["ops"] if op["key"] == "diplomacy"][-1]["value"][0]
-        self.assertEqual(row["when"]["all"][0]["all"][0], "date >= 1940.02.28")
+        self.assertEqual(row["when"]["all"][0]["all"][0], "date >= %s" % adapt.date_text(to))
         self.assertIn(adapt.ADVANCED, row["why"])
         # the drift never pushes an advanced row back out
         later = dict(snap, day=snap["day"] + 40, date="1940.04.08")
@@ -90,17 +101,15 @@ class Earlier(unittest.TestCase):
                             basis=[{"checkpoint": "x", "measured": {"a": 1}}])
         self.assertNotIn("dip_declare_hol", (again or {}).get("war_shifts") or {})
 
-    def test_no_move_while_the_force_can_still_grow_or_a_prepare_atom_is_unmet(self):
-        plan = self._pushed()
-        idle = {"divisions": 78, "total": 125, "share": 0.624, "at_war": True}
-        growing = snap_at("1940.02.28", idle=idle, series_signals=[{"id": "force.flat_growth", "value": 9.0}])
-        self.assertIsNone(adapt.advance(plan, growing))                    # artillery1 unmet, force still grows
-        ok = dict(growing, research_done=["basic_medium_tank_chassis", "artillery1"])
-        self.assertIsNotNone(adapt.advance(plan, ok))                       # force measured met
-        self.assertIsNone(adapt.advance(plan, dict(ok, focuses_done=[])))  # the war goal focus not done
-        self.assertIsNone(adapt.advance(plan, dict(ok, idle=dict(idle, share=0.2))))   # the army is busy
-        lead = dict(plan, planner_rules={"declare_lead_days": 7})
-        self.assertEqual(adapt.advance(lead, ok)["reasons"][0]["to"], "1940.03.06")
+    def test_no_move_while_a_force_or_prepare_atom_is_unmet_or_the_army_busy(self):
+        plan, snap = self._ready()
+        self.assertIsNotNone(adapt.advance(plan, snap))
+        flat = dict(snap, research_done=[], series_signals=[{"id": "force.flat_growth", "value": 0.0}])
+        self.assertIsNone(adapt.advance(plan, flat))                         # artillery1 unmet; flat growth is no excuse
+        self.assertIsNone(adapt.advance(plan, dict(snap, controllers=dict(snap["controllers"], **{"64": "FRA"}))))
+        self.assertIsNone(adapt.advance(plan, dict(snap, controllers={})))       # not read: not a pass
+        self.assertIsNone(adapt.advance(plan, dict(snap, focuses_done=[])))  # the war goal focus not done
+        self.assertIsNone(adapt.advance(plan, dict(snap, idle=dict(snap["idle"], share=0.2))))   # the army is busy
 
 
 class EscalatedCallSize(unittest.TestCase):
