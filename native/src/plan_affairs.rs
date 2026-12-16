@@ -3759,7 +3759,14 @@ fn declare_check(
         .filter_map(|b| b["tag"].as_str().map(str::to_string))
         .collect();
     let past_floor = widen.is_some() && !state.affairs.unit_borders.is_empty();
-    if past_floor && !unmanned.is_empty() {
+    // (a DATED declaration is not held past its day plus `war.border_wait_days` by an unmanned
+    // joiner border, as by a short one: trial bed on 12793b20 held Poland from 09.02 to the
+    // latest date on France's empty border while the allocation's 9 holds there never arrived;
+    // it goes with a fault row naming the border)
+    if past_floor && !unmanned.is_empty() && check.late {
+        declare_row(state, now, json!({"kind": "fault", "fault": "declared_joiner_border_unmanned", "code": "declared_joiner_border_unmanned",
+            "target": target, "item": label, "unmanned": unmanned, "why": "a dated declaration past its day and border wait goes with no division on a joiner's border"}));
+    } else if past_floor && !unmanned.is_empty() {
         let why = format!("{label}: waits: no division stands on the border with {}", unmanned.join(", "));
         declare_row(state, now, json!({"chose": "wait_borders", "target": target, "item": label, "why": why, "unmanned": unmanned}));
         for t in &unmanned {
@@ -8140,9 +8147,11 @@ mod tests {
         borders.insert("FRA".to_string(), json!({"segments": [["42:FRA", "empty", 0, 22, 6], ["978:FRA", "empty", 0, 9, 3]], "operation": null}));
         set_unit_borders(&mut state, borders);
         let tools = fake(vec![("hoi4_diplomacy", declare_rows(true)), ("hoi4_war_risk", floor)]);
-        assert_eq!(declare_due_step(&mut state, &tools, &plan, "l", day5).unwrap(), None);
-        assert!(actions(&tools).is_empty());
-        assert!(state.done.contains_key("intent:guard:FRA"));
+        // (dated and past its day: it goes, with the fault row; before its border wait ends it waits)
+        let out = declare_due_step(&mut state, &tools, &plan, "l", day5).unwrap();
+        assert_eq!(out.as_deref(), Some("diplomacy declare_war POL: true Verified"));
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap();
+        assert!(text.contains("declared_joiner_border_unmanned"));
         // the TARGET's border short with no operation holding it: it waits, and past its date
         // that wait is a fault row
         let mut state = State::default();
