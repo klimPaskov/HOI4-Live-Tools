@@ -42,9 +42,7 @@ const TICK_RULE_POOLS: [&str; 1] = ["dockyards"];
 /// owned while the plan has no construction rows and no build order (the core lane builds what
 /// the targets call for; the rows stay with the tick lane until the core lane reads them).
 pub fn owned_by_core(plan: &Value, name: &str) -> bool {
-    plan["executor"]["core"] == json!(true)
-        && CORE_POOLS.contains(&name)
-        && (name != "dockyards" || !has_production_rows(plan))
+    plan["executor"]["core"] == json!(true) && CORE_POOLS.contains(&name)
 }
 
 /// The writer of every core pool, from the one ownership function: "core" (a registered core
@@ -277,10 +275,6 @@ fn worth_of(line: &str) -> Option<f64> {
     rest.split_whitespace().next()?.trim_end_matches(',').parse().ok()
 }
 
-fn has_production_rows(plan: &Value) -> bool {
-    plan["production"].as_array().is_some_and(|a| !a.is_empty())
-        || plan["production_priority"].as_array().is_some_and(|a| !a.is_empty())
-}
 
 
 /// The core lanes of the pool owners, in the order of their measured idle days.
@@ -1184,6 +1178,13 @@ impl Lane for DockyardsLane {
         if let Some((true, why)) = &short {
             wants.push(convoy(format!("convoys short: {why}")));
         }
+        // the plan's production rows of hulls that are due (their dockyards and design), as the
+        // tick read them while it owned the pool; then the programme
+        for w in crate::plan_run::production_hull_wants(plan, h) {
+            if !wants.iter().any(|x| x.family == w.family) {
+                wants.push(DockWant { source: format!("the plan's production row ({})", w.source), ..w });
+            }
+        }
         for e in plan["navy"]["programme"].as_array().into_iter().flatten() {
             if e.get("when").filter(|w| !w.is_null()).is_some_and(|w| plan_when(mem, w, h) == Some(false)) {
                 continue;
@@ -1216,8 +1217,14 @@ impl Lane for DockyardsLane {
         let (act, skipped) = crate::plan_run::dockyard_decide(&lines, &wants, &offered, &resting, idle);
         let passed = if skipped.is_empty() { String::new() } else { format!(" (passed over: {})", skipped.join("; ")) };
         let Some(act) = act else {
-            self.quiet(&mut d, h, format!("{idle} idle dockyards; no wanted family can take them{passed}; wanted: {}",
-                wants.iter().map(|w| format!("{} ({})", w.family, w.source)).collect::<Vec<_>>().join(", ")));
+            // an idle dockyard-day is a fault, never a quiet hold: one row a game day
+            if self.told.is_none_or(|t| h - t >= DAY) {
+                self.told = Some(h);
+                d.records.push(json!({"kind": "fault", "fault": "idle_dockyards", "by": "pool:dockyards",
+                    "chose": {"id": "dockyards", "value": idle},
+                    "why": format!("{idle} idle dockyards; no wanted family can take them{passed}; wanted: {}",
+                        wants.iter().map(|w| format!("{} ({})", w.family, w.source)).collect::<Vec<_>>().join(", "))}));
+            }
             return d;
         };
         let (o, what, fam) = match act {

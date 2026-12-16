@@ -1078,7 +1078,9 @@ fn a_standing_alert_fault_needs_the_pools_own_read_and_unbroken_sightings() {
 fn idle_dockyards_go_to_the_programme_then_convoys_and_none_stays_free() {
     let plan = json!({"executor": {"core": true}, "navy": {"programme": [{"role": "raid", "equipment": "ship_hull_submarine_2", "dockyards": 6}]}});
     assert!(owned_by_core(&plan, "dockyards"));
-    assert!(!owned_by_core(&json!({"executor": {"core": true}, "production": [{"equipment": "x"}]}), "dockyards"));
+    // the core owns the dockyards with production rows too (a 1939 campaign: rows gave the pool to
+    // the tick lane, which ran 85 times in 442 days: 3,070 idle dockyard-days)
+    assert!(owned_by_core(&json!({"executor": {"core": true}, "production": [{"equipment": "x"}]}), "dockyards"));
     let h = 1000;
     let econ = json!({"player": "GER", "factory_trigger_count": {"naval": 10}});
     let opts = json!({"designs": [{"equipment": "convoy_1", "design_id": 1, "name": "Convoy"},
@@ -1108,6 +1110,21 @@ fn idle_dockyards_go_to_the_programme_then_convoys_and_none_stays_free() {
     let d = lane.decide(&pic(h, lines), &mem, &plan, &[out], &[]);
     assert!(d.orders.iter().all(|o| o.args["equipment"] != json!("convoy_1")), "{:?}", d.orders);
     assert!(d.records.iter().any(|r| r["kind"] == "hold"), "{:?}", d.records);
+    // the plan's due hull rows are the core lane's wants (their dockyards), before the programme
+    let rows = json!({"executor": {"core": true}, "production": [{"equipment": "ship_hull_submarine_2", "factories": 3, "from": "1936.1.1"}]});
+    let mut lane = DockyardsLane::default();
+    let d = lane.decide(&pic(crate::plan_predicate::date_hour("1939.8.14").unwrap(), json!([])), &mem, &rows, &[], &[]);
+    let o = d.orders.first().expect("an order");
+    assert_eq!(&o.args["equipment"], &json!("ship_hull_submarine_2"), "{:?}", d.records);
+    assert!(d.records.iter().any(|r| r["why"].as_str().is_some_and(|w| w.contains("the plan's production row"))), "{:?}", d.records);
+    // no family can take them (none offered): an idle dockyard-day is a fault row, one a day
+    let bare = |h| pic_of(h, &["free_dockyards"], &[("hoi4_economy", econ.clone()), ("hoi4_naval_production_options", json!({"designs": []})),
+        ("hoi4_convoys", convoys.clone())]);
+    let mut lane = DockyardsLane::default();
+    let d = lane.decide(&bare(h), &mem, &plan, &[], &[]);
+    assert!(d.records.iter().any(|r| r["kind"] == "fault" && r["fault"] == "idle_dockyards"), "{:?}", d.records);
+    let d = lane.decide(&bare(h + 2), &mem, &plan, &[], &[]);
+    assert!(!d.records.iter().any(|r| r["fault"] == "idle_dockyards"), "one a day: {:?}", d.records);
 }
 
 /// Live: 20 political power left in a batch with a take whose script costs 0 (cause unfound).

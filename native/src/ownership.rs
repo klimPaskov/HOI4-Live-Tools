@@ -79,7 +79,7 @@ pub const FAMILIES: &[Family] = &[
     Family { name: "research", tools: &["hoi4_research_start", "hoi4_research_cancel"], core_lane: "research", when: CoreWhen::Core, tick_lane: "research" },
     Family { name: "construction", tools: &["hoi4_construction_add", "hoi4_construction_remove", "hoi4_construction_move"], core_lane: "construction", when: CoreWhen::Core, tick_lane: "construction" },
     Family { name: "factories", tools: &["hoi4_production_set", "hoi4_production_add", "hoi4_production_remove"], core_lane: "factories", when: CoreWhen::Core, tick_lane: "production" },
-    Family { name: "dockyards", tools: &["hoi4_naval_production_add", "hoi4_naval_production_set", "hoi4_naval_production_remove"], core_lane: "dockyards", when: CoreWhen::CoreNoProductionRows, tick_lane: "naval_queue" },
+    Family { name: "dockyards", tools: &["hoi4_naval_production_add", "hoi4_naval_production_set", "hoi4_naval_production_remove"], core_lane: "dockyards", when: CoreWhen::Core, tick_lane: "naval_queue" },
     Family { name: "training", tools: &["hoi4_train", "hoi4_deploy_locations"], core_lane: "training", when: CoreWhen::Core, tick_lane: "training" },
     Family { name: "decisions", tools: &["hoi4_decision_take"], core_lane: "decisions", when: CoreWhen::Core, tick_lane: "decisions" },
     Family { name: "officer_corps", tools: &["hoi4_officer_corps"], core_lane: "officer_corps", when: CoreWhen::Core, tick_lane: "officer_corps" },
@@ -197,14 +197,14 @@ pub const DOMAINS: &[Domain] = &[
         reason: "gives idle military factories to the equipment lowest below its cover: the factories pool ranks the same covers",
         gap: "waking the player when a cover is critical and no factory is idle" },
     // the core's dockyards pool: one decider of the dockyards
-    Domain { lane: "dockyards", owner: "core:dockyards", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+    Domain { lane: "dockyards", owner: "core:dockyards", when: CoreWhen::Core, ruling: Competing,
         sends: &["hoi4_production_add", "hoi4_production_set"],
         reason: "gives idle dockyards to the plan's naval wants: the dockyards pool allocates them", gap: "" },
     Domain { lane: "naval_queue", owner: "core:dockyards", when: CoreWhen::CoreNoProductionRows, ruling: Delegate,
         sends: &["hoi4_production_set"],
         reason: "removes hulls the plan does not name once under half built: the dockyards pool only adds and fills lines",
         gap: "the start naval queue cut to the plan's hulls" },
-    Domain { lane: "convoys", owner: "core:dockyards", when: CoreWhen::CoreNoProductionRows, ruling: Competing,
+    Domain { lane: "convoys", owner: "core:dockyards", when: CoreWhen::Core, ruling: Competing,
         sends: &["hoi4_production_add", "hoi4_production_set"],
         reason: "puts idle dockyards on convoys when the free convoys are short: the dockyards pool wants convoys first when they are short",
         gap: "a convoy line closed once the free convoys cover the need again" },
@@ -486,7 +486,7 @@ mod tests {
         assert!(switched_off("war", HOSTED).is_none(), "a lane with its own family runs");
         let rows = Facts { production_rows: true, ..HOSTED };
         assert_eq!(switched_off("stockpile", rows).map(|d| d.owner), Some("core:factories"), "one writer of military lines, rows or not");
-        assert!(switched_off("dockyards", rows).is_none(), "the plan's rows keep the dockyards with the tick");
+        assert_eq!(switched_off("dockyards", rows).map(|d| d.owner), Some("core:dockyards"), "one writer of the dockyards, rows or not");
         assert!(delegate_of("naval_queue", rows).is_none());
         let no_units = Facts { units_hosted: false, ..HOSTED };
         assert!(switched_off("idle_armies", no_units).is_none());

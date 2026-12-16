@@ -400,7 +400,7 @@ mod plan_formations;
 #[path = "plan_manage.rs"]
 mod plan_manage;
 /// The dockyard decision the core's dockyards lane shares with the tick's dockyard rule.
-pub(crate) use plan_manage::{dockyard_decide, family as equipment_family, role_families, DockAct, DockWant, Offered};
+pub(crate) use plan_manage::{dockyard_decide, family as equipment_family, production_hull_wants, role_families, DockAct, DockWant, Offered};
 /// Military domains (army groups, navy, naval invasions, casualty ratio, air superiority).
 #[path = "plan_military.rs"]
 pub(crate) mod plan_military;
