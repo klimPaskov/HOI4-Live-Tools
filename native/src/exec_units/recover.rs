@@ -118,6 +118,7 @@ pub fn class_of(row: &Value) -> Option<Class> {
         "operation_waiting" if chosen == "free" => "operation_waiting",
         "defence_answer" if chosen == "deferred" => "defence_deferred",
         "operation" if chosen == "side_refused" => "side_refused",
+        "operation_waiting" | "defence_answer" | "operation" => return None,
         _ => kind,
     };
     Some(match code {
@@ -228,7 +229,10 @@ impl Recovery {
         let p = RecoverParams::from_plan(plan);
         self.requested.clear();
         let mut rows: Vec<Value> = records.iter().filter(|x| class_of(x).is_some()).cloned().collect();
-        rows.extend(self.detect(mem, armies, &p, hour, at_war));
+        // the new detectors' faults are written like every other
+        let found = self.detect(mem, armies, &p, hour, at_war);
+        records.extend(found.iter().cloned());
+        rows.extend(found);
         let mut out = Vec::new();
         for row in &rows {
             let Some(class) = class_of(row) else { continue };
@@ -298,7 +302,7 @@ impl Recovery {
     fn act(&mut self, mem: &mut UnitsMemory, key: &(Class, String), action: Action, outcome: &str, hour: GameHour, records: &mut Vec<Value>) {
         let Some(e) = self.open.get(key) else { return };
         let (by, _, _) = e.class.plan();
-        let mut done = String::new();
+        let done: String;
         match action {
             Action::Watch => done = "the owner's own in-line action stands until the deadline".into(),
             Action::Reassign => {
