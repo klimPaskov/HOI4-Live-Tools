@@ -1857,8 +1857,12 @@ pub struct TrainingLane {
     /// hoi4_template_get (hour, body): per template its fielded divisions, training days,
     /// manpower and equipment need
     details: Option<(GameHour, Value)>,
-    /// template -> signature of the template reads it was refused at (held until they change)
-    held: HashMap<String, u64>,
+    /// template -> signature of its own template rows (the templates read and its detail) it was
+    /// refused at, and the manpower that pays one more division of it: held until its rows change
+    /// or the manpower reaches that (a 1939 campaign: a refused Panzer-Division was sent again
+    /// every game day, 83 times, because the hold followed every template's reads and the daily
+    /// manpower and was dropped in the pass that set it)
+    held: HashMap<String, (u64, Option<f64>)>,
     /// an event window refused the last order (events_open): no order until an events read shows
     /// none open
     events_block: bool,
@@ -2244,6 +2248,11 @@ impl TrainingLane {
             .collect();
         json!({"goal": goal, "short": short, "days": (at - now) as f64 / 24.0, "template": t["template"], "need": need})
     }
+    /// The signature of one template's own rows: its row of the templates read and its detail.
+    fn own_sig(&self, template: &str) -> u64 {
+        let row = self.templates.as_ref().and_then(|(_, t)| t["templates"].as_array().and_then(|a| a.iter().find(|r| r["template"] == json!(template))).map(|r| r.to_string()));
+        owners::signature(&(row, self.detail(template).map(|r| r.to_string())))
+    }
     fn detail(&self, template: &str) -> Option<&Value> {
         let (_, d) = self.details.as_ref()?;
         d["templates"].as_array()?.iter().find(|r| r["template"] == json!(template))
@@ -2432,7 +2441,8 @@ impl Lane for TrainingLane {
                     // template: the kind waits for the reads to change, never the next template
                     // straight after (each try is seconds of input)
                     let sig = reads_sig(self) ^ owners::signature(&Self::manpower(pic).map(|m| m.to_bits()));
-                    self.held.insert(t.clone(), sig);
+                    let men = Self::manpower(pic).zip(self.detail(&t).and_then(|r| r["totals"]["manpower"].as_f64())).map(|(m, need)| m + need);
+                    self.held.insert(t.clone(), (self.own_sig(&t), men));
                     self.refused_block = Some(sig);
                     d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
                         "why": format!("the game did not take it ({why}): no train order until the template reads or the manpower change")}));
@@ -2451,8 +2461,9 @@ impl Lane for TrainingLane {
                 self.events_block = false;
             }
         }
-        let now_sig = reads_sig(self);
-        self.held.retain(|_, sig| *sig == now_sig);
+        let men_now = Self::manpower(pic);
+        let own: HashMap<String, u64> = self.held.keys().map(|t| (t.clone(), self.own_sig(t))).collect();
+        self.held.retain(|t, (sig, men)| own.get(t) == Some(sig) && !men.is_some_and(|m| men_now.is_some_and(|now| now >= m)));
         if self.waiting.is_some_and(|w| h - w >= DAY) {
             self.waiting = None;
         }

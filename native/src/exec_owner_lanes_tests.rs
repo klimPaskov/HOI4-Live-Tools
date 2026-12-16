@@ -1566,3 +1566,43 @@ fn the_by_need_fallback_keeps_a_rows_cap_and_when() {
     lane.decide(&train_pic(h0 + 1, &alert, &templates, &details(0), stock, 1e7), &mem, &plan, &[stands], &[]);
     assert!(lane.held.is_empty() && lane.refused_block.is_none(), "not the game's refusal");
 }
+
+/// CAMP39 (head 18b95510): a Panzer-Division order the game refused by its own check was sent
+/// again every game day, 83 times: the template's hold followed every template's reads and the
+/// daily manpower and was dropped in the pass that set it. A refused template now waits until its
+/// own rows change or the manpower pays one more division of it; other templates' queues moving
+/// and the daily manpower do not free it.
+#[test]
+fn a_template_the_game_refused_waits_for_its_own_rows_or_its_manpower() {
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h0 = crate::plan_predicate::date_hour("1939.10.1").unwrap();
+    let templates = |inf: u64| json!({"templates": [{"template": "Inf A", "queued_lines": inf}, {"template": "Pz", "queued_lines": 0}]});
+    let details = |pz: u64| json!({"templates": [
+        {"template": "Inf A", "divisions_using_template": 100, "totals": {"training_days": 90.0, "manpower": 10000.0, "equipment_need": {"infantry_equipment": 1000.0}}},
+        {"template": "Pz", "divisions_using_template": pz, "totals": {"training_days": 150.0, "manpower": 12000.0, "equipment_need": {"support_equipment": 100.0}}}]});
+    let stock = json!({"equipment": [
+        {"archetype": "infantry_equipment", "stockpile": 0.0, "cover_after_shortfall": 0.0, "produced_per_day": 0.0},
+        {"archetype": "support_equipment", "stockpile": 100000.0, "cover_after_shortfall": 100000.0, "produced_per_day": 0.0}]});
+    let alert = ["no_divisions_in_training"];
+    let plan = json!({"executor": {"core": true}});
+    let mut lane = TrainingLane::default();
+    let d = lane.decide(&train_pic(h0, &alert, &templates(0), &details(10), stock.clone(), 1e6), &mem, &plan, &[], &[]);
+    let o = d.orders.iter().find(|o| o.tool == "hoi4_train" && o.args["template"] == json!("Pz")).unwrap_or_else(|| panic!("{:?}", d.records));
+    let refused = Outcome { id: o.id.clone(), lane: "training", tool: "hoi4_train".into(), hour: h0 + 1, result: Result_::Refused("refused_by_game_check".into()) };
+    lane.decide(&train_pic(h0 + 1, &alert, &templates(0), &details(10), stock.clone(), 1e6), &mem, &plan, &[refused], &[]);
+    assert!(lane.held.contains_key("Pz"), "held after the game's refusal");
+    // ten game days: the other template's queue and the manpower move, less than one Pz division
+    for day in 1..=10u64 {
+        let pic = train_pic(h0 + day as i64 * 24, &alert, &templates(day), &details(10), stock.clone(), 1e6 + day as f64 * 1000.0);
+        let d = lane.decide(&pic, &mem, &plan, &[], &[]);
+        assert!(!d.orders.iter().any(|o| o.tool == "hoi4_train" && o.args["template"] == json!("Pz")), "day {day}: re-sent unchanged: {:?}", d.records);
+    }
+    assert!(lane.held.contains_key("Pz"));
+    // its own rows change (a Pz division fielded or lost): free again
+    lane.decide(&train_pic(h0 + 11 * 24, &alert, &templates(11), &details(9), stock.clone(), 1e6), &mem, &plan, &[], &[]);
+    assert!(!lane.held.contains_key("Pz"), "its own rows changed");
+    // manpower that pays one more division frees it too
+    lane.held.insert("Pz".into(), (lane.own_sig("Pz"), Some(1e6 + 12000.0)));
+    lane.decide(&train_pic(h0 + 12 * 24, &alert, &templates(11), &details(9), stock, 1e6 + 12000.0), &mem, &plan, &[], &[]);
+    assert!(!lane.held.contains_key("Pz"), "the manpower pays one more division");
+}
