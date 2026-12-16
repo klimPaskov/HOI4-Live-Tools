@@ -3286,14 +3286,21 @@ fn fire_check(
     if !op_ready {
         missing.push(format!("operation {op_state}"));
     }
+    // NEVER BEFORE ITS PLANNED DAY (a war bed on the hold-need check declared on Poland on
+    // 08.17 against its planned 09.01, with no operation formed: the plan's date is the time
+    // its preparation was given); only a row without a date goes when it is ready
+    let early = planned.is_some_and(|p| now < p);
     let (branch, fire) = match (held, op_ready) {
+        _ if early => ("wait_date", false),
         (true, true) => ("fire", true),
         _ if latest.is_some_and(|l| now >= l) => ("forced_latest", true),
         (false, true) => ("wait_borders", false),
         (true, false) => ("wait_operation", false),
         (false, false) => ("wait_borders_operation", false),
     };
-    let why = if missing.is_empty() {
+    let why = if early {
+        format!("{label}: waits for its planned day {}", planned.map(super::hour_ymd).unwrap_or_default())
+    } else if missing.is_empty() {
         format!("{label}: every border of the war stands at its hold need and the operation is {op_state}")
     } else if branch == "forced_latest" {
         format!("{label}: declared on its latest date {} unready: {}", text(&item["latest"]), missing.join("; "))
@@ -3684,6 +3691,12 @@ fn declare_check(
         // the tool's own floor (a division in every border state) would refuse it war_would_widen
         return Ok(Some(json!({"action": "declare_war", "country": target, "confirm": "declare_war",
             "accept_widening": true})));
+    }
+    if check.branch == "wait_date" {
+        waits.push(check.why.clone());
+        let wait = planned_day(item).map_or(DAY, |at| (at - now).max(1));
+        hold_dip(state, now, key, wait, &check.why);
+        return Ok(None);
     }
     if !check.fire {
         let reason = if check.late {
@@ -8016,7 +8029,14 @@ mod tests {
             "standing_short": 21, "operation": {"ready": true, "ops": [{"op": "op_poland", "phase": "Prepare", "due": true, "odds_now": 0.81, "line": 0.65, "ready": true}]}}));
         borders.insert("FRA".to_string(), json!({"missing": 15, "prepared": false,
             "segments": [["42:FRA", "thin", 14, 21, 6], ["978:FRA", "thin", 7, 15, 3]], "standing_short": 0, "operation": null}));
-        set_unit_borders(&mut state, borders);
+        set_unit_borders(&mut state, borders.clone());
+        // the hold-need bed declared on 08.17, before its planned 09.01: never before its day
+        let mut early = State::default();
+        early.issues.set_run_dir(&dir);
+        set_unit_borders(&mut early, borders);
+        assert_eq!(declare_due_step(&mut early, &tools, &plan, "l", at - 14 * DAY).unwrap(), None);
+        assert!(actions(&tools).is_empty(), "nothing before its planned day");
+        assert_eq!(declare_rows_of(&dir).last().unwrap()["chose"], json!("wait_date"));
         let out = declare_due_step(&mut state, &tools, &plan, "l", at).unwrap();
         assert_eq!(out.as_deref(), Some("diplomacy declare_war POL: true Verified"));
         let rows = declare_rows_of(&dir);
