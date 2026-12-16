@@ -35,10 +35,7 @@ const NEEDS_INPUT: &str = "lane_needs_input";
 const DECLINED_FOR: Duration = Duration::from_secs(60);
 
 pub(super) fn needs_input() -> Error {
-    Error::new(
-        NEEDS_INPUT,
-        "the module lane sends no input: this order goes through the input controller",
-    )
+    Error::new(NEEDS_INPUT, "the module lane sends no input: this order goes through the input controller")
 }
 
 /// The campaign identity a call observes: `Control`'s guard, or the lane's copy of it.
@@ -47,11 +44,7 @@ pub(super) trait Observe {
     fn epoch(&self) -> Epoch;
     fn observe(&mut self, process: &dyn Process) -> Result<State> {
         let c = self.observe_context(process)?;
-        Ok(State {
-            epoch: self.epoch(),
-            paused: c.paused,
-            speed: c.speed,
-        })
+        Ok(State { epoch: self.epoch(), paused: c.paused, speed: c.speed })
     }
 }
 impl Observe for Guard {
@@ -120,8 +113,7 @@ fn declined(family: &'static str) -> bool {
 }
 fn decline(family: &'static str) {
     if let Ok(mut m) = DECLINED.lock() {
-        m.get_or_insert_with(HashMap::new)
-            .insert(family, Instant::now());
+        m.get_or_insert_with(HashMap::new).insert(family, Instant::now());
     }
 }
 
@@ -144,10 +136,7 @@ pub(super) fn take_answered() -> bool {
 
 /// The copy of the controller the lane may act on: None while `Control` was never let go, the guard stands aside
 /// (quarantined, a test session), or the token is not the lease's.
-pub(super) fn mirror_for(
-    lane: &super::clock_lane::Lane,
-    args: &Map<String, Value>,
-) -> Option<Mirror> {
+pub(super) fn mirror_for(lane: &super::clock_lane::Lane, args: &Map<String, Value>) -> Option<Mirror> {
     let token = args.get("lease_token")?.as_str()?;
     let mirror = lane.mirror.lock().ok()?.clone()?;
     (!mirror.stand_aside && mirror.lease.authorize(token, &mirror.epoch).is_ok()).then_some(mirror)
@@ -162,9 +151,7 @@ pub(super) fn eligible(clock: &MacClock, name: &str, args: &Map<String, Value>) 
     let known = id.is_some_and(|id| clock.receipts.receipt_exists(id));
     // a later look at a posted order reads and settles, never sends: it goes beside an input order too
     if known {
-        return look(clock, id)
-            && !clock.receipts.blocked()
-            && mirror_for(&clock.lane, args).is_some();
+        return look(clock, id) && !clock.receipts.blocked() && mirror_for(&clock.lane, args).is_some();
     }
     !declined(family) && !clock.receipts.blocked() && mirror_for(&clock.lane, args).is_some()
 }
@@ -183,13 +170,7 @@ pub(super) fn run(
     process: &(dyn Process + Send + Sync),
     name: &str,
     args: &Map<String, Value>,
-    call: impl FnOnce(
-        &MacClock,
-        &(dyn Process + Send + Sync),
-        &str,
-        &Map<String, Value>,
-        Ctl<'_>,
-    ) -> Result<Value>,
+    call: impl FnOnce(&MacClock, &(dyn Process + Send + Sync), &str, &Map<String, Value>, Ctl<'_>) -> Result<Value>,
 ) -> Option<Result<Value>> {
     use std::sync::atomic::Ordering::Relaxed;
     let family = family(name, args)?;
@@ -213,17 +194,10 @@ pub(super) fn run(
         process,
         name,
         args,
-        Ctl {
-            guard: &mut guard,
-            authority: &authority,
-            actions: &mut actions,
-            lane: true,
-        },
+        Ctl { guard: &mut guard, authority: &authority, actions: &mut actions, lane: true },
     );
     match answer {
-        Err(e) if e.code == NEEDS_INPUT && (looking || !clock.receipts.receipt_exists(id)) => {
-            aside()
-        }
+        Err(e) if e.code == NEEDS_INPUT && (looking || !clock.receipts.receipt_exists(id)) => aside(),
         Err(e) if e.code == NEEDS_INPUT => {
             // the module answered "the mouse" after the intent was written: nothing was posted (Routed::Gui is
             // answered only then), the receipt closed by its read-back; the family goes through `Control` a while
@@ -261,19 +235,13 @@ mod tests {
         assert_eq!(family("hoi4_research_start", &order), Some("research"));
         assert_eq!(family("hoi4_production_set", &order), Some("production"));
         assert_eq!(family("hoi4_production_add", &order), Some("production2"));
-        assert_eq!(
-            family("hoi4_construction_add", &order),
-            Some("construction")
-        );
+        assert_eq!(family("hoi4_construction_add", &order), Some("construction"));
         assert_eq!(family("hoi4_decision_take", &order), Some("decisions"));
         assert_eq!(family("hoi4_event_choose", &order), Some("events"));
         // input-only tools and reads never
         assert_eq!(family("hoi4_officer_corps", &order), None);
         assert_eq!(family("hoi4_army_front", &order), None);
-        assert_eq!(
-            family("hoi4_research_start", &args(json!({"technology": "x"}))),
-            None
-        );
+        assert_eq!(family("hoi4_research_start", &args(json!({"technology": "x"}))), None);
     }
 
     /// A recorded war bed's burst: an input order (the officer corps) took the controller and held it 6,974 ms; in the
@@ -307,14 +275,7 @@ mod tests {
         let released = Arc::new(AtomicBool::new(false));
         let mut lane = Vec::new();
         let order = args(json!({"request_id": "r", "lease_token": "t"}));
-        let holder = gate
-            .hold(
-                &control,
-                "hoi4_officer_corps",
-                Priority::Economy,
-                Instant::now() + HELD,
-            )
-            .unwrap();
+        let holder = gate.hold(&control, "hoi4_officer_corps", Priority::Economy, Instant::now() + HELD).unwrap();
         let mut joins = Vec::new();
         for tool in BURST {
             if family(tool, &order).is_some() {
@@ -342,20 +303,12 @@ mod tests {
             j.join().unwrap().unwrap();
         }
         assert_eq!(lane.len(), 5, "{lane:?}");
-        assert!(lane
-            .iter()
-            .all(|t| matches!(*t, "hoi4_decision_take" | "hoi4_research_start")));
+        assert!(lane.iter().all(|t| matches!(*t, "hoi4_decision_take" | "hoi4_research_start")));
         let served = control.lock().unwrap().clone();
         // every input order served after the holder let go, unit orders in arrival order (all urgent)
         assert_eq!(
             served.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
-            vec![
-                "hoi4_train",
-                "hoi4_army_merge",
-                "hoi4_army_merge",
-                "hoi4_army_front",
-                "hoi4_army_front"
-            ]
+            vec!["hoi4_train", "hoi4_army_merge", "hoi4_army_merge", "hoi4_army_front", "hoi4_army_front"]
         );
         assert!(served.iter().all(|(_, during)| !during), "{served:?}");
     }

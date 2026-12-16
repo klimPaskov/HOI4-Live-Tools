@@ -476,9 +476,7 @@ fn original_edges(r: &Reader<'_>, anchor: &FindAnchor) -> Result<()> {
     if r.u64(b.production + crate::game::layout(r).production(0x290))? != b.country {
         return Err(changed("Find production owner changed before payload"));
     }
-    if r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)? != b.registry
-        || r.u64(idler + crate::xlayout::mac_idler(0x670)?)? != b.manager
-    {
+    if r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)? != b.registry || r.u64(idler + crate::xlayout::mac_idler(0x670)?)? != b.manager {
         return Err(changed("Find own interface changed before payload"));
     }
     mac_ui::exact(r, b.base, b.registry, 0x36a5810)?;

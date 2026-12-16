@@ -29,11 +29,7 @@ impl LeaseView {
     /// The same rule as [`InputAuthority::authorize`].
     pub fn authorize(&self, token: &str, epoch: &Epoch) -> Result<()> {
         match &self.lease {
-            Some((t, expires))
-                if t == token && Instant::now() < *expires && epoch == &self.epoch =>
-            {
-                Ok(())
-            }
+            Some((t, expires)) if t == token && Instant::now() < *expires && epoch == &self.epoch => Ok(()),
             _ => Err(Error::new(
                 "input_lease_required",
                 "Fresh matching exclusive input lease required",
@@ -161,10 +157,7 @@ impl InputAuthority {
         Self {
             holder: "module-lane".into(),
             epoch: view.epoch.clone(),
-            lease: view
-                .lease
-                .clone()
-                .map(|(token, expires)| Lease { token, expires }),
+            lease: view.lease.clone().map(|(token, expires)| Lease { token, expires }),
             issued: BTreeSet::new(),
         }
     }
@@ -200,7 +193,7 @@ impl InputAuthority {
         self.epoch = new;
         true
     }
-    pub fn renew(&mut self, token: &str, seconds: u64, epoch: &Epoch) -> Result<Instant> {
+        pub fn renew(&mut self, token: &str, seconds: u64, epoch: &Epoch) -> Result<Instant> {
         let duration = Self::duration(seconds)?;
         let now = Instant::now();
         self.authorize_at(token, epoch, now)?;
@@ -315,26 +308,16 @@ mod tests {
         let epoch = epoch();
         let mut authority = InputAuthority::new("luna-player".into(), epoch.clone()).unwrap();
         let token = "a".repeat(32);
-        assert!(
-            authority.view().authorize(&token, &epoch).is_err(),
-            "no lease"
-        );
-        authority
-            .acquire("luna-player", token.clone(), 300, &epoch)
-            .unwrap();
+        assert!(authority.view().authorize(&token, &epoch).is_err(), "no lease");
+        authority.acquire("luna-player", token.clone(), 300, &epoch).unwrap();
         let view = authority.view();
         assert!(view.authorize(&token, &epoch).is_ok());
-        assert!(
-            view.authorize(&"b".repeat(32), &epoch).is_err(),
-            "another token"
-        );
+        assert!(view.authorize(&"b".repeat(32), &epoch).is_err(), "another token");
         let mut stale = epoch.clone();
         stale.game.start_ticks = "6".into();
         assert!(view.authorize(&token, &stale).is_err(), "another epoch");
         authority.release(&token, &epoch).unwrap();
-        assert!(
-            authority.view().authorize(&token, &epoch).is_err(),
-            "released"
-        );
+        assert!(authority.view().authorize(&token, &epoch).is_err(), "released");
     }
+
 }

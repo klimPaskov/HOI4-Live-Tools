@@ -47,22 +47,14 @@ impl Ports {
 /// or a coast into `ports`.
 pub fn keep(graph: &mut Graph, ports: &mut Ports, body: &Value) {
     for p in body["provinces"].as_array().into_iter().flatten() {
-        let (Some(id), Some(s)) = (p["province"].as_u64(), p["state_id"].as_u64()) else {
-            continue;
-        };
-        if p["is_port"].as_bool() == Some(true) || p["naval_base"].as_f64().is_some_and(|l| l > 0.0)
-        {
+        let (Some(id), Some(s)) = (p["province"].as_u64(), p["state_id"].as_u64()) else { continue };
+        if p["is_port"].as_bool() == Some(true) || p["naval_base"].as_f64().is_some_and(|l| l > 0.0) {
             ports.base.insert(s as StateId);
         }
         if p["coastal"].as_bool() == Some(true) {
             ports.coastal.insert(s as StateId);
         }
-        let n: Vec<u32> = p["neighbours"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|x| x.as_u64().map(|v| v as u32))
-            .collect();
+        let n: Vec<u32> = p["neighbours"].as_array().into_iter().flatten().filter_map(|x| x.as_u64().map(|v| v as u32)).collect();
         graph.insert(id as u32, (s as StateId, n));
     }
 }
@@ -89,10 +81,7 @@ pub struct Stretch {
 
 /// The state links of our own states through the province graph.
 fn links(w: &World, graph: &Graph) -> BTreeMap<StateId, BTreeSet<StateId>> {
-    let other = |s: StateId| {
-        w.controller(s)
-            .is_some_and(|c| Some(c) != w.player.as_deref())
-    };
+    let other = |s: StateId| w.controller(s).is_some_and(|c| Some(c) != w.player.as_deref());
     let mut out: BTreeMap<StateId, BTreeSet<StateId>> = BTreeMap::new();
     for (s, ns) in graph.values() {
         if other(*s) {
@@ -115,21 +104,8 @@ fn links(w: &World, graph: &Graph) -> BTreeMap<StateId, BTreeSet<StateId>> {
 /// own divisions on them). `own_read`: every own state the states read listed; the split is made
 /// only when each of them, and each border state, is in the graph. Err(why) when no split can be
 /// judged.
-pub fn split(
-    w: &World,
-    m: &FrontModel,
-    graph: &Graph,
-    own_read: &BTreeSet<StateId>,
-    op: &str,
-    enemies: &[String],
-    kept: &Kept,
-) -> Result<Vec<Stretch>, String> {
-    let border: BTreeSet<StateId> = m
-        .segments
-        .iter()
-        .filter(|s| enemies.contains(&s.tag))
-        .map(|s| s.own_state)
-        .collect();
+pub fn split(w: &World, m: &FrontModel, graph: &Graph, own_read: &BTreeSet<StateId>, op: &str, enemies: &[String], kept: &Kept) -> Result<Vec<Stretch>, String> {
+    let border: BTreeSet<StateId> = m.segments.iter().filter(|s| enemies.contains(&s.tag)).map(|s| s.own_state).collect();
     if border.is_empty() {
         return Ok(Vec::new());
     }
@@ -137,17 +113,9 @@ pub fn split(
     if own_read.is_empty() {
         return Err("no own states read yet: the graph's completeness cannot be judged".into());
     }
-    let missing: Vec<StateId> = own_read
-        .union(&border)
-        .filter(|s| !graphed.contains(s))
-        .copied()
-        .collect();
+    let missing: Vec<StateId> = own_read.union(&border).filter(|s| !graphed.contains(s)).copied().collect();
     if !missing.is_empty() {
-        return Err(format!(
-            "the province graph of our states is incomplete: {} of {} not read",
-            missing.len(),
-            own_read.union(&border).count()
-        ));
+        return Err(format!("the province graph of our states is incomplete: {} of {} not read", missing.len(), own_read.union(&border).count()));
     }
     let l = links(w, graph);
     // components of our states that hold border states
@@ -177,37 +145,16 @@ pub fn split(
     if parts.len() < 2 {
         return Ok(Vec::new());
     }
-    let divs_on = |part: &BTreeSet<StateId>| -> u32 {
-        w.armies
-            .iter()
-            .map(|a| {
-                a.states
-                    .iter()
-                    .filter(|(s, _)| part.contains(s))
-                    .map(|(_, n)| *n)
-                    .sum::<u32>()
-            })
-            .sum()
-    };
+    let divs_on = |part: &BTreeSet<StateId>| -> u32 { w.armies.iter().map(|a| a.states.iter().filter(|(s, _)| part.contains(s)).map(|(_, n)| *n).sum::<u32>()).sum() };
     let main = (0..parts.len())
-        .max_by(|a, b| {
-            parts[*a]
-                .len()
-                .cmp(&parts[*b].len())
-                .then(divs_on(&parts[*a]).cmp(&divs_on(&parts[*b])))
-                .then(parts[*b].first().cmp(&parts[*a].first()))
-        })
+        .max_by(|a, b| parts[*a].len().cmp(&parts[*b].len()).then(divs_on(&parts[*a]).cmp(&divs_on(&parts[*b]))).then(parts[*b].first().cmp(&parts[*a].first())))
         .unwrap_or(0);
     let mut out = Vec::new();
     for (k, part) in parts.into_iter().enumerate() {
         if k == main {
             continue;
         }
-        let segs: Vec<&super::front::Segment> = m
-            .segments
-            .iter()
-            .filter(|s| enemies.contains(&s.tag) && part.contains(&s.own_state))
-            .collect();
+        let segs: Vec<&super::front::Segment> = m.segments.iter().filter(|s| enemies.contains(&s.tag) && part.contains(&s.own_state)).collect();
         // THE NEED IS WHAT THE ENEMY NEXT TO IT CAN ATTACK WITH: each segment's divisions by the
         // odds against the enemy read across it (the front model apportions an enemy state's
         // divisions over the segments of ours facing it, so the sum counts each once), never the
@@ -219,14 +166,8 @@ pub fn split(
         // 81 enemy divisions "next to" a stretch facing about 11, need 92 for 24 holding, and
         // the holder never attacked)
         let seen_need = |s: &&super::front::Segment| s.need_by_odds_seen.min(s.need_by_odds);
-        let lift = segs.iter().max_by_key(|s| {
-            (
-                s.need_by_odds - seen_need(s),
-                std::cmp::Reverse(s.key.clone()),
-            )
-        });
-        let need: usize = segs.iter().map(seen_need).sum::<usize>()
-            + lift.map_or(0, |s| s.need_by_odds - seen_need(s));
+        let lift = segs.iter().max_by_key(|s| (s.need_by_odds - seen_need(s), std::cmp::Reverse(s.key.clone())));
+        let need: usize = segs.iter().map(seen_need).sum::<usize>() + lift.map_or(0, |s| s.need_by_odds - seen_need(s));
         let frontage_need: usize = segs.iter().map(|s| s.need_if_war).sum();
         let mut need_by_state: BTreeMap<StateId, usize> = BTreeMap::new();
         for g in &segs {
@@ -239,59 +180,29 @@ pub fn split(
         // across), the expectation beyond the seen once
         let seen_of = |s: &&super::front::Segment| s.enemy_seen.unwrap_or(0.0);
         let enemy_divisions: f64 = segs.iter().map(seen_of).sum::<f64>()
-            + segs
-                .iter()
-                .map(|s| (s.enemy.unwrap_or(0.0) - seen_of(s)).max(0.0))
-                .fold(0.0, f64::max);
+            + segs.iter().map(|s| (s.enemy.unwrap_or(0.0) - seen_of(s)).max(0.0)).fold(0.0, f64::max);
         // the holder kept from an earlier read (its army still there with divisions), else the
         // army standing on it with the most divisions there, outside any group
         let held = kept
             .iter()
-            .filter(|(o, states, a)| {
-                o == op
-                    && !states.is_disjoint(&part)
-                    && w.army_index
-                        .get(a)
-                        .is_some_and(|i| !w.armies[*i].divs.is_empty())
-            })
+            .filter(|(o, states, a)| o == op && !states.is_disjoint(&part) && w.army_index.get(a).is_some_and(|i| !w.armies[*i].divs.is_empty()))
             .map(|(_, _, a)| a.clone())
             .next();
         let is_kept = held.is_some();
-        let army = held.or_else(|| {
-            w.armies
-                .iter()
-                .filter(|a| a.group.is_none() && !a.divs.is_empty())
-                .map(|a| {
-                    (
-                        a.states
-                            .iter()
-                            .filter(|(s, _)| part.contains(s))
-                            .map(|(_, n)| *n)
-                            .sum::<u32>(),
-                        a,
-                    )
-                })
-                .filter(|(n, _)| *n > 0)
-                .max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name)))
-                .map(|(_, a)| a.name.clone())
-        });
+        let army = held.or_else(|| w
+            .armies
+            .iter()
+            .filter(|a| a.group.is_none() && !a.divs.is_empty())
+            .map(|a| (a.states.iter().filter(|(s, _)| part.contains(s)).map(|(_, n)| *n).sum::<u32>(), a))
+            .filter(|(n, _)| *n > 0)
+            .max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name)))
+            .map(|(_, a)| a.name.clone()));
         let why = format!(
             "states {part:?} have no land link through our territory to the rest of the border with {}: kept out of the group's front; held at war by {} (the enemy next to it: {enemy_divisions} divisions; its segments need {need})",
             enemies.join(","),
             army.as_deref().unwrap_or("no army outside a group standing there")
         );
-        out.push(Stretch {
-            op: op.to_string(),
-            enemies: enemies.to_vec(),
-            states: part,
-            need,
-            frontage_need,
-            need_by_state,
-            enemy_divisions,
-            army,
-            kept: is_kept,
-            why,
-        });
+        out.push(Stretch { op: op.to_string(), enemies: enemies.to_vec(), states: part, need, frontage_need, need_by_state, enemy_divisions, army, kept: is_kept, why });
     }
     Ok(out)
 }
@@ -326,21 +237,14 @@ pub struct Sizing {
 
 /// Size the stretch's holder. `may_give`: armies that may give divisions (outside any group,
 /// not kept for another task; the caller's rule); each donor keeps one division (it stays an army).
-pub fn size(
-    w: &World,
-    st: &Stretch,
-    ports: &Ports,
-    may_give: impl Fn(&super::world::Army) -> bool,
-) -> Option<Sizing> {
+pub fn size(w: &World, st: &Stretch, ports: &Ports, may_give: impl Fn(&super::world::Army) -> bool) -> Option<Sizing> {
     let holder = &w.armies[*w.army_index.get(st.army.as_ref()?)?];
     let have = holder.divs.len();
     let limit = holder.limit as usize;
     let want = st.need.min(limit).saturating_sub(have);
     let mut cand: Vec<(f64, &str, usize)> = Vec::new();
     if want > 0 {
-        for a in w.armies.iter().filter(|a| {
-            a.name != holder.name && a.group.is_none() && a.divs.len() >= 2 && may_give(a)
-        }) {
+        for a in w.armies.iter().filter(|a| a.name != holder.name && a.group.is_none() && a.divs.len() >= 2 && may_give(a)) {
             for &i in &a.divs {
                 let d = &w.divs[i];
                 if d.in_combat {
@@ -352,27 +256,15 @@ pub fn size(
                 } else {
                     st.states
                         .iter()
-                        .filter_map(|b| {
-                            w.reserve_hours(from, *b).or_else(|| {
-                                super::march::straight_hours(w, &w.march, &w.mover, from, *b)
-                            })
-                        })
+                        .filter_map(|b| w.reserve_hours(from, *b).or_else(|| super::march::straight_hours(w, &w.march, &w.mover, from, *b)))
                         .fold(f64::MAX, f64::min)
                 };
                 cand.push((h, a.name.as_str(), i));
             }
         }
     }
-    cand.sort_by(|x, y| {
-        x.0.total_cmp(&y.0)
-            .then(x.1.cmp(y.1))
-            .then(w.divs[x.2].id.cmp(&w.divs[y.2].id))
-    });
-    let mut left: BTreeMap<&str, usize> = w
-        .armies
-        .iter()
-        .map(|a| (a.name.as_str(), a.divs.len()))
-        .collect();
+    cand.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(y.1)).then(w.divs[x.2].id.cmp(&w.divs[y.2].id)));
+    let mut left: BTreeMap<&str, usize> = w.armies.iter().map(|a| (a.name.as_str(), a.divs.len())).collect();
     let mut by_army: BTreeMap<&str, (Vec<String>, Option<f64>)> = BTreeMap::new();
     let mut taken = 0;
     for (h, a, i) in cand {
@@ -401,13 +293,7 @@ pub fn size(
     // the shortage weighs most (ports, then victory points) for the row.
     let mut order: Vec<StateId> = st.states.iter().copied().collect();
     let vp = |s: &StateId| w.states.get(s).map_or(0.0, |x| x.vp);
-    order.sort_by(|a, b| {
-        ports
-            .rank(*b)
-            .cmp(&ports.rank(*a))
-            .then(vp(b).total_cmp(&vp(a)))
-            .then(a.cmp(b))
-    });
+    order.sort_by(|a, b| ports.rank(*b).cmp(&ports.rank(*a)).then(vp(b).total_cmp(&vp(a))).then(a.cmp(b)));
     let front_states: Vec<StateId> = st.states.iter().copied().collect();
     let left: Vec<StateId> = Vec::new();
     let why = if short == 0 {
@@ -419,21 +305,8 @@ pub fn size(
             if st.need > limit { "; the need is above one commander's limit: a second holding army is allowed (not built)" } else { "" }
         )
     };
-    let transfers = by_army
-        .into_iter()
-        .map(|(a, (ids, h))| (a.to_string(), ids, h))
-        .collect();
-    Some(Sizing {
-        army: holder.name.clone(),
-        have,
-        limit,
-        transfers,
-        taken,
-        short,
-        front_states,
-        left,
-        why,
-    })
+    let transfers = by_army.into_iter().map(|(a, (ids, h))| (a.to_string(), ids, h)).collect();
+    Some(Sizing { army: holder.name.clone(), have, limit, transfers, taken, short, front_states, left, why })
 }
 
 /// The row of a holder's sizing.
@@ -460,30 +333,14 @@ mod tests {
     fn the_enemy_reserve_counts_once_over_a_stretch() {
         let mut w = crate::exec_units::synth::two_borders(
             &[(1, 4), (2, 4), (3, 10), (4, 10), (5, 10)],
-            &[
-                (11, "E", Some(3.0)),
-                (12, "E", Some(3.0)),
-                (13, "E", Some(3.0)),
-                (14, "E", Some(3.0)),
-                (15, "E", Some(3.0)),
-            ],
+            &[(11, "E", Some(3.0)), (12, "E", Some(3.0)), (13, "E", Some(3.0)), (14, "E", Some(3.0)), (15, "E", Some(3.0))],
             &[(1, 11), (2, 12), (3, 13), (4, 14), (5, 15)],
         );
-        let base = FrontModel::build(
-            &w,
-            &TemplateBook::default(),
-            &FrontParams::default(),
-            &GroundRules::vanilla(),
-        );
+        let base = FrontModel::build(&w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
         for k in ["1:E", "2:E", "3:E", "4:E", "5:E"] {
             w.seg_threat.insert(k.into(), (30.0, 30.0, 24));
         }
-        let m = FrontModel::build(
-            &w,
-            &TemplateBook::default(),
-            &FrontParams::default(),
-            &GroundRules::vanilla(),
-        );
+        let m = FrontModel::build(&w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
         let mut graph: Graph = Graph::new();
         graph.insert(10, (1, vec![20]));
         graph.insert(20, (2, vec![10]));
@@ -497,40 +354,14 @@ mod tests {
         assert_eq!(s.states, [1, 2].into());
         let seg = |k: &str| &m.segments[m.by_key[k]];
         let one = seg("1:E").need_by_odds;
-        let seen: usize = ["1:E", "2:E"]
-            .iter()
-            .map(|k| seg(k).need_by_odds_seen)
-            .sum();
-        eprintln!(
-            "[reserve] one {one} seen {seen} need {} enemy {}",
-            s.need, s.enemy_divisions
-        );
-        assert!(
-            one > seg("1:E").need_by_odds_seen,
-            "the worst case lifts a segment's need"
-        );
-        assert_eq!(
-            s.need,
-            seen + one - seg("1:E").need_by_odds_seen,
-            "seen needs plus one lift"
-        );
+        let seen: usize = ["1:E", "2:E"].iter().map(|k| seg(k).need_by_odds_seen).sum();
+        eprintln!("[reserve] one {one} seen {seen} need {} enemy {}", s.need, s.enemy_divisions);
+        assert!(one > seg("1:E").need_by_odds_seen, "the worst case lifts a segment's need");
+        assert_eq!(s.need, seen + one - seg("1:E").need_by_odds_seen, "seen needs plus one lift");
         assert!(s.need < 2 * one, "never two whole reserves");
-        assert!(
-            (s.enemy_divisions - 30.0 - 3.0).abs() < 1e-6,
-            "{}",
-            s.enemy_divisions
-        );
+        assert!((s.enemy_divisions - 30.0 - 3.0).abs() < 1e-6, "{}", s.enemy_divisions);
         // without the reader the need is the seen need (as before)
-        let s0 = &split(
-            &w,
-            &base,
-            &graph,
-            &own,
-            "op",
-            &["E".to_string()],
-            &Vec::new(),
-        )
-        .unwrap()[0];
+        let s0 = &split(&w, &base, &graph, &own, "op", &["E".to_string()], &Vec::new()).unwrap()[0];
         assert_eq!(s0.need, seen);
     }
 }

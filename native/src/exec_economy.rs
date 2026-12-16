@@ -49,9 +49,7 @@ pub fn year_month(hour: GameHour) -> (i64, i64) {
 }
 
 fn requested(l: &Value) -> i64 {
-    l["factory_counters"]["requested_factories_raw_signed"]
-        .as_i64()
-        .unwrap_or(0)
+    l["factory_counters"]["requested_factories_raw_signed"].as_i64().unwrap_or(0)
 }
 
 /// The economy row of one picture's reads (pure). `production`: hoi4_production_lines,
@@ -68,41 +66,22 @@ pub fn economy_row(
     let civ = f["civilian"].as_i64().or(c["civilian"].as_i64());
     let mil = f["military"].as_i64().or(c["military"].as_i64());
     let dock = f["dockyards"].as_i64().or(c["naval"].as_i64());
-    let lines: Vec<Value> = production
-        .and_then(|p| p["lines"].as_array().cloned())
-        .unwrap_or_default();
-    let on = |kind: &str| {
-        lines
-            .iter()
-            .filter(|l| l["line_kind"] == json!(kind))
-            .map(requested)
-            .sum::<i64>()
-    };
+    let lines: Vec<Value> = production.and_then(|p| p["lines"].as_array().cloned()).unwrap_or_default();
+    let on = |kind: &str| lines.iter().filter(|l| l["line_kind"] == json!(kind)).map(requested).sum::<i64>();
     let idle_of = |total: Option<i64>, kind: &str| match (total, production) {
         (Some(t), Some(_)) => json!((t - on(kind)).max(0)),
         _ => Value::Null,
     };
     let mut queue: BTreeMap<String, i64> = BTreeMap::new();
-    let qlines: Vec<Value> = construction
-        .and_then(|q| q["lines"].as_array().cloned())
-        .unwrap_or_default();
+    let qlines: Vec<Value> = construction.and_then(|q| q["lines"].as_array().cloned()).unwrap_or_default();
     for l in &qlines {
-        let b = l["building"]["key"]
-            .as_str()
-            .or(l["line_kind"].as_str())
-            .unwrap_or("?");
-        *queue.entry(b.to_string()).or_insert(0) +=
-            l["amount_raw_signed"].as_i64().unwrap_or(1).max(1);
+        let b = l["building"]["key"].as_str().or(l["line_kind"].as_str()).unwrap_or("?");
+        *queue.entry(b.to_string()).or_insert(0) += l["amount_raw_signed"].as_i64().unwrap_or(1).max(1);
     }
     let mut deficits = Map::new();
     let mut stock_total = 0.0;
-    for r in stockpile
-        .and_then(|s| s["equipment"].as_array().cloned())
-        .unwrap_or_default()
-    {
-        let Some(a) = r["archetype"].as_str() else {
-            continue;
-        };
+    for r in stockpile.and_then(|s| s["equipment"].as_array().cloned()).unwrap_or_default() {
+        let Some(a) = r["archetype"].as_str() else { continue };
         let short = r["fielded_short"].as_f64().unwrap_or(0.0);
         let stock = r["stockpile"].as_f64().unwrap_or(0.0);
         stock_total += stock;
@@ -145,10 +124,7 @@ impl Lane for EconomyLane {
     }
     fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
         if self.written != Some(year_month(pic.hour)) {
-            [ECONOMY, INDUSTRY, RESOURCES]
-                .iter()
-                .map(|t| (t.to_string(), json!({})))
-                .collect()
+            [ECONOMY, INDUSTRY, RESOURCES].iter().map(|t| (t.to_string(), json!({}))).collect()
         } else {
             Vec::new()
         }
@@ -169,20 +145,10 @@ impl Lane for EconomyLane {
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             // the industry read's validated counts over the economy's trigger counts
             let mut e = e.clone();
-            if let Some(f) = pic
-                .extra(INDUSTRY, &json!({}))
-                .map(|i| i["factories"].clone())
-                .filter(|f| f.is_object())
-            {
+            if let Some(f) = pic.extra(INDUSTRY, &json!({})).map(|i| i["factories"].clone()).filter(|f| f.is_object()) {
                 e["factories"] = f;
             }
-            d.records.push(economy_row(
-                pic.hour,
-                &e,
-                pic.get("production"),
-                pic.get("stockpile"),
-                pic.get("construction"),
-            ));
+            d.records.push(economy_row(pic.hour, &e, pic.get("production"), pic.get("stockpile"), pic.get("construction")));
             if let Some(r) = pic.extra(RESOURCES, &json!({})) {
                 d.records.extend(resource_needs(pic.hour, r));
             }
@@ -201,10 +167,7 @@ mod tests {
         let h = crate::plan_predicate::date_hour("1938.2.1").unwrap();
         assert_eq!(year_month(h), (1938, 2));
         assert_eq!(year_month(h - 1), (1938, 1));
-        assert_eq!(
-            year_month(crate::plan_predicate::date_hour("1939.12.31").unwrap() + 23),
-            (1939, 12)
-        );
+        assert_eq!(year_month(crate::plan_predicate::date_hour("1939.12.31").unwrap() + 23), (1939, 12));
     }
 
     #[test]
@@ -237,10 +200,7 @@ mod tests {
             {"id": "oil", "needed_by_production": 10.0, "available_for_production": 40.0}]});
         let n = resource_needs(h, &res);
         assert_eq!(n.len(), 1);
-        assert_eq!(
-            (n[0]["resource"].clone(), n[0]["deficit"].clone()),
-            (json!("steel"), json!(30.0))
-        );
+        assert_eq!((n[0]["resource"].clone(), n[0]["deficit"].clone()), (json!("steel"), json!(30.0)));
         // without a lines read the idle counts are unknown, never zero
         let r = economy_row(h, &economy, None, None, None);
         assert!(r["idle"]["military"].is_null());
@@ -254,10 +214,7 @@ mod tests {
         let econ = json!({"factory_trigger_count": {"civilian": 35, "military": 28, "naval": 10}});
         let mut rows = 0;
         for day in 0..62 {
-            let pic = crate::owners::picture_with(
-                start + day * 24,
-                &[((ECONOMY, json!({})), econ.clone())],
-            );
+            let pic = crate::owners::picture_with(start + day * 24, &[((ECONOMY, json!({})), econ.clone())]);
             rows += lane.decide(&pic, &mem, &json!({}), &[], &[]).records.len();
         }
         assert_eq!(rows, 3, "January, February, March");

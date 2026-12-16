@@ -1255,12 +1255,7 @@ pub(super) fn quota_filter(cands: &[Cand], quota: &HashMap<String, usize>) -> Ve
 /// or `controls_state:10`: an occupied state keeps its owner until a peace, so an owner clause on a
 /// conquered state never opens while the enemy's allies fight on, w150a 29 Nov 2026: four West
 /// armies gated on owner:10=GER never formed).
-pub(super) fn layout_when_open(
-    state: &mut State,
-    tools: &dyn Tools,
-    e: &Value,
-    now: GameHour,
-) -> bool {
+pub(super) fn layout_when_open(state: &mut State, tools: &dyn Tools, e: &Value, now: GameHour) -> bool {
     if e["when"].is_null() {
         return true;
     }
@@ -1442,3 +1437,4 @@ pub(super) fn layout_names_step(
     }
     Ok(None)
 }
+

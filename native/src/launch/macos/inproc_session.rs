@@ -194,9 +194,7 @@ impl Session {
         // fleets and mios on stream 2): a read on the image takes a one-off connection at once
         // A later look at a posted order (the picture's orders section hands its verdict over) never waits either: a
         // 1939 war bed's picture waited the whole 3 s queue window behind a tool call holding the lease, then judged
-        if st.holder == Some(me)
-            || (st.holder.is_some() && (crate::image::on_image() || judging_look()))
-        {
+        if st.holder == Some(me) || (st.holder.is_some() && (crate::image::on_image() || judging_look())) {
             drop(st);
             self.stats.one_off.fetch_add(1, Ordering::Relaxed);
             let conn = Conn::open(path, &self.stats)?;
@@ -531,14 +529,8 @@ mod locks_tests {
     #[test]
     fn the_hello_says_whether_reads_run_beside_posts() {
         use serde_json::json;
-        assert_eq!(
-            super::locks_mode(&json!({"post": {"reads_beside_posts": true}})),
-            "reads_beside_posts"
-        );
-        assert_eq!(
-            super::locks_mode(&json!({"post": {"reads_beside_posts": false}})),
-            "single_lock"
-        );
+        assert_eq!(super::locks_mode(&json!({"post": {"reads_beside_posts": true}})), "reads_beside_posts");
+        assert_eq!(super::locks_mode(&json!({"post": {"reads_beside_posts": false}})), "single_lock");
         assert_eq!(super::locks_mode(&json!({"post": {}})), "unknown");
     }
 }

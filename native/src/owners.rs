@@ -81,7 +81,13 @@ pub struct SlotVerdict {
 }
 
 /// The decision record of one verdict (CONTRACT "decision record" v1).
-pub fn record(by: &str, hour: i64, sv: &SlotVerdict, tool: &str, refs: Value) -> Value {
+pub fn record(
+    by: &str,
+    hour: i64,
+    sv: &SlotVerdict,
+    tool: &str,
+    refs: Value,
+) -> Value {
     let unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
@@ -186,11 +192,7 @@ fn focus_atoms(v: &Value, out: &mut Vec<String>) {
 
 /// The plan's targets (`targets`, else the route's `_targets`), weight 0 (gate-only) left out.
 pub fn targets(plan: &Value) -> Vec<Target> {
-    let list = if plan["targets"].is_array() {
-        &plan["targets"]
-    } else {
-        &plan["_targets"]
-    };
+    let list = if plan["targets"].is_array() { &plan["targets"] } else { &plan["_targets"] };
     arr(list)
         .iter()
         .filter_map(|t| {
@@ -201,9 +203,7 @@ pub fn targets(plan: &Value) -> Vec<Target> {
                 id: s(&t["id"]).to_string(),
                 kind: s(&t["kind"]).to_string(),
                 weight,
-                expect: t["expect"]
-                    .as_str()
-                    .and_then(crate::plan_predicate::date_hour),
+                expect: t["expect"].as_str().and_then(crate::plan_predicate::date_hour),
                 focuses,
             })
         })
@@ -227,16 +227,12 @@ pub const DOCTRINE_SCALE: &str = "every modifier point weighs the same unless th
 /// turned (lower is better), and its mastery rewards at half (they come later). None when the
 /// read carries no modifiers (an older server).
 pub fn doctrine_strength(data: &Value, plan: &Value) -> Option<f64> {
-    let (m, r) = (
-        data["modifiers"].as_object(),
-        data["reward_modifiers"].as_object(),
-    );
+    let (m, r) = (data["modifiers"].as_object(), data["reward_modifiers"].as_object());
     if m.is_none() && r.is_none() {
         return None;
     }
     let weights = plan["value"]["doctrine_weights"].as_object();
-    let sum =
-        |o: Option<&serde_json::Map<String, Value>>| o.map_or(0.0, |o| modifier_points(o, weights));
+    let sum = |o: Option<&serde_json::Map<String, Value>>| o.map_or(0.0, |o| modifier_points(o, weights));
     Some(sum(m) + 0.5 * sum(r))
 }
 
@@ -244,19 +240,9 @@ pub fn doctrine_strength(data: &Value, plan: &Value) -> Option<f64> {
 /// cost)`), on the scale the officer corps spirits are valued on: the stake of the unmet targets
 /// the folder's experience serves (1 without one) times the option's strength, over its price.
 /// None when the read carries no option with modifiers and a price.
-pub fn best_doctrine_per_xp(
-    read: &Value,
-    folder_kind: &str,
-    plan: &Value,
-    hour: i64,
-) -> Option<(String, f64, f64)> {
+pub fn best_doctrine_per_xp(read: &Value, folder_kind: &str, plan: &Value, hour: i64) -> Option<(String, f64, f64)> {
     let held = std::collections::HashMap::new();
-    let d = Doctrines {
-        held: &held,
-        reserve: Default::default(),
-        rows: Default::default(),
-        preferred: Default::default(),
-    };
+    let d = Doctrines { held: &held, reserve: Default::default(), rows: Default::default(), preferred: Default::default() };
     let pic = picture_with(hour, &[(doctrines_read(), read.clone())]);
     let mut best: Option<(String, f64, f64)> = None;
     for c in Pool::options(&d, &pic) {
@@ -264,17 +250,10 @@ pub fn best_doctrine_per_xp(
         if xp_kind(folder) != folder_kind {
             continue;
         }
-        let (Some(strength), Some(cost)) = (
-            doctrine_strength(&c.data, plan),
-            c.data["cost"].as_f64().filter(|c| *c > 0.0),
-        ) else {
+        let (Some(strength), Some(cost)) = (doctrine_strength(&c.data, plan), c.data["cost"].as_f64().filter(|c| *c > 0.0)) else {
             continue;
         };
-        let stake: f64 = targets(plan)
-            .iter()
-            .filter(|t| folder_serves(folder, &t.kind))
-            .map(|t| t.weight * urgency(t, hour))
-            .sum();
+        let stake: f64 = targets(plan).iter().filter(|t| folder_serves(folder, &t.kind)).map(|t| t.weight * urgency(t, hour)).sum();
         let per = if stake > 0.0 { stake } else { 1.0 } * strength / cost;
         if best.as_ref().is_none_or(|b| per > b.1) {
             best = Some((c.id.clone(), per, cost));
@@ -286,10 +265,7 @@ pub fn best_doctrine_per_xp(
 /// The points of a modifier map: each modifier's number, weighed by `weights` (key or key
 /// prefix -> weight, longest prefix wins; 1 by default), a cost, penalty, attrition, loss or
 /// consumption key with its sign turned (lower is better).
-pub fn modifier_points(
-    m: &serde_json::Map<String, Value>,
-    weights: Option<&serde_json::Map<String, Value>>,
-) -> f64 {
+pub fn modifier_points(m: &serde_json::Map<String, Value>, weights: Option<&serde_json::Map<String, Value>>) -> f64 {
     m.iter()
         .filter_map(|(k, v)| {
             let v = v.as_f64()?;
@@ -317,14 +293,9 @@ pub const TECH_SCALE: &str = "its effects' points (equal weight per point unless
 pub fn tech_value(tech: &str, read: &Value, plan: &Value, now: i64) -> Option<(f64, String)> {
     let d = read["details"].get(tech)?;
     let weights = plan["value"]["tech_weights"].as_object();
-    let strength = d["effects"]
-        .as_object()
-        .map_or(0.0, |m| modifier_points(m, weights))
+    let strength = d["effects"].as_object().map_or(0.0, |m| modifier_points(m, weights))
         + arr(&d["enables"]).len() as f64;
-    let cost = d["research_cost"]
-        .as_f64()
-        .filter(|c| *c > 0.0)
-        .unwrap_or(1.0);
+    let cost = d["research_cost"].as_f64().filter(|c| *c > 0.0).unwrap_or(1.0);
     let ts = targets(plan);
     let stake: f64 = ts.iter().map(|t| t.weight * urgency(t, now)).sum();
     let mut toward = 0.0;
@@ -344,21 +315,14 @@ pub fn tech_value(tech: &str, read: &Value, plan: &Value, now: i64) -> Option<(f
     let why = if names.is_empty() {
         format!("strength {strength:.2} per research cost {cost:.2}")
     } else {
-        format!(
-            "leads to {}; strength {strength:.2} per research cost {cost:.2}",
-            names.join(", ")
-        )
+        format!("leads to {}; strength {strength:.2} per research cost {cost:.2}", names.join(", "))
     };
     Some((toward + general, why))
 }
 
 /// The research.tech goals of the plan's targets (asked of the read as `toward`).
 pub fn tech_goals(plan: &Value) -> Vec<String> {
-    let list = if plan["targets"].is_array() {
-        &plan["targets"]
-    } else {
-        &plan["_targets"]
-    };
+    let list = if plan["targets"].is_array() { &plan["targets"] } else { &plan["_targets"] };
     arr(list)
         .iter()
         .filter(|t| s(&t["kind"]) == "research.tech")
@@ -368,15 +332,8 @@ pub fn tech_goals(plan: &Value) -> Vec<String> {
 }
 
 fn plan_target<'a>(plan: &'a Value, id: &str) -> &'a Value {
-    let list = if plan["targets"].is_array() {
-        &plan["targets"]
-    } else {
-        &plan["_targets"]
-    };
-    arr(list)
-        .iter()
-        .find(|t| s(&t["id"]) == id)
-        .unwrap_or(&Value::Null)
+    let list = if plan["targets"].is_array() { &plan["targets"] } else { &plan["_targets"] };
+    arr(list).iter().find(|t| s(&t["id"]) == id).unwrap_or(&Value::Null)
 }
 
 /// The target kinds a doctrine folder's experience serves.
@@ -469,14 +426,7 @@ impl Doctrines<'_> {
             let served: Vec<String> = targets(plan)
                 .iter()
                 .filter(|t| folder_serves(name, &t.kind))
-                .map(|t| {
-                    format!(
-                        "{} (weight {:.3}, urgency {:.2})",
-                        t.id,
-                        t.weight,
-                        urgency(t, pic.hour)
-                    )
-                })
+                .map(|t| format!("{} (weight {:.3}, urgency {:.2})", t.id, t.weight, urgency(t, pic.hour)))
                 .collect();
             let strength = doctrine_strength(&scored[0].1.data, plan);
             let source = match (top, strength) {
@@ -487,18 +437,13 @@ impl Doctrines<'_> {
                 (_, None) if served.is_empty() => "no plan row, no target this experience serves; no valuation: cheapest".to_string(),
                 (_, None) => format!("no plan row; serves {}; no valuation per option: cheapest", served.join(", ")),
             };
-            let pays =
-                |c: &Choice| xp - reserve >= c.data["cost"].as_f64().unwrap_or(f64::INFINITY);
+            let pays = |c: &Choice| xp - reserve >= c.data["cost"].as_f64().unwrap_or(f64::INFINITY);
             let taken = scored.iter().find(|((r, _), c)| *r == top && pays(c));
             let rejected: Vec<(String, f64, String)> = scored
                 .iter()
                 .filter(|(_, c)| taken.is_none_or(|(_, t)| t.id != c.id))
                 .map(|((r, v), c)| {
-                    let why = if pays(c) {
-                        "lower value"
-                    } else {
-                        "costs more than the experience above the reserve"
-                    };
+                    let why = if pays(c) { "lower value" } else { "costs more than the experience above the reserve" };
                     (c.id.clone(), *r as f64 * 1e6 + v, why.to_string())
                 })
                 .collect();
@@ -650,12 +595,7 @@ impl Pool for Doctrines<'_> {
             Some(t) => json!({"doctrine": c.id, "track": t}),
             None => json!({"doctrine": c.id}),
         };
-        let mut o = Order::new(
-            "owners",
-            format!("doctrine:{}", c.id),
-            "hoi4_doctrine_adopt",
-            args,
-        );
+        let mut o = Order::new("owners", format!("doctrine:{}", c.id), "hoi4_doctrine_adopt", args);
         o.objects = vec![s(&c.data["slot"]).to_string()];
         o.cause = c.cause.clone();
         o
@@ -717,8 +657,7 @@ impl Focus<'_> {
                 if self.completed.contains(x) {
                     continue;
                 }
-                let row =
-                    rows.and_then(|r| arr(&r["focuses"]).iter().find(|r| s(&r["focus"]) == x));
+                let row = rows.and_then(|r| arr(&r["focuses"]).iter().find(|r| s(&r["focus"]) == x));
                 let serves = x == &c.id
                     || row.is_some_and(|r| arr(&r["serving"]).iter().any(|k| s(k) == c.id));
                 if serves {
@@ -777,22 +716,14 @@ impl Focus<'_> {
         } else {
             let mut t = toward.clone();
             t.sort_by(|a, b| b.1.total_cmp(&a.1));
-            format!(
-                "unlocks toward {}",
-                t.iter()
-                    .map(|(id, v)| format!("{id} ({v:.3})"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            format!("unlocks toward {}", t.iter().map(|(id, v)| format!("{id} ({v:.3})")).collect::<Vec<_>>().join(", "))
         };
         let source = match rank {
             3 => format!("the plan's path; {valued}"),
             2 => format!("marked harmless by the plan; {valued}"),
             _ => format!("no plan row; {valued}"),
         };
-        let days = best.data["days"]
-            .as_f64()
-            .map_or(String::new(), |d| format!(" ({d:.0} days)"));
+        let days = best.data["days"].as_f64().map_or(String::new(), |d| format!(" ({d:.0} days)"));
         let mut rej: Vec<(String, f64, String)> = scored[1..]
             .iter()
             .map(|((r, v), c)| (c.id.clone(), *r as f64 * 1e6 + v, "lower value".to_string()))
@@ -839,8 +770,7 @@ impl Pool for Focus<'_> {
                 if !can || is_held(self.held, "focus", id, sig) {
                     return None;
                 }
-                let certain =
-                    row["game"]["can_start"] == json!(true) || s(&row["state"]) == "available";
+                let certain = row["game"]["can_start"] == json!(true) || s(&row["state"]) == "available";
                 // tie-break only: a start the files are sure of, then the shorter focus
                 let tie = if certain { 0.0 } else { 1e4 } + row["days"].as_f64().unwrap_or(70.0);
                 Some(Choice {
@@ -852,11 +782,7 @@ impl Pool for Focus<'_> {
             .collect()
     }
     fn value(&self, c: &Choice, pic: &Picture, plan: &Value) -> (u8, f64) {
-        let v = self
-            .contribution(c, pic, plan)
-            .iter()
-            .map(|(_, v)| v)
-            .sum::<f64>();
+        let v = self.contribution(c, pic, plan).iter().map(|(_, v)| v).sum::<f64>();
         if self.rows.contains(&c.id) {
             return (3, v);
         }
@@ -869,12 +795,7 @@ impl Pool for Focus<'_> {
         (1, v)
     }
     fn order(&self, c: &Choice, _pic: &Picture) -> Order {
-        let mut o = Order::new(
-            "owners",
-            format!("focus:{}", c.id),
-            "hoi4_focus_start",
-            json!({"focus": c.id}),
-        );
+        let mut o = Order::new("owners", format!("focus:{}", c.id), "hoi4_focus_start", json!({"focus": c.id}));
         o.objects = vec!["slot:focus".into()];
         o.cause = c.cause.clone();
         o
@@ -894,17 +815,12 @@ impl Pool for Focus<'_> {
 /// max_factories). Returns (jobs in the plan's `construction` shape, why).
 pub fn construction_default(plan: &Value, now: i64, civs_dropped: bool) -> (Vec<Value>, String) {
     let c = &plan["construction_costs"];
-    let n = |k: &str, d: f64| {
-        c[k].as_f64()
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(d)
-    };
+    let n = |k: &str, d: f64| c[k].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
     let rate = n("per_factory", 5.0) * n("max_factories", 15.0);
     let civ_days = n("industrial_complex", 10800.0) / rate;
     let mil_days = n("arms_factory", 7200.0) / rate;
     let pays_after = 2.0 * civ_days + mil_days;
-    let job =
-        |b: &str| json!({"building": b, "count": 2, "states": [], "fallback_any_own_state": true});
+    let job = |b: &str| json!({"building": b, "count": 2, "states": [], "fallback_any_own_state": true});
     // a dated force.navy target (naval dominance for a crossing, transports and escorts) is
     // served by dockyards when a dockyard built now still delivers ships before its date: the
     // dockyard's build days plus one ship's build days (`ship_days`, default 120) fit before
@@ -922,11 +838,7 @@ pub fn construction_default(plan: &Value, now: i64, civs_dropped: bool) -> (Vec<
                 let days = (at - now) as f64 / 24.0;
                 // a dockyard's ships come a dockyard and a ship later: a naval target is as
                 // urgent as its date less that lead
-                let lead = if navy {
-                    (dock_days + ship_days) * 24.0
-                } else {
-                    0.0
-                };
+                let lead = if navy { (dock_days + ship_days) * 24.0 } else { 0.0 };
                 Some((t.weight * urgency(&t, now + lead as i64), days, t))
             })
             .filter(|(_, days, _)| !navy || *days >= dock_days + ship_days)
@@ -969,10 +881,7 @@ fn factory_default(
         .filter_map(|t| t.expect.map(|at| ((at - now) as f64 / 24.0, t)))
         .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.weight.total_cmp(&a.1.weight)));
     if civs_dropped {
-        return (
-            vec![job("arms_factory")],
-            "no construction row; at war civilian factories are dropped: military factories".into(),
-        );
+        return (vec![job("arms_factory")], "no construction row; at war civilian factories are dropped: military factories".into());
     }
     match nearest {
         Some((days, t)) if days <= pays_after => (

@@ -25,11 +25,11 @@ use std::sync::Arc;
 pub mod intent;
 #[path = "exec_enemy_learn.rs"]
 pub mod learn;
+#[path = "exec_enemy_watch.rs"]
+pub mod watch;
 #[cfg(test)]
 #[path = "exec_enemy_tests.rs"]
 mod tests;
-#[path = "exec_enemy_watch.rs"]
-pub mod watch;
 
 pub use intent::{Evidence, Intent, IntentKind};
 
@@ -126,10 +126,7 @@ impl Params {
         p.p_faction_joins = f("p_faction_joins", p.p_faction_joins);
         p.report_p = f("report_p", p.report_p);
         p.own_class = f("own_class", p.own_class);
-        p.history_len = e["history_len"]
-            .as_u64()
-            .map(|x| x as usize)
-            .unwrap_or(p.history_len);
+        p.history_len = e["history_len"].as_u64().map(|x| x as usize).unwrap_or(p.history_len);
         p
     }
 }
@@ -274,9 +271,7 @@ fn sid(v: &Value) -> Option<StateId> {
 }
 
 fn sids(v: &Value) -> Vec<StateId> {
-    v.as_array()
-        .map(|a| a.iter().filter_map(sid).collect())
-        .unwrap_or_default()
+    v.as_array().map(|a| a.iter().filter_map(sid).collect()).unwrap_or_default()
 }
 
 fn tag_of(v: &Value) -> Option<Tag> {
@@ -298,24 +293,18 @@ impl View {
             ..Default::default()
         };
         if let Some(c) = pic.get("clock") {
-            v.player = c["player"]
-                .as_str()
-                .or(c["tag"].as_str())
-                .unwrap_or("")
-                .to_string();
+            v.player = c["player"].as_str().or(c["tag"].as_str()).unwrap_or("").to_string();
         }
         match pic.get("wars") {
             Some(w) => v.read_wars(w),
             None => {
-                v.unread
-                    .insert("wars".into(), "section absent or in error".into());
+                v.unread.insert("wars".into(), "section absent or in error".into());
             }
         }
         match pic.get("battles") {
             Some(b) => v.read_battles(b),
             None => {
-                v.unread
-                    .insert("battles".into(), "section absent or in error".into());
+                v.unread.insert("battles".into(), "section absent or in error".into());
             }
         }
         v.read_own(pic);
@@ -334,10 +323,7 @@ impl View {
         match pic.get("fleets") {
             Some(f) if f["sea_regions"].is_array() => v.read_seas(f),
             _ => {
-                v.unread.insert(
-                    "sea_regions".into(),
-                    "fleets section without sea_regions".into(),
-                );
+                v.unread.insert("sea_regions".into(), "fleets section without sea_regions".into());
             }
         }
         match pic.get("diplomacy") {
@@ -353,19 +339,13 @@ impl View {
         match pic.extra("hoi4_intel_ledger", &json!({})) {
             Some(l) => v.read_ledger(l),
             None => {
-                v.unread.insert(
-                    "intel_ledger".into(),
-                    "NEEDS H1: no intelligence ledger read".into(),
-                );
+                v.unread.insert("intel_ledger".into(), "NEEDS H1: no intelligence ledger read".into());
             }
         }
         match pic.extra("hoi4_enemy_fleets", &json!({})) {
             Some(f) => v.read_fleets(f),
             None => {
-                v.unread.insert(
-                    "detected_fleets".into(),
-                    "NEEDS H2: no detected foreign fleets read".into(),
-                );
+                v.unread.insert("detected_fleets".into(), "NEEDS H2: no detected foreign fleets read".into());
             }
         }
         match pic.extra("hoi4_public_relations", &json!({})) {
@@ -373,18 +353,14 @@ impl View {
             None => {
                 v.unread.insert(
                     "public_relations".into(),
-                    "NEEDS H3: other countries' guarantees and factions unread (own ones only)"
-                        .into(),
+                    "NEEDS H3: other countries' guarantees and factions unread (own ones only)".into(),
                 );
             }
         }
         match pic.extra("hoi4_coasts", &json!({})) {
             Some(c) => v.read_coasts(c),
             None => {
-                v.unread.insert(
-                    "coasts".into(),
-                    "NEEDS H4: own coastal states and their sea regions unread".into(),
-                );
+                v.unread.insert("coasts".into(), "NEEDS H4: own coastal states and their sea regions unread".into());
             }
         }
         match pic.extra("hoi4_foreign_focus", &json!({})) {
@@ -393,21 +369,14 @@ impl View {
                     if let Some(t) = tag_of(&r["tag"]) {
                         let list = r["focuses"]
                             .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|x| x.as_str().map(str::to_string))
-                                    .collect()
-                            })
+                            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
                             .unwrap_or_default();
                         v.focus.insert(t, list);
                     }
                 }
             }
             None => {
-                v.unread.insert(
-                    "foreign_focus".into(),
-                    "NEEDS H5: visible enemy focus unread".into(),
-                );
+                v.unread.insert("foreign_focus".into(), "NEEDS H5: visible enemy focus unread".into());
             }
         }
         v
@@ -418,26 +387,14 @@ impl View {
             self.player = w["player"].as_str().unwrap_or("").to_string();
         }
         let inner = &w["wars"];
-        for t in inner["enemies"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(tag_of)
-        {
+        for t in inner["enemies"].as_array().into_iter().flatten().filter_map(tag_of) {
             self.enemies.insert(t);
         }
-        for t in inner["capitulated"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(tag_of)
-        {
+        for t in inner["capitulated"].as_array().into_iter().flatten().filter_map(tag_of) {
             self.capitulated.insert(t);
         }
         if let Some(s) = inner["own_surrender_progress"].as_f64() {
-            let lim = inner["own_surrender_progress_limit"]
-                .as_f64()
-                .unwrap_or(1.0);
+            let lim = inner["own_surrender_progress_limit"].as_f64().unwrap_or(1.0);
             self.own_surrender = Some((s, lim));
         }
         for (t, row) in w["per_enemy"].as_object().into_iter().flatten() {
@@ -455,24 +412,14 @@ impl View {
             self.hostile.insert(t.clone());
         }
         for b in w["borders"].as_array().into_iter().flatten() {
-            let Some(tag) = b["neighbour_tag"].as_str().or(b["tag"].as_str()) else {
-                continue;
-            };
+            let Some(tag) = b["neighbour_tag"].as_str().or(b["tag"].as_str()) else { continue };
             let own = {
                 let x = sids(&b["own_border_states"]);
-                if x.is_empty() {
-                    sids(&b["own_states"])
-                } else {
-                    x
-                }
+                if x.is_empty() { sids(&b["own_states"]) } else { x }
             };
             let theirs = {
                 let x = sids(&b["neighbour_states"]);
-                if x.is_empty() {
-                    sids(&b["their_states"])
-                } else {
-                    x
-                }
+                if x.is_empty() { sids(&b["their_states"]) } else { x }
             };
             for &o in &own {
                 self.own_states.insert(o);
@@ -494,9 +441,7 @@ impl View {
             });
         }
         let seen_rows = |row: &Value, v: &mut View| {
-            let Some(id) = sid(&row["state_id"]) else {
-                return;
-            };
+            let Some(id) = sid(&row["state_id"]) else { return };
             if let Some(n) = row["enemy_divisions"].as_f64() {
                 v.observed.insert(id);
                 let e = v.seen.entry(id).or_insert(0.0);
@@ -509,15 +454,9 @@ impl View {
                 v.owner.insert(id, o.to_string());
             }
         };
-        for row in w["enemy_held_adjacent_states"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
+        for row in w["enemy_held_adjacent_states"].as_array().into_iter().flatten() {
             seen_rows(row, self);
-            let Some(id) = sid(&row["state_id"]) else {
-                continue;
-            };
+            let Some(id) = sid(&row["state_id"]) else { continue };
             let ctrl = row["controller"].as_str().map(str::to_string);
             if let Some(c) = &ctrl {
                 self.controller.insert(id, c.clone());
@@ -531,25 +470,14 @@ impl View {
         }
         for row in w["threatened_own_states"].as_array().into_iter().flatten() {
             seen_rows(row, self);
-            let Some(id) = sid(&row["state_id"]) else {
-                continue;
-            };
+            let Some(id) = sid(&row["state_id"]) else { continue };
             self.own_states.insert(id);
             if !self.player.is_empty() {
                 self.controller.insert(id, self.player.clone());
             }
-            let tags: Vec<Tag> = row["hostile_tags"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(tag_of)
-                .collect();
+            let tags: Vec<Tag> = row["hostile_tags"].as_array().into_iter().flatten().filter_map(tag_of).collect();
             for h in sids(&row["adjacent_hostile_states"]) {
-                let c = self
-                    .controller
-                    .get(&h)
-                    .cloned()
-                    .or_else(|| (tags.len() == 1).then(|| tags[0].clone()));
+                let c = self.controller.get(&h).cloned().or_else(|| (tags.len() == 1).then(|| tags[0].clone()));
                 if let Some(c) = c {
                     self.controller.entry(h).or_insert_with(|| c.clone());
                     self.contacts.insert((id, h, c));
@@ -558,9 +486,7 @@ impl View {
         }
         for row in w["occupied_own_states"].as_array().into_iter().flatten() {
             seen_rows(row, self);
-            let Some(id) = sid(&row["state_id"]) else {
-                continue;
-            };
+            let Some(id) = sid(&row["state_id"]) else { continue };
             if let Some(c) = row["controller"].as_str() {
                 self.controller.insert(id, c.to_string());
             }
@@ -570,15 +496,8 @@ impl View {
         }
         if let Some(m) = w["enemy_divisions_by_province"].as_object() {
             for (s, per) in m {
-                let Ok(id) = s.parse::<StateId>() else {
-                    continue;
-                };
-                let n: f64 = per
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(_, x)| x.as_f64())
-                    .sum();
+                let Ok(id) = s.parse::<StateId>() else { continue };
+                let n: f64 = per.as_object().into_iter().flatten().filter_map(|(_, x)| x.as_f64()).sum();
                 self.observed.insert(id);
                 let e = self.seen.entry(id).or_insert(0.0);
                 *e = e.max(n);
@@ -605,24 +524,10 @@ impl View {
                 Some("defender") => false,
                 _ => continue,
             };
-            let theirs = if we_attack {
-                &row["defender"]
-            } else {
-                &row["attacker"]
-            };
-            let mut tags: Vec<Tag> = theirs["tags"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(tag_of)
-                .collect();
+            let theirs = if we_attack { &row["defender"] } else { &row["attacker"] };
+            let mut tags: Vec<Tag> = theirs["tags"].as_array().into_iter().flatten().filter_map(tag_of).collect();
             if tags.is_empty() {
-                tags = row["enemy"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(tag_of)
-                    .collect();
+                tags = row["enemy"].as_array().into_iter().flatten().filter_map(tag_of).collect();
             }
             let winning = row["winning"].as_str();
             self.battles.push(BattleFact {
@@ -638,9 +543,7 @@ impl View {
                     .as_f64()
                     .or(row["their_reserve"].as_f64())
                     .unwrap_or(0.0),
-                enemy_org: theirs["org_engaged_mean"]
-                    .as_f64()
-                    .or(row["their_org"].as_f64()),
+                enemy_org: theirs["org_engaged_mean"].as_f64().or(row["their_org"].as_f64()),
                 enemy_strength: theirs["strength_engaged_mean"].as_f64(),
                 we_win: winning.map(|w| (w == "attacker") == we_attack),
             });
@@ -664,9 +567,7 @@ impl View {
         if let Some(s) = pic.get("supply") {
             let fill = by.is_empty();
             for d in s["divisions"].as_array().into_iter().flatten() {
-                let Some(id) = sid(&d["state_id"]) else {
-                    continue;
-                };
+                let Some(id) = sid(&d["state_id"]) else { continue };
                 if fill {
                     *by.entry(id).or_insert(0.0) += 1.0;
                 }
@@ -680,9 +581,7 @@ impl View {
         if by.is_empty() {
             if let Some(e) = pic.extra("own_divisions_by_state", &json!({})) {
                 for (s, r) in e.as_object().into_iter().flatten() {
-                    let Ok(id) = s.parse::<StateId>() else {
-                        continue;
-                    };
+                    let Ok(id) = s.parse::<StateId>() else { continue };
                     let n = r["divisions"].as_f64().or(r.as_f64()).unwrap_or(0.0);
                     by.insert(id, n);
                     if let Some(o) = r["org"].as_f64() {
@@ -694,10 +593,7 @@ impl View {
             }
         }
         if by.is_empty() && self.own_divs.is_empty() {
-            self.unread.insert(
-                "own_positions".into(),
-                "no armies/supply read: own divisions per state from the wars rows only".into(),
-            );
+            self.unread.insert("own_positions".into(), "no armies/supply read: own divisions per state from the wars rows only".into());
         }
         for (s, n) in by {
             self.own_divs.insert(s, n);
@@ -737,50 +633,27 @@ impl View {
     }
 
     fn read_diplomacy(&mut self, d: &Value) {
-        self.world_tension = d["world_tension"]["value"]
-            .as_f64()
-            .or(d["world_tension"].as_f64());
+        self.world_tension = d["world_tension"]["value"].as_f64().or(d["world_tension"].as_f64());
         let me = self.player.clone();
         for g in d["guarantees_given"].as_array().into_iter().flatten() {
             if let Some(t) = tag_of(&g["to"]).or_else(|| tag_of(&g["with"])) {
-                self.relations.insert(Relation {
-                    kind: "guarantee".into(),
-                    from: me.clone(),
-                    to: t,
-                });
+                self.relations.insert(Relation { kind: "guarantee".into(), from: me.clone(), to: t });
             }
         }
         for g in d["guarantees_received"].as_array().into_iter().flatten() {
             if let Some(t) = tag_of(&g["from"]).or_else(|| tag_of(&g["with"])) {
-                self.relations.insert(Relation {
-                    kind: "guarantee".into(),
-                    from: t,
-                    to: me.clone(),
-                });
+                self.relations.insert(Relation { kind: "guarantee".into(), from: t, to: me.clone() });
             }
         }
         for n in d["non_aggression_pacts"].as_array().into_iter().flatten() {
             if let Some(t) = tag_of(&n["with"]) {
-                self.relations.insert(Relation {
-                    kind: "nap".into(),
-                    from: me.clone(),
-                    to: t,
-                });
+                self.relations.insert(Relation { kind: "nap".into(), from: me.clone(), to: t });
             }
         }
         let f = &d["faction"]["faction"];
         if let Some(name) = f["name"].as_str() {
-            for m in f["members"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(tag_of)
-            {
-                self.relations.insert(Relation {
-                    kind: format!("faction:{name}"),
-                    from: m,
-                    to: String::new(),
-                });
+            for m in f["members"].as_array().into_iter().flatten().filter_map(tag_of) {
+                self.relations.insert(Relation { kind: format!("faction:{name}"), from: m, to: String::new() });
             }
         }
         for g in d["own_war_goals"].as_array().into_iter().flatten() {
@@ -790,9 +663,7 @@ impl View {
         }
         if self.own_surrender.is_none() {
             if let Some(s) = d["wars"]["own_surrender_progress"].as_f64() {
-                let lim = d["wars"]["own_surrender_progress_limit"]
-                    .as_f64()
-                    .unwrap_or(1.0);
+                let lim = d["wars"]["own_surrender_progress_limit"].as_f64().unwrap_or(1.0);
                 self.own_surrender = Some((s, lim));
             }
         }
@@ -807,11 +678,7 @@ impl View {
                     continue;
                 }
                 let (a, b) = (cs[0], cs[1]);
-                let (ours, theirs) = if a["tag"].as_str() == Some(me.as_str()) {
-                    (a, b)
-                } else {
-                    (b, a)
-                };
+                let (ours, theirs) = if a["tag"].as_str() == Some(me.as_str()) { (a, b) } else { (b, a) };
                 if let Some(t) = theirs["tag"].as_str() {
                     let e = self.casualties.entry(t.to_string()).or_insert((0.0, 0.0));
                     e.0 += theirs["casualties"].as_f64().unwrap_or(0.0);
@@ -824,20 +691,9 @@ impl View {
     fn read_ledger(&mut self, l: &Value) {
         for r in l["countries"].as_array().into_iter().flatten() {
             let Some(t) = tag_of(&r["tag"]) else { continue };
-            let Some(n) = r["divisions"].as_f64() else {
-                continue;
-            };
-            let intel = r["intel"]["army"]
-                .as_f64()
-                .or(r["intel"].as_f64())
-                .unwrap_or(0.0);
-            self.ledger.insert(
-                t,
-                Ledger {
-                    divisions: n,
-                    intel: intel.clamp(0.0, 1.0),
-                },
-            );
+            let Some(n) = r["divisions"].as_f64() else { continue };
+            let intel = r["intel"]["army"].as_f64().or(r["intel"].as_f64()).unwrap_or(0.0);
+            self.ledger.insert(t, Ledger { divisions: n, intel: intel.clamp(0.0, 1.0) });
         }
     }
 
@@ -856,23 +712,15 @@ impl View {
 
     fn read_relations(&mut self, r: &Value) {
         for x in r["relations"].as_array().into_iter().flatten() {
-            let (Some(k), Some(f)) = (x["kind"].as_str(), tag_of(&x["from"])) else {
-                continue;
-            };
+            let (Some(k), Some(f)) = (x["kind"].as_str(), tag_of(&x["from"])) else { continue };
             let to = tag_of(&x["to"]).unwrap_or_default();
-            self.relations.insert(Relation {
-                kind: k.to_string(),
-                from: f,
-                to,
-            });
+            self.relations.insert(Relation { kind: k.to_string(), from: f, to });
         }
     }
 
     fn read_coasts(&mut self, c: &Value) {
         for r in c["states"].as_array().into_iter().flatten() {
-            let Some(s) = sid(&r["state_id"]) else {
-                continue;
-            };
+            let Some(s) = sid(&r["state_id"]) else { continue };
             // the read lists the player's own coastal states; a lost one carries its controller elsewhere
             self.own_states.insert(s);
             self.coasts.push(Coast {
@@ -915,11 +763,7 @@ impl View {
     }
 
     pub fn faction_members(&self, faction: &str) -> Vec<Tag> {
-        self.relations
-            .iter()
-            .filter(|r| r.kind == faction)
-            .map(|r| r.from.clone())
-            .collect()
+        self.relations.iter().filter(|r| r.kind == faction).map(|r| r.from.clone()).collect()
     }
 
     /// The tag that holds a foreign state (controller), when named.
@@ -1010,12 +854,7 @@ pub fn observe(v: &View) -> Obs {
     let mut o = Obs {
         hour: v.hour,
         seen: v.seen.clone(),
-        own_states: v
-            .own_states
-            .iter()
-            .copied()
-            .filter(|s| v.is_own(*s))
-            .collect(),
+        own_states: v.own_states.iter().copied().filter(|s| v.is_own(*s)).collect(),
         enemies: v.enemies.clone(),
         capitulated: v.capitulated.clone(),
         ..Default::default()
@@ -1078,14 +917,7 @@ impl Memory {
         for (&s, &n) in &v.seen {
             if n > 0.0 {
                 if let Some(t) = tag_for_state(v, s) {
-                    self.last_seen.insert(
-                        s,
-                        Sighting {
-                            tag: t,
-                            divs: n,
-                            hour: v.hour,
-                        },
-                    );
+                    self.last_seen.insert(s, Sighting { tag: t, divs: n, hour: v.hour });
                 }
             } else {
                 self.last_seen.remove(&s);
@@ -1210,10 +1042,7 @@ pub fn forces(v: &View, m: &Memory, p: &Params, prior: &dyn ForcePrior) -> Vec<E
     let mut remb: BTreeMap<Tag, f64> = BTreeMap::new();
     for (s, (t, n, age)) in &rem {
         *remb.entry(t.clone()).or_insert(0.0) += n;
-        basis
-            .entry(t.clone())
-            .or_default()
-            .push(format!("remembered:{s}={}@{age}h", r1(*n)));
+        basis.entry(t.clone()).or_default().push(format!("remembered:{s}={}@{age}h", r1(*n)));
     }
     let mut tags: BTreeSet<Tag> = v.hostile.clone();
     tags.extend(seen.keys().cloned());
@@ -1230,19 +1059,13 @@ pub fn forces(v: &View, m: &Memory, p: &Params, prior: &dyn ForcePrior) -> Vec<E
                 b.push(format!("ledger:{}@{}", r1(l.divisions), r3(l.intel)));
                 let mean = l.divisions.max(known);
                 (
-                    Band {
-                        lo: (l.divisions * (1.0 - u)).max(known),
-                        mean,
-                        hi: (l.divisions * (1.0 + u)).max(mean),
-                    },
+                    Band { lo: (l.divisions * (1.0 - u)).max(known), mean, hi: (l.divisions * (1.0 + u)).max(mean) },
                     Some(l.divisions),
                     Some(l.intel),
                 )
             }
             None => {
-                let pri = prior
-                    .total_prior(&t)
-                    .or_else(|| m.max_seen.get(&t).copied().filter(|x| *x > known));
+                let pri = prior.total_prior(&t).or_else(|| m.max_seen.get(&t).copied().filter(|x| *x > known));
                 let mean = match pri {
                     Some(x) => {
                         b.push(format!("prior_total:{}", r1(x)));
@@ -1250,15 +1073,7 @@ pub fn forces(v: &View, m: &Memory, p: &Params, prior: &dyn ForcePrior) -> Vec<E
                     }
                     None => known * (1.0 + p.unseen_share),
                 };
-                (
-                    Band {
-                        lo: known,
-                        mean,
-                        hi: (mean * p.unknown_hi_factor).max(known),
-                    },
-                    None,
-                    None,
-                )
+                (Band { lo: known, mean, hi: (mean * p.unknown_hi_factor).max(known) }, None, None)
             }
         };
         out.push(EnemyForce {
@@ -1321,20 +1136,13 @@ pub fn segments(v: &View, m: &Memory, p: &Params, forces: &[EnemyForce]) -> Vec<
         let (share_mean, share_hi) = match fmap.get(&tag) {
             Some(f) => {
                 let n = per_tag.get(&tag).copied().unwrap_or(1).max(1) as f64;
-                (
-                    f.unseen.mean * p.reserve_reach / n,
-                    f.unseen.hi * p.concentration,
-                )
+                (f.unseen.mean * p.reserve_reach / n, f.unseen.hi * p.concentration)
             }
             None => (0.0, 0.0),
         };
         // a peaceful neighbour's own border force, when no per-state count exists; an enemy army in its land
         let mut foreign = 0.0;
-        if let Some(b) = v
-            .borders
-            .iter()
-            .find(|b| b.tag == tag && b.own_states.contains(&o))
-        {
+        if let Some(b) = v.borders.iter().find(|b| b.tag == tag && b.own_states.contains(&o)) {
             let share = theirs.len() as f64 / b.their_states.len().max(1) as f64;
             if seen == 0.0 && remd == 0.0 {
                 if let Some(n) = b.neighbour_divs {
@@ -1356,11 +1164,7 @@ pub fn segments(v: &View, m: &Memory, p: &Params, forces: &[EnemyForce]) -> Vec<
             remembered: remd,
             age_h: age,
             reserve_share: share_mean,
-            band: Band {
-                lo: seen + 0.5 * remd,
-                mean,
-                hi: seen + 1.5 * remd + share_hi,
-            },
+            band: Band { lo: seen + 0.5 * remd, mean, hi: seen + 1.5 * remd + share_hi },
             own: v.own(o),
             foreign,
         });
@@ -1425,12 +1229,7 @@ pub type Trust<'a> = &'a dyn Fn(IntentKind) -> bool;
 /// Threat per land segment over the horizon: `expected` = what can stand against it (seen + remembered +
 /// its share of the reserve); `worst` = the band's top (the reserve concentrated). `shortfall` = what the
 /// own state lacks: against `expected`, or against `worst` when a TRUSTED attack probability is >= 0.5.
-pub fn land_threats(
-    segs: &[SegmentForce],
-    intents: &[Intent],
-    p: &Params,
-    trust: Trust,
-) -> Vec<Threat> {
+pub fn land_threats(segs: &[SegmentForce], intents: &[Intent], p: &Params, trust: Trust) -> Vec<Threat> {
     let attack_trusted = trust(IntentKind::Attack);
     let neutral_trusted = trust(IntentKind::ThroughNeutral);
     let pa: BTreeMap<&str, &Intent> = intents
@@ -1449,11 +1248,7 @@ pub fn land_threats(
         .filter_map(|s| {
             let i = neutral.get(s.tag.as_str())?;
             let worst = s.foreign * (1.0 + p.concentration);
-            let against = if neutral_trusted && i.p >= 0.5 {
-                worst
-            } else {
-                s.foreign
-            };
+            let against = if neutral_trusted && i.p >= 0.5 { worst } else { s.foreign };
             Some(Threat {
                 key: s.key.clone(),
                 own_state: s.own_state,
@@ -1465,39 +1260,17 @@ pub fn land_threats(
                 p_trusted: neutral_trusted,
                 own: s.own,
                 shortfall: (against - s.own * p.own_class).max(0.0),
-                evidence: vec![
-                    format!("enemy_in_neutral={}", r1(s.foreign)),
-                    format!("through_neutral_p={}", r3(i.p)),
-                ],
+                evidence: vec![format!("enemy_in_neutral={}", r1(s.foreign)), format!("through_neutral_p={}", r3(i.p))],
             })
         })
         .collect();
     out.extend(segs.iter().filter(|s| s.relation_war).map(|s| {
         let (p_attack, horizon, mut ev) = match pa.get(s.key.as_str()) {
-            Some(i) => (
-                i.p,
-                i.horizon_h,
-                i.evidence
-                    .iter()
-                    .map(|e| format!("{}={}", e.fact, r3(e.value)))
-                    .collect(),
-            ),
+            Some(i) => (i.p, i.horizon_h, i.evidence.iter().map(|e| format!("{}={}", e.fact, r3(e.value))).collect()),
             None => (0.0, p.horizon_h, Vec::new()),
         };
-        ev.insert(
-            0,
-            format!(
-                "seen={} remembered={} reserve={}",
-                r1(s.seen),
-                r1(s.remembered),
-                r1(s.reserve_share)
-            ),
-        );
-        let against = if attack_trusted && p_attack >= 0.5 {
-            s.band.hi
-        } else {
-            s.band.mean
-        };
+        ev.insert(0, format!("seen={} remembered={} reserve={}", r1(s.seen), r1(s.remembered), r1(s.reserve_share)));
+        let against = if attack_trusted && p_attack >= 0.5 { s.band.hi } else { s.band.mean };
         Threat {
             key: s.key.clone(),
             own_state: s.own_state,
@@ -1517,13 +1290,7 @@ pub fn land_threats(
 
 /// Threat per own coast where enemy sea power or ships are seen. Untrusted: `expected` = one landing scaled
 /// by the enemy's dominance share of the adjacent sea (force, not the score); trusted: by the probability.
-pub fn coast_threats(
-    v: &View,
-    intents: &[Intent],
-    p: &Params,
-    landing: (f64, f64),
-    trust: Trust,
-) -> Vec<Threat> {
+pub fn coast_threats(v: &View, intents: &[Intent], p: &Params, landing: (f64, f64), trust: Trust) -> Vec<Threat> {
     let trusted = trust(IntentKind::NavalInvasion);
     intents
         .iter()
@@ -1532,26 +1299,10 @@ pub fn coast_threats(
             let s: StateId = i.target.strip_prefix("coast:")?.parse().ok()?;
             let own = v.own(s);
             let worst = landing.1;
-            let dom = i
-                .evidence
-                .iter()
-                .find(|e| e.fact == "enemy_sea_dominance_share")
-                .map(|e| e.value)
-                .unwrap_or(0.0);
-            let fleets = i
-                .evidence
-                .iter()
-                .any(|e| e.fact == "transports_seen" || e.fact == "enemy_fleet_seen");
-            let expected = if trusted {
-                i.p * landing.0
-            } else {
-                landing.0 * dom.max(if fleets { 1.0 } else { 0.0 })
-            };
-            let against = if trusted && i.p >= 0.5 {
-                worst
-            } else {
-                expected
-            };
+            let dom = i.evidence.iter().find(|e| e.fact == "enemy_sea_dominance_share").map(|e| e.value).unwrap_or(0.0);
+            let fleets = i.evidence.iter().any(|e| e.fact == "transports_seen" || e.fact == "enemy_fleet_seen");
+            let expected = if trusted { i.p * landing.0 } else { landing.0 * dom.max(if fleets { 1.0 } else { 0.0 }) };
+            let against = if trusted && i.p >= 0.5 { worst } else { expected };
             Some(Threat {
                 key: i.target.clone(),
                 own_state: s,
@@ -1563,11 +1314,7 @@ pub fn coast_threats(
                 p_trusted: trusted,
                 own,
                 shortfall: (against - own * p.own_class).max(0.0),
-                evidence: i
-                    .evidence
-                    .iter()
-                    .map(|e| format!("{}={}", e.fact, r3(e.value)))
-                    .collect(),
+                evidence: i.evidence.iter().map(|e| format!("{}={}", e.fact, r3(e.value))).collect(),
             })
         })
         .collect()
@@ -1575,12 +1322,7 @@ pub fn coast_threats(
 
 /// Opportunity per war segment: the enemy thin opposite us, its force committed on other fronts, its air
 /// absent, its divisions worn (organisation in our battles). Score 0..1, each factor named.
-pub fn opportunities(
-    v: &View,
-    m: &Memory,
-    segs: &[SegmentForce],
-    forces: &[EnemyForce],
-) -> Vec<Opportunity> {
+pub fn opportunities(v: &View, m: &Memory, segs: &[SegmentForce], forces: &[EnemyForce]) -> Vec<Opportunity> {
     let fmap: BTreeMap<&Tag, &EnemyForce> = forces.iter().map(|f| (&f.tag, f)).collect();
     let org = m.latest().map(|o| o.enemy_org.clone()).unwrap_or_default();
     let air_by_state: BTreeMap<StateId, f64> = v
@@ -1596,11 +1338,7 @@ pub fn opportunities(
             .get(&s.tag)
             .map(|f| {
                 let tot = f.seen + f.remembered;
-                if tot > 0.0 {
-                    ((tot - s.seen - s.remembered) / tot).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }
+                if tot > 0.0 { ((tot - s.seen - s.remembered) / tot).clamp(0.0, 1.0) } else { 0.0 }
             })
             .unwrap_or(0.0);
         let air_absent = s
@@ -1640,11 +1378,7 @@ pub fn opportunities(
             evidence: ev,
         });
     }
-    out.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
 
@@ -1689,9 +1423,7 @@ impl Estimate {
             // taken once per enemy state (not summed over the own states it touches)
             let n = s.enemy_states.len().max(1) as f64;
             for e in &s.enemy_states {
-                let x = states
-                    .entry(*e)
-                    .or_insert((s.tag.clone(), 0.0, 0.0, 0.0, s.age_h));
+                let x = states.entry(*e).or_insert((s.tag.clone(), 0.0, 0.0, 0.0, s.age_h));
                 x.1 = x.1.max(s.band.mean / n);
                 x.2 = x.2.max(s.band.hi / n);
                 x.3 = x.3.max(s.seen / n);
@@ -1717,8 +1449,7 @@ impl Estimate {
 /// Attach the estimate to the picture as the extra `enemy_estimate {}` (the core does this once per hour,
 /// after building the picture and before the lanes run).
 pub fn attach(pic: &mut Picture, est: &Estimate) {
-    pic.extra
-        .insert(extra_key(EXTRA_TOOL, &json!({})), Arc::new(est.json()));
+    pic.extra.insert(extra_key(EXTRA_TOOL, &json!({})), Arc::new(est.json()));
 }
 
 /// The reader: holds the memory, the learned store and the script priors; one call per game hour.
@@ -1738,15 +1469,7 @@ fn micros(t: std::time::Instant) -> u64 {
 
 impl EnemyReader {
     pub fn new(params: Params, learn: learn::Learner) -> Self {
-        EnemyReader {
-            params,
-            memory: Memory::default(),
-            learn,
-            last_day: None,
-            daily: Vec::new(),
-            daily_opps: Vec::new(),
-            last: None,
-        }
+        EnemyReader { params, memory: Memory::default(), learn, last_day: None, daily: Vec::new(), daily_opps: Vec::new(), last: None }
     }
 
     /// One game hour: the cheap parts every hour (view, memory, force, segments, attack intents, threats);
@@ -1767,12 +1490,7 @@ impl EnemyReader {
         let segs = segments(&view, &self.memory, &p, &fs);
         mic.insert("force", micros(t1));
         let t2 = std::time::Instant::now();
-        let ctx = intent::Ctx {
-            view: &view,
-            mem: &self.memory,
-            params: &p,
-            priors: &self.learn,
-        };
+        let ctx = intent::Ctx { view: &view, mem: &self.memory, params: &p, priors: &self.learn };
         let mut intents = intent::attacks(&ctx, &segs);
         let day = view.hour.div_euclid(24);
         let new_day = self.last_day != Some(day);
@@ -1792,11 +1510,7 @@ impl EnemyReader {
                 i.since = Some(s);
             }
         }
-        let live: BTreeSet<&str> = intents
-            .iter()
-            .filter(|i| i.p >= 0.3)
-            .map(|i| i.id.as_str())
-            .collect();
+        let live: BTreeSet<&str> = intents.iter().filter(|i| i.p >= 0.3).map(|i| i.id.as_str()).collect();
         self.memory.since.retain(|k, _| live.contains(k.as_str()));
         intents.sort_by(|a, b| b.p.partial_cmp(&a.p).unwrap_or(std::cmp::Ordering::Equal));
         mic.insert("intents", micros(t2));
@@ -1807,8 +1521,7 @@ impl EnemyReader {
         let coasts = coast_threats(&view, &intents, &p, landing, &trust);
         mic.insert("threat", micros(t3));
         let t4 = std::time::Instant::now();
-        self.learn
-            .observe(view.hour, &events, &intents, &segs, new_day);
+        self.learn.observe(view.hour, &events, &intents, &segs, new_day);
         mic.insert("learn", micros(t4));
         self.last_day = Some(day);
         mic.insert("total", micros(t0));

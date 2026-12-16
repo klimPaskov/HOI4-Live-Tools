@@ -270,35 +270,14 @@ impl Operation {
 
     /// The lowest planning among the operation's armies as read (0 with none read).
     pub fn planning(&self, w: &World) -> f64 {
-        let p = self
-            .armies()
-            .iter()
-            .filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning))
-            .fold(f64::INFINITY, f64::min);
-        if p.is_finite() {
-            p
-        } else {
-            0.0
-        }
+        let p = self.armies().iter().filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning)).fold(f64::INFINITY, f64::min);
+        if p.is_finite() { p } else { 0.0 }
     }
 
     /// Records the abort's cause once, from the read of the hour it was aborted in.
     fn note_abort(&mut self, w: &World) {
-        if self.at_abort.is_none()
-            && self
-                .outcome
-                .as_deref()
-                .is_some_and(|o| o.starts_with("aborted"))
-        {
-            self.at_abort = Some(AbortCause {
-                hour: w.hour,
-                planning: self.planning(w),
-                from: self
-                    .axes
-                    .iter()
-                    .flat_map(|a| a.from_states.iter().copied())
-                    .collect(),
-            });
+        if self.at_abort.is_none() && self.outcome.as_deref().is_some_and(|o| o.starts_with("aborted")) {
+            self.at_abort = Some(AbortCause { hour: w.hour, planning: self.planning(w), from: self.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
         }
     }
 
@@ -338,29 +317,17 @@ impl Operation {
             self.records.push(json!({"kind": "operation_wait", "operation": self.id, "hour": w.hour, "chosen": "finish_pocket",
                 "reason": format!("the assessment fails ({}), but a pocket is being closed: it is finished first", a.reasons.join("; "))}));
         } else if a.abort() {
-            self.abort(
-                w.hour,
-                format!(
-                    "failing at {} checks running: {}",
-                    a.failing_run,
-                    a.reasons.join("; ")
-                ),
-            );
+            self.abort(w.hour, format!("failing at {} checks running: {}", a.failing_run, a.reasons.join("; ")));
             self.note_abort(w);
             if self.phase == Phase::Release {
-                self.to(
-                    Phase::Done,
-                    w.hour,
-                    self.outcome.clone().unwrap_or_default(),
-                );
+                self.to(Phase::Done, w.hour, self.outcome.clone().unwrap_or_default());
             }
         }
         Some(a)
     }
 
     fn to(&mut self, phase: Phase, hour: GameHour, why: String) {
-        self.log
-            .push((hour, format!("{:?} -> {:?}: {why}", self.phase, phase)));
+        self.log.push((hour, format!("{:?} -> {:?}: {why}", self.phase, phase)));
         self.records.push(json!({"kind": "operation_phase", "operation": self.id, "hour": hour,
             "chosen": format!("{phase:?}"), "from": format!("{:?}", self.phase), "reason": why,
             "method": self.method, "assumptions": {"source": self.source, "decisive": self.params.decisive}}));
@@ -373,11 +340,7 @@ impl Operation {
     }
 
     fn abort(&mut self, hour: GameHour, why: String) {
-        let kept = if self.no_return {
-            " (past the point of no return: the ground taken is held)"
-        } else {
-            ""
-        };
+        let kept = if self.no_return { " (past the point of no return: the ground taken is held)" } else { "" };
         self.outcome = Some(format!("aborted: {why}{kept}"));
         self.to(Phase::Release, hour, format!("abort: {why}"));
     }
@@ -406,10 +369,7 @@ impl Operation {
     }
 
     pub fn armies(&self) -> BTreeSet<String> {
-        self.axes
-            .iter()
-            .flat_map(|a| a.armies.iter().cloned())
-            .collect()
+        self.axes.iter().flat_map(|a| a.armies.iter().cloned()).collect()
     }
 
     pub fn json(&self) -> Value {
@@ -448,10 +408,7 @@ pub fn pockets_of(body: &Value) -> Vec<Pocket> {
         .into_iter()
         .flatten()
         .map(|p| {
-            let states = ids(&p["states"])
-                .into_iter()
-                .chain(ids(&p["pocket_states"]))
-                .collect::<Vec<_>>();
+            let states = ids(&p["states"]).into_iter().chain(ids(&p["pocket_states"])).collect::<Vec<_>>();
             let neck = ids(&p["neck_states"]);
             let arms = p["pincer_arms"]
                 .as_array()
@@ -465,26 +422,15 @@ pub fn pockets_of(body: &Value) -> Vec<Pocket> {
                 })
                 .collect();
             let industry = &p["industry"];
-            let value = p["value"]
-                .as_f64()
-                .or_else(|| {
-                    p["score"]
-                        .as_f64()
-                        .map(|s| s * p["effort"].as_f64().unwrap_or(1.0))
-                })
-                .unwrap_or_else(|| {
-                    industry["civ"].as_f64().unwrap_or(0.0)
-                        + industry["mil"].as_f64().unwrap_or(0.0)
-                        + p["manpower"].as_f64().unwrap_or(0.0) / 1.0e6
-                });
+            let value = p["value"].as_f64().or_else(|| p["score"].as_f64().map(|s| s * p["effort"].as_f64().unwrap_or(1.0))).unwrap_or_else(|| {
+                industry["civ"].as_f64().unwrap_or(0.0)
+                    + industry["mil"].as_f64().unwrap_or(0.0)
+                    + p["manpower"].as_f64().unwrap_or(0.0) / 1.0e6
+            });
             let mut key: Vec<StateId> = states.iter().chain(neck.iter()).copied().collect();
             key.sort_unstable();
             Pocket {
-                key: key
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect::<Vec<_>>()
-                    .join("-"),
+                key: key.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("-"),
                 states,
                 neck,
                 arms,
@@ -498,17 +444,8 @@ pub fn pockets_of(body: &Value) -> Vec<Pocket> {
 /// The pocket worth closing: value per effort, times how well the arms can attack (the front
 /// model's attack odds on the arm's segment toward the neck), the arms near the operation's
 /// axis.
-pub fn choose_pocket<'a>(
-    op: &Operation,
-    pockets: &'a [Pocket],
-    m: &FrontModel,
-    w: &World,
-) -> Option<&'a Pocket> {
-    let axis: BTreeSet<StateId> = op
-        .axes
-        .iter()
-        .flat_map(|a| a.from_states.iter().chain(a.objectives.iter()).copied())
-        .collect();
+pub fn choose_pocket<'a>(op: &Operation, pockets: &'a [Pocket], m: &FrontModel, w: &World) -> Option<&'a Pocket> {
+    let axis: BTreeSet<StateId> = op.axes.iter().flat_map(|a| a.from_states.iter().chain(a.objectives.iter()).copied()).collect();
     pockets
         .iter()
         .filter(|p| !op.tried_pockets.contains(&p.key) && !p.neck.is_empty())
@@ -527,14 +464,8 @@ pub fn choose_pocket<'a>(
                         .fold(0.0, f64::max)
                 })
                 .fold(1.0, f64::min);
-            let near = p
-                .arms
-                .iter()
-                .any(|(f, n)| axis.is_empty() || axis.contains(f) || axis.contains(n));
-            (
-                p,
-                p.value / p.effort * arm_odds * if near { 1.0 } else { 0.5 },
-            )
+            let near = p.arms.iter().any(|(f, n)| axis.is_empty() || axis.contains(f) || axis.contains(n));
+            (p, p.value / p.effort * arm_odds * if near { 1.0 } else { 0.5 })
         })
         .filter(|(_, s)| *s >= op.params.min_pocket_score)
         .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -546,10 +477,6 @@ fn province_of(w: &World, s: StateId) -> Option<u32> {
     w.state_provs.get(&s).and_then(|v| v.first().copied())
 }
 
-/// Makes a plan operation due (it may own armies from this hour): its `prepare_from` does not
-/// fail (`from`: the condition as evaluated, None when undecidable here) and one of its enemies is
-/// at war with us and not capitulated, or has a dated declaration due for preparation (`soon`).
-/// Returns the row saying so, once.
 /// The attack odds an operation's start is judged on (the best war segment on its axes, against
 /// the enemy it is expected to meet: what the allocation's attack line reads), now and projected
 /// to the latest date of its prepare wait: each segment's planning grown by the daily gain for
@@ -614,13 +541,11 @@ pub fn prepare_odds(
     best
 }
 
-pub fn wake(
-    op: &mut Operation,
-    w: &World,
-    from: Option<bool>,
-    soon: &[String],
-    hour: GameHour,
-) -> Option<Value> {
+/// Makes a plan operation due (it may own armies from this hour): its `prepare_from` does not
+/// fail (`from`: the condition as evaluated, None when undecidable here) and one of its enemies is
+/// at war with us and not capitulated, or has a dated declaration due for preparation (`soon`).
+/// Returns the row saying so, once.
+pub fn wake(op: &mut Operation, w: &World, from: Option<bool>, soon: &[String], hour: GameHour) -> Option<Value> {
     if op.due || !op.live() || from == Some(false) {
         return None;
     }
@@ -643,30 +568,14 @@ pub fn wake(
     if !op.enemies.iter().any(|e| w.enemies.contains(e)) && op.kind == Kind::Land {
         op.ahead = true;
     }
-    let reason = format!(
-        "its prepare_from holds ({}) and {why}: it prepares and owns its armies from now",
-        if from == Some(true) {
-            "true"
-        } else {
-            "not decided here, not failing"
-        }
-    );
+    let reason = format!("its prepare_from holds ({}) and {why}: it prepares and owns its armies from now", if from == Some(true) { "true" } else { "not decided here, not failing" });
     op.log.push((hour, format!("due: {reason}")));
-    Some(
-        json!({"kind": "operation_due", "operation": op.id, "hour": hour, "chosen": "prepare", "value": op.armies(), "reason": reason}),
-    )
+    Some(json!({"kind": "operation_due", "operation": op.id, "hour": hour, "chosen": "prepare", "value": op.armies(), "reason": reason}))
 }
 
 /// Step one operation. `go` = the plan's execute condition now (None = not yet decidable);
 /// `pockets` = the candidates read for its enemies.
-pub fn step(
-    op: &mut Operation,
-    w: &World,
-    m: &FrontModel,
-    go: Option<bool>,
-    pockets: &[Pocket],
-    hour: GameHour,
-) {
+pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, pockets: &[Pocket], hour: GameHour) {
     if !op.due {
         return;
     }
@@ -675,9 +584,7 @@ pub fn step(
     // nothing while owning armies): every enemy capitulated, or at peace with us after its attack
     // (in the lane, capitulation::end_operations ends a capitulated enemy's operation first; this
     // covers a peace after the attack and any caller that steps without it)
-    let over = |e: &String| {
-        w.capitulated.contains(e) || (op.attack_start.is_some() && !w.enemies.contains(e))
-    };
+    let over = |e: &String| w.capitulated.contains(e) || (op.attack_start.is_some() && !w.enemies.contains(e));
     if op.owns() && !op.enemies.is_empty() && op.enemies.iter().all(over) {
         let why = format!("every enemy it targets ({:?}) has capitulated or is at peace with us: its armies are free", op.enemies);
         op.outcome = Some(format!("ended: {why}"));
@@ -692,16 +599,12 @@ pub fn step(
     // the armies standing on its enemies' borders, the objectives kept in order; with none
     // standing there yet it waits in Prepare, and past Prepare it ends
     if op.owns() && !alive && !op.axes.is_empty() {
-        let objectives: Vec<StateId> = op
-            .axes
-            .iter()
-            .flat_map(|a| a.objectives.iter().copied())
-            .fold(Vec::new(), |mut v, s| {
-                if !v.contains(&s) {
-                    v.push(s);
-                }
-                v
-            });
+        let objectives: Vec<StateId> = op.axes.iter().flat_map(|a| a.objectives.iter().copied()).fold(Vec::new(), |mut v, s| {
+            if !v.contains(&s) {
+                v.push(s);
+            }
+            v
+        });
         let named = op.armies();
         let mut axes: Vec<Axis> = Vec::new();
         let mut taken: BTreeSet<String> = BTreeSet::new();
@@ -731,10 +634,7 @@ pub fn step(
             }
         }
         if !formed && op.phase != Phase::Prepare {
-            op.abort(
-                hour,
-                "none of its armies exists any more and none stands on its enemies' borders".into(),
-            );
+            op.abort(hour, "none of its armies exists any more and none stands on its enemies' borders".into());
         }
     }
     let axis_segs: Vec<usize> = op
@@ -747,20 +647,10 @@ pub fn step(
     let odds = if axis_segs.is_empty() {
         0.0
     } else {
-        axis_segs
-            .iter()
-            .map(|i| m.segments[*i].attack.p)
-            .fold(0.0, f64::max)
+        axis_segs.iter().map(|i| m.segments[*i].attack.p).fold(0.0, f64::max)
     };
-    let supply = axis_segs
-        .iter()
-        .filter_map(|i| m.segments[*i].own_supply)
-        .fold(1.0, f64::min);
-    let objectives: Vec<StateId> = op
-        .axes
-        .iter()
-        .flat_map(|a| a.objectives.iter().copied())
-        .collect();
+    let supply = axis_segs.iter().filter_map(|i| m.segments[*i].own_supply).fold(1.0, f64::min);
+    let objectives: Vec<StateId> = op.axes.iter().flat_map(|a| a.objectives.iter().copied()).collect();
     let taken = objectives.iter().filter(|s| w.is_own(**s)).count();
     let p = op.params.clone();
     match op.phase {
@@ -773,17 +663,11 @@ pub fn step(
             let planning = if planning.is_finite() { planning } else { 0.0 };
             let air_ok = match p.air_gate {
                 None => true,
-                Some(g) => axis_segs
-                    .iter()
-                    .all(|i| m.segments[*i].air_share.is_some_and(|s| s >= g)),
+                Some(g) => axis_segs.iter().all(|i| m.segments[*i].air_share.is_some_and(|s| s >= g)),
             };
             match go {
                 // a land operation's own front odds; a sea operation's gates are folded into `go`
-                Some(true)
-                    if p.decisive
-                        && !axis_segs.is_empty()
-                        && odds - p.error_band < p.decisive_odds =>
-                {
+                Some(true) if p.decisive && !axis_segs.is_empty() && odds - p.error_band < p.decisive_odds => {
                     // a decisive operation waits for high odds with the error band against us;
                     // the prepare clock does not force it
                     if op.bad_since.is_none() {
@@ -876,10 +760,7 @@ pub fn step(
         Phase::Breakthrough => {
             // a hole: an enemy state across the axis that shows no enemy division, or a state taken
             let hole = axis_segs.iter().any(|i| {
-                m.segments[*i]
-                    .enemy_states
-                    .iter()
-                    .any(|s| w.states.get(s).and_then(|x| x.enemy_divs) == Some(0.0))
+                m.segments[*i].enemy_states.iter().any(|s| w.states.get(s).and_then(|x| x.enemy_divs) == Some(0.0))
             });
             let broke = hole || taken > 0;
             if broke {
@@ -888,33 +769,20 @@ pub fn step(
             } else if !axis_segs.is_empty() && odds < p.abort_odds {
                 let since = *op.bad_since.get_or_insert(hour);
                 if hour - since >= p.abort_hours {
-                    op.abort(
-                        hour,
-                        format!(
-                            "attack odds {odds:.2} below {:.2} for {} hours",
-                            p.abort_odds,
-                            hour - since
-                        ),
-                    );
+                    op.abort(hour, format!("attack odds {odds:.2} below {:.2} for {} hours", p.abort_odds, hour - since));
                 }
             } else {
                 op.bad_since = None;
             }
             if op.phase == Phase::Breakthrough && op.days(hour) >= p.breakthrough_max_days {
-                op.abort(
-                    hour,
-                    format!("no break in {} days", p.breakthrough_max_days),
-                );
+                op.abort(hour, format!("no break in {} days", p.breakthrough_max_days));
             }
         }
         Phase::Exploit => {
             if !objectives.is_empty() && taken == objectives.len() {
                 op.outcome = Some("objectives taken".into());
                 op.to(Phase::Release, hour, "every objective is ours".into());
-            } else if let Some(pk) = (op.method == "pockets")
-                .then(|| choose_pocket(op, pockets, m, w))
-                .flatten()
-            {
+            } else if let Some(pk) = (op.method == "pockets").then(|| choose_pocket(op, pockets, m, w)).flatten() {
                 let rejected: Vec<Value> = pockets
                     .iter()
                     .filter(|x| x.key != pk.key)
@@ -926,14 +794,7 @@ pub fn step(
                     "rejected": rejected, "assumptions": {"min_pocket_score": p.min_pocket_score}}));
                 op.pocket = Some(pk.clone());
                 op.tried_pockets.insert(pk.key.clone());
-                op.to(
-                    Phase::Close,
-                    hour,
-                    format!(
-                        "pocket {} (value {:.1} per effort {:.1})",
-                        pk.key, pk.value, pk.effort
-                    ),
-                );
+                op.to(Phase::Close, hour, format!("pocket {} (value {:.1} per effort {:.1})", pk.key, pk.value, pk.effort));
             } else if op.days(hour) >= p.breakthrough_max_days && taken == 0 {
                 op.abort(hour, "exploitation took nothing".into());
             }
@@ -941,12 +802,7 @@ pub fn step(
         Phase::Close => {
             let pk = op.pocket.clone().unwrap_or_default();
             if pk.neck.iter().all(|s| w.is_own(*s)) {
-                let encircled: f64 = pk
-                    .states
-                    .iter()
-                    .filter(|s| !w.is_own(**s))
-                    .filter_map(|s| w.states.get(s).and_then(|x| x.enemy_divs))
-                    .sum();
+                let encircled: f64 = pk.states.iter().filter(|s| !w.is_own(**s)).filter_map(|s| w.states.get(s).and_then(|x| x.enemy_divs)).sum();
                 let score = pk.value / pk.effort;
                 let reduce = score >= p.reduce_min_score && pk.states.iter().any(|s| !w.is_own(*s));
                 op.records.push(json!({"kind": "pocket_closed", "operation": op.id, "hour": hour, "pocket": pk.key, "divisions_encircled": encircled,
@@ -956,33 +812,18 @@ pub fn step(
                     op.to(Phase::Reduce, hour, format!("pocket {} closed", pk.key));
                 } else {
                     op.pocket = None;
-                    op.to(
-                        Phase::Exploit,
-                        hour,
-                        format!("pocket {} closed, left to the line", pk.key),
-                    );
+                    op.to(Phase::Exploit, hour, format!("pocket {} closed, left to the line", pk.key));
                 }
             } else if op.days(hour) >= p.close_max_days {
                 op.pocket = None;
                 op.pocket_failure(hour);
-                op.to(
-                    Phase::Exploit,
-                    hour,
-                    format!(
-                        "pocket {} not closed in {} days: given up",
-                        pk.key, p.close_max_days
-                    ),
-                );
+                op.to(Phase::Exploit, hour, format!("pocket {} not closed in {} days: given up", pk.key, p.close_max_days));
             }
         }
         Phase::Reduce => {
             let pk = op.pocket.clone().unwrap_or_default();
             if pk.neck.iter().any(|s| !w.is_own(*s)) {
-                op.to(
-                    Phase::Close,
-                    hour,
-                    format!("the ring of {} opened again", pk.key),
-                );
+                op.to(Phase::Close, hour, format!("the ring of {} opened again", pk.key));
             } else if pk.states.iter().all(|s| w.is_own(*s)) {
                 op.records.push(json!({"kind": "pocket_reduced", "operation": op.id, "hour": hour, "pocket": pk.key, "chosen": "reduced",
                     "reason": "no state of the pocket is enemy-held any more"}));
@@ -991,24 +832,13 @@ pub fn step(
             } else if op.days(hour) >= p.reduce_max_days {
                 op.pocket = None;
                 op.pocket_failure(hour);
-                op.to(
-                    Phase::Exploit,
-                    hour,
-                    format!(
-                        "pocket {} not reduced in {} days: left to the line",
-                        pk.key, p.reduce_max_days
-                    ),
-                );
+                op.to(Phase::Exploit, hour, format!("pocket {} not reduced in {} days: left to the line", pk.key, p.reduce_max_days));
             }
         }
         Phase::Release | Phase::Done => {}
     }
     if op.phase == Phase::Release {
-        op.to(
-            Phase::Done,
-            hour,
-            op.outcome.clone().unwrap_or_else(|| "released".into()),
-        );
+        op.to(Phase::Done, hour, op.outcome.clone().unwrap_or_else(|| "released".into()));
     }
     op.note_abort(w);
 }
@@ -1017,21 +847,9 @@ pub fn step(
 /// armour, motorised, mechanised by the template's real stats as the world read classes them
 /// (`fast`), ready ones only (organisation and strength at least 0.7), the strongest first.
 /// The one place the class is decided (the shape of the force module's classifier).
-pub fn mobile_divisions(
-    w: &World,
-    _book: &super::world::TemplateBook,
-    divs: &[usize],
-) -> Vec<usize> {
-    let mut v: Vec<usize> = divs
-        .iter()
-        .copied()
-        .filter(|i| w.divs[*i].fast && w.divs[*i].org >= 0.7 && w.divs[*i].strength >= 0.7)
-        .collect();
-    v.sort_by(|x, y| {
-        (w.divs[*y].strength * w.divs[*y].org)
-            .total_cmp(&(w.divs[*x].strength * w.divs[*x].org))
-            .then(w.divs[*x].id.cmp(&w.divs[*y].id))
-    });
+pub fn mobile_divisions(w: &World, _book: &super::world::TemplateBook, divs: &[usize]) -> Vec<usize> {
+    let mut v: Vec<usize> = divs.iter().copied().filter(|i| w.divs[*i].fast && w.divs[*i].org >= 0.7 && w.divs[*i].strength >= 0.7).collect();
+    v.sort_by(|x, y| (w.divs[*y].strength * w.divs[*y].org).total_cmp(&(w.divs[*x].strength * w.divs[*x].org)).then(w.divs[*x].id.cmp(&w.divs[*y].id)));
     v
 }
 
@@ -1040,66 +858,39 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
     let mut out = OpsOut::default();
     for op in ops.iter().filter(|o| o.owns()) {
         let pk = op.pocket.as_ref();
-        let neck: Vec<StateId> = pk
-            .map(|p| p.neck.iter().copied().filter(|s| !w.is_own(*s)).collect())
-            .unwrap_or_default();
-        let inside: Vec<StateId> = pk
-            .map(|p| p.states.iter().copied().filter(|s| !w.is_own(*s)).collect())
-            .unwrap_or_default();
-        let arm_from: BTreeSet<StateId> = pk
-            .map(|p| p.arms.iter().map(|a| a.0).collect())
-            .unwrap_or_default();
+        let neck: Vec<StateId> = pk.map(|p| p.neck.iter().copied().filter(|s| !w.is_own(*s)).collect()).unwrap_or_default();
+        let inside: Vec<StateId> = pk.map(|p| p.states.iter().copied().filter(|s| !w.is_own(*s)).collect()).unwrap_or_default();
+        let arm_from: BTreeSet<StateId> = pk.map(|p| p.arms.iter().map(|a| a.0).collect()).unwrap_or_default();
         // the province an army goes to for a target state: a province of that state across one of
         // the army's own segments (adjacent), else the state's first province in the map read
         // (adjacent = an attack: the division stays in its province until it wins, so no hole
         // opens; otherwise a march that vacates its province)
-        let target =
-            |a: &super::world::Army, targets: &[StateId]| -> Option<(StateId, u32, bool)> {
-                let across = a
-                    .states
-                    .keys()
-                    .flat_map(|s| m.by_state.get(s).into_iter().flatten())
-                    .map(|i| &m.segments[*i])
-                    .find_map(|seg| {
-                        targets.iter().find_map(|t| {
-                            let provs = w.state_provs.get(t)?;
-                            seg.enemy_states
-                                .contains(t)
-                                .then(|| {
-                                    seg.enemy_provinces
-                                        .iter()
-                                        .find(|p| provs.contains(p))
-                                        .map(|p| (*t, *p, true))
-                                })
-                                .flatten()
-                        })
-                    });
-                across.or_else(|| {
-                    targets
-                        .iter()
-                        .find_map(|t| Some((*t, province_of(w, *t)?, false)))
-                })
-            };
+        let target = |a: &super::world::Army, targets: &[StateId]| -> Option<(StateId, u32, bool)> {
+            let across = a
+                .states
+                .keys()
+                .flat_map(|s| m.by_state.get(s).into_iter().flatten())
+                .map(|i| &m.segments[*i])
+                .find_map(|seg| {
+                    targets.iter().find_map(|t| {
+                        let provs = w.state_provs.get(t)?;
+                        seg.enemy_states.contains(t).then(|| seg.enemy_provinces.iter().find(|p| provs.contains(p)).map(|p| (*t, *p, true))).flatten()
+                    })
+                });
+            across.or_else(|| targets.iter().find_map(|t| Some((*t, province_of(w, *t)?, false))))
+        };
         let faces = |a: &super::world::Army, targets: &[StateId]| -> bool {
             a.states
                 .keys()
                 .flat_map(|s| m.by_state.get(s).into_iter().flatten())
-                .any(|i| {
-                    m.segments[*i]
-                        .enemy_states
-                        .iter()
-                        .any(|e| targets.contains(e))
-                })
+                .any(|i| m.segments[*i].enemy_states.iter().any(|e| targets.contains(e)))
         };
         for army in op.armies() {
-            let Some(&ai) = w.army_index.get(&army) else {
-                continue;
-            };
+            let Some(&ai) = w.army_index.get(&army) else { continue };
             let a = &w.armies[ai];
             // an arm: the army the candidate read names by its own state, or one standing across
             // the neck (the read's arms come from the candidate search, the armies move)
-            let is_arm = a.states.keys().any(|s| arm_from.contains(s))
-                || (!neck.is_empty() && faces(a, &neck));
+            let is_arm = a.states.keys().any(|s| arm_from.contains(s)) || (!neck.is_empty() && faces(a, &neck));
             let role = match (op.phase, is_arm) {
                 (Phase::Close, true) => "arm",
                 (Phase::Reduce, true) => "wall",
@@ -1110,50 +901,34 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                 out.busy.insert(army.clone());
             }
             for &i in &a.divs {
-                out.claims
-                    .insert(w.divs[i].id.clone(), (op.id.clone(), role.into()));
+                out.claims.insert(w.divs[i].id.clone(), (op.id.clone(), role.into()));
             }
             match (op.phase, role) {
                 (Phase::Close, "arm") if target(a, &neck).is_some() => {
                     // the closing arm: its mobile divisions; with none, its strongest few
                     let (s, prov, adjacent) = target(a, &neck).unwrap_or_default();
-                    let mut go: Vec<usize> =
-                        mobile_divisions(w, &super::world::TemplateBook::default(), &a.divs);
+                    let mut go: Vec<usize> = mobile_divisions(w, &super::world::TemplateBook::default(), &a.divs);
                     // the line's own divisions close only by attacking out of it (adjacent): a
                     // march would vacate the line
                     if go.is_empty() && !adjacent {
                         out.notes.push(format!("{}: arm {} has no mobile division and the neck is not adjacent: no march out of the line", op.id, a.name));
                     } else if go.is_empty() {
-                        let mut by: Vec<usize> = a
-                            .divs
-                            .iter()
-                            .copied()
-                            .filter(|i| w.divs[*i].org > 0.0)
-                            .collect();
+                        let mut by: Vec<usize> = a.divs.iter().copied().filter(|i| w.divs[*i].org > 0.0).collect();
                         by.sort_by(|x, y| {
                             let (dx, dy) = (&w.divs[*x], &w.divs[*y]);
-                            dx.in_combat
-                                .cmp(&dy.in_combat)
-                                .then((dy.strength * dy.org).total_cmp(&(dx.strength * dx.org)))
-                                .then(dx.id.cmp(&dy.id))
+                            dx.in_combat.cmp(&dy.in_combat).then((dy.strength * dy.org).total_cmp(&(dx.strength * dx.org))).then(dx.id.cmp(&dy.id))
                         });
                         by.truncate(op.params.close_arm_divisions);
                         go = by;
                     }
                     for i in go {
-                        out.intents.insert(
-                            w.divs[i].id.clone(),
-                            (Intent::Close { to: prov }, format!("{}:close:{s}", op.id)),
-                        );
+                        out.intents.insert(w.divs[i].id.clone(), (Intent::Close { to: prov }, format!("{}:close:{s}", op.id)));
                     }
                 }
                 (Phase::Reduce, "wall") => {
                     for &i in &a.divs {
                         if let Some(p) = w.divs[i].province {
-                            out.intents.insert(
-                                w.divs[i].id.clone(),
-                                (Intent::Wall { at: p }, format!("{}:wall", op.id)),
-                            );
+                            out.intents.insert(w.divs[i].id.clone(), (Intent::Wall { at: p }, format!("{}:wall", op.id)));
                         }
                     }
                 }
@@ -1164,10 +939,7 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                         for &i in &a.divs {
                             let d = &w.divs[i];
                             if !d.in_combat && d.org >= 0.5 {
-                                out.intents.insert(
-                                    d.id.clone(),
-                                    (Intent::Close { to: prov }, format!("{}:reduce:{s}", op.id)),
-                                );
+                                out.intents.insert(d.id.clone(), (Intent::Close { to: prov }, format!("{}:reduce:{s}", op.id)));
                             }
                         }
                     }
@@ -1202,9 +974,7 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
 /// their state.
 pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
     for row in plan["operations"].as_array().into_iter().flatten() {
-        let Some(id) = row["id"].as_str() else {
-            continue;
-        };
+        let Some(id) = row["id"].as_str() else { continue };
         if let Some(o) = known.iter_mut().find(|o| o.id == id) {
             if !o.due {
                 o.prepare_from = row["prepare_from"].clone();
@@ -1212,11 +982,7 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
             continue;
         }
         let states = |v: &Value| -> Vec<StateId> {
-            v.as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| x.as_u64().map(|s| s as u32))
-                .collect()
+            v.as_array().into_iter().flatten().filter_map(|x| x.as_u64().map(|s| s as u32)).collect()
         };
         let armies: Vec<String> = row["formations"]
             .as_array()
@@ -1226,10 +992,7 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
             .collect();
         let mut objectives = states(&row["offensive"]["target_line"]);
         if objectives.is_empty() {
-            objectives = states(&row["offensive"]["axis"])
-                .into_iter()
-                .skip(1)
-                .collect();
+            objectives = states(&row["offensive"]["axis"]).into_iter().skip(1).collect();
         }
         let axis = Axis {
             group: row["group"].as_str().map(str::to_string),
@@ -1244,12 +1007,7 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
                 .iter()
                 .map(|a| Axis {
                     group: a["group"].as_str().map(str::to_string),
-                    armies: a["armies"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|x| x.as_str().map(str::to_string))
-                        .collect(),
+                    armies: a["armies"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
                     from_states: states(&a["from_states"]),
                     objectives: states(&a["objectives"]),
                 })
@@ -1258,27 +1016,14 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
         };
         let mut op = Operation::new(
             id,
-            row["enemies"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.as_str().map(str::to_string))
-                .collect(),
+            row["enemies"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(str::to_string)).collect(),
             axes,
             hour,
         );
-        if row["kind"].as_str() == Some("sea")
-            || row["invasions"].is_array()
-            || row["sea"].is_object()
-        {
+        if row["kind"].as_str() == Some("sea") || row["invasions"].is_array() || row["sea"].is_object() {
             op.kind = Kind::Sea;
             // the beaches are the first objectives of a sea operation
-            let beaches: Vec<StateId> = row["sea"]["landings"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|l| l["state"].as_u64().map(|s| s as u32))
-                .collect();
+            let beaches: Vec<StateId> = row["sea"]["landings"].as_array().into_iter().flatten().filter_map(|l| l["state"].as_u64().map(|s| s as u32)).collect();
             if let Some(a) = op.axes.first_mut() {
                 if a.objectives.is_empty() {
                     a.objectives = beaches;
@@ -1297,9 +1042,7 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
         if row["air"]["superiority"].as_bool() == Some(true) {
             op.params.air_gate = Some(pr["air_gate"].as_f64().unwrap_or(0.5));
         }
-        op.deadline_days = row["deadline_days"]
-            .as_i64()
-            .or(row["units"]["deadline_days"].as_i64());
+        op.deadline_days = row["deadline_days"].as_i64().or(row["units"]["deadline_days"].as_i64());
         if let Some(d) = row["stall_days"].as_i64() {
             op.params.breakthrough_max_days = d;
         }
@@ -1323,29 +1066,13 @@ fn axes_against(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>) 
 /// AN OPERATION NEVER UNCOVERS ANOTHER BORDER: an army most of whose border divisions are the
 /// cover of another neighbour with divisions across (a live bed: 23 of 24 on the western border,
 /// one on the target's) is no axis; the structure detaches its one into an army of the attack.
-fn axes_facing(
-    w: &World,
-    m: &FrontModel,
-    tag: &str,
-    taken: &BTreeSet<String>,
-    ahead: bool,
-) -> Vec<Axis> {
+fn axes_facing(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>, ahead: bool) -> Vec<Axis> {
     let sides = super::alloc::state_sides(m, &BTreeSet::from([tag.to_string()]));
-    let cover = |a: &str| {
-        w.army_index.get(a).is_some_and(|i| {
-            super::alloc::army_side(w, &w.armies[*i], &sides) == super::alloc::Side::Screen
-        })
-    };
+    let cover = |a: &str| w.army_index.get(a).is_some_and(|i| super::alloc::army_side(w, &w.armies[*i], &sides) == super::alloc::Side::Screen);
     let mut per_army: BTreeMap<String, (BTreeSet<StateId>, Vec<StateId>)> = BTreeMap::new();
-    for s in m
-        .segments
-        .iter()
-        .filter(|s| (ahead || s.relation == Relation::War) && s.tag == tag)
-    {
+    for s in m.segments.iter().filter(|s| (ahead || s.relation == Relation::War) && s.tag == tag) {
         for i in &s.own {
-            let Some(a) = w.divs[*i].army.as_deref() else {
-                continue;
-            };
+            let Some(a) = w.divs[*i].army.as_deref() else { continue };
             if taken.contains(a) || cover(a) {
                 continue;
             }
@@ -1366,10 +1093,7 @@ fn axes_facing(
                 v(b).total_cmp(&v(a))
             });
             Axis {
-                group: w
-                    .army_index
-                    .get(&army)
-                    .and_then(|i| w.armies[*i].group.clone()),
+                group: w.army_index.get(&army).and_then(|i| w.armies[*i].group.clone()),
                 armies: vec![army],
                 from_states: from.into_iter().collect(),
                 objectives,
@@ -1382,12 +1106,7 @@ fn axes_facing(
 /// border segments promise the most (value x attack odds), every army standing on that border an
 /// axis of it. A war that exists is fought from its first day: the prepare wait is one day (the
 /// lines are drawn and planning builds under them), not the planned operations' two weeks.
-pub fn propose(
-    w: &World,
-    m: &FrontModel,
-    known: &[Operation],
-    hour: GameHour,
-) -> Option<Operation> {
+pub fn propose(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour) -> Option<Operation> {
     propose_for(w, m, known, hour, &[], DISPLACE_RATIO)
 }
 
@@ -1445,58 +1164,28 @@ impl Default for PlanningFigure {
 pub fn planning_figure(body: Option<&Value>) -> PlanningFigure {
     let read = |name: &str| -> Option<(f64, Value)> {
         let b = body?;
-        let v = b
-            .get(name)
-            .or_else(|| b["values"].get(name))
-            .or_else(|| b["defines"].get(name))?;
-        let x = v
-            .as_f64()
-            .or_else(|| v["value"].as_f64())
-            .filter(|x| x.is_finite() && *x > 0.0)?;
-        let file = [
-            &b["file"][name],
-            &v["source"],
-            &b["sources"][name],
-            &b["source"],
-        ]
-        .into_iter()
-        .find(|s| s.is_string())
-        .cloned()
-        .unwrap_or(Value::Null);
+        let v = b.get(name).or_else(|| b["values"].get(name)).or_else(|| b["defines"].get(name))?;
+        let x = v.as_f64().or_else(|| v["value"].as_f64()).filter(|x| x.is_finite() && *x > 0.0)?;
+        let file = [&b["file"][name], &v["source"], &b["sources"][name], &b["source"]].into_iter().find(|s| s.is_string()).cloned().unwrap_or(Value::Null);
         Some((x, json!({"file": file, "folder": b["content"]})))
     };
     let mut used = serde_json::Map::new();
     let mut take = |name: &str, vanilla: f64| -> f64 {
         match read(name) {
             Some((x, src)) => {
-                used.insert(
-                    name.into(),
-                    json!({"used": "read", "value": x, "source": src}),
-                );
+                used.insert(name.into(), json!({"used": "read", "value": x, "source": src}));
                 x
             }
             None => {
-                let why = if body.is_some() {
-                    "the defines read answered null"
-                } else {
-                    "no defines read answered"
-                };
-                used.insert(
-                    name.into(),
-                    json!({"used": "vanilla", "value": vanilla, "why": why}),
-                );
+                let why = if body.is_some() { "the defines read answered null" } else { "no defines read answered" };
+                used.insert(name.into(), json!({"used": "vanilla", "value": vanilla, "why": why}));
                 vanilla
             }
         }
     };
     let max = take(PLANNING_DEFINES[0], VANILLA_PLANNING_MAX);
     let gain = take(PLANNING_DEFINES[1], VANILLA_PLANNING_GAIN);
-    PlanningFigure {
-        max,
-        gain,
-        read: body.is_some(),
-        used: Value::Object(used),
-    }
+    PlanningFigure { max, gain, read: body.is_some(), used: Value::Object(used) }
 }
 
 /// The game hours a group needs before a declaration to stand fronted at the full planning
@@ -1504,23 +1193,12 @@ pub fn planning_figure(body: Option<&Value>) -> PlanningFigure {
 /// doctrine or marshal raising it), plus the read march time of the divisions that are not yet on
 /// that border; and why.
 pub fn planning_lead(plan: &Value, fig: &PlanningFigure, march: GameHour) -> (GameHour, String) {
-    let cap = plan["units"]["planning_cap"]
-        .as_f64()
-        .filter(|c| *c > 0.0)
-        .unwrap_or(fig.max);
+    let cap = plan["units"]["planning_cap"].as_f64().filter(|c| *c > 0.0).unwrap_or(fig.max);
     let days = (cap / fig.gain).ceil() as i64;
     let march = march.max(0);
-    let why = format!(
-        "{days} game days: the planning cap {cap} over its gain of {} a day",
-        fig.gain
-    );
+    let why = format!("{days} game days: the planning cap {cap} over its gain of {} a day", fig.gain);
     if march > 0 {
-        (
-            days * DAY + march,
-            format!(
-                "{why}, plus {march} game hours for the divisions still marching to the border"
-            ),
-        )
+        (days * DAY + march, format!("{why}, plus {march} game hours for the divisions still marching to the border"))
     } else {
         (days * DAY, why)
     }
@@ -1532,17 +1210,8 @@ pub fn planning_lead(plan: &Value, fig: &PlanningFigure, march: GameHour) -> (Ga
 /// centres where the reads hold no own route); the time is the march of
 /// the last of them needed, in game hours; 0 when the border already holds its need. Returns the
 /// hours and (the farthest state marched from, its divisions, the divisions missing).
-pub fn march_to_border(
-    w: &World,
-    m: &FrontModel,
-    tag: &str,
-) -> (GameHour, Option<(StateId, usize, usize)>) {
-    let border: BTreeSet<StateId> = m
-        .segments
-        .iter()
-        .filter(|s| s.tag == tag)
-        .map(|s| s.own_state)
-        .collect();
+pub fn march_to_border(w: &World, m: &FrontModel, tag: &str) -> (GameHour, Option<(StateId, usize, usize)>) {
+    let border: BTreeSet<StateId> = m.segments.iter().filter(|s| s.tag == tag).map(|s| s.own_state).collect();
     let missing = m.missing(&[tag]);
     if border.is_empty() || missing == 0 {
         return (0, None);
@@ -1555,10 +1224,7 @@ pub fn march_to_border(
             // the route over own states the reads hold, else the straight line between centres
             let h = border
                 .iter()
-                .filter_map(|b| {
-                    w.reserve_hours(s, *b)
-                        .or_else(|| super::march::straight_hours(w, &w.march, &w.mover, s, *b))
-                })
+                .filter_map(|b| w.reserve_hours(s, *b).or_else(|| super::march::straight_hours(w, &w.march, &w.mover, s, *b)))
                 .fold(f64::MAX, f64::min);
             (h < f64::MAX).then_some((h, s, d.len()))
         })
@@ -1577,22 +1243,13 @@ pub fn march_to_border(
 /// The plan's dated declarations due for preparation at `hour`: targets of `declare` rows whose
 /// expected date is at most `lead` hours away (or past), in date order; rows without a date are
 /// not prepared ahead (their war is fought when it comes).
-pub fn declarations_due(
-    plan: &Value,
-    hour: GameHour,
-    lead: impl Fn(&str) -> GameHour,
-) -> Vec<String> {
+pub fn declarations_due(plan: &Value, hour: GameHour, lead: impl Fn(&str) -> GameHour) -> Vec<String> {
     let mut rows: Vec<(GameHour, String)> = plan["diplomacy"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|r| r["action"].as_str() == Some("declare"))
-        .filter_map(|r| {
-            Some((
-                crate::plan_predicate::date_hour(r["expect"].as_str()?)?,
-                r["target"].as_str()?.to_string(),
-            ))
-        })
+        .filter_map(|r| Some((crate::plan_predicate::date_hour(r["expect"].as_str()?)?, r["target"].as_str()?.to_string())))
         .filter(|(at, t)| hour >= at - lead(t))
         .collect();
     rows.sort();
@@ -1607,38 +1264,18 @@ pub fn declarations_due(
 
 /// The operation prepared AHEAD of the plan's first due dated declaration (no war with it yet,
 /// no land operation running): its armies are those on the border with it, at any relation.
-pub fn propose_ahead(
-    w: &World,
-    m: &FrontModel,
-    known: &[Operation],
-    hour: GameHour,
-    due: &[String],
-    why: &str,
-) -> Option<Operation> {
+pub fn propose_ahead(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, due: &[String], why: &str) -> Option<Operation> {
     if known.iter().any(|o| o.owns() && o.kind == Kind::Land) {
         return None;
     }
     // a live plan operation (due or not) covers its enemy: the plan prepares that war itself
-    let covered = |t: &str| {
-        known
-            .iter()
-            .any(|o| o.live() && o.enemies.iter().any(|e| e == t))
-    };
-    let tag = due.iter().find(|t| {
-        !covered(t)
-            && !w.enemies.contains(*t)
-            && m.segments.iter().any(|s| &s.tag == *t && !s.own.is_empty())
-    })?;
+    let covered = |t: &str| known.iter().any(|o| o.live() && o.enemies.iter().any(|e| e == t));
+    let tag = due.iter().find(|t| !covered(t) && !w.enemies.contains(*t) && m.segments.iter().any(|s| &s.tag == *t && !s.own.is_empty()))?;
     let axes = axes_facing(w, m, tag, &BTreeSet::new(), true);
     if axes.is_empty() {
         return None;
     }
-    let mut op = Operation::new(
-        &format!("computed:{tag}"),
-        vec![tag.to_string()],
-        axes,
-        hour,
-    );
+    let mut op = Operation::new(&format!("computed:{tag}"), vec![tag.to_string()], axes, hour);
     op.ahead = true;
     // its execute condition: the war (the prepare clock stands at zero until then)
     op.go = json!(format!("at_war_with:{tag}"));
@@ -1653,14 +1290,7 @@ pub fn propose_ahead(
 /// operation fights, with our divisions on its border, is the operation; every other enemy is
 /// held by the armies on its border. The plan is a prior: the row says when the choice departs
 /// from it and why (the declared enemy has no border we stand on).
-pub fn propose_for(
-    w: &World,
-    m: &FrontModel,
-    known: &[Operation],
-    hour: GameHour,
-    declared: &[String],
-    displace_ratio: f64,
-) -> Option<Operation> {
+pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String], displace_ratio: f64) -> Option<Operation> {
     // ONE OFFENSIVE WAR AT A TIME: while a land operation runs, every other war's border is held
     // (a front, no offensive) by the armies standing on it (live beds: a computed operation
     // against France started one hour after Poland's and drew offensives at Alsace-Lorraine with
@@ -1670,49 +1300,26 @@ pub fn propose_for(
     // only a war aborted before, its cause changed, at `displace_ratio` times the running war's
     // border gain or more
     let running = known.iter().find(|o| o.owns() && o.kind == Kind::Land);
-    let covered: BTreeSet<&str> = known
-        .iter()
-        .filter(|o| o.live())
-        .flat_map(|o| o.enemies.iter().map(String::as_str))
-        .collect();
+    let covered: BTreeSet<&str> = known.iter().filter(|o| o.live()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
     let mut all_gain: BTreeMap<&str, f64> = BTreeMap::new();
-    for s in m.segments.iter().filter(|s| {
-        s.relation == Relation::War && !s.own.is_empty() && !w.capitulated.contains(&s.tag)
-    }) {
+    for s in m.segments.iter().filter(|s| s.relation == Relation::War && !s.own.is_empty() && !w.capitulated.contains(&s.tag)) {
         *all_gain.entry(s.tag.as_str()).or_default() += s.value * s.attack.p;
     }
-    let mut gain: BTreeMap<&str, f64> = all_gain
-        .iter()
-        .filter(|(t, _)| !covered.contains(**t))
-        .map(|(t, g)| (*t, *g))
-        .collect();
+    let mut gain: BTreeMap<&str, f64> = all_gain.iter().filter(|(t, _)| !covered.contains(**t)).map(|(t, g)| (*t, *g)).collect();
     // AN ABORTED WAR IS FOUGHT AGAIN ONLY ON A CHANGED CAUSE (live beds: a computed war restarted
     // at once seven and eleven times, each after a one-day prepare at planning 0.00-0.07, and each
     // aborted again; the other enemy with a land border was never proposed): its armies' planning
     // regained to the operation's ready level, a different axis (an own border state the aborted
     // attack did not start from), or a broken enemy line (a facing state the reads show empty);
     // meanwhile the other wars are ranked as if it were not there
-    let taken0: BTreeSet<String> = known
-        .iter()
-        .filter(|o| o.owns())
-        .flat_map(|o| o.armies())
-        .collect();
+    let taken0: BTreeSet<String> = known.iter().filter(|o| o.owns()).flat_map(|o| o.armies()).collect();
     let mut held: Vec<String> = Vec::new();
     for tag in gain.keys().copied().collect::<Vec<_>>() {
-        let Some((last, cause)) = known
-            .iter()
-            .filter(|o| !o.owns() && o.enemies.iter().any(|e| e == tag))
-            .filter_map(|o| o.at_abort.as_ref().map(|c| (o, c)))
-            .max_by_key(|(_, c)| c.hour)
-        else {
+        let Some((last, cause)) = known.iter().filter(|o| !o.owns() && o.enemies.iter().any(|e| e == tag)).filter_map(|o| o.at_abort.as_ref().map(|c| (o, c))).max_by_key(|(_, c)| c.hour) else {
             continue;
         };
         let axes = axes_against(w, m, tag, &taken0);
-        let planning = axes
-            .iter()
-            .flat_map(|a| a.armies.iter())
-            .filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning))
-            .fold(f64::INFINITY, f64::min);
+        let planning = axes.iter().flat_map(|a| a.armies.iter()).filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning)).fold(f64::INFINITY, f64::min);
         // planned: its planning rose since the abort and the odds at that planning now clear the
         // line its attack was aborted at (the cause of the abort changed)
         let segs: Vec<usize> = (0..m.segments.len())
@@ -1725,19 +1332,9 @@ pub fn propose_for(
         let odds_now = prepare_odds(&segs, m, &last.params, 0.0).map_or(0.0, |o| o.now);
         let planned =
             planning.is_finite() && planning > cause.planning && odds_now >= last.params.abort_odds;
-        let other_axis = axes
-            .iter()
-            .flat_map(|a| a.from_states.iter())
-            .any(|s| !cause.from.contains(s));
-        let broken = m
-            .segments
-            .iter()
-            .filter(|g| g.relation == Relation::War && g.tag == tag)
-            .any(|g| {
-                g.enemy_states
-                    .iter()
-                    .any(|s| w.states.get(s).and_then(|x| x.enemy_divs) == Some(0.0))
-            });
+        let other_axis = axes.iter().flat_map(|a| a.from_states.iter()).any(|s| !cause.from.contains(s));
+        let broken = m.segments.iter().filter(|g| g.relation == Relation::War && g.tag == tag)
+            .any(|g| g.enemy_states.iter().any(|s| w.states.get(s).and_then(|x| x.enemy_divs) == Some(0.0)));
         if !(planned || other_axis || broken) {
             held.push(format!("{tag}: aborted at hour {} ({}); planning {:.2} (at the abort {:.2}), odds {odds_now:.2} against the abort line {:.2}, same axes, no broken line", cause.hour,
                 last.outcome.clone().unwrap_or_default(), if planning.is_finite() { planning } else { 0.0 }, cause.planning, last.params.abort_odds));
@@ -1751,41 +1348,15 @@ pub fn propose_for(
     // times the running war's or more
     let mut displaces: Option<(String, f64)> = None;
     if let Some(run) = running {
-        let run_gain: f64 = run
-            .enemies
-            .iter()
-            .filter_map(|e| all_gain.get(e.as_str()))
-            .sum();
-        let facing = |t: &str| {
-            m.segments
-                .iter()
-                .filter(|s| s.relation == Relation::War && s.tag == t)
-                .filter_map(|s| s.enemy)
-                .sum::<f64>()
-        };
+        let run_gain: f64 = run.enemies.iter().filter_map(|e| all_gain.get(e.as_str())).sum();
+        let facing = |t: &str| m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == t).filter_map(|s| s.enemy).sum::<f64>();
         let run_density = run_gain / (1.0 + run.enemies.iter().map(|e| facing(e)).sum::<f64>());
-        let aborted_before = |t: &str| {
-            known
-                .iter()
-                .any(|o| !o.owns() && o.at_abort.is_some() && o.enemies.iter().any(|e| e == t))
-        };
+        let aborted_before = |t: &str| known.iter().any(|o| !o.owns() && o.at_abort.is_some() && o.enemies.iter().any(|e| e == t));
         let fought = |t: &str| known.iter().any(|o| o.enemies.iter().any(|e| e == t));
-        let beside: BTreeMap<&str, f64> = gain
-            .iter()
-            .filter(|(t, g)| {
-                !fought(t)
-                    && **g / (1.0 + facing(t))
-                        >= displace_ratio * run_density.max(f64::MIN_POSITIVE)
-            })
-            .map(|(t, g)| (*t, *g))
-            .collect();
-        let displacing: BTreeMap<&str, f64> = gain
-            .iter()
-            .filter(|(t, g)| {
-                aborted_before(t) && **g >= displace_ratio * run_gain.max(f64::MIN_POSITIVE)
-            })
-            .map(|(t, g)| (*t, *g))
-            .collect();
+        let beside: BTreeMap<&str, f64> =
+            gain.iter().filter(|(t, g)| !fought(t) && **g / (1.0 + facing(t)) >= displace_ratio * run_density.max(f64::MIN_POSITIVE)).map(|(t, g)| (*t, *g)).collect();
+        let displacing: BTreeMap<&str, f64> =
+            gain.iter().filter(|(t, g)| aborted_before(t) && **g >= displace_ratio * run_gain.max(f64::MIN_POSITIVE)).map(|(t, g)| (*t, *g)).collect();
         if !displacing.is_empty() {
             gain = displacing;
             displaces = Some((run.id.clone(), run_gain));
@@ -1795,55 +1366,29 @@ pub fn propose_for(
             return None;
         }
     }
-    let at_war_declared: Vec<&String> = declared
-        .iter()
-        .filter(|t| {
-            gain.contains_key(t.as_str())
-                && m.segments
-                    .iter()
-                    .any(|s| s.relation == Relation::War && &s.tag == *t)
-                && !covered.contains(t.as_str())
-        })
-        .collect();
-    let planned = at_war_declared
-        .iter()
-        .find_map(|t| gain.get_key_value(t.as_str()).map(|(k, v)| (*k, *v)));
+    let at_war_declared: Vec<&String> = declared.iter().filter(|t| gain.contains_key(t.as_str()) && m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *t) && !covered.contains(t.as_str())).collect();
+    let planned = at_war_declared.iter().find_map(|t| gain.get_key_value(t.as_str()).map(|(k, v)| (*k, *v)));
     let departs: Option<String> = match (at_war_declared.first(), planned) {
-        (Some(t), None) => Some(format!(
-            "the plan declares war on {t}, but no division of ours stands on a border with it"
-        )),
+        (Some(t), None) => Some(format!("the plan declares war on {t}, but no division of ours stands on a border with it")),
         _ => None,
     };
     let (tag, g) = match planned {
         Some(x) => x,
         None => gain.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?,
     };
-    let taken: BTreeSet<String> = known
-        .iter()
-        .filter(|o| o.owns())
-        .flat_map(|o| o.armies())
-        .collect();
+    let taken: BTreeSet<String> = known.iter().filter(|o| o.owns()).flat_map(|o| o.armies()).collect();
     let axes = axes_against(w, m, tag, &taken);
     if axes.is_empty() {
         return None;
     }
-    let mut op = Operation::new(
-        &format!("computed:{tag}"),
-        vec![tag.to_string()],
-        axes,
-        hour,
-    );
+    let mut op = Operation::new(&format!("computed:{tag}"), vec![tag.to_string()], axes, hour);
     op.source = match (planned.is_some(), departs) {
         (true, _) => format!("the plan's declared war on {tag}: border gain {g:.2}; every other enemy is held on its border"),
         (false, Some(why)) => format!("computed: the war with {tag} exists; border gain {g:.2}; departs from the plan: {why}"),
         (false, None) => format!("computed: the war with {tag} exists; border gain {g:.2}"),
     };
     if !held.is_empty() {
-        op.source = format!(
-            "{}; held until their cause changes: {}",
-            op.source,
-            held.join("; ")
-        );
+        op.source = format!("{}; held until their cause changes: {}", op.source, held.join("; "));
     }
     if let Some((id, rg)) = displaces {
         op.source = format!("{}; its cause changed since its abort and it displaces {id} (border gain {rg:.2}, under {displace_ratio} times this war's)", op.source);
@@ -1854,12 +1399,7 @@ pub fn propose_for(
 
 /// A computed operation takes in the armies that came onto its enemies' border since it was made
 /// (one axis each); returns their names.
-pub fn enlist(
-    op: &mut Operation,
-    w: &World,
-    m: &FrontModel,
-    taken: &BTreeSet<String>,
-) -> Vec<String> {
+pub fn enlist(op: &mut Operation, w: &World, m: &FrontModel, taken: &BTreeSet<String>) -> Vec<String> {
     if !op.id.starts_with("computed:") || !op.owns() || op.kind != Kind::Land {
         return Vec::new();
     }
@@ -1885,12 +1425,7 @@ mod tests {
     use crate::exec_units::world::TemplateBook;
 
     fn model(w: &World) -> FrontModel {
-        FrontModel::build(
-            w,
-            &TemplateBook::default(),
-            &FrontParams::default(),
-            &GroundRules::vanilla(),
-        )
+        FrontModel::build(w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla())
     }
 
     /// The lead adds the march of the divisions the border still needs: a border state with none,
@@ -1898,11 +1433,7 @@ mod tests {
     /// the last division needed, about 71 game hours; with the border held, nothing is added.
     #[test]
     fn the_lead_adds_the_march_of_the_divisions_the_border_needs() {
-        let mut w = synth::two_borders(
-            &[(1, 0), (2, 0), (3, 30)],
-            &[(11, "E", Some(20.0))],
-            &[(1, 11), (1, 2), (2, 3)],
-        );
+        let mut w = synth::two_borders(&[(1, 0), (2, 0), (3, 30)], &[(11, "E", Some(20.0))], &[(1, 11), (1, 2), (2, 3)]);
         for (s, x) in [(1, 0.0), (2, 20.0), (3, 40.0), (11, -20.0)] {
             w.state_centre.insert(s, (x, 0.0));
             w.state_infra.insert(s, 5.0);
@@ -1961,10 +1492,7 @@ mod tests {
         }
         step(&mut op, &w, &m, Some(false), &[], 10);
         assert_eq!(op.phase, Phase::Prepare);
-        assert!(op
-            .records
-            .iter()
-            .any(|r| r["kind"] == "operation_formed" && r["chosen"] == "wait"));
+        assert!(op.records.iter().any(|r| r["kind"] == "operation_formed" && r["chosen"] == "wait"));
         assert!(outputs(std::slice::from_ref(&op), &w, &m).claims.is_empty());
         op.phase = Phase::Breakthrough;
         step(&mut op, &w, &m, Some(true), &[], 11);
@@ -2049,20 +1577,9 @@ mod tests {
         step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 48);
         assert_eq!(op.phase, Phase::Close);
         let out = outputs(std::slice::from_ref(&op), &w, &m);
-        let closing: Vec<&String> = out
-            .intents
-            .iter()
-            .filter(|(_, (i, _))| matches!(i, Intent::Close { .. }))
-            .map(|(d, _)| d)
-            .collect();
+        let closing: Vec<&String> = out.intents.iter().filter(|(_, (i, _))| matches!(i, Intent::Close { .. })).map(|(d, _)| d).collect();
         // no mobile division in the arm: its strongest `close_arm_divisions` go
-        assert_eq!(
-            closing.len(),
-            op.params.close_arm_divisions,
-            "{:?} {:?}",
-            out.intents,
-            out.notes
-        );
+        assert_eq!(closing.len(), op.params.close_arm_divisions, "{:?} {:?}", out.intents, out.notes);
         // every army in one group whose front stands
         for a in w.armies.iter_mut() {
             a.group = Some("G1".into());
@@ -2070,39 +1587,13 @@ mod tests {
         let body = json!({"armies": w.armies.iter().map(|a| json!({"army": a.name, "army_group": "G1"})).collect::<Vec<_>>(),
             "army_groups": [{"army_group": "G1", "plan": [{"kind": "front", "id": 1}]}]});
         let mut facts = GroupFacts::from_armies(&body, &BTreeSet::new());
-        let cp = ControlParams {
-            never_stop: w.armies.iter().map(|a| a.name.clone()).collect(),
-            ..Default::default()
-        };
+        let cp = ControlParams { never_stop: w.armies.iter().map(|a| a.name.clone()).collect(), ..Default::default() };
         let fp = FrontParams::default();
         let gr = GroundRules::vanilla();
-        let alloc = allocate(
-            &w,
-            &m,
-            &fp,
-            &gr,
-            &AllocParams::default(),
-            &out.claims,
-            None,
-            48,
-        );
+        let alloc = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &out.claims, None, 48);
         let mut ledger = Ledger::default();
-        let c = control(
-            &w,
-            &m,
-            &alloc,
-            &out.intents,
-            &cp,
-            &mut ledger,
-            &mut Hops::new(&w),
-            48,
-        );
-        let moves: Vec<_> = c
-            .orders
-            .iter()
-            .filter(|o| o.tool == "hoi4_army_move" && o.cause.contains(":close:"))
-            .cloned()
-            .collect();
+        let c = control(&w, &m, &alloc, &out.intents, &cp, &mut ledger, &mut Hops::new(&w), 48);
+        let moves: Vec<_> = c.orders.iter().filter(|o| o.tool == "hoi4_army_move" && o.cause.contains(":close:")).cloned().collect();
         assert!(!moves.is_empty(), "held: {:?}", c.held);
         // without the claim the guard refuses them (what the live war did); with it they pass
         let mut rows = Vec::new();
@@ -2120,27 +1611,14 @@ mod tests {
             w.divs[*i].strength = 1.0;
         }
         let out = outputs(std::slice::from_ref(&op), &w, &m);
-        let ids: BTreeSet<String> = out
-            .intents
-            .iter()
-            .filter(|(_, (i, _))| matches!(i, Intent::Close { .. }))
-            .map(|(d, _)| d.clone())
-            .collect();
-        assert_eq!(
-            ids,
-            fast.iter()
-                .map(|i| w.divs[*i].id.clone())
-                .collect::<BTreeSet<_>>()
-        );
+        let ids: BTreeSet<String> = out.intents.iter().filter(|(_, (i, _))| matches!(i, Intent::Close { .. })).map(|(d, _)| d.clone()).collect();
+        assert_eq!(ids, fast.iter().map(|i| w.divs[*i].id.clone()).collect::<BTreeSet<_>>());
         // the neck falls: closed, a row with the surrounded, and the reduce phase attacks them
         w.states.get_mut(&1002).unwrap().controller = Some(synth::PLAYER.into());
         let m = model(&w);
         step(&mut op, &w, &m, Some(true), &[], 72);
         assert_eq!(op.phase, Phase::Reduce);
-        assert!(op
-            .records
-            .iter()
-            .any(|r| r["kind"] == "pocket_closed" && r["chosen"] == "reduce"));
+        assert!(op.records.iter().any(|r| r["kind"] == "pocket_closed" && r["chosen"] == "reduce"));
     }
 
     #[test]
@@ -2170,20 +1648,14 @@ mod tests {
         step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 48);
         assert_eq!(op.phase, Phase::Close);
         let out = outputs(std::slice::from_ref(&op), &w, &m);
-        assert!(out
-            .intents
-            .values()
-            .any(|(i, _)| matches!(i, Intent::Close { .. })));
+        assert!(out.intents.values().any(|(i, _)| matches!(i, Intent::Close { .. })));
         // the neck falls to us: reduce, the arms hold the wall
         w.states.get_mut(&1002).unwrap().controller = Some(synth::PLAYER.into());
         let m = model(&w);
         step(&mut op, &w, &m, Some(true), &[], 72);
         assert_eq!(op.phase, Phase::Reduce);
         let out = outputs(std::slice::from_ref(&op), &w, &m);
-        assert!(
-            out.armies_want.values().any(|(e, _)| !e),
-            "the ring's arms stop"
-        );
+        assert!(out.armies_want.values().any(|(e, _)| !e), "the ring's arms stop");
         // the pocket is ours: back to exploit, the same pocket is never tried again
         w.states.get_mut(&1003).unwrap().controller = Some(synth::PLAYER.into());
         let m = model(&w);
@@ -2444,7 +1916,7 @@ mod tests {
         };
         // a short latest date (the plan's units.prepare_max_days): little planning left to gain
         op.params.prepare_max_days = 1;
-        let reach = op.params.planning_gain * op.params.prepare_max_days as f64;
+            let reach = op.params.planning_gain * op.params.prepare_max_days as f64;
         let ratio = (1..400)
             .map(|i| i as f64 / 100.0)
             .find(|x| p(*x, 0.0) >= op.params.abort_odds && p(*x, reach) < op.params.attack_line)
@@ -2595,27 +2067,15 @@ mod tests {
         assert_eq!(known.len(), 3);
         // the synthetic line never breaks: the due operation's breakthrough clock is not under test
         known[0].params.breakthrough_max_days = 1000;
-        let of = |out: &OpsOut, id: &str| -> usize {
-            out.claims.values().filter(|(o, _)| o == id).count()
-                + out
-                    .armies_want
-                    .values()
-                    .filter(|(_, why)| why.starts_with(&format!("{id}:")))
-                    .count()
+        let of =|out: &OpsOut, id: &str| -> usize {
+            out.claims.values().filter(|(o, _)| o == id).count() + out.armies_want.values().filter(|(_, why)| why.starts_with(&format!("{id}:"))).count()
         };
         // a simulated year at war with E: the later operations claim and stop nothing
         for d in 0..365 {
             w.hour = start + d * DAY;
             let out = lane_hour(&mut known, &w, &m, &[]);
-            assert_eq!(
-                of(&out, "op_later_north") + of(&out, "op_later_south"),
-                0,
-                "day {d}"
-            );
-            assert!(
-                of(&out, "op_now") > 0,
-                "the due one has its armies, day {d}"
-            );
+            assert_eq!(of(&out, "op_later_north") + of(&out, "op_later_south"), 0, "day {d}");
+            assert!(of(&out, "op_now") > 0, "the due one has its armies, day {d}");
             assert!(!known[1].due && !known[2].due && known[1].live());
         }
         // E capitulates: the due operation ends within a day and its armies are free
@@ -2623,22 +2083,13 @@ mod tests {
         w.hour += DAY;
         let out = lane_hour(&mut known, &w, &m, &[]);
         assert_eq!(known[0].phase, Phase::Done, "{:?}", known[0].log);
-        assert!(known[0]
-            .records
-            .iter()
-            .any(|r| r["kind"] == "operation_ended"));
+        assert!(known[0].records.iter().any(|r| r["kind"] == "operation_ended"));
         assert_eq!(of(&out, "op_now"), 0, "its armies are the allocator's");
         // a later operation whose prepare_from now holds waits for its war or declaration
-        assert!(
-            !known[2].due,
-            "no war with F and no declaration due: nothing owned"
-        );
+        assert!(!known[2].due, "no war with F and no declaration due: nothing owned");
         w.hour += DAY;
         let out = lane_hour(&mut known, &w, &m, &["F".to_string()]);
-        assert!(
-            known[2].due && !known[1].due,
-            "south due (capitulated:E holds, F's declaration due); north waits for its date"
-        );
+        assert!(known[2].due && !known[1].due, "south due (capitulated:E holds, F's declaration due); north waits for its date");
         assert!(of(&out, "op_later_south") > 0 && of(&out, "op_later_north") == 0);
     }
 
@@ -2659,23 +2110,10 @@ mod tests {
             w.hour = start + d * DAY;
             let out = lane_hour(&mut known, &w, &m, &[]);
             assert_eq!(known[0].phase, Phase::Done, "day {d}: {:?}", known[0].log);
-            assert!(
-                out.claims.is_empty() && out.armies_want.is_empty(),
-                "day {d}"
-            );
-            assert!(
-                propose_for(&w, &m, &known, w.hour, &["E".to_string()], DISPLACE_RATIO).is_none(),
-                "no computed war on a capitulated enemy, day {d}"
-            );
+            assert!(out.claims.is_empty() && out.armies_want.is_empty(), "day {d}");
+            assert!(propose_for(&w, &m, &known, w.hour, &["E".to_string()], DISPLACE_RATIO).is_none(), "no computed war on a capitulated enemy, day {d}");
         }
-        assert_eq!(
-            known[0]
-                .records
-                .iter()
-                .filter(|r| r["kind"] == "operation_ended")
-                .count(),
-            1
-        );
+        assert_eq!(known[0].records.iter().filter(|r| r["kind"] == "operation_ended").count(), 1);
         // the lane drops a done operation after its record days; the plan row comes back not due
         // and never wakes against a capitulated enemy
         known.clear();
@@ -2684,10 +2122,7 @@ mod tests {
         for d in 0..60 {
             w.hour += DAY;
             let out = lane_hour(&mut known, &w, &m, &[]);
-            assert!(
-                !known[0].due && out.claims.is_empty() && out.armies_want.is_empty(),
-                "day {d}"
-            );
+            assert!(!known[0].due && out.claims.is_empty() && out.armies_want.is_empty(), "day {d}");
         }
     }
 
@@ -2704,42 +2139,15 @@ mod tests {
         let out = lane_hour(&mut known, &w, &m, &[]);
         assert!(known.iter().all(|o| !o.due));
         assert!(out.claims.is_empty());
-        let a = allocate(
-            &w,
-            &m,
-            &FrontParams::default(),
-            &GroundRules::vanilla(),
-            &AllocParams::default(),
-            &out.claims,
-            None,
-            w.hour,
-        );
-        assert!(
-            !a.task.values().any(|t| matches!(t, Task::Op(..))),
-            "no division is an operation's while none is due"
-        );
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))), "no division is an operation's while none is due");
         // the same rows due: their claims are what the allocator subtracts
         let soon = vec!["F".to_string()];
         w.capitulated.insert("E".into());
         let out = lane_hour(&mut known, &w, &m, &soon);
         assert!(known[1].due && !out.claims.is_empty());
-        let a = allocate(
-            &w,
-            &m,
-            &FrontParams::default(),
-            &GroundRules::vanilla(),
-            &AllocParams::default(),
-            &out.claims,
-            None,
-            w.hour,
-        );
-        assert_eq!(
-            a.task
-                .values()
-                .filter(|t| matches!(t, Task::Op(..)))
-                .count(),
-            out.claims.len()
-        );
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        assert_eq!(a.task.values().filter(|t| matches!(t, Task::Op(..))).count(), out.claims.len());
     }
 
     #[test]
@@ -2756,34 +2164,14 @@ mod tests {
         w.hour = start;
         assert!(w.enemies.contains("E"));
         let out = lane_hour(&mut known, &w, &m, &[]);
-        assert!(
-            !known[0].due && known[0].live() && out.claims.is_empty() && out.armies_want.is_empty()
-        );
+        assert!(!known[0].due && known[0].live() && out.claims.is_empty() && out.armies_want.is_empty());
         // the plan row covers E: no computed operation attacks it ahead of the plan
         assert!(propose_for(&w, &m, &known, w.hour, &[], DISPLACE_RATIO).is_none());
         // and E's border is held by the allocator with divisions, not left bare
-        let e_segs: BTreeSet<&str> = m
-            .segments
-            .iter()
-            .filter(|s| s.relation == Relation::War && s.tag == "E")
-            .map(|s| s.key.as_str())
-            .collect();
+        let e_segs: BTreeSet<&str> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "E").map(|s| s.key.as_str()).collect();
         assert!(!e_segs.is_empty());
-        let a = allocate(
-            &w,
-            &m,
-            &FrontParams::default(),
-            &GroundRules::vanilla(),
-            &AllocParams::default(),
-            &out.claims,
-            None,
-            w.hour,
-        );
-        let held = a
-            .task
-            .values()
-            .filter(|t| matches!(t, Task::Hold(s) if e_segs.contains(s.as_str())))
-            .count();
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        let held = a.task.values().filter(|t| matches!(t, Task::Hold(s) if e_segs.contains(s.as_str()))).count();
         assert!(held > 0, "E's border holds divisions: {:?}", a.quota);
         assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))));
     }
@@ -2795,14 +2183,7 @@ mod tests {
         let mut op = op_on(&w);
         op.phase = Phase::Exploit;
         op.no_return = true;
-        let pk = |k: &str, n: u32| Pocket {
-            key: k.into(),
-            states: vec![1003],
-            neck: vec![n],
-            arms: vec![(1, n)],
-            value: 50.0,
-            effort: 1.0,
-        };
+        let pk = |k: &str, n: u32| Pocket { key: k.into(), states: vec![1003], neck: vec![n], arms: vec![(1, n)], value: 50.0, effort: 1.0 };
         let pockets = vec![pk("a", 1002), pk("b", 1001)];
         let mut h = 0;
         while op.method == "pockets" && h < 24 * 400 {
@@ -2811,10 +2192,7 @@ mod tests {
         }
         assert_eq!(op.method, "broad", "{:?}", op.log);
         assert!(op.records.iter().any(|r| r["kind"] == "method_change"));
-        assert!(op
-            .records
-            .iter()
-            .any(|r| r["kind"] == "pocket_choice" && r["rejected"].is_array()));
+        assert!(op.records.iter().any(|r| r["kind"] == "pocket_choice" && r["rejected"].is_array()));
     }
 
     #[test]
@@ -2826,15 +2204,7 @@ mod tests {
         op.deadline_days = Some(20);
         step(&mut op, &w, &m, Some(true), &[], 0);
         assert_eq!(op.attack_start, Some(0));
-        let r = |s: f64, o: f64, e: f64| {
-            vec![EnemyRead {
-                tag: "E".into(),
-                capitulated: false,
-                surrender: Some(s),
-                cas_own: Some(o),
-                cas_enemy: Some(e),
-            }]
-        };
+        let r = |s: f64, o: f64, e: f64| vec![EnemyRead { tag: "E".into(), capitulated: false, surrender: Some(s), cas_own: Some(o), cas_enemy: Some(e) }];
         let p = AssessParams::default();
         w.hour = 1;
         op.assess(&w, &r(0.0, 0.0, 0.0), &p);
@@ -2845,16 +2215,12 @@ mod tests {
         op.assess(&w, &r(0.0, 40000.0, 10000.0), &p);
         assert_eq!(op.phase, Phase::Done, "{:?}", op.log);
         assert!(outputs(std::slice::from_ref(&op), &w, &m).claims.is_empty());
-        assert!(op
-            .records
-            .iter()
-            .any(|x| x["kind"] == "operation_assessment"));
+        assert!(op.records.iter().any(|x| x["kind"] == "operation_assessment"));
     }
 
     #[test]
     fn pockets_are_read_from_the_candidates_answer() {
-        let body: Value =
-            serde_json::from_str(include_str!("../plan_encircle/poland_mid.json")).unwrap();
+        let body: Value = serde_json::from_str(include_str!("../plan_encircle/poland_mid.json")).unwrap();
         let p = pockets_of(&body);
         assert!(!p.is_empty());
         assert!(!p[0].neck.is_empty() && !p[0].arms.is_empty());
@@ -2890,21 +2256,13 @@ mod tests {
         assert!(!op.axes[0].objectives.is_empty());
         // every army on the war border is an axis of it; it starts on its odds, its latest date
         // the whole planning lead (no fixed wait)
-        let on_border: BTreeSet<&str> = m
-            .segments
-            .iter()
-            .flat_map(|s| s.own.iter())
-            .filter_map(|i| w.divs[*i].army.as_deref())
-            .collect();
+        let on_border: BTreeSet<&str> = m.segments.iter().flat_map(|s| s.own.iter()).filter_map(|i| w.divs[*i].army.as_deref()).collect();
         assert_eq!(op.armies().len(), on_border.len());
         assert_eq!(
             op.params.prepare_max_days,
             OpParams::default().prepare_max_days
         );
-        assert!(
-            propose(&w, &m, &[op], 0).is_none(),
-            "one front, one operation"
-        );
+        assert!(propose(&w, &m, &[op], 0).is_none(), "one front, one operation");
     }
 
     /// An operation whose armies carry the names of another save forms from the armies on its
@@ -2913,25 +2271,11 @@ mod tests {
     fn an_operation_naming_absent_armies_forms_from_the_forces_present() {
         let w = synth::line(3, 72, 2.0);
         let m = model(&w);
-        let mut op = Operation::new(
-            "plan_x",
-            vec!["E".into()],
-            vec![Axis {
-                group: None,
-                armies: vec!["Armee Elsewhere".into()],
-                from_states: vec![1],
-                objectives: vec![1002],
-            }],
-            0,
-        );
+        let mut op = Operation::new("plan_x", vec!["E".into()], vec![Axis { group: None, armies: vec!["Armee Elsewhere".into()], from_states: vec![1], objectives: vec![1002] }], 0);
         op.go = json!(false);
         step(&mut op, &w, &m, Some(false), &[], 0);
         assert!(op.owns(), "{:?}", op.outcome);
-        assert!(
-            !op.armies().is_empty() && op.armies().iter().all(|a| w.army_index.contains_key(a)),
-            "{:?}",
-            op.armies()
-        );
+        assert!(!op.armies().is_empty() && op.armies().iter().all(|a| w.army_index.contains_key(a)), "{:?}", op.armies());
         assert!(op.axes.iter().all(|a| a.objectives == vec![1002]));
         assert!(op.records.iter().any(|r| r["kind"] == "operation_formed"));
     }
@@ -2945,20 +2289,9 @@ mod tests {
         let mut op = propose(&w, &m, &[], 0).unwrap();
         op.outcome = Some("aborted: casualties".into());
         op.phase = Phase::Done;
-        op.at_abort = Some(AbortCause {
-            hour: 0,
-            planning: 0.0,
-            from: op
-                .axes
-                .iter()
-                .flat_map(|a| a.from_states.iter().copied())
-                .collect(),
-        });
+        op.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: op.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
         let known = vec![op];
-        assert!(
-            propose(&w, &m, &known, DAY).is_none(),
-            "same axes, no planning: held"
-        );
+        assert!(propose(&w, &m, &known, DAY).is_none(), "same axes, no planning: held");
         for a in w.armies.iter_mut() {
             a.planning = OpParams::default().planning_cap;
         }
@@ -2983,55 +2316,25 @@ mod tests {
         assert_eq!(aborted.id, "computed:E");
         aborted.outcome = Some("aborted: casualties".into());
         aborted.phase = Phase::Done;
-        aborted.at_abort = Some(AbortCause {
-            hour: 0,
-            planning: 0.0,
-            from: aborted
-                .axes
-                .iter()
-                .flat_map(|a| a.from_states.iter().copied())
-                .collect(),
-        });
+        aborted.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: aborted.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
         let mut running = Operation::new("computed:F", vec!["F".into()], vec![], 0);
         running.phase = Phase::Breakthrough;
         for a in w.armies.iter_mut() {
             a.planning = OpParams::default().planning_cap;
         }
         let known = vec![aborted.clone(), running.clone()];
-        let op = propose_for(&w, &m, &known, DAY, &[], DISPLACE_RATIO)
-            .expect("ten times the running war's gain: displaces it");
-        assert_eq!(
-            (op.id.as_str(), op.displaces.as_deref()),
-            ("computed:E", Some("computed:F"))
-        );
+        let op = propose_for(&w, &m, &known, DAY, &[], DISPLACE_RATIO).expect("ten times the running war's gain: displaces it");
+        assert_eq!((op.id.as_str(), op.displaces.as_deref()), ("computed:E", Some("computed:F")));
         // comparable value: held
         m.segments.last_mut().unwrap().value *= 10.0;
-        assert!(
-            propose_for(&w, &m, &known, DAY, &[], DISPLACE_RATIO).is_none(),
-            "a running war of comparable value stands"
-        );
+        assert!(propose_for(&w, &m, &known, DAY, &[], DISPLACE_RATIO).is_none(), "a running war of comparable value stands");
         // never aborted: no displacement
         m.segments.last_mut().unwrap().value /= 10.0;
         aborted.at_abort = None;
-        assert!(
-            propose_for(
-                &w,
-                &m,
-                &[aborted, running.clone()],
-                DAY,
-                &[],
-                DISPLACE_RATIO
-            )
-            .is_none(),
-            "only a held war whose cause changed displaces"
-        );
+        assert!(propose_for(&w, &m, &[aborted, running.clone()], DAY, &[], DISPLACE_RATIO).is_none(), "only a held war whose cause changed displaces");
         // a war never fought, worth far more per enemy division than the running one: it starts
         // beside it (nothing displaced)
-        let beside = propose_for(&w, &m, &[running], DAY, &[], DISPLACE_RATIO)
-            .expect("a new war of far higher value starts beside the running one");
-        assert_eq!(
-            (beside.id.as_str(), beside.displaces.as_deref()),
-            ("computed:E", None)
-        );
+        let beside = propose_for(&w, &m, &[running], DAY, &[], DISPLACE_RATIO).expect("a new war of far higher value starts beside the running one");
+        assert_eq!((beside.id.as_str(), beside.displaces.as_deref()), ("computed:E", None));
     }
 }

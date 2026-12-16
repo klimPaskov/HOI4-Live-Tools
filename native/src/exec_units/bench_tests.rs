@@ -39,8 +39,5 @@ fn scale_bench_prints_microseconds_per_hour() {
         rows.push((n, per_hour(n, 12)));
     }
     let (small, large) = (rows[0].1 .1.max(1.0), rows[4].1 .1);
-    assert!(
-        large / small < 80.0,
-        "steady hour grows faster than the work: {rows:?}"
-    );
+    assert!(large / small < 80.0, "steady hour grows faster than the work: {rows:?}");
 }

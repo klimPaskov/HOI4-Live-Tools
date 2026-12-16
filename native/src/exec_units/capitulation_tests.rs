@@ -24,11 +24,7 @@ fn bed(hour: i64, capitulated: bool, g0_plan: bool) -> Picture {
         let n: usize = a["army"].as_str().unwrap()[1..].parse().unwrap();
         a["army_group"] = json!(if n < 2 { "G0" } else { "G1" });
     }
-    let plan = if g0_plan {
-        json!([{"id": 1, "kind": "front", "executing": true, "divisions": 48, "states": [1, 2, 3, 4]}])
-    } else {
-        json!([])
-    };
+    let plan = if g0_plan { json!([{"id": 1, "kind": "front", "executing": true, "divisions": 48, "states": [1, 2, 3, 4]}]) } else { json!([]) };
     armies["army_groups"] = json!([
         {"army_group": "G0", "army_limit": 5, "field_marshal": "M0", "plan": plan},
         {"army_group": "G1", "army_limit": 5, "field_marshal": "M1", "plan": []}]);
@@ -56,22 +52,13 @@ fn bed(hour: i64, capitulated: bool, g0_plan: bool) -> Picture {
     let extra: Vec<(&str, Value, Value)> = ["hoi4_supply", "hoi4_province_graph"]
         .iter()
         .map(|t| {
-            let args = if *t == "hoi4_province_graph" {
-                json!({"all": true})
-            } else {
-                json!({})
-            };
+            let args = if *t == "hoi4_province_graph" { json!({"all": true}) } else { json!({}) };
             (*t, args, base.extra_of(t).next().unwrap().clone())
         })
         .collect();
     Picture::from_bodies(
         hour,
-        &[
-            ("clock", json!({"player": synth::PLAYER})),
-            ("armies", armies),
-            ("wars", wars),
-            ("battles", json!({"list": []})),
-        ],
+        &[("clock", json!({"player": synth::PLAYER})), ("armies", armies), ("wars", wars), ("battles", json!({"list": []}))],
         &extra,
     )
 }
@@ -83,17 +70,9 @@ fn plan() -> Value {
 
 /// The states an order's arguments name.
 fn states_named(a: &Value) -> Vec<u64> {
-    let mut out: Vec<u64> = ["state_id", "to_state", "target_state", "from_state"]
-        .iter()
-        .filter_map(|k| a[*k].as_u64())
-        .collect();
+    let mut out: Vec<u64> = ["state_id", "to_state", "target_state", "from_state"].iter().filter_map(|k| a[*k].as_u64()).collect();
     for k in ["states", "own_states", "from_states", "against"] {
-        out.extend(
-            a[k].as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_u64),
-        );
+        out.extend(a[k].as_array().into_iter().flatten().filter_map(Value::as_u64));
     }
     out
 }
@@ -106,19 +85,9 @@ fn a_capitulation_releases_its_plans_and_armies_to_the_front_in_need() {
     // two game days at war with both
     for h in 0..48 {
         let r = lane.decide(&bed(T0 + h, false, true), &plan, &outcomes);
-        outcomes = r
-            .orders
-            .iter()
-            .map(|o| Outcome {
-                id: o.id.clone(),
-                result: OutcomeResult::Applied,
-            })
-            .collect();
+        outcomes = r.orders.iter().map(|o| Outcome { id: o.id.clone(), result: OutcomeResult::Applied }).collect();
     }
-    assert!(
-        lane.mem.ops.iter().any(|o| o.id == "op_e" && o.owns()),
-        "the operation against E owns its armies before"
-    );
+    assert!(lane.mem.ops.iter().any(|o| o.id == "op_e" && o.owns()), "the operation against E owns its armies before");
     // E capitulates at T1; the read shows G0's front until the delete is applied
     let t1 = T0 + 48;
     let mut deleted_at = None;
@@ -128,107 +97,42 @@ fn a_capitulation_releases_its_plans_and_armies_to_the_front_in_need() {
     for h in 0..(7 * DAY) {
         let hour = t1 + h;
         let r = lane.decide(&bed(hour, true, deleted_at.is_none()), &plan, &outcomes);
-        if deleted_at.is_none()
-            && r.orders.iter().any(|o| {
-                o.tool == "hoi4_army_plan" && o.args["army"] == "G0" && o.args["delete_order"] == 1
-            })
-        {
+        if deleted_at.is_none() && r.orders.iter().any(|o| o.tool == "hoi4_army_plan" && o.args["army"] == "G0" && o.args["delete_order"] == 1) {
             deleted_at = Some(hour);
         }
-        rows.extend(
-            r.records
-                .iter()
-                .filter(|x| x["kind"] == "enemy_capitulated" || x["kind"] == "group_plan_released")
-                .cloned(),
-        );
-        blocked.extend(
-            r.records
-                .iter()
-                .filter(|x| x["fault"] == "blocked_beside_group_plan")
-                .cloned(),
-        );
+        rows.extend(r.records.iter().filter(|x| x["kind"] == "enemy_capitulated" || x["kind"] == "group_plan_released").cloned());
+        blocked.extend(r.records.iter().filter(|x| x["fault"] == "blocked_beside_group_plan").cloned());
         after.extend(r.orders.iter().map(|o| (hour, o.clone())));
-        outcomes = r
-            .orders
-            .iter()
-            .map(|o| Outcome {
-                id: o.id.clone(),
-                result: OutcomeResult::Applied,
-            })
-            .collect();
+        outcomes = r.orders.iter().map(|o| Outcome { id: o.id.clone(), result: OutcomeResult::Applied }).collect();
     }
     // within one game day: the plan deleted, the operation ended, one row naming what was released
     let d = deleted_at.expect("G0's front against E is deleted");
-    assert!(
-        d - t1 < DAY,
-        "deleted {} hours after the capitulation",
-        d - t1
-    );
-    let cap: Vec<&Value> = rows
-        .iter()
-        .filter(|x| x["kind"] == "enemy_capitulated")
-        .collect();
+    assert!(d - t1 < DAY, "deleted {} hours after the capitulation", d - t1);
+    let cap: Vec<&Value> = rows.iter().filter(|x| x["kind"] == "enemy_capitulated").collect();
     assert_eq!(cap.len(), 1, "{rows:?}");
     assert_eq!(cap[0]["enemy"], "E");
-    assert!(
-        cap[0]["operations_ended"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|x| x == "op_e"),
-        "{}",
-        cap[0]
-    );
-    assert!(
-        cap[0]["groups_released"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|x| x == "G0"),
-        "{}",
-        cap[0]
-    );
-    assert!(
-        lane.mem.ops.iter().all(|o| o.id != "op_e" || !o.owns()),
-        "op_e no longer owns armies"
-    );
+    assert!(cap[0]["operations_ended"].as_array().unwrap().iter().any(|x| x == "op_e"), "{}", cap[0]);
+    assert!(cap[0]["groups_released"].as_array().unwrap().iter().any(|x| x == "G0"), "{}", cap[0]);
+    assert!(lane.mem.ops.iter().all(|o| o.id != "op_e" || !o.owns()), "op_e no longer owns armies");
     // zero orders aim at E's border afterwards
     for (h, o) in &after {
-        assert!(
-            !states_named(&o.args).iter().any(|s| e_state(*s)),
-            "order at {h} aims at E: {} {}",
-            o.tool,
-            o.args
-        );
+        assert!(!states_named(&o.args).iter().any(|s| e_state(*s)), "order at {h} aims at E: {} {}", o.tool, o.args);
     }
     // the guard passes the released armies
     assert!(blocked.iter().all(|b| b["group"] != "G0"), "{blocked:?}");
     // the freed armies are free: no division of A0/A1 is claimed by an operation
     let a = lane.mem.alloc.as_ref().expect("allocation");
-    let claimed = a
-        .task
-        .iter()
-        .filter(|(d, t)| {
-            d[1..].parse::<usize>().is_ok_and(|i| i < 48) && matches!(t, super::alloc::Task::Op(..))
-        })
-        .count();
+    let claimed = a.task.iter().filter(|(d, t)| d[1..].parse::<usize>().is_ok_and(|i| i < 48) && matches!(t, super::alloc::Task::Op(..))).count();
     assert_eq!(claimed, 0);
     // within seven game days at least half the freed divisions have orders to F's border
     let f_border: BTreeSet<u64> = (5..=8).collect();
     let mut to_f: BTreeSet<String> = BTreeSet::new();
     for (_, o) in &after {
-        if !states_named(&o.args)
-            .iter()
-            .any(|s| f_border.contains(s) || (1005..=1008).contains(s))
-        {
+        if !states_named(&o.args).iter().any(|s| f_border.contains(s) || (1005..=1008).contains(s)) {
             continue;
         }
         if let Some(ds) = o.args["divisions"].as_array() {
-            to_f.extend(
-                ds.iter()
-                    .filter_map(|x| x.as_str().map(str::to_string))
-                    .filter(|x| x[1..].parse::<usize>().is_ok_and(|i| i < 48)),
-            );
+            to_f.extend(ds.iter().filter_map(|x| x.as_str().map(str::to_string)).filter(|x| x[1..].parse::<usize>().is_ok_and(|i| i < 48)));
         } else if let Some(army) = o.args["army"].as_str() {
             if army == "A0" || army == "A1" {
                 let n: usize = army[1..].parse().unwrap();
@@ -237,11 +141,7 @@ fn a_capitulation_releases_its_plans_and_armies_to_the_front_in_need() {
         }
     }
     let tools: BTreeSet<String> = after.iter().map(|(_, o)| o.tool.clone()).collect();
-    assert!(
-        to_f.len() * 2 >= 48,
-        "{} of 48 freed divisions ordered to F's border; tools {tools:?}",
-        to_f.len()
-    );
+    assert!(to_f.len() * 2 >= 48, "{} of 48 freed divisions ordered to F's border; tools {tools:?}", to_f.len());
 }
 
 #[test]
@@ -257,23 +157,9 @@ fn no_operation_against_a_capitulated_enemy_restarts_in_a_year() {
         let hour = T0 + 24 + d * DAY;
         let r = lane.decide(&bed(hour, true, false), &plan, &[]);
         restarted.extend(
-            r.records
-                .iter()
-                .filter(|x| {
-                    x["kind"] == "operation_phase"
-                        && x["operation"] == "op_e"
-                        && x["chosen"] != "Release"
-                        && x["chosen"] != "Done"
-                })
-                .cloned(),
+            r.records.iter().filter(|x| x["kind"] == "operation_phase" && x["operation"] == "op_e" && x["chosen"] != "Release" && x["chosen"] != "Done").cloned(),
         );
-        assert!(
-            lane.mem
-                .ops
-                .iter()
-                .all(|o| !(o.enemies == ["E"] && o.owns())),
-            "day {d}: an operation against E owns armies"
-        );
+        assert!(lane.mem.ops.iter().all(|o| !(o.enemies == ["E"] && o.owns())), "day {d}: an operation against E owns armies");
     }
     assert!(restarted.is_empty(), "{restarted:?}");
 }

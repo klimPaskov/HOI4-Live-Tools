@@ -693,11 +693,7 @@ mod tests {
         let t = Temp::new();
         let mut first = t.open();
         let second = ControllerEpoch::open(&t.path(), epoch('a'), &context(), false);
-        assert_eq!(
-            error(second).code,
-            "plan_busy",
-            "a second guard cannot bind while the first stands"
-        );
+        assert_eq!(error(second).code, "plan_busy", "a second guard cannot bind while the first stands");
         let mut later = context();
         later.date_raw = DATE + 1;
         first.observe(&epoch('a'), &later).unwrap();
@@ -748,12 +744,7 @@ mod tests {
         let t = Temp::new();
         let mut guard = t.open();
         let game = epoch('a').game;
-        assert_eq!(
-            guard
-                .rebase_after_load(&game, &context(), &"c".repeat(32))
-                .unwrap(),
-            None
-        );
+        assert_eq!(guard.rebase_after_load(&game, &context(), &"c".repeat(32)).unwrap(), None);
         // forward: another playthrough at a later date
         let mut later = context();
         later.playthrough_id = "11bbccdd-1122-4344-8566-778899aabbcc".into();
@@ -763,25 +754,16 @@ mod tests {
             .unwrap()
             .expect("rebased");
         assert!(moved.campaign.ends_with(&later.playthrough_id));
-        guard
-            .observe(&moved, &later)
-            .expect("the loaded game is now the controller's");
+        guard.observe(&moved, &later).expect("the loaded game is now the controller's");
         // backward: the first playthrough again, earlier
         let mut other = game.clone();
         other.pid += 1;
-        assert_eq!(
-            guard
-                .rebase_after_load(&other, &context(), &"d".repeat(32))
-                .unwrap(),
-            None
-        );
+        assert_eq!(guard.rebase_after_load(&other, &context(), &"d".repeat(32)).unwrap(), None);
         let back = guard
             .rebase_after_load(&game, &context(), &"d".repeat(32))
             .unwrap()
             .expect("rebased back");
-        guard
-            .observe(&back, &context())
-            .expect("observed after the backward load");
+        guard.observe(&back, &context()).expect("observed after the backward load");
         assert!(fs::read_dir(t.0.join("loads")).unwrap().count() >= 1);
     }
 

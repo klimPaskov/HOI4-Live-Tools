@@ -25,12 +25,7 @@ pub struct LayoutParams {
 
 impl Default for LayoutParams {
     fn default() -> Self {
-        LayoutParams {
-            creates_per_day: 2,
-            divisions_per_army: 24,
-            recreate_days: 7.0,
-            keep_planned_armies: true,
-        }
+        LayoutParams { creates_per_day: 2, divisions_per_army: 24, recreate_days: 7.0, keep_planned_armies: true }
     }
 }
 
@@ -39,18 +34,10 @@ impl LayoutParams {
         let d = LayoutParams::default();
         let l = &plan["units"]["layout"];
         LayoutParams {
-            creates_per_day: l["creates_per_day"]
-                .as_u64()
-                .map_or(d.creates_per_day, |v| v as usize),
-            divisions_per_army: l["divisions_per_army"]
-                .as_u64()
-                .map_or(d.divisions_per_army, |v| (v as usize).max(1)),
-            recreate_days: l["recreate_days"]
-                .as_f64()
-                .map_or(d.recreate_days, |v| v.max(0.0)),
-            keep_planned_armies: l["keep_planned_armies"]
-                .as_bool()
-                .unwrap_or(d.keep_planned_armies),
+            creates_per_day: l["creates_per_day"].as_u64().map_or(d.creates_per_day, |v| v as usize),
+            divisions_per_army: l["divisions_per_army"].as_u64().map_or(d.divisions_per_army, |v| (v as usize).max(1)),
+            recreate_days: l["recreate_days"].as_f64().map_or(d.recreate_days, |v| v.max(0.0)),
+            keep_planned_armies: l["keep_planned_armies"].as_bool().unwrap_or(d.keep_planned_armies),
         }
     }
     /// the settle of a creation in game hours
@@ -75,9 +62,7 @@ pub enum Fold {
 
 /// An army whose battle plan is drawn or executing.
 pub fn planned(w: &World, army: &str) -> bool {
-    w.army_index
-        .get(army)
-        .is_some_and(|i| w.armies[*i].executing || !w.armies[*i].orders.is_empty())
+    w.army_index.get(army).is_some_and(|i| w.armies[*i].executing || !w.armies[*i].orders.is_empty())
 }
 
 /// The armies the own divisions need at the planned army size (at least one when any stands).
@@ -90,12 +75,7 @@ pub fn armies_wanted(w: &World, p: &LayoutParams) -> usize {
 
 /// The folds of this pass. `unsettled` is the creations posted and not yet seen in the read
 /// (they count as armies), `created_today` the creations posted in the last game day.
-pub fn unassigned(
-    w: &World,
-    p: &LayoutParams,
-    unsettled: usize,
-    created_today: usize,
-) -> Vec<Fold> {
+pub fn unassigned(w: &World, p: &LayoutParams, unsettled: usize, created_today: usize) -> Vec<Fold> {
     let mut states = super::theatre::unassigned_states(w);
     // the biggest stacks first: an army is formed where most divisions wait
     states.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -105,39 +85,20 @@ pub fn unassigned(
     let mut out = Vec::new();
     let mut joined: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for (state, n) in states {
-        if w.armies
-            .iter()
-            .any(|a| a.states.contains_key(&state) && !a.divs.is_empty())
-        {
+        if w.armies.iter().any(|a| a.states.contains_key(&state) && !a.divs.is_empty()) {
             out.push(Fold::Assign(state));
             continue;
         }
         let complete = standing + unsettled + creates >= wanted;
         if complete || created_today + creates >= p.creates_per_day {
-            let cap = |a: &super::world::Army| {
-                if a.limit > 0 {
-                    a.limit as usize
-                } else {
-                    p.divisions_per_army
-                }
-            };
+            let cap = |a: &super::world::Army| if a.limit > 0 { a.limit as usize } else { p.divisions_per_army };
             let best = w
                 .armies
                 .iter()
                 .filter(|a| !a.divs.is_empty())
-                .map(|a| {
-                    (
-                        a,
-                        cap(a).saturating_sub(a.divs.len() + *joined.get(&a.name).unwrap_or(&0)),
-                    )
-                })
+                .map(|a| (a, cap(a).saturating_sub(a.divs.len() + *joined.get(&a.name).unwrap_or(&0))))
                 .filter(|(_, room)| *room > 0)
-                .max_by(|(a, ra), (b, rb)| {
-                    (!planned(w, &a.name))
-                        .cmp(&!planned(w, &b.name))
-                        .then(ra.cmp(rb))
-                        .then(b.name.cmp(&a.name))
-                });
+                .max_by(|(a, ra), (b, rb)| (!planned(w, &a.name)).cmp(&!planned(w, &b.name)).then(ra.cmp(rb)).then(b.name.cmp(&a.name)));
             if let Some((army, _)) = best {
                 *joined.entry(army.name.clone()).or_default() += n;
                 out.push(Fold::Join(state, army.name.clone()));
@@ -145,14 +106,7 @@ pub fn unassigned(
                 out.push(Fold::Wait(state, format!("the layout is complete ({} armies for {} divisions at {} an army) and no army has room",
                     standing + unsettled + creates, w.divs.len(), p.divisions_per_army)));
             } else {
-                out.push(Fold::Wait(
-                    state,
-                    format!(
-                        "{} army creations today already (bound {})",
-                        created_today + creates,
-                        p.creates_per_day
-                    ),
-                ));
+                out.push(Fold::Wait(state, format!("{} army creations today already (bound {})", created_today + creates, p.creates_per_day)));
             }
         } else {
             creates += 1;
@@ -174,30 +128,17 @@ mod tests {
         for (k, n) in stacks.iter().enumerate() {
             for j in 0..*n {
                 let i = w.divs.len();
-                w.divs.push(Div {
-                    id: format!("u{k}-{j}"),
-                    state: Some(k as u32 + 1),
-                    ..Default::default()
-                });
+                w.divs.push(Div { id: format!("u{k}-{j}"), state: Some(k as u32 + 1), ..Default::default() });
                 w.div_index.insert(w.divs[i].id.clone(), i);
                 w.unassigned.insert(i);
             }
         }
         for a in 0..armies {
             let name = format!("A{a}");
-            let mut army = Army {
-                name: name.clone(),
-                limit: 24,
-                ..Default::default()
-            };
+            let mut army = Army { name: name.clone(), limit: 24, ..Default::default() };
             for j in 0..per {
                 let i = w.divs.len();
-                w.divs.push(Div {
-                    id: format!("{name}-{j}"),
-                    army: Some(name.clone()),
-                    state: Some(100 + a as u32),
-                    ..Default::default()
-                });
+                w.divs.push(Div { id: format!("{name}-{j}"), army: Some(name.clone()), state: Some(100 + a as u32), ..Default::default() });
                 army.divs.push(i);
             }
             army.states.insert(100 + a as u32, per as u32);
@@ -258,28 +199,14 @@ mod tests {
             let n = creates(&unassigned(&w, &p, sent.len(), today));
             sent.extend(std::iter::repeat_n(hour, n));
         }
-        assert!(
-            sent.len() <= missing,
-            "{} creations for {missing} missing armies",
-            sent.len()
-        );
+        assert!(sent.len() <= missing, "{} creations for {missing} missing armies", sent.len());
         assert!(planned(&w, "A0"));
     }
 
     #[test]
     fn plan_keys_set_the_bounds() {
-        let p = LayoutParams::from_plan(
-            &json!({"units": {"layout": {"creates_per_day": 0, "divisions_per_army": 12, "recreate_days": 2, "keep_planned_armies": false}}}),
-        );
-        assert_eq!(
-            (
-                p.creates_per_day,
-                p.divisions_per_army,
-                p.recreate_hours(),
-                p.keep_planned_armies
-            ),
-            (0, 12, 48, false)
-        );
+        let p = LayoutParams::from_plan(&json!({"units": {"layout": {"creates_per_day": 0, "divisions_per_army": 12, "recreate_days": 2, "keep_planned_armies": false}}}));
+        assert_eq!((p.creates_per_day, p.divisions_per_army, p.recreate_hours(), p.keep_planned_armies), (0, 12, 48, false));
         assert_eq!(creates(&unassigned(&world(&[5], 0, 0), &p, 0, 0)), 0);
         assert_eq!(LayoutParams::from_plan(&json!({})), LayoutParams::default());
     }

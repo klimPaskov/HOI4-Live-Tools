@@ -151,12 +151,7 @@ fn persistent_opening_animation_past_the_deadline_closes_unconfirmed_without_rep
     assert_eq!(e.code, "action_unconfirmed");
     // every read after the dispatch sees the animation: the least number of reads, then closed
     let rejected = crate::stage_settle::MIN_READS;
-    assert!(
-        e.message
-            .contains(&format!("rejected_open_reads={rejected}")),
-        "{}",
-        e.message
-    );
+    assert!(e.message.contains(&format!("rejected_open_reads={rejected}")), "{}", e.message);
     assert!(
         e.message
             .contains("root=research_panel; transitions=[1, 0]"),

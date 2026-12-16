@@ -121,25 +121,14 @@ struct Score {
 
 impl Score {
     fn new(bias: f64) -> Score {
-        Score {
-            z: bias,
-            ev: vec![Evidence {
-                fact: "bias".into(),
-                value: 1.0,
-                weight: bias,
-            }],
-        }
+        Score { z: bias, ev: vec![Evidence { fact: "bias".into(), value: 1.0, weight: bias }] }
     }
     fn add(&mut self, fact: impl Into<String>, value: f64, weight: f64) {
         if value == 0.0 {
             return;
         }
         self.z += weight * value;
-        self.ev.push(Evidence {
-            fact: fact.into(),
-            value,
-            weight: weight * value,
-        });
+        self.ev.push(Evidence { fact: fact.into(), value, weight: weight * value });
     }
     fn p(&self) -> f64 {
         sigmoid(self.z)
@@ -153,14 +142,7 @@ pub struct Ctx<'a> {
     pub priors: &'a Learner,
 }
 
-fn intent(
-    kind: IntentKind,
-    actor: &str,
-    target: String,
-    s: Score,
-    horizon: Hour,
-    states: Vec<StateId>,
-) -> Intent {
+fn intent(kind: IntentKind, actor: &str, target: String, s: Score, horizon: Hour, states: Vec<StateId>) -> Intent {
     Intent {
         id: format!("{}:{}:{}", kind.name(), actor, target),
         kind,
@@ -196,11 +178,7 @@ pub fn attacks(c: &Ctx, segs: &[SegmentForce]) -> Vec<Intent> {
         .air
         .iter()
         .filter(|a| a.enemy + a.own > 0.0)
-        .flat_map(|a| {
-            a.states
-                .iter()
-                .map(move |s| (*s, a.enemy / (a.enemy + a.own)))
-        })
+        .flat_map(|a| a.states.iter().map(move |s| (*s, a.enemy / (a.enemy + a.own))))
         .collect();
     let mut out = Vec::new();
     for s in segs.iter().filter(|s| s.relation_war) {
@@ -230,27 +208,11 @@ pub fn attacks(c: &Ctx, segs: &[SegmentForce]) -> Vec<Intent> {
                 }
             }
         }
-        if let Some(a) = s
-            .enemy_states
-            .iter()
-            .chain(std::iter::once(&s.own_state))
-            .find_map(|x| air_share.get(x))
-        {
+        if let Some(a) = s.enemy_states.iter().chain(std::iter::once(&s.own_state)).find_map(|x| air_share.get(x)) {
             sc.add("enemy_air_share_minus_half", (a - 0.5) * 2.0, W_AIR);
         }
-        let horizon = if empty && enemy > 0.0 {
-            72
-        } else {
-            c.params.horizon_h
-        };
-        let mut i = intent(
-            IntentKind::Attack,
-            &s.tag,
-            s.key.clone(),
-            sc,
-            horizon,
-            vec![s.own_state],
-        );
+        let horizon = if empty && enemy > 0.0 { 72 } else { c.params.horizon_h };
+        let mut i = intent(IntentKind::Attack, &s.tag, s.key.clone(), sc, horizon, vec![s.own_state]);
         i.ratio = ratio;
         i.empty = empty;
         out.push(i);
@@ -275,36 +237,21 @@ pub fn daily(c: &Ctx, segs: &[SegmentForce], forces: &[EnemyForce]) -> Vec<Inten
 pub fn through_neutral(c: &Ctx) -> Vec<Intent> {
     let v = c.view;
     let mut out = Vec::new();
-    for b in v
-        .borders
-        .iter()
-        .filter(|b| !b.hostile && !v.hostile.contains(&b.tag))
-    {
+    for b in v.borders.iter().filter(|b| !b.hostile && !v.hostile.contains(&b.tag)) {
         let foreign = b.hostile_divs.unwrap_or(0.0);
-        let guarantors: Vec<Tag> = v
-            .guarantors_of(&b.tag)
-            .into_iter()
-            .filter(|g| v.enemies.contains(g))
-            .collect();
+        let guarantors: Vec<Tag> = v.guarantors_of(&b.tag).into_iter().filter(|g| v.enemies.contains(g)).collect();
         if foreign <= 0.0 && guarantors.is_empty() {
             continue;
         }
         let mut sc = Score::new(-2.5);
-        sc.add(
-            "enemy_divisions_in_neutral_border_states_ln1p",
-            foreign.ln_1p(),
-            1.5,
-        );
+        sc.add("enemy_divisions_in_neutral_border_states_ln1p", foreign.ln_1p(), 1.5);
         if !guarantors.is_empty() {
             sc.add("neutral_guaranteed_by_an_enemy", 1.0, 1.0);
         }
         if v.war_goals.contains(&b.tag) {
             sc.add("our_war_goal_on_the_neutral", 1.0, 0.5);
         }
-        let actor = guarantors
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "*".to_string());
+        let actor = guarantors.first().cloned().unwrap_or_else(|| "*".to_string());
         out.push(intent(
             IntentKind::ThroughNeutral,
             &actor,
@@ -343,10 +290,7 @@ pub fn naval_invasions(c: &Ctx) -> Vec<Intent> {
             continue;
         }
         // the actor: the enemy whose ships are seen, else any enemy at war (sea dominance is per side)
-        let actor = fleets
-            .first()
-            .map(|f| f.tag.clone())
-            .unwrap_or_else(|| "*".into());
+        let actor = fleets.first().map(|f| f.tag.clone()).unwrap_or_else(|| "*".into());
         let mut sc = Score::new(-5.0);
         sc.add("enemy_sea_dominance_share", dom, 2.0);
         let empty = v.own(coast.state) <= 0.0;
@@ -365,36 +309,18 @@ pub fn naval_invasions(c: &Ctx) -> Vec<Intent> {
         if ships > 0.0 {
             sc.add("enemy_fleet_seen", 1.0, 0.8);
         }
-        let tag_for_hist = if actor == "*" {
-            None
-        } else {
-            Some(actor.as_str())
-        };
+        let tag_for_hist = if actor == "*" { None } else { Some(actor.as_str()) };
         if let Some(t) = tag_for_hist.and_then(|t| c.priors.tendency(t)) {
             if t.landings.n > 0 && empty {
-                sc.add(
-                    "lands_on_empty_coasts",
-                    t.landings.on_empty as f64 / t.landings.n as f64,
-                    1.0,
-                );
+                sc.add("lands_on_empty_coasts", t.landings.on_empty as f64 / t.landings.n as f64, 1.0);
             }
         }
         let script = match tag_for_hist {
-            Some(t) => c.priors.script_toward(
-                t,
-                &["invade", "naval_invasion_focus", "invasion_unit_request"],
-                &v.player,
-            ),
+            Some(t) => c.priors.script_toward(t, &["invade", "naval_invasion_focus", "invasion_unit_request"], &v.player),
             None => v
                 .enemies
                 .iter()
-                .map(|t| {
-                    c.priors.script_toward(
-                        t,
-                        &["invade", "naval_invasion_focus", "invasion_unit_request"],
-                        &v.player,
-                    )
-                })
+                .map(|t| c.priors.script_toward(t, &["invade", "naval_invasion_focus", "invasion_unit_request"], &v.player))
                 .fold(0.0, f64::max),
         };
         if script > 0.0 {
@@ -436,17 +362,7 @@ pub fn declarations_and_joins(c: &Ctx) -> Vec<Intent> {
     let first_seen_enemy: BTreeMap<&Tag, Hour> = v
         .enemies
         .iter()
-        .map(|e| {
-            (
-                e,
-                c.mem
-                    .obs
-                    .iter()
-                    .find(|o| o.enemies.contains(e))
-                    .map(|o| o.hour)
-                    .unwrap_or(v.hour),
-            )
-        })
+        .map(|e| (e, c.mem.obs.iter().find(|o| o.enemies.contains(e)).map(|o| o.hour).unwrap_or(v.hour)))
         .collect();
     let mut out = Vec::new();
     for t in cands {
@@ -458,11 +374,7 @@ pub fn declarations_and_joins(c: &Ctx) -> Vec<Intent> {
         }
         // join: bound to someone already at war with us
         let faction = v.faction_of(&t);
-        let faction_enemy: Vec<&Tag> = v
-            .enemies
-            .iter()
-            .filter(|e| faction.is_some() && v.faction_of(e) == faction)
-            .collect();
+        let faction_enemy: Vec<&Tag> = v.enemies.iter().filter(|e| faction.is_some() && v.faction_of(e) == faction).collect();
         let guarantees_victim: Vec<Tag> = v
             .relations
             .iter()
@@ -479,11 +391,7 @@ pub fn declarations_and_joins(c: &Ctx) -> Vec<Intent> {
             }
             if let Some(tn) = c.priors.tendency(&t) {
                 if tn.joins.opportunities > 0 {
-                    sc.add(
-                        "learned_join_rate_minus_half",
-                        tn.joins.joined as f64 / tn.joins.opportunities as f64 - 0.5,
-                        2.0,
-                    );
+                    sc.add("learned_join_rate_minus_half", tn.joins.joined as f64 / tn.joins.opportunities as f64 - 0.5, 2.0);
                 }
             }
             // a country that has stayed out a month after the war began is choosing to stay out
@@ -498,28 +406,11 @@ pub fn declarations_and_joins(c: &Ctx) -> Vec<Intent> {
             if v.hour - started > 24 * 30 {
                 sc.add("stayed_out_30_days", 1.0, -2.0);
             }
-            out.push(intent(
-                IntentKind::Join,
-                &t,
-                format!("country:{t}"),
-                sc,
-                c.params.horizon_h,
-                Vec::new(),
-            ));
+            out.push(intent(IntentKind::Join, &t, format!("country:{t}"), sc, c.params.horizon_h, Vec::new()));
             continue;
         }
         // declaration
-        let script = c.priors.script_toward(
-            &t,
-            &[
-                "declare_war",
-                "prepare_for_war",
-                "antagonize",
-                "conquer",
-                "invade",
-            ],
-            me,
-        );
+        let script = c.priors.script_toward(&t, &["declare_war", "prepare_for_war", "antagonize", "conquer", "invade"], me);
         let border = v.borders.iter().find(|b| b.tag == t);
         let massing = border.and_then(|b| b.neighbour_divs).map(|n| {
             let own = border.map(|b| b.own_divs).unwrap_or(0.0);
@@ -528,10 +419,7 @@ pub fn declarations_and_joins(c: &Ctx) -> Vec<Intent> {
         let focus_names_us = v
             .focus
             .get(&t)
-            .map(|fs| {
-                fs.iter()
-                    .any(|f| f.to_ascii_uppercase().contains(&me.to_ascii_uppercase()))
-            })
+            .map(|fs| fs.iter().any(|f| f.to_ascii_uppercase().contains(&me.to_ascii_uppercase())))
             .unwrap_or(false);
         if script <= 0.0 && massing.unwrap_or(0.0) <= 0.0 && !focus_names_us {
             continue;
@@ -549,14 +437,7 @@ pub fn declarations_and_joins(c: &Ctx) -> Vec<Intent> {
         if let Some(wt) = v.world_tension {
             sc.add("world_tension_minus_half", wt - 0.5, 1.5);
         }
-        out.push(intent(
-            IntentKind::Declare,
-            &t,
-            format!("country:{t}"),
-            sc,
-            24 * 30,
-            Vec::new(),
-        ));
+        out.push(intent(IntentKind::Declare, &t, format!("country:{t}"), sc, 24 * 30, Vec::new()));
     }
     out
 }
@@ -580,29 +461,14 @@ pub fn counter_attacks(c: &Ctx, segs: &[SegmentForce]) -> Vec<Intent> {
         }
         let own = v.own(st);
         let mut sc = Score::new(-2.0);
-        sc.add(
-            "enemy_vs_own_ln_ratio",
-            ((enemy + 0.5) / (own + 0.5)).ln(),
-            1.0,
-        );
+        sc.add("enemy_vs_own_ln_ratio", ((enemy + 0.5) / (own + 0.5)).ln(), 1.0);
         if let Some(o) = v.own_org.get(&st) {
             sc.add("own_org_deficit", 1.0 - o.clamp(0.0, 1.0), 2.0);
         }
-        if c.mem
-            .obs
-            .iter()
-            .any(|o| o.hour >= now - 72 && o.attacked.contains(&st))
-        {
+        if c.mem.obs.iter().any(|o| o.hour >= now - 72 && o.attacked.contains(&st)) {
             sc.add("enemy_attacking_here_72h", 1.0, 1.5);
         }
-        let mut i = intent(
-            IntentKind::CounterAttack,
-            &tag,
-            format!("advance:{st}"),
-            sc,
-            72,
-            vec![st],
-        );
+        let mut i = intent(IntentKind::CounterAttack, &tag, format!("advance:{st}"), sc, 72, vec![st]);
         i.ratio = (enemy + 0.5) / (own + 0.5);
         out.push(i);
     }
@@ -614,9 +480,7 @@ pub fn counter_attacks(c: &Ctx, segs: &[SegmentForce]) -> Vec<Intent> {
 pub fn collapses(c: &Ctx, forces: &[EnemyForce]) -> Vec<Intent> {
     let v = c.view;
     let now = v.hour;
-    let Some(week) = c.mem.oldest_within(now, 24 * 7) else {
-        return Vec::new();
-    };
+    let Some(week) = c.mem.oldest_within(now, 24 * 7) else { return Vec::new() };
     let mut out = Vec::new();
     for f in forces.iter().filter(|f| v.enemies.contains(&f.tag)) {
         let then = week.seen_by_tag.get(&f.tag).copied().unwrap_or(0.0);
@@ -626,20 +490,9 @@ pub fn collapses(c: &Ctx, forces: &[EnemyForce]) -> Vec<Intent> {
         let mut sc = Score::new(-2.5);
         let drop = ((then - f.seen) / then.max(1.0)).clamp(-1.0, 1.0);
         sc.add("seen_force_drop_7d", drop, 2.0);
-        let (won, all) = c
-            .mem
-            .obs
-            .iter()
-            .filter(|o| o.hour >= now - 72)
-            .fold((0u32, 0u32), |a, o| {
-                (a.0 + o.battles_won.0, a.1 + o.battles_won.1)
-            });
+        let (won, all) = c.mem.obs.iter().filter(|o| o.hour >= now - 72).fold((0u32, 0u32), |a, o| (a.0 + o.battles_won.0, a.1 + o.battles_won.1));
         if all > 0 {
-            sc.add(
-                "battles_won_share_minus_half",
-                won as f64 / all as f64 - 0.5,
-                2.0,
-            );
+            sc.add("battles_won_share_minus_half", won as f64 / all as f64 - 0.5, 2.0);
         }
         if let Some(o) = c.mem.latest().and_then(|o| o.enemy_org.get(&f.tag)) {
             let share = if *o > 1.5 { (o / 60.0).min(1.0) } else { *o };
@@ -647,27 +500,12 @@ pub fn collapses(c: &Ctx, forces: &[EnemyForce]) -> Vec<Intent> {
         }
         if let Some((theirs, ours)) = v.casualties.get(&f.tag) {
             if *theirs > 0.0 && *ours > 0.0 {
-                sc.add(
-                    "casualty_ln_ratio",
-                    (theirs / ours).ln().clamp(-2.0, 2.0),
-                    0.5,
-                );
+                sc.add("casualty_ln_ratio", (theirs / ours).ln().clamp(-2.0, 2.0), 0.5);
             }
         }
-        let gained = week
-            .enemy_held
-            .iter()
-            .filter(|(s, t)| **t == f.tag && v.is_own(**s))
-            .count();
+        let gained = week.enemy_held.iter().filter(|(s, t)| **t == f.tag && v.is_own(**s)).count();
         sc.add("states_taken_from_it_7d", gained.min(6) as f64, 0.3);
-        out.push(intent(
-            IntentKind::Collapse,
-            &f.tag,
-            format!("country:{}", f.tag),
-            sc,
-            c.params.horizon_h,
-            Vec::new(),
-        ));
+        out.push(intent(IntentKind::Collapse, &f.tag, format!("country:{}", f.tag), sc, c.params.horizon_h, Vec::new()));
     }
     out
 }
@@ -677,11 +515,7 @@ pub fn capitulations(c: &Ctx) -> Vec<Intent> {
     let v = c.view;
     let now = v.hour;
     let horizon = 24 * 30;
-    let mut rows: Vec<(Tag, f64, f64)> = v
-        .surrender
-        .iter()
-        .map(|(t, (s, l))| (t.clone(), *s, *l))
-        .collect();
+    let mut rows: Vec<(Tag, f64, f64)> = v.surrender.iter().map(|(t, (s, l))| (t.clone(), *s, *l)).collect();
     if let Some((s, l)) = v.own_surrender {
         rows.push((v.player.clone(), s, l));
     }
@@ -700,16 +534,8 @@ pub fn capitulations(c: &Ctx) -> Vec<Intent> {
                 let rate = (s - x) / (now - h) as f64;
                 let eta = (lim - s).max(0.0) / rate;
                 sc = Score::new(0.0);
-                sc.add(
-                    "eta_margin_share",
-                    (horizon as f64 - eta) / (0.25 * horizon as f64),
-                    1.0,
-                );
-                sc.ev.push(Evidence {
-                    fact: "eta_h".into(),
-                    value: eta,
-                    weight: 0.0,
-                });
+                sc.add("eta_margin_share", (horizon as f64 - eta) / (0.25 * horizon as f64), 1.0);
+                sc.ev.push(Evidence { fact: "eta_h".into(), value: eta, weight: 0.0 });
             }
             _ => {
                 sc = Score::new(-9.0);
@@ -719,14 +545,7 @@ pub fn capitulations(c: &Ctx) -> Vec<Intent> {
         if s <= 0.0 {
             continue;
         }
-        out.push(intent(
-            IntentKind::Capitulation,
-            &t,
-            format!("country:{t}"),
-            sc,
-            horizon,
-            Vec::new(),
-        ));
+        out.push(intent(IntentKind::Capitulation, &t, format!("country:{t}"), sc, horizon, Vec::new()));
     }
     out
 }
@@ -753,11 +572,7 @@ pub fn joins_if_declared(v: &View, p: &Params, l: &Learner, target: &str) -> Joi
         if t == v.player || t == target || t.is_empty() {
             return;
         }
-        let e = m.entry(t.to_string()).or_insert(JoinRisk {
-            tag: t.to_string(),
-            p: 0.0,
-            why: Vec::new(),
-        });
+        let e = m.entry(t.to_string()).or_insert(JoinRisk { tag: t.to_string(), p: 0.0, why: Vec::new() });
         e.p = e.p.max(p);
         e.why.push(why);
     };
@@ -767,36 +582,17 @@ pub fn joins_if_declared(v: &View, p: &Params, l: &Learner, target: &str) -> Joi
     }
     if let Some(f) = v.faction_of(target) {
         for x in v.faction_members(&f) {
-            put(
-                &mut m,
-                &x,
-                l.join_rate("faction").unwrap_or(p.p_faction_joins),
-                format!("{f} with {target}"),
-            );
+            put(&mut m, &x, l.join_rate("faction").unwrap_or(p.p_faction_joins), format!("{f} with {target}"));
         }
     }
-    for r in v
-        .relations
-        .iter()
-        .filter(|r| r.kind == "subject" && r.to == target)
-    {
+    for r in v.relations.iter().filter(|r| r.kind == "subject" && r.to == target) {
         put(&mut m, &r.from, 0.95, format!("overlord of {target}"));
     }
     for (t, val) in l.scripts_protecting(target) {
-        put(
-            &mut m,
-            &t,
-            (val / 200.0).clamp(0.0, 0.6),
-            format!("ai script protects {target} ({val})"),
-        );
+        put(&mut m, &t, (val / 200.0).clamp(0.0, 0.6), format!("ai script protects {target} ({val})"));
     }
     for (t, n, of) in l.joined_with(target) {
-        put(
-            &mut m,
-            &t,
-            (n as f64 / of.max(1) as f64).min(0.95),
-            format!("joined {target}'s war in {n} of {of} runs"),
-        );
+        put(&mut m, &t, (n as f64 / of.max(1) as f64).min(0.95), format!("joined {target}'s war in {n} of {of} runs"));
     }
     let mut joiners: Vec<JoinRisk> = m.into_values().collect();
     joiners.sort_by(|a, b| b.p.partial_cmp(&a.p).unwrap_or(std::cmp::Ordering::Equal));

@@ -2258,31 +2258,14 @@ fn j2o_a_role_of_a_far_operation_is_no_open_role() {
 /// events as a lane's extra read.
 fn publish_picture(run: &str, hour: GameHour) {
     use crate::exec_core::{Picture, Section};
-    let mut pic = Picture {
-        hour,
-        ..Default::default()
-    };
-    let section = |body: Value| Section {
-        counter: 1,
-        body: std::sync::Arc::new(body),
-        hour,
-        error: None,
-    };
-    pic.sections.insert(
-        "armies".into(),
-        section(json!({"armies": [{"army": "from the picture"}]})),
-    );
-    pic.sections.insert(
-        "wars".into(),
-        section(json!({"wars": [], "from": "picture"})),
-    );
+    let mut pic = Picture { hour, ..Default::default() };
+    let section = |body: Value| Section { counter: 1, body: std::sync::Arc::new(body), hour, error: None };
+    pic.sections.insert("armies".into(), section(json!({"armies": [{"army": "from the picture"}]})));
+    pic.sections.insert("wars".into(), section(json!({"wars": [], "from": "picture"})));
     // a section the read failed: never served
     pic.sections.insert(
         "battles".into(),
-        Section {
-            error: Some("torn_read".into()),
-            ..section(Value::Null)
-        },
+        Section { error: Some("torn_read".into()), ..section(Value::Null) },
     );
     pic.extra.insert(
         crate::exec_core::extra_key("hoi4_events", &json!({})),
@@ -2316,23 +2299,12 @@ fn the_tick_reads_armies_wars_and_events_from_the_cores_picture_of_the_hour() {
     let game = Game::new(true);
     let reads = tick_reads(&game, Some(run));
     let before = tick_read_counts()["from_picture"].as_u64().unwrap();
-    let armies = reads
-        .call("hoi4_armies", &json!({"threat": false}))
-        .unwrap();
+    let armies = reads.call("hoi4_armies", &json!({"threat": false})).unwrap();
     assert_eq!(armies["armies"][0]["army"], "from the picture");
-    assert_eq!(
-        reads.call("hoi4_wars", &json!({})).unwrap()["from"],
-        "picture"
-    );
-    assert_eq!(
-        reads.call("hoi4_events", &json!({})).unwrap()["from"],
-        "picture"
-    );
+    assert_eq!(reads.call("hoi4_wars", &json!({})).unwrap()["from"], "picture");
+    assert_eq!(reads.call("hoi4_events", &json!({})).unwrap()["from"], "picture");
     assert_eq!(game.calls.borrow().len(), 0, "{:?}", game.calls.borrow());
-    assert_eq!(
-        tick_read_counts()["from_picture"].as_u64().unwrap(),
-        before + 3
-    );
+    assert_eq!(tick_read_counts()["from_picture"].as_u64().unwrap(), before + 3);
     // other arguments are another read (threat), a read the picture lacks comes from the game
     reads.call("hoi4_armies", &json!({})).unwrap();
     reads.call("hoi4_decisions_state", &json!({})).unwrap();
@@ -2345,49 +2317,32 @@ fn the_tick_reads_armies_wars_and_events_from_the_cores_picture_of_the_hour() {
     // next picture does
     let game = Game::new(true);
     let reads = tick_reads(&game, Some(run));
-    reads
-        .call("hoi4_decision_take", &json!({"request_id": "d"}))
-        .unwrap();
+    reads.call("hoi4_decision_take", &json!({"request_id": "d"})).unwrap();
     reads.call("hoi4_wars", &json!({})).unwrap();
     assert_eq!(game.count("hoi4_wars"), 1, "the picture predates the order");
     std::thread::sleep(std::time::Duration::from_millis(2));
     publish_picture(run, START + 2);
     let reads2 = tick_reads(&game, Some(run));
     *reads2.stale_at.borrow_mut() = reads.stale_at.borrow().clone();
-    assert_eq!(
-        reads2.call("hoi4_wars", &json!({})).unwrap()["from"],
-        "picture"
-    );
+    assert_eq!(reads2.call("hoi4_wars", &json!({})).unwrap()["from"], "picture");
     assert_eq!(game.count("hoi4_wars"), 1);
     // an order that leaves them (research) keeps the picture
     let game = Game::new(true);
     let reads = tick_reads(&game, Some(run));
-    reads
-        .call("hoi4_research_start", &json!({"request_id": "r"}))
-        .unwrap();
-    reads
-        .call("hoi4_armies", &json!({"threat": false}))
-        .unwrap();
+    reads.call("hoi4_research_start", &json!({"request_id": "r"})).unwrap();
+    reads.call("hoi4_armies", &json!({"threat": false})).unwrap();
     assert_eq!(game.count("hoi4_armies"), 0);
 
     // a picture older than the hours the tick shares its own reads at, an unknown clock, or no
     // core: from the game
     TICK_HOUR.with(|c| c.set(Some(START + 2 + READ_SHARE_HOURS)));
     let game = Game::new(true);
-    tick_reads(&game, Some(run))
-        .call("hoi4_wars", &json!({}))
-        .unwrap();
+    tick_reads(&game, Some(run)).call("hoi4_wars", &json!({})).unwrap();
     TICK_HOUR.with(|c| c.set(None));
-    tick_reads(&game, Some(run))
-        .call("hoi4_wars", &json!({}))
-        .unwrap();
+    tick_reads(&game, Some(run)).call("hoi4_wars", &json!({})).unwrap();
     TICK_HOUR.with(|c| c.set(Some(START + 2)));
-    tick_reads(&game, None)
-        .call("hoi4_wars", &json!({}))
-        .unwrap();
-    tick_reads(&game, Some("another-run"))
-        .call("hoi4_wars", &json!({}))
-        .unwrap();
+    tick_reads(&game, None).call("hoi4_wars", &json!({})).unwrap();
+    tick_reads(&game, Some("another-run")).call("hoi4_wars", &json!({})).unwrap();
     assert_eq!(game.count("hoi4_wars"), 4);
     TICK_HOUR.with(|c| c.set(None));
 }
@@ -2399,15 +2354,11 @@ struct Busy {
 }
 impl Tools for Busy {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
-        self.calls
-            .borrow_mut()
-            .push((name.to_string(), args.clone()));
+        self.calls.borrow_mut().push((name.to_string(), args.clone()));
         if args.get("request_id").is_some() {
             return match self.code.get() {
                 Some(code) => Err(Error::new(code, "the input is taken")),
-                None => Ok(
-                    json!({"receipt": {"status": "Verified"}, "in_process": {"backend": "inprocess"}}),
-                ),
+                None => Ok(json!({"receipt": {"status": "Verified"}, "in_process": {"backend": "inprocess"}})),
             };
         }
         Ok(json!({}))
@@ -2424,58 +2375,26 @@ fn a_due_dated_row_takes_the_first_lane_turn_and_a_blocked_turn_does_not_count()
         {"id": "dip_undated", "action": "invite_to_faction", "target": "ZZD", "when": "date >= 1939.4.16"}]});
     let now = date_hour("1939.8.20").unwrap();
     let rows = lane_dated_rows(&plan, "diplomacy");
-    assert_eq!(
-        rows.len(),
-        1,
-        "only the row with a route date is dated: {rows:?}"
-    );
+    assert_eq!(rows.len(), 1, "only the row with a route date is dated: {rows:?}");
     let declare = json!({"diplomacy": [{"id": "d", "action": "declare", "target": "ZZE", "when": "date >= 1940.5.10"}]});
-    assert_eq!(
-        lane_dated_rows(&declare, "diplomacy").len(),
-        1,
-        "a declaration is dated by a date in its condition"
-    );
-    assert_eq!(
-        lane_dated_rows(
-            &json!({"production": [{"id": "p", "when": "date >= 1939.4.16"}]}),
-            "production"
-        )
-        .len(),
-        0,
-        "outside diplomacy only a route date dates a row"
-    );
+    assert_eq!(lane_dated_rows(&declare, "diplomacy").len(), 1, "a declaration is dated by a date in its condition");
+    assert_eq!(lane_dated_rows(&json!({"production": [{"id": "p", "when": "date >= 1939.4.16"}]}), "production").len(), 0,
+        "outside diplomacy only a route date dates a row");
     assert_eq!(lane_dated_rows(&plan, "production").len(), 0);
-    assert!(
-        dated_urgency(0, Some(now - DAY), now) < dated_urgency(0, Some(now + DAY), now),
-        "furthest past its latest first"
-    );
-    assert!(
-        dated_urgency(now, Some(now + 30 * DAY), now) < dated_urgency(now - 30 * DAY, None, now),
-        "a latest date before none"
-    );
+    assert!(dated_urgency(0, Some(now - DAY), now) < dated_urgency(0, Some(now + DAY), now), "furthest past its latest first");
+    assert!(dated_urgency(now, Some(now + 30 * DAY), now) < dated_urgency(now - 30 * DAY, None, now), "a latest date before none");
 
-    let tools = Busy {
-        calls: RefCell::new(Vec::new()),
-        code: Cell::new(None),
-    };
+    let tools = Busy { calls: RefCell::new(Vec::new()), code: Cell::new(None) };
     let mut state = State::default();
     state.sched.turns.insert("diplomacy", now - 5 * DAY);
     let out = dated_turn(&mut state, &tools, &plan, "l", now).unwrap();
-    assert!(
-        state.sched.tick_turned.contains("diplomacy"),
-        "the dated row's lane had the turn: {out:?}"
-    );
+    assert!(state.sched.tick_turned.contains("diplomacy"), "the dated row's lane had the turn: {out:?}");
     // whatever the turn did, it was reasoned once; quiet: not offered again this game day
     if out.is_none() {
         assert_eq!(state.sched.turns.get("diplomacy"), Some(&now));
         state.sched.tick_turned.clear();
-        assert!(dated_turn(&mut state, &tools, &plan, "l", now + 1)
-            .unwrap()
-            .is_none());
-        assert!(
-            !state.sched.tick_turned.contains("diplomacy"),
-            "a quiet dated row waits for the next game day"
-        );
+        assert!(dated_turn(&mut state, &tools, &plan, "l", now + 1).unwrap().is_none());
+        assert!(!state.sched.tick_turned.contains("diplomacy"), "a quiet dated row waits for the next game day");
     }
 
     // a blocked turn: the lane's last turn goes back and the block is named
@@ -2484,38 +2403,23 @@ fn a_due_dated_row_takes_the_first_lane_turn_and_a_blocked_turn_does_not_count()
     state.sched.turns.insert("diplomacy", now);
     state.last_ok = Some(false);
     state.last_answer = json!({"code": "input_busy"});
-    assert_eq!(
-        turn_counted(&mut state, "diplomacy", Some(now - 5 * DAY), now).as_deref(),
-        Some("input_busy")
-    );
+    assert_eq!(turn_counted(&mut state, "diplomacy", Some(now - 5 * DAY), now).as_deref(), Some("input_busy"));
     assert_eq!(state.sched.turns.get("diplomacy"), Some(&(now - 5 * DAY)));
     let starved = lanes_without_turn(&state, now);
-    assert!(
-        starved
-            .iter()
-            .any(|l| l.starts_with("diplomacy (blocked: input_busy at 1939.8.20")),
-        "{starved:?}"
-    );
+    assert!(starved.iter().any(|l| l.starts_with("diplomacy (blocked: input_busy at 1939.8.20")), "{starved:?}");
     // the game's own refusal is a turn
     state.last_answer = json!({"code": "invalid_target"});
     state.sched.turns.insert("diplomacy", now);
-    assert_eq!(
-        turn_counted(&mut state, "diplomacy", Some(now - 5 * DAY), now),
-        None
-    );
+    assert_eq!(turn_counted(&mut state, "diplomacy", Some(now - 5 * DAY), now), None);
     assert_eq!(state.sched.turns.get("diplomacy"), Some(&now));
-    assert!(!lanes_without_turn(&state, now)
-        .iter()
-        .any(|l| l.contains("blocked")));
+    assert!(!lanes_without_turn(&state, now).iter().any(|l| l.contains("blocked")));
     // an event covering the screen: no further lane is offered in this tick (the next tick
     // answers the events first)
     state.last_answer = json!({"code": "events_open"});
     turn_counted(&mut state, "diplomacy", Some(now - 5 * DAY), now);
     assert!(state.sched.events_blocked);
     state.sched.tick_turned.clear();
-    assert!(dated_turn(&mut state, &tools, &plan, "l", now + DAY)
-        .unwrap()
-        .is_none());
+    assert!(dated_turn(&mut state, &tools, &plan, "l", now + DAY).unwrap().is_none());
     assert!(!state.sched.tick_turned.contains("diplomacy"));
     state.sched.begin_tick(now + DAY);
     assert!(!state.sched.events_blocked);
@@ -2539,59 +2443,23 @@ fn under_the_hosted_core_the_ticks_army_orders_of_the_q68_bed_are_refused_and_ne
         ("hoi4_army_detach", "obliged"),
     ];
     let game = Game::new(true);
-    let mut state = State {
-        war_active: true,
-        ..Default::default()
-    };
+    let mut state = State { war_active: true, ..Default::default() };
     UNITS_HOSTED_TEST.with(|c| c.set(true));
     for (tool, tag) in bed {
         let (ok, why) = state
-            .act(
-                &game,
-                "l",
-                tool,
-                json!({"army": "Army 1", "states": [10]}),
-                tag,
-            )
+            .act(&game, "l", tool, json!({"army": "Army 1", "states": [10]}), tag)
             .unwrap();
-        assert!(
-            !ok && why.starts_with("tick_army_order_blocked"),
-            "{tool} {tag}: {why}"
-        );
+        assert!(!ok && why.starts_with("tick_army_order_blocked"), "{tool} {tag}: {why}");
     }
     assert_eq!(game.orders(), 0, "{:?}", game.calls.borrow());
     // a war exercise is the units lane's too; a commander and a template stay the tick's
-    let (ok, _) = state
-        .act(
-            &game,
-            "l",
-            "hoi4_army_exercise",
-            json!({"army": "Army 1"}),
-            "ex",
-        )
-        .unwrap();
+    let (ok, _) = state.act(&game, "l", "hoi4_army_exercise", json!({"army": "Army 1"}), "ex").unwrap();
     assert!(!ok);
-    let (ok, why) = state
-        .act(
-            &game,
-            "l",
-            "hoi4_army_commander",
-            json!({"army": "Army 1", "commander": "x"}),
-            "st",
-        )
-        .unwrap();
+    let (ok, why) = state.act(&game, "l", "hoi4_army_commander", json!({"army": "Army 1", "commander": "x"}), "st").unwrap();
     assert!(!why.starts_with("tick_army_order_blocked"), "{ok} {why}");
     // without the hosted units lane the tick orders as before
     UNITS_HOSTED_TEST.with(|c| c.set(false));
-    let (_, why) = state
-        .act(
-            &game,
-            "l",
-            "hoi4_army_move",
-            json!({"army": "Army 2", "state": 10}),
-            "so",
-        )
-        .unwrap();
+    let (_, why) = state.act(&game, "l", "hoi4_army_move", json!({"army": "Army 2", "state": 10}), "so").unwrap();
     assert!(!why.starts_with("tick_army_order_blocked"), "{why}");
 }
 
@@ -2619,61 +2487,26 @@ fn the_command_round_judges_every_lane_once_an_hour_and_an_input_order_is_owed()
     plan["executor"] = json!({"core": true});
     let mut lines = Vec::new();
     command_round(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
-    assert_eq!(
-        game.count("hoi4_politics_choose"),
-        0,
-        "an order not known to go by command waits for the input"
-    );
+    assert_eq!(game.count("hoi4_politics_choose"), 0, "an order not known to go by command waits for the input");
     let owed: Vec<&str> = state.sched.owed.keys().copied().collect();
-    assert!(
-        owed.iter().any(|k| k.contains("politics")),
-        "politics owed the input: {owed:?}"
-    );
-    assert!(
-        owed.iter().all(|k| !state.sched.tick_turned.contains(k)),
-        "owed lanes stay open for the input turns"
-    );
+    assert!(owed.iter().any(|k| k.contains("politics")), "politics owed the input: {owed:?}");
+    assert!(owed.iter().all(|k| !state.sched.tick_turned.contains(k)), "owed lanes stay open for the input turns");
     let judged = state.sched.cmd_hour.len();
     assert!(judged > 20, "every lane of the tick judged: {judged}");
     let today = lane_turns_today(&state, START);
-    assert!(
-        today["turns"].as_object().is_some_and(|t| !t.is_empty()),
-        "{today}"
-    );
-    assert!(
-        today["owed_input"]
-            .as_object()
-            .is_some_and(|o| o.keys().any(|k| k.contains("politics"))),
-        "{today}"
-    );
+    assert!(today["turns"].as_object().is_some_and(|t| !t.is_empty()), "{today}");
+    assert!(today["owed_input"].as_object().is_some_and(|o| o.keys().any(|k| k.contains("politics"))), "{today}");
     // the same game hour: nothing judged again
     let calls = game.calls.borrow().len();
     state.sched.begin_tick(START);
     command_round(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
-    assert_eq!(
-        game.calls.borrow().len(),
-        calls,
-        "one command turn a lane a game hour"
-    );
+    assert_eq!(game.calls.borrow().len(), calls, "one command turn a lane a game hour");
     // a day later a lane still owed is named with what waits
     let starved = lanes_without_turn(&state, START + DAY);
-    assert!(
-        starved
-            .iter()
-            .any(|l| l.contains("politics (owed the input since")),
-        "{starved:?}"
-    );
+    assert!(starved.iter().any(|l| l.contains("politics (owed the input since")), "{starved:?}");
     // off by the plan
     let mut state = State::default();
-    command_round(
-        &mut state,
-        &game,
-        &json!({"scheduler": {"command_round": false}}),
-        "l",
-        START,
-        &mut lines,
-    )
-    .unwrap();
+    command_round(&mut state, &game, &json!({"scheduler": {"command_round": false}}), "l", START, &mut lines).unwrap();
     assert!(state.sched.cmd_hour.is_empty());
 }
 
@@ -2704,74 +2537,41 @@ fn a_lane_owed_the_input_past_the_fairness_wait_takes_the_input_while_the_war_wa
     let mut lines = Vec::new();
     state.sched.begin_tick(START);
     command_round(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
-    assert!(
-        state.sched.owed.contains_key("navy"),
-        "{:?}",
-        state.sched.owed.keys().collect::<Vec<_>>()
-    );
+    assert!(state.sched.owed.contains_key("navy"), "{:?}", state.sched.owed.keys().collect::<Vec<_>>());
     assert_eq!(game.0.count("hoi4_fleet_mission"), 0);
     // the war's mouse orders wait in every tick, as in the bed
     state.round.war_waits = true;
     // within the fairness's promise: no owed turn
     let soon = START + FAIR_MAX_WAIT;
     state.sched.begin_tick(soon);
-    assert!(owed_turn(&mut state, &game, &plan, "l", soon)
-        .unwrap()
-        .is_none());
+    assert!(owed_turn(&mut state, &game, &plan, "l", soon).unwrap().is_none());
     assert_eq!(game.0.count("hoi4_fleet_mission"), 0);
     // past it: the owed lane has the input, and is no longer owed
     let late = START + FAIR_MAX_WAIT + DAY;
     state.sched.begin_tick(late);
     owed_turn(&mut state, &game, &plan, "l", late).unwrap();
-    assert_eq!(
-        game.0.count("hoi4_fleet_mission"),
-        1,
-        "{:?}",
-        game.0.calls.borrow()
-    );
+    assert_eq!(game.0.count("hoi4_fleet_mission"), 1, "{:?}", game.0.calls.borrow());
     assert!(!state.sched.owed.contains_key("navy"));
     // the next tick belongs to the war; the one after may serve an owed lane again
-    state
-        .sched
-        .owed
-        .insert("navy", (START, "an order by the input".into()));
+    state.sched.owed.insert("navy", (START, "an order by the input".into()));
     state.sched.begin_tick(late + 1);
-    assert!(owed_turn(&mut state, &game, &plan, "l", late + 1)
-        .unwrap()
-        .is_none());
-    assert!(
-        state.sched.owed.contains_key("navy"),
-        "the war keeps every other tick"
-    );
+    assert!(owed_turn(&mut state, &game, &plan, "l", late + 1).unwrap().is_none());
+    assert!(state.sched.owed.contains_key("navy"), "the war keeps every other tick");
     state.sched.begin_tick(late + 2);
     owed_turn(&mut state, &game, &plan, "l", late + 2).unwrap();
-    assert!(
-        !state.sched.owed.contains_key("navy"),
-        "served on the tick after the war's"
-    );
+    assert!(!state.sched.owed.contains_key("navy"), "served on the tick after the war's");
     // a fast key is never picked here, and the oldest pass lane goes first
     let mut owed: HashMap<&'static str, (GameHour, String)> = HashMap::new();
     owed.insert("fast:focus", (START - 10 * DAY, String::new()));
     owed.insert("designs", (START - 2 * DAY, String::new()));
     owed.insert("navy", (START - 5 * DAY, String::new()));
     assert_eq!(owed_pick(&owed, START + 2 * DAY), Some("navy"));
-    assert_eq!(
-        owed_pick(&owed, START - 5 * DAY + FAIR_MAX_WAIT),
-        None,
-        "owed exactly the promise: not yet"
-    );
+    assert_eq!(owed_pick(&owed, START - 5 * DAY + FAIR_MAX_WAIT), None, "owed exactly the promise: not yet");
     // the bed's day row of 1940.4.20 (hours owed): navy 978, mio 811, templates 336, airborne 141,
     // politics 39 (a panel read), fast:focus: the navy is served first, politics not yet owed long
     let day = START + 1000;
     let mut bed: HashMap<&'static str, (GameHour, String)> = HashMap::new();
-    for (lane, hours) in [
-        ("navy", 978),
-        ("mio", 811),
-        ("templates", 336),
-        ("airborne", 141),
-        ("politics", 39),
-        ("fast:focus", 990),
-    ] {
+    for (lane, hours) in [("navy", 978), ("mio", 811), ("templates", 336), ("airborne", 141), ("politics", 39), ("fast:focus", 990)] {
         bed.insert(lane, (day - hours, String::new()));
     }
     assert_eq!(owed_pick(&bed, day), Some("navy"));

@@ -1242,29 +1242,18 @@ mod tests {
         set_real(4_000_000 + 10 * PAUSE_GRACE);
         st.unskip("spd", "x");
         assert!(step(&mut st, &tools, &shared, "l", 1000).unwrap().is_none());
-        assert!(
-            tools.sent.borrow().is_empty(),
-            "a pause is undone only when the agent is alone"
-        );
+        assert!(tools.sent.borrow().is_empty(), "a pause is undone only when the agent is alone");
         // alone but the clock is not ours (speed.owner none): nothing is written either
         let not_ours = json!({"speed": {"alone": true, "owner": "none"}});
         assert!(!clock_owned(&not_ours) && clock_owned(&json!({"speed": {"alone": true}})));
         let mut st = State::default();
         set_real(4_500_000);
-        assert!(step(&mut st, &tools, &not_ours, "l", 1000)
-            .unwrap()
-            .is_none());
+        assert!(step(&mut st, &tools, &not_ours, "l", 1000).unwrap().is_none());
         set_real(4_500_000 + 10 * PAUSE_GRACE);
         st.unskip("spd", "x");
-        assert!(step(&mut st, &tools, &not_ours, "l", 1000)
-            .unwrap()
-            .is_none());
-        assert!(
-            tools.sent.borrow().is_empty(),
-            "speed.owner none writes no clock"
-        );
-        let plan =
-            json!({"speed": {"alone": true}, "operations": [{"id": "op_low", "enemies": ["HOL"]}]});
+        assert!(step(&mut st, &tools, &not_ours, "l", 1000).unwrap().is_none());
+        assert!(tools.sent.borrow().is_empty(), "speed.owner none writes no clock");
+        let plan = json!({"speed": {"alone": true}, "operations": [{"id": "op_low", "enemies": ["HOL"]}]});
         let tools = Game::new(2, true, wars(&[], &[]));
         let mut st = State::default();
         set_real(5_000_000);

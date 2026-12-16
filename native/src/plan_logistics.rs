@@ -674,12 +674,7 @@ mod tests {
             Some(60.0)
         );
         assert_eq!(
-            hub_raise_trucks(
-                &state,
-                &json!({"logistics": {"hubs": false}}),
-                &roster(),
-                &supply()
-            ),
+            hub_raise_trucks(&state, &json!({"logistics": {"hubs": false}}), &roster(), &supply()),
             None
         );
         // an ended operation asks nothing
@@ -815,14 +810,7 @@ mod tests {
         let mut state = State::default();
         // (the hubs off here: their own note would stand in the train line's place)
         assert_eq!(
-            logistics_step(
-                &mut state,
-                &f,
-                &json!({"logistics": {"hubs": false}}),
-                "l",
-                START
-            )
-            .unwrap(),
+            logistics_step(&mut state, &f, &json!({"logistics": {"hubs": false}}), "l", START).unwrap(),
             None
         );
         assert!(f.sent.borrow().is_empty());

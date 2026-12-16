@@ -108,12 +108,7 @@ pub fn note_call(name: &str) {
 /// written in between: the armies read and the reads the divisions section is made of. A war bed (1.20.2) read the
 /// armies twice and the supply/battles under the divisions again for every tool call of the hour, on the game's
 /// main thread each time.
-const SHARED_READS: &[&str] = &[
-    "hoi4_armies",
-    "hoi4_supply",
-    "hoi4_battles",
-    "hoi4_province_controllers",
-];
+const SHARED_READS: &[&str] = &["hoi4_armies", "hoi4_supply", "hoi4_battles", "hoi4_province_controllers"];
 
 /// key -> (game hour, write epoch, body). Bounded: one game hour's reads.
 /// The game session's type as the in-process module last read it on the main thread (the server class of the
@@ -123,18 +118,11 @@ static SESSION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Keep the session type a module answer states (`"session"`: a type string, or {type, server}).
 pub fn note_session(answer: &Value) {
-    let kind = answer["session"]["type"]
-        .as_str()
-        .or_else(|| answer["session"].as_str());
-    if let Some(kind) =
-        kind.filter(|k| matches!(*k, "single_player" | "host" | "client" | "unknown"))
-    {
+    let kind = answer["session"]["type"].as_str().or_else(|| answer["session"].as_str());
+    if let Some(kind) = kind.filter(|k| matches!(*k, "single_player" | "host" | "client" | "unknown")) {
         let mut s = SESSION.lock().unwrap_or_else(|p| p.into_inner());
         if *s != kind {
-            eprintln!(
-                "[session] {}",
-                json!({"type": kind, "was": if s.is_empty() { "unknown" } else { s.as_str() }})
-            );
+            eprintln!("[session] {}", json!({"type": kind, "was": if s.is_empty() { "unknown" } else { s.as_str() }}));
             *s = kind.to_string();
         }
     }
@@ -143,24 +131,17 @@ pub fn note_session(answer: &Value) {
 /// The session type for the picture's header (unknown before the module read it).
 pub fn session() -> String {
     let s = SESSION.lock().unwrap_or_else(|p| p.into_inner());
-    if s.is_empty() {
-        "unknown".into()
-    } else {
-        s.clone()
-    }
+    if s.is_empty() { "unknown".into() } else { s.clone() }
 }
 
 /// Reads shared by the sections of one picture hour; the bodies are copied outside the lock (a large view copied
 /// under it held every other section thread).
-static SHARED: std::sync::Mutex<BTreeMap<String, (i32, u64, Arc<Value>)>> =
-    std::sync::Mutex::new(BTreeMap::new());
+static SHARED: std::sync::Mutex<BTreeMap<String, (i32, u64, Arc<Value>)>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn shared_get(k: &str, hour: i32, epoch: u64) -> Option<Value> {
     let hit = {
         let g = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-        g.get(k)
-            .filter(|(h, e, _)| *h == hour && *e == epoch)
-            .map(|x| x.2.clone())
+        g.get(k).filter(|(h, e, _)| *h == hour && *e == epoch).map(|x| x.2.clone())
     };
     hit.map(|v| (*v).clone())
 }
@@ -285,8 +266,7 @@ pub fn read(
 
 /// The image reads made outside a snapshot since the last one (a picture's extra reads): name -> (calls, memo
 /// hits, ms). The snapshot's timing row carries and clears them.
-static BETWEEN: std::sync::Mutex<BTreeMap<String, (u32, u32, f64)>> =
-    std::sync::Mutex::new(BTreeMap::new());
+static BETWEEN: std::sync::Mutex<BTreeMap<String, (u32, u32, f64)>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn note_between(name: &str, ms: f64, memo: bool) {
     let mut b = BETWEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -300,12 +280,7 @@ fn take_between() -> Value {
     let mut b = BETWEEN.lock().unwrap_or_else(|e| e.into_inner());
     let out: Map<String, Value> = std::mem::take(&mut *b)
         .into_iter()
-        .map(|(k, (n, memo, t))| {
-            (
-                k,
-                json!({"calls": n, "memo": memo, "ms": (t * 100.0).round() / 100.0}),
-            )
-        })
+        .map(|(k, (n, memo, t))| (k, json!({"calls": n, "memo": memo, "ms": (t * 100.0).round() / 100.0})))
         .collect();
     Value::Object(out)
 }
@@ -313,26 +288,11 @@ fn take_between() -> Value {
 /// One timing row per snapshot (stderr, `[snapshot]`): the hour, the total and capture times, per section its
 /// milliseconds and how it was answered (`ran`: the reader ran; `kept`: unchanged input, not run; `error`), and the
 /// image reads made between this snapshot and the previous one. Pure.
-fn timing_row(
-    hour: i32,
-    total: f64,
-    capture: f64,
-    sec: &Map<String, Value>,
-    how: &Map<String, Value>,
-    between: Value,
-) -> Value {
-    let r2 = |v: &Value| {
-        v.as_f64()
-            .map_or(Value::Null, |x| json!((x * 100.0).round() / 100.0))
-    };
+fn timing_row(hour: i32, total: f64, capture: f64, sec: &Map<String, Value>, how: &Map<String, Value>, between: Value) -> Value {
+    let r2 = |v: &Value| v.as_f64().map_or(Value::Null, |x| json!((x * 100.0).round() / 100.0));
     let sections: Map<String, Value> = sec
         .iter()
-        .map(|(k, v)| {
-            (
-                k.clone(),
-                json!({"ms": r2(v), "how": how.get(k).cloned().unwrap_or(json!("ran"))}),
-            )
-        })
+        .map(|(k, v)| (k.clone(), json!({"ms": r2(v), "how": how.get(k).cloned().unwrap_or(json!("ran"))})))
         .collect();
     json!({"hour": hour, "ms": r2(&json!(total)), "capture_ms": r2(&json!(capture)), "sections": sections, "between": between})
 }
@@ -366,11 +326,7 @@ fn section_ages(
         if kept {
             held.push(k.clone());
         }
-        let age = if kept {
-            ran_at.get(k).map(|r| hour - r)
-        } else {
-            Some(0)
-        };
+        let age = if kept { ran_at.get(k).map(|r| hour - r) } else { Some(0) };
         let fact_age = hour - fact.get(k).copied().unwrap_or(hour);
         let mut row = json!({"how": h, "age_hours": age, "fact_age_hours": fact_age});
         if h == "error" {
@@ -378,9 +334,7 @@ fn section_ages(
                 .get(k)
                 .and_then(|a| a.get("error"))
                 .cloned()
-                .unwrap_or_else(
-                    || json!({"code": "unknown", "message": "the section answered no error text"}),
-                );
+                .unwrap_or_else(|| json!({"code": "unknown", "message": "the section answered no error text"}));
         }
         out.insert(k.clone(), row);
     }
@@ -538,19 +492,14 @@ fn merge_page(acc: &mut Value, page: &Value) {
             _ => {}
         }
     }
-    a.insert(
-        "next_offset".into(),
-        p.get("next_offset").cloned().unwrap_or(Value::Null),
-    );
+    a.insert("next_offset".into(), p.get("next_offset").cloned().unwrap_or(Value::Null));
 }
 
 /// How a body is still cut short (pure): a paged read with a `next_offset` left, or a read showing fewer items than
 /// it counts (`shown` below `battles`). None when it is whole.
 fn truncation(body: &Value) -> Option<Value> {
     if let Some(next) = body.get("next_offset").and_then(Value::as_u64) {
-        return Some(
-            json!({"next_offset": next, "total": body.get("total_count").cloned().unwrap_or(Value::Null)}),
-        );
+        return Some(json!({"next_offset": next, "total": body.get("total_count").cloned().unwrap_or(Value::Null)}));
     }
     let shown = body.get("shown").and_then(Value::as_u64)?;
     let total = body.get("battles").and_then(Value::as_u64)?;
@@ -604,9 +553,7 @@ fn channel_input(name: &str, hour: i32) -> Option<u64> {
 fn channel_keeps(k: &SectionKept, token: Option<u64>, hour: i32) -> bool {
     let Some(t) = token else { return false };
     k.body_hash != 0
-        && k.input
-            .as_ref()
-            .is_some_and(|(reads, fp)| reads.is_empty() && *fp == t)
+        && k.input.as_ref().is_some_and(|(reads, fp)| reads.is_empty() && *fp == t)
         && (0..CHANNEL_KEEP_HOURS).contains(&(hour - k.hour))
 }
 
@@ -651,8 +598,7 @@ fn differences(a: &Value, b: &Value, at: &str, paths: &mut Vec<String>) -> usize
     };
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
-            let keys: BTreeSet<&String> =
-                x.keys().chain(y.keys()).filter(|k| !is_stamp(k)).collect();
+            let keys: BTreeSet<&String> = x.keys().chain(y.keys()).filter(|k| !is_stamp(k)).collect();
             let mut n = 0;
             for k in keys {
                 let p = format!("{at}/{k}");
@@ -678,11 +624,7 @@ fn differences(a: &Value, b: &Value, at: &str, paths: &mut Vec<String>) -> usize
 /// Whether a body's key is a stamp of the read rather than a fact of the game (pure): a time (`ms`, `*_ms`), the
 /// read's `freshness`, an age (`age_*`) or the date it was seen at (`seen_at`).
 fn is_stamp(key: &str) -> bool {
-    key == "ms"
-        || key.ends_with("_ms")
-        || key == "freshness"
-        || key.starts_with("age_")
-        || key == "seen_at"
+    key == "ms" || key.ends_with("_ms") || key == "freshness" || key.starts_with("age_") || key == "seen_at"
 }
 
 /// The hash a section's change is judged by (pure): its body without the read's stamps at any depth, so two reads of
@@ -810,9 +752,7 @@ pub fn snapshot(
     let clock_body = clock()?;
     // the hour's main-thread module reads in one job, before the sections that ask them (macOS module); only for a
     // picture with those sections (a clock-only snapshot leaves the hour's bundle alone)
-    let wants_bundle = wanted
-        .iter()
-        .any(|s| matches!(*s, "armies" | "wars" | "divisions"));
+    let wants_bundle = wanted.iter().any(|s| matches!(*s, "armies" | "wars" | "divisions"));
     let mut bundle_ms = 0.0;
     let mut sections = Map::new();
     let mut sec_ms = Map::new();
@@ -851,22 +791,9 @@ pub fn snapshot(
     let jobs: Vec<&'static str> = wanted
         .iter()
         .filter(|n| !matches!(**n, "orders" | "signals" | "clock"))
-        .filter_map(|n| {
-            SECTIONS
-                .iter()
-                .map(|s| s.0)
-                .chain(DERIVED.iter().copied())
-                .find(|s| s == n)
-        })
+        .filter_map(|n| SECTIONS.iter().map(|s| s.0).chain(DERIVED.iter().copied()).find(|s| s == n))
         .collect();
-    let ctx = SectionCtx {
-        live,
-        img: &img,
-        args,
-        since,
-        sized,
-        call,
-    };
+    let ctx = SectionCtx { live, img: &img, args, since, sized, call };
     let mut bundle = || {
         let t = Instant::now();
         if wants_bundle {
@@ -880,10 +807,8 @@ pub fn snapshot(
             // the sections that read no module part of the bundle start at once, beside the bundle's wait for the
             // game's main thread; the others after it (they take their module reads from its answer)
             let spawn = |n: &'static str| s.spawn(move || run_section(ctx, n));
-            let mut handles: Vec<Option<_>> = jobs
-                .iter()
-                .map(|&n| BESIDE_BUNDLE.contains(&n).then(|| spawn(n)))
-                .collect();
+            let mut handles: Vec<Option<_>> =
+                jobs.iter().map(|&n| BESIDE_BUNDLE.contains(&n).then(|| spawn(n))).collect();
             bundle();
             for (h, &n) in handles.iter_mut().zip(&jobs) {
                 if h.is_none() {
@@ -923,12 +848,7 @@ pub fn snapshot(
         let st = Instant::now();
         // the verdicts go only to a requester that asked for the orders section (each exactly once); another
         // picture still looks at the waiting orders but leaves their verdicts for it
-        let body = judge_pending_for(
-            img.generation,
-            img.date_raw,
-            call,
-            wanted.contains(&"orders"),
-        );
+        let body = judge_pending_for(img.generation, img.date_raw, call, wanted.contains(&"orders"));
         sec_ms.insert("orders".into(), json!(ms(st)));
         let changed = body["verdicts"].as_array().is_some_and(|v| !v.is_empty());
         sections.insert(
@@ -949,34 +869,16 @@ pub fn snapshot(
         );
     }
     let total_ms = ms(began);
-    let mut row = timing_row(
-        img.date_raw,
-        total_ms,
-        capture_ms,
-        &sec_ms,
-        &how,
-        take_between(),
-    );
+    let mut row = timing_row(img.date_raw, total_ms, capture_ms, &sec_ms, &how, take_between());
     // how many game hours apart the sections of this picture are (0: all of the image's hour)
     row["spread_hours"] = json!(fact_spread(img.date_raw, &fact_hour));
     // the sections read this picture whose body changed since the kept one, and those read unchanged
-    row["changed"] = json!(changed
-        .iter()
-        .filter(|c| *c.1)
-        .map(|c| c.0)
-        .collect::<Vec<_>>());
-    row["unchanged"] = json!(changed
-        .iter()
-        .filter(|c| !*c.1)
-        .map(|c| c.0)
-        .collect::<Vec<_>>());
+    row["changed"] = json!(changed.iter().filter(|c| *c.1).map(|c| c.0).collect::<Vec<_>>());
+    row["unchanged"] = json!(changed.iter().filter(|c| !*c.1).map(|c| c.0).collect::<Vec<_>>());
     eprintln!("[snapshot] {row}");
     let waits = std::mem::take(&mut *SECTION_WAIT.lock().unwrap_or_else(|e| e.into_inner()));
     if !waits.is_empty() {
-        eprintln!(
-            "[section_wait] {}",
-            json!({"hour": img.date_raw, "threads": picture_threads(), "sections": waits})
-        );
+        eprintln!("[section_wait] {}", json!({"hour": img.date_raw, "threads": picture_threads(), "sections": waits}));
     }
     // once per game day: every section's age (game hours since its reader last ran) and whether it was re-read or
     // held, so a section held stale is read in the log, never guessed
@@ -984,22 +886,13 @@ pub fn snapshot(
         let answered: Map<String, Value> = sec_ms
             .keys()
             .filter(|k| *k != "bundle")
-            .map(|k| {
-                (
-                    k.clone(),
-                    how.get(k).cloned().unwrap_or_else(|| json!("ran")),
-                )
-            })
+            .map(|k| (k.clone(), how.get(k).cloned().unwrap_or_else(|| json!("ran"))))
             .collect();
         let ran_at: BTreeMap<String, i32> = answered
             .keys()
             .filter_map(|k| {
                 let kept = |key: &str| image::store().section(key).map(|s| (k.clone(), s.hour));
-                if sized {
-                    kept(&store_key(k, true)).or_else(|| kept(k))
-                } else {
-                    kept(k)
-                }
+                if sized { kept(&store_key(k, true)).or_else(|| kept(k)) } else { kept(k) }
             })
             .collect();
         eprintln!(
@@ -1062,17 +955,8 @@ impl SectionOut {
 
 /// Sections whose readers take nothing from the hour's module bundle (memory reads only): they run beside its wait.
 const BESIDE_BUNDLE: &[&str] = &[
-    "country",
-    "production",
-    "shortages",
-    "stockpile",
-    "construction",
-    "research",
-    "alerts",
-    "air",
-    "battles",
-    "supply",
-    "focus",
+    "country", "production", "shortages", "stockpile", "construction", "research", "alerts", "air", "battles",
+    "supply", "focus",
 ];
 
 /// Whether a picture reads its sections on threads of their own (`HOI4_PICTURE_THREADS=0`: one after another).
@@ -1095,15 +979,11 @@ fn run_section(ctx: &SectionCtx<'_>, name: &str) -> SectionOut {
     let (wall, cpu) = (ms(wall), thread_cpu_ms() - cpu);
     let row = json!({"wall": r2f(wall), "cpu": r2f(cpu), "miss_ms": r2f(miss_ms), "misses": misses,
         "wait": r2f((wall - cpu.max(miss_ms)).max(0.0))});
-    SECTION_WAIT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(name.to_string(), row);
+    SECTION_WAIT.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), row);
     out
 }
 
-static SECTION_WAIT: std::sync::Mutex<BTreeMap<String, Value>> =
-    std::sync::Mutex::new(BTreeMap::new());
+static SECTION_WAIT: std::sync::Mutex<BTreeMap<String, Value>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn r2f(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
@@ -1111,10 +991,7 @@ fn r2f(x: f64) -> f64 {
 
 /// This thread's CPU time in ms (0 where the clock is not available).
 fn thread_cpu_ms() -> f64 {
-    let mut t = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: clock_gettime writes one timespec into `t`, a valid local
     if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } != 0 {
         return 0.0;
@@ -1134,19 +1011,14 @@ fn divisions_section(ctx: &SectionCtx<'_>) -> SectionOut {
             let battles = s.spawn(|| {
                 SNAP.with(|s| *s.borrow_mut() = Some(img.clone()));
                 SHARED_HITS.with(|c| c.set(0));
-                let b = (ctx.call)(
-                    crate::division_section::BATTLES_TOOL,
-                    &crate::division_section::battles_args(),
-                );
+                let b = (ctx.call)(crate::division_section::BATTLES_TOOL, &crate::division_section::battles_args());
                 SNAP.with(|s| *s.borrow_mut() = None);
                 (b.ok(), SHARED_HITS.with(|c| c.replace(0)))
             });
             let supply = (ctx.call)("hoi4_supply", &json!({"summary": false}));
             let (battles, hits) = battles.join().unwrap_or((None, 0));
             SHARED_HITS.with(|c| c.set(c.get() + hits));
-            supply.and_then(|supply| {
-                crate::division_section::body_from(img.date_raw, supply, battles, ctx.call)
-            })
+            supply.and_then(|supply| crate::division_section::body_from(img.date_raw, supply, battles, ctx.call))
         })
     } else {
         crate::division_section::body(img.date_raw, ctx.call)
@@ -1295,10 +1167,7 @@ fn tool_section(ctx: &SectionCtx<'_>, name: &str) -> SectionOut {
             let changed = kept.as_ref().is_none_or(|k| k.body_hash != h);
             if recheck {
                 if let Some(k) = kept.as_ref() {
-                    eprintln!(
-                        "[consistency] {}",
-                        consistency_row(name, img.date_raw, k, &body)
-                    );
+                    eprintln!("[consistency] {}", consistency_row(name, img.date_raw, k, &body));
                 }
             }
             let input = match token {
@@ -1329,14 +1198,7 @@ fn tool_section(ctx: &SectionCtx<'_>, name: &str) -> SectionOut {
                 }
                 v["truncated"] = t;
             }
-            SectionOut {
-                name: name.into(),
-                value: v,
-                ms: took,
-                how,
-                fact_hour: Some(hour),
-                changed: Some(changed),
-            }
+            SectionOut { name: name.into(), value: v, ms: took, how, fact_hour: Some(hour), changed: Some(changed) }
         }
         Err(e) => {
             how = Some("error");
@@ -1638,10 +1500,9 @@ pub fn orders(
 /// outcome (its sender runs it alone) and is not handed over.
 fn hand_over_at_send(r: &Value, rid: &str, hour: Option<i32>) {
     let result = r["result"].as_str().unwrap_or("");
-    if result == "pending"
-        || r["code"] == "ui_route_only"
-        || r["code"] == "invalid_arguments"
-            && r["message"].as_str().is_some_and(|m| m.contains("twice"))
+    if result == "pending" || r["code"] == "ui_route_only" || r["code"] == "invalid_arguments" && r["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("twice"))
     {
         return;
     }
@@ -1654,10 +1515,7 @@ fn hand_over_at_send(r: &Value, rid: &str, hour: Option<i32>) {
             "request_id".into(),
             json!(format!("{rid}:{}", r["id"].as_str().unwrap_or(""))),
         );
-        m.insert(
-            "judged_at".into(),
-            json!({"generation": image::store().generation(), "hour": hour}),
-        );
+        m.insert("judged_at".into(), json!({"generation": image::store().generation(), "hour": hour}));
     }
     pending().deliver(v);
 }
@@ -1772,9 +1630,8 @@ static TO_NON_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// joined request id. The orders section lists them as `deferred_looks`, a sign that the order is being looked at
 /// and its verdict follows once the controller is free.
 fn deferred() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, (String, i32)>> {
-    static D: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::BTreeMap<String, (String, i32)>>,
-    > = std::sync::OnceLock::new();
+    static D: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String, (String, i32)>>> =
+        std::sync::OnceLock::new();
     D.get_or_init(Default::default)
 }
 
@@ -1800,17 +1657,12 @@ pub fn judge_pending_for(
         // a look finding the input controller held by an input order's UI run is skipped (looked at again on the
         // next picture), never waited for
         let out = image::without_ui(|| {
-            image::with_look_may_skip(true, || {
-                image::with_verdict_mode(mode, || call(&p.tool, &p.args))
-            })
+            image::with_look_may_skip(true, || image::with_verdict_mode(mode, || call(&p.tool, &p.args)))
         });
         let took = ms(t);
         let skipped = out.as_ref().is_ok_and(|v| v.get("look_skipped").is_some());
         if !skipped {
-            deferred()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&p.joined_id);
+            deferred().lock().unwrap_or_else(|e| e.into_inner()).remove(&p.joined_id);
         }
         if skipped {
             SKIPPED_LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1822,11 +1674,7 @@ pub fn judge_pending_for(
                 .unwrap_or_else(|e| e.into_inner())
                 .entry(p.joined_id.clone())
                 .or_insert((p.tool.clone(), hour));
-            table.back(Pending {
-                generation,
-                hour: p.hour.or(Some(hour)),
-                ..p
-            });
+            table.back(Pending { generation, hour: p.hour.or(Some(hour)), ..p });
             continue;
         }
         // the orders section's stalls (a picture's orders part up to seconds): each verdict is its tool's own settle
@@ -1853,12 +1701,7 @@ pub fn judge_pending_for(
         }
         r["request_id"] = json!(p.joined_id);
         r["judged_at"] = json!({"generation": generation, "hour": hour});
-        stamp_verdict(
-            &mut r,
-            p.posted_ms,
-            crate::stage_settle::now_ms(),
-            p.hour.map(|h| hour - h),
-        );
+        stamp_verdict(&mut r, p.posted_ms, crate::stage_settle::now_ms(), p.hour.map(|h| hour - h));
         table.deliver(r);
     }
     let verdicts = if owner {
@@ -1906,22 +1749,13 @@ pub fn tool_request_id(joined: &str) -> String {
     }
     // FNV-1a over the whole id, twice with different offsets: 128 bits, stable across runs and builds
     let fnv = |offset: u64| {
-        joined.bytes().fold(offset, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
+        joined
+            .bytes()
+            .fold(offset, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
     };
-    let head: String = joined
-        .bytes()
-        .take_while(|b| valid(*b))
-        .take(56)
-        .map(char::from)
-        .collect();
-    format!(
-        "{head}~{:016x}{:016x}",
-        fnv(0xcbf2_9ce4_8422_2325),
-        fnv(0x6c62_272e_07bb_0142)
-    )
-    .replace('~', "-h")
+    let head: String = joined.bytes().take_while(|b| valid(*b)).take(56).map(char::from).collect();
+    format!("{head}~{:016x}{:016x}", fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142))
+        .replace('~', "-h")
 }
 
 /// One order's result from its tool's receipt. Pure.
@@ -2085,33 +1919,15 @@ pub fn step(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_long_joined_request_id_runs_its_tool_under_a_bounded_one_and_keeps_its_own_in_the_verdict()
-    {
+    fn a_long_joined_request_id_runs_its_tool_under_a_bounded_one_and_keeps_its_own_in_the_verdict() {
         use super::tool_request_id;
         assert_eq!(tool_request_id("r:b"), "r:b", "a valid id is kept as it is");
-        let long = format!(
-            "{}:1939.9.3.14:{}",
-            "run-".repeat(12),
-            "air_mission_".repeat(5)
-        );
+        let long = format!("{}:1939.9.3.14:{}", "run-".repeat(12), "air_mission_".repeat(5));
         assert!(long.len() > 96);
         let t = tool_request_id(&long);
-        assert!(
-            t.len() <= 96
-                && t.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)),
-            "{t}"
-        );
-        assert_eq!(
-            t,
-            tool_request_id(&long),
-            "the same id each time (idempotent retries)"
-        );
-        assert_ne!(
-            t,
-            tool_request_id(&format!("{long}x")),
-            "two orders never share one"
-        );
+        assert!(t.len() <= 96 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)), "{t}");
+        assert_eq!(t, tool_request_id(&long), "the same id each time (idempotent retries)");
+        assert_ne!(t, tool_request_id(&format!("{long}x")), "two orders never share one");
         let odd = tool_request_id("run:hour:a b/c");
         assert!(odd.starts_with("run:hour:a-h") && odd.len() <= 96, "{odd}");
         // through hoi4_orders: the tool sees the bounded id, the verdict and the at-send result the joined one
@@ -2119,8 +1935,7 @@ mod tests {
         super::pending().clear();
         let seen = std::cell::RefCell::new(Vec::new());
         let call = |_: &str, a: &serde_json::Value| -> crate::error::Result<serde_json::Value> {
-            seen.borrow_mut()
-                .push(a["request_id"].as_str().unwrap_or("").to_string());
+            seen.borrow_mut().push(a["request_id"].as_str().unwrap_or("").to_string());
             Ok(serde_json::json!({"status": "Posted"}))
         };
         let rid = "q".repeat(60);
@@ -2133,15 +1948,8 @@ mod tests {
         let sent = seen.borrow()[0].clone();
         assert!(sent.len() <= 96 && sent.contains("-h"), "{sent}");
         let gen = crate::image::store().generation() + 1;
-        let v = super::judge_pending(gen, i32::MAX, &|_, _| {
-            Ok(serde_json::json!({"status": "Verified"}))
-        });
-        let mine: Vec<_> = v["verdicts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|x| x["id"] == oid.as_str())
-            .collect();
+        let v = super::judge_pending(gen, i32::MAX, &|_, _| Ok(serde_json::json!({"status": "Verified"})));
+        let mine: Vec<_> = v["verdicts"].as_array().unwrap().iter().filter(|x| x["id"] == oid.as_str()).collect();
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0]["request_id"], format!("{rid}:{oid}"));
         super::pending().clear();
@@ -2180,21 +1988,10 @@ mod tests {
         let e = image::write_epoch();
         shared_put(k.clone(), 7001, e, &json!({"armies": 3}));
         assert_eq!(shared_get(&k, 7001, e), Some(json!({"armies": 3})));
-        assert_eq!(
-            shared_get(&k, 7002, e),
-            None,
-            "another game hour reads again"
-        );
-        assert_eq!(
-            shared_get(&k, 7001, e + 1),
-            None,
-            "a write in between reads again"
-        );
+        assert_eq!(shared_get(&k, 7002, e), None, "another game hour reads again");
+        assert_eq!(shared_get(&k, 7001, e + 1), None, "a write in between reads again");
         assert!(SHARED_READS.contains(&"hoi4_armies") && SHARED_READS.contains(&"hoi4_supply"));
-        assert!(
-            !SHARED_READS.contains(&"hoi4_army_offensive"),
-            "orders are never shared"
-        );
+        assert!(!SHARED_READS.contains(&"hoi4_army_offensive"), "orders are never shared");
     }
 
     /// the tests that post into or drain the one pending table run one at a time
@@ -2285,31 +2082,16 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|x| {
-                    x["request_id"]
-                        .as_str()
-                        .is_some_and(|r| r.starts_with("hs:"))
-                })
+                .filter(|x| x["request_id"].as_str().is_some_and(|r| r.starts_with("hs:")))
                 .cloned()
                 .collect()
         };
         let got = mine(&judge_pending(g, 1, &|_, _| unreachable!()));
-        assert_eq!(
-            got.len(),
-            2,
-            "applied and refused, not the ui_route_only one: {got:?}"
-        );
+        assert_eq!(got.len(), 2, "applied and refused, not the ui_route_only one: {got:?}");
         assert!(got.iter().all(|v| v["at_send"] == true));
-        assert!(got
-            .iter()
-            .any(|v| v["id"] == "b" && v["result"] == "applied"));
-        assert!(got.iter().any(|v| v["id"] == "c"
-            && v["result"] == "refused"
-            && v["code"] == "unknown_commander"));
-        assert!(
-            mine(&judge_pending(g, 1, &|_, _| unreachable!())).is_empty(),
-            "handed over once"
-        );
+        assert!(got.iter().any(|v| v["id"] == "b" && v["result"] == "applied"));
+        assert!(got.iter().any(|v| v["id"] == "c" && v["result"] == "refused" && v["code"] == "unknown_commander"));
+        assert!(mine(&judge_pending(g, 1, &|_, _| unreachable!())).is_empty(), "handed over once");
     }
 
     #[test]
@@ -2319,17 +2101,11 @@ mod tests {
             serde_json::from_value(json!({"lease_token":"l","request_id":"sk",
             "orders":[{"id":"m1","tool":"hoi4_army_detach","args":{"army":"X","divisions":["d"]}}]}))
             .unwrap();
-        let post =
-            |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Posted"}})) };
+        let post = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Posted"}})) };
         orders(&args, &post).unwrap();
         let g = image::store().generation();
         let mine = |v: &Value| {
-            v["verdicts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|v| v["request_id"] == "sk:m1")
-                .count()
+            v["verdicts"].as_array().unwrap().iter().filter(|v| v["request_id"] == "sk:m1").count()
         };
         let skip = |_: &str, _: &Value| -> Result<Value> {
             if image::look_may_skip() {
@@ -2341,19 +2117,14 @@ mod tests {
         // first look at hour 10 (its counted hour), then the last-look hour passes while the controller is held
         let before = skipped_looks();
         assert_eq!(mine(&judge_pending(g + 1, 10, &skip)), 0);
-        assert_eq!(
-            mine(&judge_pending(g + 2, 13, &skip)),
-            0,
-            "a skipped last look is not closed"
-        );
+        assert_eq!(mine(&judge_pending(g + 2, 13, &skip)), 0, "a skipped last look is not closed");
         assert!(skipped_looks() >= before + 2);
         // a day after its first look the look still never waits: skipped, counted late
         let late = SKIPPED_LATE.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(mine(&judge_pending(g + 3, 10 + LOOK_SKIP_HOURS, &skip)), 0);
         assert!(SKIPPED_LATE.load(std::sync::atomic::Ordering::Relaxed) > late);
         // the controller let go: the next picture's look settles it
-        let free =
-            |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Verified"}})) };
+        let free = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Verified"}})) };
         assert_eq!(mine(&judge_pending(g + 4, 11 + LOOK_SKIP_HOURS, &free)), 1);
     }
 
@@ -2365,21 +2136,11 @@ mod tests {
             "orders":[{"id":"m1","tool":"hoi4_army_detach","args":{"army":"X","divisions":["d"]}},
                       {"id":"m2","tool":"hoi4_army_detach","args":{"army":"Y","divisions":["e"]}}]}))
             .unwrap();
-        let post =
-            |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Posted"}})) };
+        let post = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Posted"}})) };
         orders(&args, &post).unwrap();
         let g = image::store().generation();
         let mine = |v: &Value| {
-            v["verdicts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|v| {
-                    v["request_id"]
-                        .as_str()
-                        .is_some_and(|r| r.starts_with("ow:"))
-                })
-                .count()
+            v["verdicts"].as_array().unwrap().iter().filter(|v| v["request_id"].as_str().is_some_and(|r| r.starts_with("ow:"))).count()
         };
         let skip_m2 = |_: &str, a: &Value| -> Result<Value> {
             if a["army"] == "Y" && image::look_may_skip() {
@@ -2391,43 +2152,22 @@ mod tests {
         // a picture of another requester (no orders section) looks first: it judges m1 but hands nothing over,
         // and m2's skipped look is listed as deferred
         let other = judge_pending_for(g + 1, 20, &skip_m2, false);
-        assert_eq!(
-            mine(&other),
-            0,
-            "a requester that did not ask takes no verdict"
-        );
-        assert!(other["deferred_looks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["request_id"] == "ow:m2"));
+        assert_eq!(mine(&other), 0, "a requester that did not ask takes no verdict");
+        assert!(other["deferred_looks"].as_array().unwrap().iter().any(|d| d["request_id"] == "ow:m2"));
         assert_eq!(other["verdicts_to_non_owner"], 0);
         // the owner's picture, interleaved: it gets m1 once; m2 still deferred
         let owner = judge_pending_for(g + 2, 21, &skip_m2, true);
         assert_eq!(mine(&owner), 1);
-        assert!(owner["deferred_looks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["request_id"] == "ow:m2"));
+        assert!(owner["deferred_looks"].as_array().unwrap().iter().any(|d| d["request_id"] == "ow:m2"));
         // another non-owner picture with the controller free judges m2 and keeps it for the owner
-        let free =
-            |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Verified"}})) };
+        let free = |_: &str, _: &Value| -> Result<Value> { Ok(json!({"receipt":{"status":"Verified"}})) };
         let other2 = judge_pending_for(g + 3, 22, &free, false);
         assert_eq!(mine(&other2), 0);
         assert!(other2["verdicts_held_for_owner"].as_u64().unwrap() >= 1);
-        assert!(!other2["deferred_looks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["request_id"] == "ow:m2"));
+        assert!(!other2["deferred_looks"].as_array().unwrap().iter().any(|d| d["request_id"] == "ow:m2"));
         let owner2 = judge_pending_for(g + 4, 23, &free, true);
         assert_eq!(mine(&owner2), 1, "m2 reaches the owner");
-        assert_eq!(
-            mine(&judge_pending_for(g + 5, 24, &free, true)),
-            0,
-            "each verdict once"
-        );
+        assert_eq!(mine(&judge_pending_for(g + 5, 24, &free, true)), 0, "each verdict once");
     }
 
     #[test]
@@ -2532,23 +2272,10 @@ mod tests {
         sec.insert("country".into(), json!(0.0123));
         let mut how = Map::new();
         how.insert("country".into(), json!("kept"));
-        let row = timing_row(
-            7,
-            20.0,
-            1.5,
-            &sec,
-            &how,
-            json!({"hoi4_supply": {"calls": 1, "memo": 0, "ms": 3.0}}),
-        );
+        let row = timing_row(7, 20.0, 1.5, &sec, &how, json!({"hoi4_supply": {"calls": 1, "memo": 0, "ms": 3.0}}));
         assert_eq!(row["hour"], json!(7));
-        assert_eq!(
-            row["sections"]["armies"],
-            json!({"ms": 12.35, "how": "ran"})
-        );
-        assert_eq!(
-            row["sections"]["country"],
-            json!({"ms": 0.01, "how": "kept"})
-        );
+        assert_eq!(row["sections"]["armies"], json!({"ms": 12.35, "how": "ran"}));
+        assert_eq!(row["sections"]["country"], json!({"ms": 0.01, "how": "kept"}));
         assert_eq!(row["between"]["hoi4_supply"]["calls"], json!(1));
     }
 
@@ -2583,35 +2310,22 @@ mod tests {
     fn a_section_whose_reader_went_around_the_image_is_never_kept_on_its_trace() {
         // recorded war bed: the battles, country, research and stockpile sections ran once and were kept on 785
         // pictures (the macOS adapter reads its own live process, the trace held nothing that moved)
-        let img = Arc::new(image::Image::from_chunks(
-            1,
-            100,
-            vec![(0x1000, vec![7; 64])],
-        ));
+        let img = Arc::new(image::Image::from_chunks(1, 100, vec![(0x1000, vec![7; 64])]));
         SNAP.with(|s| *s.borrow_mut() = Some(img));
         let through = read(&Flat, "hoi4_x_section", &json!({}), &|p| {
             p.read(0x1008, 8)?;
             Ok(json!({}))
         });
         assert!(through.is_ok());
-        let t = TRACE
-            .with(|c| c.borrow_mut().take())
-            .and_then(image::Trace::into_reads);
-        assert_eq!(
-            t,
-            Some(vec![(0x1008, 8)]),
-            "a read through the image is its input"
-        );
+        let t = TRACE.with(|c| c.borrow_mut().take()).and_then(image::Trace::into_reads);
+        assert_eq!(t, Some(vec![(0x1008, 8)]), "a read through the image is its input");
         let around = read(&Flat, "hoi4_x_section", &json!({}), &|p| {
             p.read(0x1008, 8)?;
             image::note_bypass();
             Ok(json!({}))
         });
         assert!(around.is_ok());
-        assert!(
-            TRACE.with(|c| c.borrow_mut().take()).is_none(),
-            "a read around the image proves nothing"
-        );
+        assert!(TRACE.with(|c| c.borrow_mut().take()).is_none(), "a read around the image proves nothing");
         SNAP.with(|s| *s.borrow_mut() = None);
     }
 
@@ -2619,18 +2333,9 @@ mod tests {
     fn the_supply_section_is_read_every_three_game_hours() {
         assert!(cadence_keeps("supply", 100, 100));
         assert!(cadence_keeps("supply", 100, 102));
-        assert!(
-            !cadence_keeps("supply", 100, 103),
-            "three hours old: read again"
-        );
-        assert!(
-            !cadence_keeps("supply", 100, 99),
-            "a kept body from a later hour (a load) is read again"
-        );
-        assert!(
-            !cadence_keeps("battles", 100, 100),
-            "only cadenced sections"
-        );
+        assert!(!cadence_keeps("supply", 100, 103), "three hours old: read again");
+        assert!(!cadence_keeps("supply", 100, 99), "a kept body from a later hour (a load) is read again");
+        assert!(!cadence_keeps("battles", 100, 100), "only cadenced sections");
     }
 
     #[test]
@@ -2638,24 +2343,12 @@ mod tests {
         let mut how = Map::new();
         how.insert("battles".into(), json!("kept"));
         how.insert("armies".into(), json!("ran"));
-        let ran_at: BTreeMap<String, i32> =
-            [("battles".to_string(), 100), ("armies".to_string(), 172)]
-                .into_iter()
-                .collect();
+        let ran_at: BTreeMap<String, i32> = [("battles".to_string(), 100), ("armies".to_string(), 172)].into_iter().collect();
         // battles confirmed by its input bytes (of this image), armies read live an hour after the image
-        let fact: BTreeMap<String, i32> =
-            [("battles".to_string(), 172), ("armies".to_string(), 173)]
-                .into_iter()
-                .collect();
+        let fact: BTreeMap<String, i32> = [("battles".to_string(), 172), ("armies".to_string(), 173)].into_iter().collect();
         let row = section_ages(172, &how, &ran_at, &fact, &Map::new());
-        assert_eq!(
-            row["sections"]["battles"],
-            json!({"how": "kept", "age_hours": 72, "fact_age_hours": 0})
-        );
-        assert_eq!(
-            row["sections"]["armies"],
-            json!({"how": "ran", "age_hours": 0, "fact_age_hours": -1})
-        );
+        assert_eq!(row["sections"]["battles"], json!({"how": "kept", "age_hours": 72, "fact_age_hours": 0}));
+        assert_eq!(row["sections"]["armies"], json!({"how": "ran", "age_hours": 0, "fact_age_hours": -1}));
         assert_eq!(row["held"], json!(["battles"]));
         assert_eq!(row["spread_hours"], json!(1));
         assert_eq!(row["day"], json!(7));
@@ -2670,28 +2363,16 @@ mod tests {
         how.insert("research".into(), json!("error"));
         how.insert("armies".into(), json!("ran"));
         let mut answers = Map::new();
-        answers.insert(
-            "research".into(),
-            json!({"counter": 0, "body": null, "error": {"code": "not_available",
-            "cause": "invalid_type", "message": "Expected one of A, found B"}}),
-        );
+        answers.insert("research".into(), json!({"counter": 0, "body": null, "error": {"code": "not_available",
+            "cause": "invalid_type", "message": "Expected one of A, found B"}}));
         answers.insert("armies".into(), json!({"counter": 3, "body": {}}));
         let row = section_ages(48, &how, &BTreeMap::new(), &BTreeMap::new(), &answers);
-        assert_eq!(
-            row["sections"]["research"]["error"]["cause"],
-            json!("invalid_type")
-        );
-        assert_eq!(
-            row["sections"]["research"]["error"]["message"],
-            json!("Expected one of A, found B")
-        );
+        assert_eq!(row["sections"]["research"]["error"]["cause"], json!("invalid_type"));
+        assert_eq!(row["sections"]["research"]["error"]["message"], json!("Expected one of A, found B"));
         assert!(row["sections"]["armies"].get("error").is_none());
         // an error row without an answer still says so
         let row = section_ages(48, &how, &BTreeMap::new(), &BTreeMap::new(), &Map::new());
-        assert_eq!(
-            row["sections"]["research"]["error"]["code"],
-            json!("unknown")
-        );
+        assert_eq!(row["sections"]["research"]["error"]["code"], json!("unknown"));
     }
 
     #[test]
@@ -2699,18 +2380,11 @@ mod tests {
         // three pages of two lines; the reader answers by offset
         let call = |_: &str, a: &Value| -> Result<Value> {
             let off = a["offset"].as_u64().unwrap_or(0);
-            let next = if off + 2 < 6 {
-                json!(off + 2)
-            } else {
-                Value::Null
-            };
-            Ok(
-                json!({"total_count": 6, "page_count": 2, "next_offset": next,
-                "lines": [off, off + 1], "unsupported": []}),
-            )
+            let next = if off + 2 < 6 { json!(off + 2) } else { Value::Null };
+            Ok(json!({"total_count": 6, "page_count": 2, "next_offset": next,
+                "lines": [off, off + 1], "unsupported": []}))
         };
-        let (body, pages) =
-            all_pages(&call, "hoi4_production_lines", &json!({"limit": 2})).unwrap();
+        let (body, pages) = all_pages(&call, "hoi4_production_lines", &json!({"limit": 2})).unwrap();
         assert_eq!(pages, 3);
         assert_eq!(body["lines"], json!([0, 1, 2, 3, 4, 5]));
         assert_eq!(body["page_count"], json!(6));
@@ -2718,18 +2392,13 @@ mod tests {
         assert_eq!(truncation(&body), None);
         // a collection longer than the page bound stays marked
         let endless = |_: &str, a: &Value| -> Result<Value> {
-            Ok(
-                json!({"total_count": 9999, "next_offset": a["offset"].as_u64().unwrap_or(0) + 1, "lines": [1]}),
-            )
+            Ok(json!({"total_count": 9999, "next_offset": a["offset"].as_u64().unwrap_or(0) + 1, "lines": [1]}))
         };
         let (body, pages) = all_pages(&endless, "hoi4_production_lines", &json!({})).unwrap();
         assert_eq!(pages, MAX_PAGES);
         assert_eq!(truncation(&body).unwrap()["total"], json!(9999));
         // battles: fewer shown than fought
-        assert_eq!(
-            truncation(&json!({"battles": 230, "shown": 200})),
-            Some(json!({"shown": 200, "total": 230}))
-        );
+        assert_eq!(truncation(&json!({"battles": 230, "shown": 200})), Some(json!({"shown": 200, "total": 230})));
         assert_eq!(truncation(&json!({"battles": 12, "shown": 12})), None);
         assert_eq!(game_size("battles"), Some((r#"{"limit":200}"#, false)));
         assert_eq!(game_size("armies"), None);
@@ -2744,13 +2413,7 @@ mod tests {
         assert_eq!(kept_fact_hour(true, 100, 102), 100);
         assert_eq!(kept_fact_hour(false, 100, 102), 102);
         let fact: BTreeMap<String, i32> = [("supply".to_string(), 100)].into_iter().collect();
-        let v = section_value(
-            5,
-            None,
-            "supply",
-            &json!({"x": 1}),
-            kept_fact_hour(true, 100, 102),
-        );
+        let v = section_value(5, None, "supply", &json!({"x": 1}), kept_fact_hour(true, 100, 102));
         assert_eq!(v["hour"], json!(100));
         assert_eq!(fact_spread(102, &fact), 2);
         assert_eq!(fact_spread(102, &BTreeMap::new()), 0);
@@ -2760,16 +2423,10 @@ mod tests {
     fn the_sections_read_beside_the_bundle_take_no_module_part_and_a_panicked_reader_is_an_error() {
         for n in BESIDE_BUNDLE {
             assert!(SECTIONS.iter().any(|s| s.0 == *n), "{n} is a section");
-            assert!(
-                !CHANNEL_SECTIONS.contains(n) && !matches!(*n, "armies" | "wars" | "divisions"),
-                "{n}"
-            );
+            assert!(!CHANNEL_SECTIONS.contains(n) && !matches!(*n, "armies" | "wars" | "divisions"), "{n}");
         }
         let out = SectionOut::panicked("air", 7);
-        assert_eq!(
-            (out.how, out.value["error"]["cause"].clone()),
-            (Some("error"), json!("reader_panicked"))
-        );
+        assert_eq!((out.how, out.value["error"]["cause"].clone()), (Some("error"), json!("reader_panicked")));
         assert_eq!(out.value["hour"], json!(7));
     }
 
@@ -2785,27 +2442,12 @@ mod tests {
         };
         assert!(channel_keeps(&k, Some(77), 100));
         assert!(channel_keeps(&k, Some(77), 100 + CHANNEL_KEEP_HOURS - 1));
-        assert!(
-            !channel_keeps(&k, Some(77), 100 + CHANNEL_KEEP_HOURS),
-            "read again at the bound"
-        );
-        assert!(
-            !channel_keeps(&k, Some(78), 101),
-            "another token: the rows changed"
-        );
+        assert!(!channel_keeps(&k, Some(77), 100 + CHANNEL_KEEP_HOURS), "read again at the bound");
+        assert!(!channel_keeps(&k, Some(78), 101), "another token: the rows changed");
         assert!(!channel_keeps(&k, None, 101), "no token: the reader runs");
-        assert!(
-            !channel_keeps(&k, Some(77), 99),
-            "an older hour (a load) never answers"
-        );
-        let traced = SectionKept {
-            input: Some((vec![(0x10, 8)], 77)),
-            ..k.clone()
-        };
-        assert!(
-            !channel_keeps(&traced, Some(77), 100),
-            "a fingerprint of reads is not a token"
-        );
+        assert!(!channel_keeps(&k, Some(77), 99), "an older hour (a load) never answers");
+        let traced = SectionKept { input: Some((vec![(0x10, 8)], 77)), ..k.clone() };
+        assert!(!channel_keeps(&traced, Some(77), 100), "a fingerprint of reads is not a token");
     }
 
     #[test]
@@ -2819,19 +2461,13 @@ mod tests {
             hour: 100,
         };
         let same = consistency_row("armies", 106, &k, &k.body.clone());
-        assert_eq!(
-            (same["differences"].clone(), same["fault"].clone()),
-            (json!(0), json!(false))
-        );
+        assert_eq!((same["differences"].clone(), same["fault"].clone()), (json!(0), json!(false)));
         let fresh = json!({"armies": [{"name": "A", "planning": {"mean": 0.3}}], "unassigned": ["x"], "new": 1});
         let row = consistency_row("armies", 106, &k, &fresh);
         assert_eq!(row["differences"], json!(3));
         assert_eq!(row["kept_hours"], json!(6));
         assert_eq!(row["fault"], json!(true));
-        assert_eq!(
-            row["paths"],
-            json!(["/armies/0/planning/mean", "/new", "/unassigned"])
-        );
+        assert_eq!(row["paths"], json!(["/armies/0/planning/mean", "/new", "/unassigned"]));
     }
 
     #[test]
@@ -2842,15 +2478,7 @@ mod tests {
             "freshness": {"elapsed_ms": 97.0, "parts_ms": {"seen": 70.2}}, "ms": 5.0, "age_hours": 3});
         assert_eq!(section_hash(&a), section_hash(&b));
         let c = json!({"wars": [{"enemy": "X", "states": [1, 3]}], "seen_at": "1 May, 10:00"});
-        assert_ne!(
-            section_hash(&a),
-            section_hash(&c),
-            "a fact that moved is a change"
-        );
-        assert_eq!(
-            json_differences(&a, &b).0,
-            0,
-            "the consistency row ignores stamps too"
-        );
+        assert_ne!(section_hash(&a), section_hash(&c), "a fact that moved is a change");
+        assert_eq!(json_differences(&a, &b).0, 0, "the consistency row ignores stamps too");
     }
 }

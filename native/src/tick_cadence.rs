@@ -160,9 +160,7 @@ impl Cadence {
         match out {
             Err(e) => {
                 self.failed += 1;
-                rows.push(
-                    json!({"kind": "failed", "by": "tick_cadence", "hour": hour, "error": e}),
-                );
+                rows.push(json!({"kind": "failed", "by": "tick_cadence", "hour": hour, "error": e}));
             }
             Ok(r) => {
                 self.finished += 1;
@@ -222,12 +220,12 @@ impl Cadence {
 /// The waiting-work fact for the speed rule (core memory `tick:waiting`).
 pub fn waiting_fact(r: &TickResult, hour: GameHour) -> Value {
     json!({"waiting": r.carried.is_some() || r.acted, "steps": r.carried.iter().collect::<Vec<_>>(),
-    "order_due": r.due_cut, "hour": hour,
-    "why": match &r.carried {
-        Some(s) => format!("the old tick yielded at {s}: its work waits for the next run"),
-        None if r.acted => "the old tick acted: it runs again at once".to_string(),
-        None => "the old tick found nothing to do".to_string(),
-    }})
+        "order_due": r.due_cut, "hour": hour,
+        "why": match &r.carried {
+            Some(s) => format!("the old tick yielded at {s}: its work waits for the next run"),
+            None if r.acted => "the old tick acted: it runs again at once".to_string(),
+            None => "the old tick found nothing to do".to_string(),
+        }})
 }
 
 /// The driver's loop beside the hosted core, until `stop`: reads the clock every `poll`, runs
@@ -281,13 +279,8 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     fn res(acted: bool, carried: Option<&str>, starved: &[&str]) -> Result<TickResult, String> {
-        Ok(TickResult {
-            acted,
-            carried: carried.map(str::to_string),
-            due_cut: carried.is_some(),
-            starved: starved.iter().map(|s| s.to_string()).collect(),
-            turns: Value::Null,
-        })
+        Ok(TickResult { acted, carried: carried.map(str::to_string), due_cut: carried.is_some(),
+            starved: starved.iter().map(|s| s.to_string()).collect(), turns: Value::Null })
     }
 
     /// With no plan-run call at all the tick runs: again at once while it acts or yielded, else
@@ -298,31 +291,18 @@ mod tests {
         let h0 = 1000 * DAY;
         let ran = Cell::new(0);
         let go = |c: &mut Cadence, h: GameHour, r: Result<TickResult, String>, end: GameHour| {
-            c.step(
-                h,
-                false,
-                || {
-                    ran.set(ran.get() + 1);
-                    r
-                },
-                || Some(end),
-            )
+            c.step(h, false, || { ran.set(ran.get() + 1); r }, || Some(end))
         };
         go(&mut c, h0, res(true, None, &[]), h0);
         // acted: due again within the same hour
         assert!(c.due(h0));
         go(&mut c, h0, res(false, Some("production"), &[]), h0);
-        assert!(
-            c.due(h0),
-            "a run that yielded to a core order resumes at once"
-        );
+        assert!(c.due(h0), "a run that yielded to a core order resumes at once");
         go(&mut c, h0, res(false, None, &[]), h0 + 3);
         assert_eq!(c.outlasted_hours, 2);
         // quiet: not in the hours it covered, then the next hour
         assert!(!c.due(h0 + 3));
-        assert!(c
-            .step(h0 + 3, false, || panic!("two at once"), || None)
-            .is_empty());
+        assert!(c.step(h0 + 3, false, || panic!("two at once"), || None).is_empty());
         go(&mut c, h0 + 4, res(false, None, &[]), h0 + 4);
         assert_eq!(ran.get(), 4);
         assert_eq!((c.started, c.acted, c.yielded), (4, 1, 1));
@@ -345,44 +325,16 @@ mod tests {
     fn lanes_without_a_turn_are_a_fault_once_a_day_and_each_day_has_its_row() {
         let mut c = Cadence::default();
         let h0 = 3000 * DAY;
-        let rows = c.step(
-            h0,
-            false,
-            || res(false, None, &["air_war", "politics"]),
-            || Some(h0),
-        );
+        let rows = c.step(h0, false, || res(false, None, &["air_war", "politics"]), || Some(h0));
         let f = rows.iter().find(|r| r["kind"] == "fault").expect("fault");
         assert_eq!(f["lanes"], json!(["air_war", "politics"]));
-        let rows = c.step(
-            h0 + 1,
-            false,
-            || res(false, None, &["air_war"]),
-            || Some(h0 + 1),
-        );
+        let rows = c.step(h0 + 1, false, || res(false, None, &["air_war"]), || Some(h0 + 1));
         assert!(rows.iter().all(|r| r["kind"] != "fault"), "once a game day");
-        let rows = c.step(
-            h0 + DAY,
-            false,
-            || res(false, None, &["air_war"]),
-            || Some(h0 + DAY),
-        );
+        let rows = c.step(h0 + DAY, false, || res(false, None, &["air_war"]), || Some(h0 + DAY));
         assert!(rows.iter().any(|r| r["kind"] == "day"), "{rows:?}");
-        assert!(
-            rows.iter().any(|r| r["kind"] == "fault"),
-            "a new day's fault"
-        );
-        let fact = waiting_fact(
-            &TickResult {
-                carried: Some("air".into()),
-                due_cut: true,
-                ..Default::default()
-            },
-            h0,
-        );
-        assert_eq!(
-            (fact["waiting"].clone(), fact["order_due"].clone()),
-            (json!(true), json!(true))
-        );
+        assert!(rows.iter().any(|r| r["kind"] == "fault"), "a new day's fault");
+        let fact = waiting_fact(&TickResult { carried: Some("air".into()), due_cut: true, ..Default::default() }, h0);
+        assert_eq!((fact["waiting"].clone(), fact["order_due"].clone()), (json!(true), json!(true)));
     }
 
     /// The loop stops with the core and drives the tick on its own thread: active (the
@@ -400,12 +352,7 @@ mod tests {
             Some(h)
         };
         let tick = || {
-            assert!(
-                active()
-                    && TICK_RUNNING.load(Ordering::Relaxed)
-                    && in_cadence()
-                    && !other_than_tick()
-            );
+            assert!(active() && TICK_RUNNING.load(Ordering::Relaxed) && in_cadence() && !other_than_tick());
             // another thread's input order behind this tick
             std::thread::scope(|s| {
                 s.spawn(|| {
@@ -422,25 +369,13 @@ mod tests {
             }
             res(false, None, &[])
         };
-        let c = host(
-            &stop,
-            Duration::from_millis(1),
-            &clock,
-            &|| false,
-            &tick,
-            &|r, _, fact| {
-                assert!(fact.is_some());
-                rows.borrow_mut().extend(r);
-            },
-        );
+        let c = host(&stop, Duration::from_millis(1), &clock, &|| false, &tick, &|r, _, fact| {
+            assert!(fact.is_some());
+            rows.borrow_mut().extend(r);
+        });
         assert_eq!(c.started, 3);
         assert!(!active() && !TICK_RUNNING.load(Ordering::Relaxed) && !in_cadence());
-        assert!(
-            c.counters()["input_waits_behind_tick"]["count"]
-                .as_u64()
-                .unwrap()
-                >= 3
-        );
+        assert!(c.counters()["input_waits_behind_tick"]["count"].as_u64().unwrap() >= 3);
         assert!(!core_input_waiting());
     }
 }

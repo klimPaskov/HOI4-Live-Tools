@@ -23,7 +23,6 @@ mod command_limit;
 mod commanders;
 mod construction;
 mod construction_find;
-mod defines_read;
 mod fair_facts;
 pub mod hour_ring;
 mod inproc;
@@ -32,7 +31,6 @@ mod inproc_bundle;
 mod inproc_capture;
 mod inproc_cfocus;
 mod inproc_construction;
-mod inproc_decisions;
 mod inproc_decrypt;
 mod inproc_diplomacy;
 mod inproc_doctrine;
@@ -44,9 +42,13 @@ mod inproc_holds;
 mod inproc_intel;
 mod inproc_mio;
 mod inproc_moves;
+mod membership_judge;
+mod plan_judge;
 mod inproc_navy;
 mod inproc_orders;
 mod inproc_picks;
+mod inproc_decisions;
+mod defines_read;
 mod inproc_politics;
 mod inproc_projects;
 mod inproc_research;
@@ -54,11 +56,9 @@ mod inproc_session;
 mod inproc_training;
 mod inproc_units;
 mod legibility_tool;
-mod membership_judge;
 mod navaldom;
 mod operation_act;
 mod paradrop;
-mod plan_judge;
 mod railway;
 mod reach;
 mod readback;
@@ -73,9 +73,10 @@ mod construction_open;
 // Default-off one-action qualification; full campaign acceptance remains false.
 mod abilities;
 mod camera;
-mod clock_lane;
 mod construction_place;
 mod construction_select;
+mod clock_lane;
+mod order_lane;
 mod controller_epoch;
 mod country_status;
 mod daily;
@@ -97,7 +98,6 @@ mod events;
 mod faction;
 mod fleetmem;
 mod fleetops;
-mod order_lane;
 // ---- seat T
 mod raids; // seat T, 10 Dec
 mod typed; // seat T, 10 Dec
@@ -147,6 +147,7 @@ mod mapmode;
 mod maptarget;
 pub mod menu;
 mod menu_guard;
+pub mod start_probe;
 mod mgmt;
 mod mio_act;
 mod mios;
@@ -155,9 +156,9 @@ mod naval;
 mod navalact;
 mod navalui;
 mod occupation;
-mod officer_state;
 mod panelkit;
 mod pockets;
+mod officer_state;
 mod politics;
 mod production;
 mod research;
@@ -167,7 +168,6 @@ mod screenmap;
 mod settle;
 mod special_project_rules;
 mod special_projects;
-pub mod start_probe;
 mod state_table;
 mod states;
 mod stateslots;
@@ -330,10 +330,7 @@ impl Guard {
         };
         if self.testing {
             let game = self.epoch.game.clone();
-            if let Some(next) = self
-                .persisted
-                .rebase_after_load(&game, &context, &nonce()?)?
-            {
+            if let Some(next) = self.persisted.rebase_after_load(&game, &context, &nonce()?)? {
                 self.rebased_from.get_or_insert_with(|| self.epoch.clone());
                 self.epoch = next;
                 self.anchors = context.anchors;
@@ -855,9 +852,7 @@ impl MacClock {
             true,
         )?;
         let epoch = persisted.epoch()?;
-        let journal = Arc::new(Mutex::new(Journal::open(
-            &directory.join("clock-actions.jsonl"),
-        )?));
+        let journal = Arc::new(Mutex::new(Journal::open(&directory.join("clock-actions.jsonl"))?));
         let actions = journal::GameJournal::open(&directory.join("game-actions.jsonl"))?;
         let (_, own) = crate::research::owned_snapshot(process.as_ref())
             .map_err(|e| e.during("own-country snapshot"))?;
@@ -1081,11 +1076,7 @@ fn module_clock(
             ));
         }
         // refused before the game was reached (rate limit, posting off, not resolved): the keys
-        if reply
-            .get("stage")
-            .and_then(Value::as_str)
-            .is_none_or(|s| s == "none")
-        {
+        if reply.get("stage").and_then(Value::as_str).is_none_or(|s| s == "none") {
             return Ok(ModuleClock::Keys);
         }
         return Err(Error::new(
@@ -1123,11 +1114,7 @@ struct ClockWriter<I: ClockIo> {
 
 impl<I: ClockIo> ClockWriter<I> {
     fn new(io: I, module: Option<inproc::Channel>) -> Self {
-        Self {
-            io,
-            module,
-            route: "none",
-        }
+        Self { io, module, route: "none" }
     }
 }
 
@@ -1172,8 +1159,7 @@ impl<I: ClockIo> Backend for ClockWriter<I> {
 /// The clock write's answer: the receipts, the route, and the clock as the last receipt read it back.
 fn clock_answer(mut receipts: Vec<Value>, route: &str) -> Value {
     let receipt = receipts.pop().unwrap_or(Value::Null);
-    let read =
-        json!({"paused": receipt["observed"]["paused"], "speed": receipt["observed"]["speed"]});
+    let read = json!({"paused": receipt["observed"]["paused"], "speed": receipt["observed"]["speed"]});
     let mut out = json!({"receipt": receipt, "route": route, "clock": read});
     if let Some(first) = receipts.pop() {
         out["speed_receipt"] = first;
@@ -1193,10 +1179,7 @@ pub(crate) fn clock_request(args: &serde_json::Map<String, Value>) -> Result<Clo
     let token = string(args, "lease_token")?;
     let paused = args
         .get("paused")
-        .map(|v| {
-            v.as_bool()
-                .ok_or_else(|| Error::new("invalid_arguments", "Paused must be a boolean"))
-        })
+        .map(|v| v.as_bool().ok_or_else(|| Error::new("invalid_arguments", "Paused must be a boolean")))
         .transpose()?;
     let speed = args
         .get("speed")
@@ -1208,10 +1191,7 @@ pub(crate) fn clock_request(args: &serde_json::Map<String, Value>) -> Result<Clo
         })
         .transpose()?;
     let steps = match (paused, speed) {
-        (Some(p), Some(v)) => vec![
-            (format!("{id}-speed"), Action::SetSpeed(v)),
-            (id.to_string(), Action::SetPaused(p)),
-        ],
+        (Some(p), Some(v)) => vec![(format!("{id}-speed"), Action::SetSpeed(v)), (id.to_string(), Action::SetPaused(p))],
         (Some(p), None) => vec![(id.to_string(), Action::SetPaused(p))],
         (None, Some(v)) => vec![(id.to_string(), Action::SetSpeed(v))],
         (None, None) => {
@@ -1723,12 +1703,7 @@ pub fn mac_tool_list() -> Vec<Value> {
 /// controller, no tool, the baseline from before the post.
 fn plan_look(process: &dyn Process, e: &Value) -> Result<journal::Outcome> {
     let army = e["army"].as_str().unwrap_or_default();
-    let plan = || {
-        ui::read(process, |r, i| {
-            armies::orders::of_named(r, i, army, &Default::default())
-        })
-        .map(Value::from)
-    };
+    let plan = || ui::read(process, |r, i| armies::orders::of_named(r, i, army, &Default::default())).map(Value::from);
     let nodes = || ui::read(process, |r, i| armies::plan_nodes(r, i, army));
     Ok(match e["tool"].as_str().unwrap_or_default() {
         "army_offensive" => offensive_verdict(e, nodes()?, &plan()?, false),
@@ -1749,11 +1724,7 @@ fn plan_look(process: &dyn Process, e: &Value) -> Result<journal::Outcome> {
             let held = if e["fallback"] == json!(true) {
                 None
             } else {
-                Some(
-                    inproc_holds::standing_area(&armies::armies(process)?, army)
-                        .map(|(_, h)| h)
-                        .unwrap_or_default(),
-                )
+                Some(inproc_holds::standing_area(&armies::armies(process)?, army).map(|(_, h)| h).unwrap_or_default())
             };
             plan_judge::area_or_fallback(e, now, held.as_deref())
         }
@@ -1764,12 +1735,9 @@ fn plan_look(process: &dyn Process, e: &Value) -> Result<journal::Outcome> {
             let new: Vec<String> = now.new_names(&before).into_iter().cloned().collect();
             settle::army_create(&before, &now).outcome(json!({"new_armies": new}))
         }
-        "army_plan_delete" => {
-            plan_judge::deleted(e, &ui::read(process, |r, i| armies::order_ids(r, i, army))?)
-        }
+        "army_plan_delete" => plan_judge::deleted(e, &ui::read(process, |r, i| armies::order_ids(r, i, army))?),
         "army_plan_clear" => {
-            let kinds =
-                ui::read(process, |r, i| armies::orders_left(r, i, army)).unwrap_or_default();
+            let kinds = ui::read(process, |r, i| armies::orders_left(r, i, army)).unwrap_or_default();
             plan_judge::cleared(e, nodes()?, json!(kinds))
         }
         "army_plan_execute" => {
@@ -1794,28 +1762,13 @@ fn plan_look(process: &dyn Process, e: &Value) -> Result<journal::Outcome> {
         }
         "army_plan_assign" => {
             let want = plan_judge::sets_of(&e["want"]);
-            let moved: std::collections::BTreeSet<u64> = e["moved"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_u64)
-                .collect();
+            let moved: std::collections::BTreeSet<u64> = e["moved"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
             let now = ui::read(process, |r, i| armies::order_division_set(r, i, army))?;
             let counts = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
-            let named: Vec<String> = e["named"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|d| d.as_str().map(str::to_string))
-                .collect();
-            let was: Option<BTreeMap<String, Option<String>>> =
-                serde_json::from_value(e["armies_before"].clone())
-                    .ok()
-                    .flatten();
+            let named: Vec<String> = e["named"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect();
+            let was: Option<BTreeMap<String, Option<String>>> = serde_json::from_value(e["armies_before"].clone()).ok().flatten();
             let army_changed = was.as_ref().and_then(|b| {
-                ui::read(process, |r, i| armies::division_army_names(r, i, &named))
-                    .ok()
-                    .map(|a| armies::army_changes(b, &a))
+                ui::read(process, |r, i| armies::division_army_names(r, i, &named)).ok().map(|a| armies::army_changes(b, &a))
             });
             let (verdict, short) = readback::assigned(&want, &moved, &now, false);
             let detail = json!({"army": army, "divisions_per_order": serde_json::to_value(&counts).unwrap_or_default(),
@@ -1844,13 +1797,10 @@ impl MacClock {
         if expect["kind"] == membership_judge::EXPECT_KIND {
             // a units order: each division's army from the module's membership (or one walk), never the tool
             let pre = inproc_armies::prefetch(crate::game::date_raw(process).ok());
-            let outcome =
-                match ui::read(process, |r, i| armies::membership_names(r, i, pre.as_ref())) {
-                    Ok((now, sizes)) => {
-                        membership_judge::judge(&expect, &now, &sizes, mode != VerdictMode::Early)
-                    }
-                    Err(_) => journal::Outcome::Unknown,
-                };
+            let outcome = match ui::read(process, |r, i| armies::membership_names(r, i, pre.as_ref())) {
+                Ok((now, sizes)) => membership_judge::judge(&expect, &now, &sizes, mode != VerdictMode::Early),
+                Err(_) => journal::Outcome::Unknown,
+            };
             return Some(
                 self.receipts
                     .judge_posted(id, outcome, mode == VerdictMode::Final)
@@ -1863,12 +1813,7 @@ impl MacClock {
             let outcome = match armies::armies(process) {
                 Ok(view) => {
                     let now = settle::Roster::from_view(&view);
-                    membership_judge::judge_group(
-                        &expect,
-                        now.parents(),
-                        now.group_names(),
-                        mode != VerdictMode::Early,
-                    )
+                    membership_judge::judge_group(&expect, now.parents(), now.group_names(), mode != VerdictMode::Early)
                 }
                 Err(_) => journal::Outcome::Unknown,
             };
@@ -2150,17 +2095,8 @@ impl Commands for MacClock {
             .get("request_id")
             .and_then(Value::as_str)
             .filter(|id| self.receipts.receipt_exists(id))
-            .filter(|_| {
-                matches!(
-                    self.state.try_lock(),
-                    Err(std::sync::TryLockError::WouldBlock)
-                )
-            })
-            .map(|id| LookRow {
-                tool: name.to_string(),
-                id: id.to_string(),
-                start: Instant::now(),
-            });
+            .filter(|_| matches!(self.state.try_lock(), Err(std::sync::TryLockError::WouldBlock)))
+            .map(|id| LookRow { tool: name.to_string(), id: id.to_string(), start: Instant::now() });
         // Plan role names (army_layout name_hint) stand for the army bound to the role; a
         // settlement of an earlier dispatch resolves the same way, so its action still matches.
         let (resolved_arguments, resolved) = crate::call_ms::part("roles", || {
@@ -2286,19 +2222,14 @@ impl Drop for LookRow {
 }
 /// The clock journal's lock (see `Control::journal`).
 fn lock_journal(j: &Mutex<Journal>) -> Result<std::sync::MutexGuard<'_, Journal>> {
-    j.lock()
-        .map_err(|_| Error::new("action_uncertain", "Clock journal lock is poisoned"))
+    j.lock().map_err(|_| Error::new("action_uncertain", "Clock journal lock is poisoned"))
 }
 impl MacClock {
     /// `Control` for one call (input_busy while another call holds it); its lease and identity are copied for the
     /// clock lane when it is let go.
     fn hold(&self) -> Result<Held<'_>> {
-        let control =
-            crate::daily_worker::input_state(&self.gate, &self.state, || self.daily.input_check())?;
-        Ok(Held {
-            control,
-            mirror: &self.lane.mirror,
-        })
+        let control = crate::daily_worker::input_state(&self.gate, &self.state, || self.daily.input_check())?;
+        Ok(Held { control, mirror: &self.lane.mirror })
     }
     fn call_resolved(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
         // the name this call waits and holds the controller by (crate::controller_queue)
@@ -2378,12 +2309,7 @@ impl MacClock {
         let no_ui = crate::image::no_ui();
         // an order the module lane will try takes no screen preparation either: it sends no input, and keys pressed
         // here while an input order holds the controller land in that order's UI run
-        let no_ui = no_ui
-            || order_lane::eligible(
-                self,
-                name,
-                arguments.as_object().unwrap_or(&serde_json::Map::new()),
-            );
+        let no_ui = no_ui || order_lane::eligible(self, name, arguments.as_object().unwrap_or(&serde_json::Map::new()));
         // the clock needs no map: its write goes by the module or two keys, never a zoom
         if !army_tool
             && !no_ui
@@ -2524,39 +2450,34 @@ impl MacClock {
         eprintln!(
             "[action] {}",
             json!({"unix_ms": std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0),
-            "tool": name,
-            "request_id": arguments.get("request_id"),
-            "ms": started.elapsed().as_millis() as u64,
-            "ok": result.is_ok(),
-            "error": result.as_ref().err().map(|e| e.code),
-            // the error's own text (an inproc_channel or a refusal says why), cut to keep the row short
-            "error_message": result.as_ref().err().map(|e| e.message.chars().take(300).collect::<String>()),
-            "paused_before": verdict.before,
-            "paused_after": verdict.after,
-            "self_pause": verdict.ours,
-            "restored": verdict.restored,
-            "input_health": health,
-            "executor": crate::autopilot::autopilot().in_step(),
-            // "lane": answered by the module lane beside the controller (order_lane.rs); "held": it took the
-            // controller through the queue, waiting wait_ms; "none": it never asked for it
-            "controller": controller,
-            "wait_ms": waited.map(|d| d.as_millis() as u64),
-            // a read names no request and holds no lease: never counted as an order
-            "kind": if arguments.get("request_id").is_none() && arguments.get("lease_token").is_none() {
-                "read"
-            } else {
-                "order"
-            }})
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+                "tool": name,
+                "request_id": arguments.get("request_id"),
+                "ms": started.elapsed().as_millis() as u64,
+                "ok": result.is_ok(),
+                "error": result.as_ref().err().map(|e| e.code),
+                // the error's own text (an inproc_channel or a refusal says why), cut to keep the row short
+                "error_message": result.as_ref().err().map(|e| e.message.chars().take(300).collect::<String>()),
+                "paused_before": verdict.before,
+                "paused_after": verdict.after,
+                "self_pause": verdict.ours,
+                "restored": verdict.restored,
+                "input_health": health,
+                "executor": crate::autopilot::autopilot().in_step(),
+                // "lane": answered by the module lane beside the controller (order_lane.rs); "held": it took the
+                // controller through the queue, waiting wait_ms; "none": it never asked for it
+                "controller": controller,
+                "wait_ms": waited.map(|d| d.as_millis() as u64),
+                // a read names no request and holds no lease: never counted as an order
+                "kind": if arguments.get("request_id").is_none() && arguments.get("lease_token").is_none() {
+                    "read"
+                } else {
+                    "order"
+                }})
         );
-        crate::exec_loop::note_action_pause(
-            name,
-            arguments.get("request_id").is_some(),
-            verdict.before,
-            verdict.after,
-        );
+        crate::exec_loop::note_action_pause(name, arguments.get("request_id").is_some(), verdict.before, verdict.after);
         let result = match health {
             Some(report) => result.map(|mut value| {
                 if let Some(object) = value.as_object_mut() {
@@ -2749,9 +2670,7 @@ fn clock_now(process: &dyn Process) -> Option<(bool, i32)> {
     for _ in 0..5 {
         match crate::game::clock_context(process) {
             Ok(c) => return Some((c.paused, c.date_raw)),
-            Err(e) if e.code == "torn_read" => {
-                crate::phase::sleep(std::time::Duration::from_millis(3))
-            }
+            Err(e) if e.code == "torn_read" => crate::phase::sleep(std::time::Duration::from_millis(3)),
             Err(_) => return None,
         }
     }
@@ -2821,15 +2740,11 @@ fn restore_running(io: &mut dyn ResumeIo) -> Resume {
     // the key may have toggled it to paused again or been swallowed: the module writes the target, not a toggle
     match io.module() {
         Some(Ok(())) if moving(io, None) => return Resume::Running { route: "module" },
-        Some(Ok(())) => {
-            why.push("the module's unpause did not set the clock moving within 3 s".to_string())
-        }
+        Some(Ok(())) => why.push("the module's unpause did not set the clock moving within 3 s".to_string()),
         Some(Err(e)) => why.push(format!("the module's unpause failed: {}", e.code)),
         None => why.push("the module does not serve the clock".to_string()),
     }
-    Resume::LeftPaused {
-        why: why.join("; "),
-    }
+    Resume::LeftPaused { why: why.join("; ") }
 }
 
 struct LiveResume<'a> {
@@ -2870,9 +2785,8 @@ impl ResumeIo for LiveResume<'_> {
 /// (pure) Why a call must still restore the clock: our own input paused a game found running and the pause key
 /// did not put it back. None: nothing of ours is left.
 fn pause_left_by_us(v: &crate::pause_guard::Verdict) -> Option<String> {
-    (v.ours && v.before == Some(false) && v.after == Some(true) && v.restored != Some(true)).then(
-        || "our own input paused the running game and the pause key did not undo it".to_string(),
-    )
+    (v.ours && v.before == Some(false) && v.after == Some(true) && v.restored != Some(true))
+        .then(|| "our own input paused the running game and the pause key did not undo it".to_string())
 }
 
 /// (pure) The answer of a call that left a running game paused: the error left_paused, carrying what the call itself
@@ -2891,11 +2805,7 @@ fn left_paused_error(tool: &str, result: Result<Value>, why: &str) -> Error {
 
 /// The save's answer from how the game was left: a game found running and left paused is an error naming
 /// left_paused (the file was written), never a quiet success.
-fn save_answer(
-    mut saved: Value,
-    running_before: Option<bool>,
-    resume: Option<Resume>,
-) -> Result<Value> {
+fn save_answer(mut saved: Value, running_before: Option<bool>, resume: Option<Resume>) -> Result<Value> {
     match (running_before, resume) {
         (Some(true), Some(Resume::Running { route })) => {
             saved["resumed"] = json!(true);
@@ -3866,29 +3776,21 @@ impl MacClock {
         // the module lane: an order the module serves runs beside the controller, never behind an input order
         // (order_lane.rs); None = it needs the controller (no module route, a retry, no lease copy yet)
         let lane_answer = match name {
-            "hoi4_research_start" => {
-                order_lane::run(self, process, name, args, |c, p, n, a, ctl| {
-                    c.order_research_start(p, n, a, ctl)
-                })
-            }
-            "hoi4_production_add" | "hoi4_production_set" => {
-                order_lane::run(self, process, name, args, |c, p, n, a, ctl| {
-                    c.order_production(p, n, a, ctl)
-                })
-            }
-            "hoi4_event_choose" => order_lane::run(self, process, name, args, |c, p, n, a, ctl| {
-                c.order_event_choose(p, n, a, ctl)
+            "hoi4_research_start" => order_lane::run(self, process, name, args, |c, p, n, a, ctl| {
+                c.order_research_start(p, n, a, ctl)
             }),
+            "hoi4_production_add" | "hoi4_production_set" => {
+                order_lane::run(self, process, name, args, |c, p, n, a, ctl| c.order_production(p, n, a, ctl))
+            }
+            "hoi4_event_choose" => {
+                order_lane::run(self, process, name, args, |c, p, n, a, ctl| c.order_event_choose(p, n, a, ctl))
+            }
             "hoi4_decision_take" => {
-                order_lane::run(self, process, name, args, |c, p, n, a, ctl| {
-                    c.order_decision_take(p, n, a, ctl)
-                })
+                order_lane::run(self, process, name, args, |c, p, n, a, ctl| c.order_decision_take(p, n, a, ctl))
             }
-            "hoi4_construction_add" => {
-                order_lane::run(self, process, name, args, |c, p, n, a, ctl| {
-                    c.order_construction_add(p, n, a, ctl)
-                })
-            }
+            "hoi4_construction_add" => order_lane::run(self, process, name, args, |c, p, n, a, ctl| {
+                c.order_construction_add(p, n, a, ctl)
+            }),
             _ => None,
         };
         if let Some(answer) = lane_answer {
@@ -3901,14 +3803,9 @@ impl MacClock {
                 .get("request_id")
                 .and_then(Value::as_str)
                 .is_some_and(|id| self.receipts.posted(id).is_some())
-            && matches!(
-                self.state.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            )
+            && matches!(self.state.try_lock(), Err(std::sync::TryLockError::WouldBlock))
         {
-            return Ok(
-                json!({"status": "Posted", "look_skipped": "the input controller is held by an input order"}),
-            );
+            return Ok(json!({"status": "Posted", "look_skipped": "the input controller is held by an input order"}));
         }
         let mut state = self.hold()?;
         if input_gate::applies(name, args) {
@@ -5143,12 +5040,7 @@ impl MacClock {
                 process,
                 name,
                 args,
-                order_lane::Ctl {
-                    guard,
-                    authority,
-                    actions,
-                    lane: false,
-                },
+                order_lane::Ctl { guard, authority, actions, lane: false },
             );
         }
         if name == "hoi4_production_priority" {
@@ -5267,12 +5159,7 @@ impl MacClock {
                 process,
                 name,
                 args,
-                order_lane::Ctl {
-                    guard,
-                    authority,
-                    actions,
-                    lane: false,
-                },
+                order_lane::Ctl { guard, authority, actions, lane: false },
             );
         }
         if name == "hoi4_diplomacy_act"
@@ -7194,12 +7081,7 @@ impl MacClock {
                 process,
                 name,
                 args,
-                order_lane::Ctl {
-                    guard,
-                    authority,
-                    actions,
-                    lane: false,
-                },
+                order_lane::Ctl { guard, authority, actions, lane: false },
             );
         }
         if name == "hoi4_fleet_mission" || name == "hoi4_fleet_region" {
@@ -8995,9 +8877,7 @@ impl MacClock {
                 })?;
                 if units_reply.is_some() {
                     if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
-                        crate::image::note_expect(membership_judge::expect(
-                            army, &ids, into, loose,
-                        ));
+                        crate::image::note_expect(membership_judge::expect(army, &ids, into, loose));
                         noted.set(true);
                     }
                     return Ok(());
@@ -9194,12 +9074,7 @@ impl MacClock {
                             .filter_map(|d| d.as_str().map(str::to_string))
                             .collect();
                         if !moving.is_empty() {
-                            crate::image::note_expect(membership_judge::expect(
-                                source,
-                                &moving,
-                                Some(target),
-                                false,
-                            ));
+                            crate::image::note_expect(membership_judge::expect(source, &moving, Some(target), false));
                             merge_noted.set(true);
                         }
                     }
@@ -9365,21 +9240,14 @@ impl MacClock {
                     ));
                 };
                 if names.contains(&group) {
-                    return Err(Error::new(
-                        "invalid_arguments",
-                        "an army group cannot join itself",
-                    ));
+                    return Err(Error::new("invalid_arguments", "an army group cannot join itself"));
                 }
                 let action = json!({"kind":"army_group_join","armies":names,"group":group});
                 let before = settle::Roster::from_view(&armies::armies(process)?);
                 let mut settle = || {
                     let now = armies::armies(process)?;
-                    let verdict = settle::group_join(
-                        &before,
-                        &settle::Roster::from_view(&now),
-                        &names,
-                        &group,
-                    );
+                    let verdict =
+                        settle::group_join(&before, &settle::Roster::from_view(&now), &names, &group);
                     Ok(verdict.outcome(now))
                 };
                 let mut reply = None;
@@ -9396,11 +9264,7 @@ impl MacClock {
                         inproc::Routed::Done(v) => {
                             reply = Some(v);
                             if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
-                                crate::image::note_expect(membership_judge::expect_group(
-                                    &before,
-                                    &names,
-                                    Some(&group),
-                                ));
+                                crate::image::note_expect(membership_judge::expect_group(&before, &names, Some(&group)));
                             }
                             Ok(())
                         }
@@ -9446,9 +9310,7 @@ impl MacClock {
                 })?;
                 if units_reply.is_some() {
                     if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
-                        crate::image::note_expect(membership_judge::expect_group(
-                            &before, &names, None,
-                        ));
+                        crate::image::note_expect(membership_judge::expect_group(&before, &names, None));
                     }
                     return Ok(());
                 }
@@ -10440,11 +10302,9 @@ impl MacClock {
                         )?);
                     }
                     let nb = reach::neighbours(&game_dir).ok()?;
-                    reach::line_through(&stops, &inside, &nb)
-                        .filter(|l| (1..=1024).contains(&l.len()))
+                    reach::line_through(&stops, &inside, &nb).filter(|l| (1..=1024).contains(&l.len()))
                 });
-            let line_route =
-                line_route.or_else(|| across_line.as_ref().and_then(|_| inproc::route("orders")));
+            let line_route = line_route.or_else(|| across_line.as_ref().and_then(|_| inproc::route("orders")));
             let by_line = line_route.is_some() && (through.is_some() || across_line.is_some());
             // the group's offensive is proven only as the module's NewFront under its root (w19a's four NotApplied
             // were the click stroke across states 97/10/90/88: no child came); one objective only
@@ -10495,10 +10355,8 @@ impl MacClock {
                     .iter()
                     .filter_map(|r| armies::root_standing(&plan_before, *r, &want).map(|s| (*r, s)))
                     .collect();
-                let to_post: Vec<i64> = roots
-                    .into_iter()
-                    .filter(|r| !standing.iter().any(|(s, _)| s == r))
-                    .collect();
+                let to_post: Vec<i64> =
+                    roots.into_iter().filter(|r| !standing.iter().any(|(s, _)| s == r)).collect();
                 (!to_post.is_empty() || !standing.is_empty()).then_some((to_post, standing))
             } else {
                 if root_arg.is_some() {
@@ -10515,9 +10373,7 @@ impl MacClock {
                 Some((to_post, _)) if !to_post.is_empty() => {
                     let nb = reach::neighbours(&game_dir).ok();
                     let near = |p: i32| -> Vec<i32> {
-                        nb.as_ref()
-                            .and_then(|g| g.get(&p).cloned())
-                            .unwrap_or_default()
+                        nb.as_ref().and_then(|g| g.get(&p).cloned()).unwrap_or_default()
                     };
                     let mut asked: Vec<i32> = to_post
                         .iter()
@@ -10537,16 +10393,7 @@ impl MacClock {
                             to_post
                                 .iter()
                                 .map(|r| {
-                                    (
-                                        *r,
-                                        armies::root_contact(
-                                            &plan_before,
-                                            *r,
-                                            &near,
-                                            &|p| ctl.get(&p).cloned(),
-                                            &player,
-                                        ),
-                                    )
+                                    (*r, armies::root_contact(&plan_before, *r, &near, &|p| ctl.get(&p).cloned(), &player))
                                 })
                                 .collect()
                         }
@@ -10558,21 +10405,17 @@ impl MacClock {
             if let Some((to_post, standing)) = &group_roots {
                 if to_post.is_empty() && !actions.receipt_exists(id) {
                     let roots = armies::root_verdicts(&plan_before, &plan_before, &[], standing);
-                    return Ok(
-                        json!({"result": "already_attached", "standing": standing[0].1, "roots": roots,
+                    return Ok(json!({"result": "already_attached", "standing": standing[0].1, "roots": roots,
                         "army": army, "plan": plan_before,
-                        "reason": "every root front of this army group already has an offensive toward these states holding divisions: nothing was sent"}),
-                    );
+                        "reason": "every root front of this army group already has an offensive toward these states holding divisions: nothing was sent"}));
                 }
             }
             // an army group's offensive toward these states already attached (with divisions) is answered as it stands,
             // read back, never sent again (a re-send stood queued or failed on the channel)
             if group_post && replace_order.is_none() && group_roots.is_none() {
                 if let Some(standing) = armies::group_offensive_standing(&plan_before, &want) {
-                    return Ok(
-                        json!({"result": "already_attached", "standing": standing, "army": army,
-                        "plan": plan_before, "reason": "an offensive of this army group toward these states already holds divisions: nothing was sent"}),
-                    );
+                    return Ok(json!({"result": "already_attached", "standing": standing, "army": army,
+                        "plan": plan_before, "reason": "an offensive of this army group toward these states already holds divisions: nothing was sent"}));
                 }
             }
             let retry = actions.receipt_exists(id);
@@ -10611,8 +10454,7 @@ impl MacClock {
             let parent_order = parent_order.or(parent_chosen);
             let mut inproc_reply = Value::Null;
             // per root of a group offensive: the module's reply or the refusal (code, reason)
-            let root_posts: std::cell::RefCell<Vec<armies::RootPost>> =
-                std::cell::RefCell::new(Vec::new());
+            let root_posts: std::cell::RefCell<Vec<armies::RootPost>> = std::cell::RefCell::new(Vec::new());
             let action = offensive_action(&OffensiveAction {
                 army,
                 state,
@@ -10664,41 +10506,24 @@ impl MacClock {
                     let mut replies = Vec::new();
                     let mut first_err = None;
                     for root in to_post {
-                        if let Some((code, reason)) =
-                            armies::root_objective_on_front(&plan_before, *root, line)
-                        {
+                        if let Some((code, reason)) = armies::root_objective_on_front(&plan_before, *root, line) {
                             replies.push(json!({"root": root, "code": code, "reason": reason}));
-                            root_posts
-                                .borrow_mut()
-                                .push((*root, Err((code.clone(), reason.clone()))));
+                            root_posts.borrow_mut().push((*root, Err((code.clone(), reason.clone()))));
                             first_err.get_or_insert(Error::new(
                                 "objective_on_front",
                                 format!("root {root}: {reason}; nothing was sent"),
                             ));
                             continue;
                         }
-                        let r = offensive_in_process(
-                            process,
-                            ch,
-                            army,
-                            line,
-                            Some(*root as i32),
-                            None,
-                            spearhead,
-                        );
+                        let r = offensive_in_process(process, ch, army, line, Some(*root as i32), None, spearhead);
                         match r {
                             Ok(v) => {
                                 replies.push(json!({"root": root, "reply": v}));
                                 root_posts.borrow_mut().push((*root, Ok(v)));
                             }
                             Err(e) => {
-                                replies.push(
-                                    json!({"root": root, "code": e.code, "reason": e.message}),
-                                );
-                                root_posts.borrow_mut().push((
-                                    *root,
-                                    Err((e.code.to_string(), e.message.to_string())),
-                                ));
+                                replies.push(json!({"root": root, "code": e.code, "reason": e.message}));
+                                root_posts.borrow_mut().push((*root, Err((e.code.to_string(), e.message.to_string()))));
                                 first_err.get_or_insert(e);
                             }
                         }
@@ -11339,16 +11164,12 @@ impl MacClock {
                         "wanted":want.iter().map(|(o, s)| (o.to_string(), s.len())).collect::<BTreeMap<_, _>>(),
                         "short":short,"in_process":report.borrow().clone(),"army_changed":army_changed});
                     if !retry {
-                        plan_judge::note(
-                            json!({"kind": plan_judge::KIND, "tool": "army_plan_assign", "army": army,
+                        plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_plan_assign", "army": army,
                             "want": plan_judge::sets_value(&want), "moved": moved.borrow().iter().collect::<Vec<_>>(),
-                            "named": named, "armies_before": armies_before}),
-                        );
+                            "named": named, "armies_before": armies_before}));
                     }
                     Ok(match verdict {
-                        Some(settle::Verdict::Reached) if retry => {
-                            journal::Outcome::Reached(detail)
-                        }
+                        Some(settle::Verdict::Reached) if retry => journal::Outcome::Reached(detail),
                         _ if retry => journal::Outcome::Unknown,
                         Some(v) => v.outcome(detail),
                         None => journal::Outcome::Unknown,
@@ -11439,10 +11260,8 @@ impl MacClock {
                         detail["delete"] = d.clone();
                     }
                     if !retry {
-                        plan_judge::note(
-                            json!({"kind": plan_judge::KIND, "tool": "army_plan_delete", "army": army,
-                            "order": order}),
-                        );
+                        plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_plan_delete", "army": army,
+                            "order": order}));
                     }
                     Ok(if !ids.contains(&order) {
                         journal::Outcome::Reached(detail)
@@ -11506,9 +11325,7 @@ impl MacClock {
                         .unwrap_or_default();
                     let detail = json!({"army":army,"orders_left":left,"left":left_kinds});
                     if !retry {
-                        plan_judge::note(
-                            json!({"kind": plan_judge::KIND, "tool": "army_plan_clear", "army": army}),
-                        );
+                        plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_plan_clear", "army": army}));
                     }
                     let o = if left == 0 {
                         journal::Outcome::Reached(detail)
@@ -11667,16 +11484,12 @@ impl MacClock {
                 let mut detail = plan_detail(army, now, &unexecuted, &empty);
                 // per root front: whether it and each offensive under it execute (an army group's front is split by
                 // the game into several roots; each is named)
-                if let Ok(plan) = ui::read(process, |r, i| {
-                    armies::orders::of_named(r, i, army, &Default::default())
-                }) {
+                if let Ok(plan) = ui::read(process, |r, i| armies::orders::of_named(r, i, army, &Default::default())) {
                     detail["roots"] = json!(armies::roots_executing(&Value::from(plan)));
                 }
                 if !retry {
-                    plan_judge::note(
-                        json!({"kind": plan_judge::KIND, "tool": "army_plan_execute", "army": army,
-                        "run": run}),
-                    );
+                    plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_plan_execute", "army": army,
+                        "run": run}));
                 }
                 Ok(if now == run && unexecuted.is_empty() {
                     journal::Outcome::Reached(detail)
@@ -11941,11 +11754,7 @@ impl MacClock {
                 if retry {
                     // the tool's own baseline was taken after the order: only a reached target settles it
                     return Ok(match out {
-                        reached @ journal::Outcome::Reached(_)
-                            if front_set_path(&expect).is_none() =>
-                        {
-                            reached
-                        }
+                        reached @ journal::Outcome::Reached(_) if front_set_path(&expect).is_none() => reached,
                         _ => journal::Outcome::Unknown,
                     });
                 }
@@ -12029,14 +11838,9 @@ impl MacClock {
                     // the tool's own baseline was taken after the order: a later look judges the noted one
                     return Ok(journal::Outcome::Unknown);
                 }
-                plan_judge::note(
-                    json!({"kind": plan_judge::KIND, "tool": "army_create", "roster": before_roster}),
-                );
+                plan_judge::note(json!({"kind": plan_judge::KIND, "tool": "army_create", "roster": before_roster}));
                 // Identity only: movement, strength and plans drift at speed.
-                Ok(
-                    settle::army_create(&before_roster, &settle::Roster::from_view(&now))
-                        .outcome(now),
-                )
+                Ok(settle::army_create(&before_roster, &settle::Roster::from_view(&now)).outcome(now))
             };
             let mut units_reply = None;
             let mut dispatch = || {
@@ -12108,9 +11912,7 @@ impl MacClock {
             let before_roster = settle::Roster::from_view(&before);
             // a named army elsewhere is reached by command only (the in-process transfer)
             let plan = match target {
-                Some(army) if inproc::route("units").is_some() => {
-                    armies::plan_assign_remote(&before, state, army, armies::ARMY_CAP)?
-                }
+                Some(army) if inproc::route("units").is_some() => armies::plan_assign_remote(&before, state, army, armies::ARMY_CAP)?,
                 _ => armies::plan_assign(&before, state, target, armies::ARMY_CAP)?,
             };
             armies::assign_preflight(&plan)?;
@@ -12254,9 +12056,7 @@ impl MacClock {
                 if let Some((before, after)) = inproc_added.get() {
                     let short = game_short.take();
                     game_short.set(short.clone());
-                    return Ok(inproc_train_outcome(
-                        template, now, before, after, count, short,
-                    ));
+                    return Ok(inproc_train_outcome(template, now, before, after, count, short));
                 }
                 process.begin_snapshot()?;
                 let r = crate::memory::Reader::new(process);
@@ -12286,9 +12086,7 @@ impl MacClock {
                     train_reply =
                         inproc_training::train(process, &mut train_route, template, count, p)?;
                     if let Some(reply) = &train_reply {
-                        if let (Some(after), Some(before)) =
-                            (reply["lines"].as_i64(), reply["lines_before"].as_i64())
-                        {
+                        if let (Some(after), Some(before)) = (reply["lines"].as_i64(), reply["lines_before"].as_i64()) {
                             inproc_added.set(Some((before, after)));
                         }
                         if let Some(n) = reply["short"].as_i64().filter(|n| *n > 0) {
@@ -12307,14 +12105,10 @@ impl MacClock {
             // the in-process route reads its own effect back before it answers: its outcome is final
             // in a batch too (a deferred verdict would wait for a look that cannot rebuild the baseline)
             let mode = match (in_process, crate::image::verdict_mode()) {
-                (true, crate::image::VerdictMode::Defer | crate::image::VerdictMode::Early) => {
-                    crate::image::VerdictMode::Judge
-                }
+                (true, crate::image::VerdictMode::Defer | crate::image::VerdictMode::Early) => crate::image::VerdictMode::Judge,
                 (_, m) => m,
             };
-            let receipt = crate::image::with_verdict_mode(mode, || {
-                actions.execute(id, &epoch, action, &mut settle, &mut dispatch)
-            })?;
+            let receipt = crate::image::with_verdict_mode(mode, || actions.execute(id, &epoch, action, &mut settle, &mut dispatch))?;
             return Ok(with_inproc(receipt, train_reply));
         }
         if name == "hoi4_deploy_locations" {
@@ -12430,10 +12224,7 @@ impl MacClock {
             authority.authorize(token, &epoch)?;
             // the module's read first (no window, no input); the panel only when the module did not read
             let module = if panel_only {
-                Err(Error::new(
-                    "not_asked",
-                    "source panel: the panel listing was asked",
-                ))
+                Err(Error::new("not_asked", "source panel: the panel listing was asked"))
             } else {
                 inproc_decisions::listed(process)
             };
@@ -12457,12 +12248,7 @@ impl MacClock {
                 process,
                 name,
                 args,
-                order_lane::Ctl {
-                    guard,
-                    authority,
-                    actions,
-                    lane: false,
-                },
+                order_lane::Ctl { guard, authority, actions, lane: false },
             );
         }
         if name == "hoi4_politics_options" || name == "hoi4_politics_choose" {
@@ -12473,10 +12259,7 @@ impl MacClock {
                     &["category", "slot", "idea", "request_id", "lease_token"],
                 )?;
             } else {
-                allowed(
-                    args,
-                    &["category", "slot", "slots_only", "ideas", "lease_token"],
-                )?;
+                allowed(args, &["category", "slot", "slots_only", "ideas", "lease_token"])?;
             }
             let category = politics_category(args)?;
             let index = args
@@ -12496,10 +12279,7 @@ impl MacClock {
                 let mut out = json!({"category":category,"slot":index,"current":before,"slots":slots,"slots_only":true});
                 // named ideas priced from the game's scripts, still without a window
                 if let Some(ideas) = args.get("ideas").and_then(Value::as_array) {
-                    let ideas: Vec<String> = ideas
-                        .iter()
-                        .filter_map(|i| i.as_str().map(str::to_string))
-                        .collect();
+                    let ideas: Vec<String> = ideas.iter().filter_map(|i| i.as_str().map(str::to_string)).collect();
                     out["options"] = json!(politics::priced(process, &ideas));
                 }
                 return Ok(out);
@@ -12607,12 +12387,7 @@ impl MacClock {
                 process,
                 name,
                 args,
-                order_lane::Ctl {
-                    guard,
-                    authority,
-                    actions,
-                    lane: false,
-                },
+                order_lane::Ctl { guard, authority, actions, lane: false },
             );
         }
         if name == "hoi4_focus_start" && args.contains_key("continuous") {
@@ -12722,16 +12497,8 @@ impl MacClock {
         let mut receipts = Vec::new();
         let mut route = "none";
         for (step_id, action) in steps {
-            let r = lock_journal(journal)?.execute(
-                &step_id,
-                &epoch,
-                action,
-                &mut backend,
-                Duration::from_secs(10),
-            )?;
-            receipts.push(
-                serde_json::to_value(r).map_err(|e| Error::new("journal_failed", e.to_string()))?,
-            );
+            let r = lock_journal(journal)?.execute(&step_id, &epoch, action, &mut backend, Duration::from_secs(10))?;
+            receipts.push(serde_json::to_value(r).map_err(|e| Error::new("journal_failed", e.to_string()))?);
             if backend.route != "none" {
                 route = backend.route;
             }
@@ -12769,22 +12536,10 @@ fn replaced_target(plan: &Value, id: i32) -> Option<Value> {
 /// read now: the same rule for the post's own read and for a later look. `retry` = a look through the tool at an
 /// order whose own baseline is gone (only a reached target settles it there).
 fn offensive_verdict(e: &Value, now: usize, plan: &Value, retry: bool) -> journal::Outcome {
-    let before = e["before"]
-        .as_u64()
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(0);
+    let before = e["before"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
     let plan_before = &e["plan_before"];
-    let ints = |v: &Value| -> Vec<i64> {
-        v.as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_i64)
-            .collect()
-    };
-    let want: Vec<i32> = ints(&e["want"])
-        .into_iter()
-        .filter_map(|v| i32::try_from(v).ok())
-        .collect();
+    let ints = |v: &Value| -> Vec<i64> { v.as_array().into_iter().flatten().filter_map(Value::as_i64).collect() };
+    let want: Vec<i32> = ints(&e["want"]).into_iter().filter_map(|v| i32::try_from(v).ok()).collect();
     let spearhead = e["spearhead"].as_bool() == Some(true);
     let miss = offensive_miss(plan_before, plan, &want, spearhead);
     let mut detail = json!({"army": e["army"], "plan_orders": now, "plan": plan});
@@ -12794,14 +12549,8 @@ fn offensive_verdict(e: &Value, now: usize, plan: &Value, retry: bool) -> journa
     // engineer 95: a new path keeps the order (no order grows): verified by the same id standing with a target line
     // that changed (o96a: the path took, id 100 with its 11 new provinces, and NotApplied was said because no order
     // was added)
-    if let Some(rid) = e["replace_order"]
-        .as_i64()
-        .and_then(|v| i32::try_from(v).ok())
-    {
-        let (was, is) = (
-            replaced_target(plan_before, rid),
-            replaced_target(plan, rid),
-        );
+    if let Some(rid) = e["replace_order"].as_i64().and_then(|v| i32::try_from(v).ok()) {
+        let (was, is) = (replaced_target(plan_before, rid), replaced_target(plan, rid));
         detail["replaced"] = json!({"order": rid, "before": was.clone(), "after": is.clone()});
         // war engineer 137: a changed path that does not reach the asked state is no new path (p129b: Army 7's and
         // Army 9's arrows were given the line 97 by command, each answered Verified, read back short of 97)
@@ -12847,10 +12596,7 @@ fn offensive_verdict(e: &Value, now: usize, plan: &Value, retry: bool) -> journa
             .collect();
         let mut roots = armies::root_verdicts(plan_before, plan, &posts, &standing);
         armies::with_contact(&mut roots, &contacts);
-        let attached = roots
-            .iter()
-            .filter(|r| r["verdict"] == json!("attached"))
-            .count();
+        let attached = roots.iter().filter(|r| r["verdict"] == json!("attached")).count();
         detail["roots"] = json!(roots);
         detail["roots_attached"] = json!(attached);
         detail["group_attached"] = armies::group_attached(plan_before, plan).unwrap_or(Value::Null);
@@ -13236,18 +12982,11 @@ mod speed_lock_tests {
     fn an_order_counts_as_an_input_order_only_when_its_timing_used_the_game_input() {
         use serde_json::json;
         let by_command = json!({"parts": {"other": [1, 9], "verify": [1, 3]}, "total": 13});
-        assert_eq!(
-            super::input_orders_row("hoi4_army_create", &by_command),
-            None
-        );
-        let by_mouse =
-            json!({"parts": {"input.click": [2, 212], "other": [1, 432]}, "total": 3251});
+        assert_eq!(super::input_orders_row("hoi4_army_create", &by_command), None);
+        let by_mouse = json!({"parts": {"input.click": [2, 212], "other": [1, 432]}, "total": 3251});
         let a = super::input_orders_row("hoi4_officer_corps", &by_mouse).unwrap();
         let b = super::input_orders_row("hoi4_officer_corps", &by_mouse).unwrap();
-        assert_eq!(
-            (a["tool"].clone(), a["ms"].clone()),
-            (json!("hoi4_officer_corps"), json!(3251))
-        );
+        assert_eq!((a["tool"].clone(), a["ms"].clone()), (json!("hoi4_officer_corps"), json!(3251)));
         // the running totals grow by one order and its seconds (other tests may add their own in between)
         assert!(b["count"].as_u64().unwrap() > a["count"].as_u64().unwrap());
         assert!(b["seconds"].as_f64().unwrap() >= a["seconds"].as_f64().unwrap() + 3.2);
@@ -13467,10 +13206,7 @@ fn narrow_segment(args: &serde_json::Map<String, Value>) -> Result<Vec<i32>> {
 fn front_set_path(e: &Value) -> Option<(i32, Vec<i32>)> {
     let sp = &e["coverage"]["set_path"];
     let order = i32::try_from(sp["order"].as_i64()?).ok()?;
-    let before = sp["before"]
-        .as_array()?
-        .iter()
-        .filter_map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()));
+    let before = sp["before"].as_array()?.iter().filter_map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()));
     Some((order, before.collect()))
 }
 
@@ -13478,11 +13214,7 @@ fn front_set_path(e: &Value) -> Option<(i32, Vec<i32>)> {
 /// order ids, plan and (for a set path) the order's line read now: the same rule for the post's own read and a look.
 fn front_verdict(e: &Value, now: &[i32], plan: &Value, line: Option<&[i32]>) -> journal::Outcome {
     let i32s = |v: &Value| -> Vec<i32> {
-        v.as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|x| x.as_i64().and_then(|x| i32::try_from(x).ok()))
-            .collect()
+        v.as_array().into_iter().flatten().filter_map(|x| x.as_i64().and_then(|x| i32::try_from(x).ok())).collect()
     };
     let before = i32s(&e["before"]);
     let asked = e["asked"].as_array().map(|_| i32s(&e["asked"]));
@@ -13497,22 +13229,13 @@ fn front_verdict(e: &Value, now: &[i32], plan: &Value, line: Option<&[i32]>) -> 
     }
     // 06:53: verified by the new order holding exactly the named divisions, every old order standing
     if let (Some(ids), false) = (e["only_ids"].as_array(), e["partial_before"].is_null()) {
-        let ids: Vec<String> = ids
-            .iter()
-            .filter_map(|d| d.as_str().map(str::to_string))
-            .collect();
+        let ids: Vec<String> = ids.iter().filter_map(|d| d.as_str().map(str::to_string)).collect();
         let (ok, taken) = armies::partial_front(&e["partial_before"], plan, &ids);
         // F62 (w27b): the new front's own line, and how much wider than the asked border it runs
-        if let Some(row) = plan
-            .as_array()
-            .and_then(|rows| rows.iter().find(|r| r["id"] == taken["new_order"]))
-        {
+        if let Some(row) = plan.as_array().and_then(|rows| rows.iter().find(|r| r["id"] == taken["new_order"])) {
             detail["line"] = row["line"].clone();
         }
-        if let Some(w) = asked
-            .as_ref()
-            .and_then(|a| stretch_wider(&before, now, plan, a))
-        {
+        if let Some(w) = asked.as_ref().and_then(|a| stretch_wider(&before, now, plan, a)) {
             detail["wider_than_asked"] = w;
         }
         // F61: an area defence of the same army takes the named divisions back within a game day
@@ -13536,10 +13259,7 @@ fn front_verdict(e: &Value, now: &[i32], plan: &Value, line: Option<&[i32]>) -> 
     }
     // live F24 (w14b): a narrow drag answered Verified with a line over 9 states: a drawn stretch says what its line
     // really holds
-    if let Some(w) = asked
-        .as_ref()
-        .and_then(|a| stretch_wider(&before, now, plan, a))
-    {
+    if let Some(w) = asked.as_ref().and_then(|a| stretch_wider(&before, now, plan, a)) {
         detail["wider_than_asked"] = w;
     }
     settle::order_ids_growth(&before, now).outcome(detail)
@@ -13615,12 +13335,7 @@ fn wider_front(before: &[i32], now: &[i32], plan: &Value) -> Option<Value> {
 /// Whether an offensive with `states` (a line across states side by side) goes by the game's NewFront command
 /// (pure): a plain new line (no exact target line, no spearhead, no replace_order) whenever family orders serves.
 /// Before, every `states` offensive took the X stroke, so a batch refused it ui_route_only.
-fn across_by_command(
-    target_given: bool,
-    spearhead: bool,
-    replace: bool,
-    orders_route: bool,
-) -> bool {
+fn across_by_command(target_given: bool, spearhead: bool, replace: bool, orders_route: bool) -> bool {
     !target_given && !spearhead && !replace && orders_route
 }
 
@@ -13628,22 +13343,10 @@ fn across_by_command(
 #[test]
 fn an_offensive_across_states_goes_by_command_when_orders_serves() {
     assert!(across_by_command(false, false, false, true));
-    assert!(
-        !across_by_command(false, false, false, false),
-        "no route: the stroke, as before"
-    );
-    assert!(
-        !across_by_command(true, false, false, true),
-        "an exact line keeps its own route"
-    );
-    assert!(
-        !across_by_command(false, true, false, true),
-        "a spearhead keeps orders2"
-    );
-    assert!(
-        !across_by_command(false, false, true, true),
-        "a new path keeps set_path"
-    );
+    assert!(!across_by_command(false, false, false, false), "no route: the stroke, as before");
+    assert!(!across_by_command(true, false, false, true), "an exact line keeps its own route");
+    assert!(!across_by_command(false, true, false, true), "a spearhead keeps orders2");
+    assert!(!across_by_command(false, false, true, true), "a new path keeps set_path");
 }
 
 /// hoi4_supply summary:true (pure): no division, province or state rows; the supply nodes kept (node, kind, province,
@@ -13658,35 +13361,23 @@ fn supply_summary_trim(o: &mut serde_json::Map<String, Value>) {
             list.truncate(10);
         }
     }
-    if let Some(list) = o
-        .get_mut("overdrawn_provinces")
-        .and_then(Value::as_array_mut)
-    {
+    if let Some(list) = o.get_mut("overdrawn_provinces").and_then(Value::as_array_mut) {
         list.sort_by(|a, b| {
-            b["shortfall"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .total_cmp(&a["shortfall"].as_f64().unwrap_or(0.0))
+            b["shortfall"].as_f64().unwrap_or(0.0).total_cmp(&a["shortfall"].as_f64().unwrap_or(0.0))
         });
         list.truncate(40);
     }
 }
 
 /// The provinces of `provinces` our country controls now (None when the controllers or the player cannot be read).
-fn held_by_player(
-    process: &dyn Process,
-    provinces: &[i32],
-) -> Option<std::collections::BTreeSet<i32>> {
+fn held_by_player(process: &dyn Process, provinces: &[i32]) -> Option<std::collections::BTreeSet<i32>> {
     if provinces.is_empty() {
         return Some(std::collections::BTreeSet::new());
     }
     ui::read(process, |r, i| {
         let player = crate::game::context_from_reader(r, i)?.player;
         let c = states::province_controllers(r, i, provinces)?;
-        Ok(c.into_iter()
-            .filter(|(_, t)| *t == player)
-            .map(|(p, _)| p)
-            .collect::<std::collections::BTreeSet<i32>>())
+        Ok(c.into_iter().filter(|(_, t)| *t == player).map(|(p, _)| p).collect::<std::collections::BTreeSet<i32>>())
     })
     .ok()
 }
@@ -14263,10 +13954,7 @@ fn reach_read(process: &dyn Process, ids: &[i32]) -> Result<Value> {
     let dir = mapdata::game_dir(exe)?;
     let nb = reach::neighbours(&dir)?;
     let index = mapdata::state_province_index(&dir)?;
-    let view = armies::armies_with(
-        process,
-        inproc_armies::prefetch(crate::game::date_raw(process).ok()).as_ref(),
-    )?;
+    let view = armies::armies_with(process, inproc_armies::prefetch(crate::game::date_raw(process).ok()).as_ref())?;
     let at = ui::read(process, armies::division_provinces)?;
     let place = |id: &str| at.get(id).copied().flatten();
     let mut armies_list: Vec<reach::Army> = view["armies"]
@@ -15013,12 +14701,7 @@ impl MacClock {
         args: &serde_json::Map<String, Value>,
         ctl: order_lane::Ctl<'_>,
     ) -> Result<Value> {
-        let order_lane::Ctl {
-            guard,
-            authority,
-            actions,
-            lane,
-        } = ctl;
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
         allowed(
             args,
             &["technology", "slot", "replace", "request_id", "lease_token"],
@@ -15124,7 +14807,8 @@ impl MacClock {
             }
             research::start(process, keys, key, slot)
         };
-        let receipt = actions.execute_with(id, &epoch, action, &mut settle, &mut dispatch, true)?;
+        let receipt =
+            actions.execute_with(id, &epoch, action, &mut settle, &mut dispatch, true)?;
         Ok(with_inproc(receipt, research_reply))
     }
 
@@ -15138,12 +14822,7 @@ impl MacClock {
         args: &serde_json::Map<String, Value>,
         ctl: order_lane::Ctl<'_>,
     ) -> Result<Value> {
-        let order_lane::Ctl {
-            guard,
-            authority,
-            actions,
-            lane,
-        } = ctl;
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
         let adding = name == "hoi4_production_add";
         if adding {
             allowed(
@@ -15266,7 +14945,11 @@ impl MacClock {
         let retry = actions.receipt_exists(id);
         if !retry {
             if let Some(wanted) = design {
-                design_edit::check_production_design(&designs::read_all(process)?, wanted, key)?;
+                design_edit::check_production_design(
+                    &designs::read_all(process)?,
+                    wanted,
+                    key,
+                )?;
             }
             if let Some(index) = index {
                 if before.get(index).and_then(|l| l.key.as_deref()) != Some(key) {
@@ -15326,7 +15009,8 @@ impl MacClock {
         // millisecond still shows the old line (s7n, 24 Nov 2026: a line closed in process read
         // back unchanged 4 ms later, NotApplied, and the balance rested two game days with 27
         // factories idle). Unchanged counts only after IPC_SETTLE.
-        let ipc_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+        let ipc_posted: std::cell::Cell<Option<std::time::Instant>> =
+            std::cell::Cell::new(None);
         let ipc_early = || {
             ipc_posted
                 .get()
@@ -15399,12 +15083,15 @@ impl MacClock {
         };
         let mut dispatch = || {
             authority.authorize(token, &epoch)?;
-            if let (None, Some(variant), Some(ch)) = (index, add_variant, inproc_route.as_mut()) {
+            if let (None, Some(variant), Some(ch)) = (index, add_variant, inproc_route.as_mut())
+            {
                 let known: Vec<u64> = before.iter().map(|l| l.handle).collect();
                 let mut new_line = || {
                     production::lines(process).ok().and_then(|now| {
                         now.into_iter()
-                            .find(|l| !known.contains(&l.handle) && l.key.as_deref() == Some(key))
+                            .find(|l| {
+                                !known.contains(&l.handle) && l.key.as_deref() == Some(key)
+                            })
                             .map(|l| (l.address, l.requested))
                     })
                 };
@@ -15460,12 +15147,7 @@ impl MacClock {
         args: &serde_json::Map<String, Value>,
         ctl: order_lane::Ctl<'_>,
     ) -> Result<Value> {
-        let order_lane::Ctl {
-            guard,
-            authority,
-            actions,
-            lane,
-        } = ctl;
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
         // the module lane: any input refused before it is sent (the call then goes through the controller)
         let lane_refuse = || Err(order_lane::needs_input());
         let lane_keys;
@@ -15560,12 +15242,7 @@ impl MacClock {
         args: &serde_json::Map<String, Value>,
         ctl: order_lane::Ctl<'_>,
     ) -> Result<Value> {
-        let order_lane::Ctl {
-            guard,
-            authority,
-            actions,
-            lane,
-        } = ctl;
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
         // the module lane: any input refused before it is sent (the call then goes through the controller)
         let lane_refuse = || Err(order_lane::needs_input());
         let lane_keys;
@@ -15635,10 +15312,8 @@ impl MacClock {
                     .into_iter()
                     .flatten()
                     .filter(|d| d["key"] == key)
-                    .map(|d| {
-                        json!({"decision":key,"active_timer":d["running"],"in_effect":d["taken"],
-                        "cooldown":d["cooldown"],"enabled":d["enabled"]})
-                    })
+                    .map(|d| json!({"decision":key,"active_timer":d["running"],"in_effect":d["taken"],
+                        "cooldown":d["cooldown"],"enabled":d["enabled"]}))
                     .collect(),
                 None => decisions::state(process)?,
             };
@@ -15663,7 +15338,8 @@ impl MacClock {
                     timer,
                     pp_before as i64,
                     pp as i64,
-                    decisions::cost(process, key).map(|c| (c * decisions::PP_UNITS).round() as i64),
+                    decisions::cost(process, key)
+                        .map(|c| (c * decisions::PP_UNITS).round() as i64),
                 )
                 .outcome(detail)
             })
@@ -15709,12 +15385,7 @@ impl MacClock {
         args: &serde_json::Map<String, Value>,
         ctl: order_lane::Ctl<'_>,
     ) -> Result<Value> {
-        let order_lane::Ctl {
-            guard,
-            authority,
-            actions,
-            lane,
-        } = ctl;
+        let order_lane::Ctl { guard, authority, actions, lane } = ctl;
         // the module lane: any input refused before it is sent (the call then goes through the controller)
         let lane_refuse = || Err(order_lane::needs_input());
         let lane_keys;
@@ -15741,13 +15412,12 @@ impl MacClock {
         // fill (with bulk): the state's free slots for the building in one Shift+Click
         let fill = args.get("bulk").and_then(Value::as_bool).unwrap_or(false)
             && args.get("fill").and_then(Value::as_bool).unwrap_or(false);
-        let province =
-            match args.get("province_id") {
-                None => None,
-                Some(v) => Some(v.as_i64().filter(|v| (1..100_000).contains(v)).ok_or_else(
-                    || Error::new("invalid_arguments", "province_id must be 1..99999"),
-                )? as i32),
-            };
+        let province = match args.get("province_id") {
+            None => None,
+            Some(v) => Some(v.as_i64().filter(|v| (1..100_000).contains(v)).ok_or_else(
+                || Error::new("invalid_arguments", "province_id must be 1..99999"),
+            )? as i32),
+        };
         if key.is_empty()
             || key.len() > 64
             || !key
@@ -15852,6 +15522,7 @@ impl MacClock {
         )?;
         Ok(with_inproc(receipt, build_reply))
     }
+
 }
 
 fn module_in_process(
@@ -15905,23 +15576,14 @@ mod train_verdict_tests {
     #[test]
     fn an_in_process_train_closes_from_its_queue_read_back() {
         match inproc_train_outcome("Infantry", 10, 3, 10, 7, None) {
-            journal::Outcome::Reached(d) => assert_eq!(
-                (d["added_lines"].clone(), d.get("short").is_none()),
-                (json!(7), true)
-            ),
+            journal::Outcome::Reached(d) => assert_eq!((d["added_lines"].clone(), d.get("short").is_none()), (json!(7), true)),
             _ => panic!("not reached"),
         }
         match inproc_train_outcome("Mountain", 4, 0, 4, 7, Some((3, "manpower".into()))) {
-            journal::Outcome::Reached(d) => assert_eq!(
-                (d["short"].clone(), d["short_reason"].clone()),
-                (json!(3), json!("manpower"))
-            ),
+            journal::Outcome::Reached(d) => assert_eq!((d["short"].clone(), d["short_reason"].clone()), (json!(3), json!("manpower"))),
             _ => panic!("not reached"),
         }
-        assert!(matches!(
-            inproc_train_outcome("Armour", 0, 0, 0, 2, None),
-            journal::Outcome::Unchanged(_)
-        ));
+        assert!(matches!(inproc_train_outcome("Armour", 0, 0, 0, 2, None), journal::Outcome::Unchanged(_)));
     }
 }
 
@@ -16898,19 +16560,11 @@ mod bridge_slice3_tests {
             "below_50": (0..20).collect::<Vec<i32>>(),
             "overdrawn_provinces": (0..50).map(|i| json!({"province_id": i, "shortfall": f64::from(i)})).collect::<Vec<_>>()});
         supply_summary_trim(o.as_object_mut().unwrap());
-        assert!(
-            o.get("divisions").is_none()
-                && o.get("provinces").is_none()
-                && o.get("states").is_none()
-        );
+        assert!(o.get("divisions").is_none() && o.get("provinces").is_none() && o.get("states").is_none());
         assert_eq!(o["supply_nodes"][0]["node"], 3);
         assert_eq!(o["below_50"].as_array().unwrap().len(), 10);
         let od = o["overdrawn_provinces"].as_array().unwrap();
-        assert_eq!(
-            (od.len(), od[0]["province_id"].clone()),
-            (40, json!(49)),
-            "the worst first"
-        );
+        assert_eq!((od.len(), od[0]["province_id"].clone()), (40, json!(49)), "the worst first");
     }
 
     #[test]
@@ -16921,22 +16575,12 @@ mod bridge_slice3_tests {
         let provs = [3544, 100, 200];
         let held: std::collections::BTreeSet<i32> = [3544].into_iter().collect();
         let (v, p) = objective_candidates(Some(&vps), &provs, Some(&held));
-        assert_eq!(
-            default_objective(false, v.as_deref(), &p, &[], |_| None),
-            Some(100)
-        );
+        assert_eq!(default_objective(false, v.as_deref(), &p, &[], |_| None), Some(100));
         let all: std::collections::BTreeSet<i32> = provs.into_iter().collect();
         let (v, p) = objective_candidates(Some(&vps), &provs, Some(&all));
-        assert!(
-            p.is_empty() && v.unwrap().is_empty(),
-            "a state fully held leaves nothing to aim at"
-        );
+        assert!(p.is_empty() && v.unwrap().is_empty(), "a state fully held leaves nothing to aim at");
         let (v, p) = objective_candidates(Some(&vps), &provs, None);
-        assert_eq!(
-            (v.unwrap().len(), p.len()),
-            (2, 3),
-            "unread controllers keep every candidate"
-        );
+        assert_eq!((v.unwrap().len(), p.len()), (2, 3), "unread controllers keep every candidate");
     }
 
     #[test]
@@ -17059,15 +16703,12 @@ mod module_clock_tests {
         let on = json!({"post": {"enabled": true, "allow": ["set_game_speed", "production"]}, "clock": {"pause": true}});
         assert!(module_clock_served(&on, &speed) && module_clock_served(&on, &pause));
         let no_toggle = json!({"post": {"enabled": true, "allow": ["set_game_speed"]}, "clock": {"pause": false}});
-        assert!(
-            module_clock_served(&no_toggle, &speed) && !module_clock_served(&no_toggle, &pause)
-        );
+        assert!(module_clock_served(&no_toggle, &speed) && !module_clock_served(&no_toggle, &pause));
         let older = json!({"post": {"enabled": true, "allow": ["set_game_speed"]}});
         assert!(!module_clock_served(&older, &pause));
         let off = json!({"post": {"enabled": false, "allow": ["set_game_speed"]}, "clock": {"pause": true}});
         assert!(!module_clock_served(&off, &speed));
-        let not_opted =
-            json!({"post": {"enabled": true, "allow": ["production"]}, "clock": {"pause": true}});
+        let not_opted = json!({"post": {"enabled": true, "allow": ["production"]}, "clock": {"pause": true}});
         assert!(!module_clock_served(&not_opted, &speed));
     }
 }
@@ -17132,9 +16773,7 @@ mod module_clock_write_tests {
                                 json!({"v":1,"id":id,"op":"post","ok":true,"result":"executed",
                                     "stage":"executed","paused_after":c.0,"speed_after":c.1})
                             }
-                            other => {
-                                json!({"v":1,"id":id,"op":other,"ok":false,"error":"unknown op"})
-                            }
+                            other => json!({"v":1,"id":id,"op":other,"ok":false,"error":"unknown op"}),
                         };
                         if w.write_all(format!("{reply}\n").as_bytes()).is_err() {
                             return;
@@ -17168,11 +16807,7 @@ mod module_clock_write_tests {
     impl ClockIo for FakeIo {
         fn observe(&mut self) -> Result<State> {
             let (paused, speed) = *self.game.clock.lock().unwrap();
-            Ok(State {
-                epoch: epoch(),
-                paused,
-                speed,
-            })
+            Ok(State { epoch: epoch(), paused, speed })
         }
         fn live(&self, _epoch: &Epoch) -> Result<()> {
             Ok(())
@@ -17183,31 +16818,15 @@ mod module_clock_write_tests {
         }
         fn key_step(&mut self, _action: &Action) -> Result<bool> {
             self.keys += 1;
-            Err(Error::new(
-                "input_readback_failed",
-                "no key reaches the fake game",
-            ))
+            Err(Error::new("input_readback_failed", "no key reaches the fake game"))
         }
     }
 
-    fn write(
-        args: Value,
-        path: &str,
-        game: &Arc<Game>,
-        journal: &mut Journal,
-    ) -> (Value, usize, usize, Duration) {
-        let session: &'static inproc_session::Session =
-            Box::leak(Box::new(inproc_session::Session::new()));
+    fn write(args: Value, path: &str, game: &Arc<Game>, journal: &mut Journal) -> (Value, usize, usize, Duration) {
+        let session: &'static inproc_session::Session = Box::leak(Box::new(inproc_session::Session::new()));
         let (_, _token, steps) = clock_request(args.as_object().unwrap()).unwrap();
         let ch = inproc::Channel::connect_at(session, path).expect("channel");
-        let mut w = ClockWriter::new(
-            FakeIo {
-                game: game.clone(),
-                preflights: 0,
-                keys: 0,
-            },
-            Some(ch),
-        );
+        let mut w = ClockWriter::new(FakeIo { game: game.clone(), preflights: 0, keys: 0 }, Some(ch));
         let t = Instant::now();
         let mut receipts = Vec::new();
         let mut route = "none";
@@ -17221,12 +16840,7 @@ mod module_clock_write_tests {
             }
         }
         let ms = t.elapsed();
-        (
-            clock_answer(receipts, route),
-            w.io.preflights,
-            w.io.keys,
-            ms,
-        )
+        (clock_answer(receipts, route), w.io.preflights, w.io.keys, ms)
     }
 
     #[test]
@@ -17237,39 +16851,19 @@ mod module_clock_write_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut journal = Journal::open(&dir.join("clock-actions.jsonl")).unwrap();
         // the core's exact arguments (exec_loop::speed_args), speed and pause together
-        let args = crate::exec_loop::speed_args(
-            &json!({"speed": 4, "paused": false}),
-            "run",
-            60791052,
-            "lease",
-        );
+        let args = crate::exec_loop::speed_args(&json!({"speed": 4, "paused": false}), "run", 60791052, "lease");
         let (answer, preflights, keys, took) = write(args, &path, &game, &mut journal);
-        eprintln!(
-            "module clock write (speed and pause, two posts): {} ms",
-            took.as_millis()
-        );
+        eprintln!("module clock write (speed and pause, two posts): {} ms", took.as_millis());
         assert_eq!(answer["route"], "module");
         assert_eq!(answer["receipt"]["status"], "Verified");
         assert_eq!(answer["speed_receipt"]["status"], "Verified");
         assert_eq!(answer["clock"], json!({"paused": false, "speed": 4}));
         assert!(crate::exec_loop::clock_read_back(&answer, Some(4)));
-        assert_eq!(
-            (preflights, keys),
-            (0, 0),
-            "no key preflight and no key when the module serves"
-        );
+        assert_eq!((preflights, keys), (0, 0), "no key preflight and no key when the module serves");
         assert_eq!(game.posts.lock().unwrap().len(), 2);
-        assert!(
-            took < Duration::from_millis(900),
-            "a module write takes tens of ms (two posts spaced), {took:?}"
-        );
+        assert!(took < Duration::from_millis(900), "a module write takes tens of ms (two posts spaced), {took:?}");
         // the same request id again: the journal's receipt, nothing posted again
-        let again = crate::exec_loop::speed_args(
-            &json!({"speed": 4, "paused": false}),
-            "run",
-            60791052,
-            "lease",
-        );
+        let again = crate::exec_loop::speed_args(&json!({"speed": 4, "paused": false}), "run", 60791052, "lease");
         let (answer, _, _, _) = write(again, &path, &game, &mut journal);
         assert_eq!(answer["receipt"]["status"], "Verified");
         assert_eq!(game.posts.lock().unwrap().len(), 2);
@@ -17285,10 +16879,7 @@ mod module_clock_write_tests {
         let args = crate::exec_loop::speed_args(&json!({"speed": 2}), "run", 7, "lease");
         let (answer, preflights, keys, _) = write(args, &path, &game, &mut journal);
         assert_eq!(answer["route"], "keys");
-        assert_eq!(
-            preflights, 1,
-            "the keys' preflight runs once the module fell back"
-        );
+        assert_eq!(preflights, 1, "the keys' preflight runs once the module fell back");
         assert!(keys >= 1);
         assert!(game.posts.lock().unwrap().is_empty());
     }
@@ -17339,15 +16930,7 @@ mod save_resume_tests {
         }
     }
     fn fake(paused: bool, key_works: bool, module: Option<bool>) -> Fake {
-        Fake {
-            paused,
-            hour: 9000,
-            stalled: false,
-            key_works,
-            module,
-            keys: 0,
-            modules: 0,
-        }
+        Fake { paused, hour: 9000, stalled: false, key_works, module, keys: 0, modules: 0 }
     }
 
     /// The ladder bed's 1937.02.02 save: the reply carried no `resumed` (the game read "not running" on one torn
@@ -17361,12 +16944,7 @@ mod save_resume_tests {
         // the key unpauses: running, proven by the hour moving
         let mut f = fake(true, true, Some(true));
         assert_eq!(restore_running(&mut f), Resume::Running { route: "key" });
-        let ok = save_answer(
-            recorded_reply(),
-            Some(true),
-            Some(Resume::Running { route: "key" }),
-        )
-        .unwrap();
+        let ok = save_answer(recorded_reply(), Some(true), Some(Resume::Running { route: "key" })).unwrap();
         assert_eq!(ok["resumed"], json!(true));
         // the key is swallowed: the module's clock write is the fallback
         let mut f = fake(true, false, Some(true));
@@ -17390,40 +16968,14 @@ mod save_resume_tests {
         assert!(matches!(restore_running(&mut f), Resume::LeftPaused { .. }));
         // every tool: a pause of ours the key did not undo is named; a restored one or the player's is not
         use crate::pause_guard::Verdict;
-        let left = Verdict {
-            before: Some(false),
-            after: Some(true),
-            ours: true,
-            restored: Some(false),
-        };
+        let left = Verdict { before: Some(false), after: Some(true), ours: true, restored: Some(false) };
         assert!(super::pause_left_by_us(&left).is_some());
-        assert!(super::pause_left_by_us(&Verdict {
-            restored: Some(true),
-            ..left
-        })
-        .is_none());
-        assert!(super::pause_left_by_us(&Verdict {
-            ours: false,
-            restored: None,
-            ..left
-        })
-        .is_none());
+        assert!(super::pause_left_by_us(&Verdict { restored: Some(true), ..left }).is_none());
+        assert!(super::pause_left_by_us(&Verdict { ours: false, restored: None, ..left }).is_none());
         let e = super::left_paused_error("hoi4_research_start", Ok(json!({"started": "x"})), "w");
-        assert_eq!(
-            (
-                e.code,
-                e.data.as_ref().unwrap()["answer"]["started"].clone()
-            ),
-            ("left_paused", json!("x"))
-        );
+        assert_eq!((e.code, e.data.as_ref().unwrap()["answer"]["started"].clone()), ("left_paused", json!("x")));
         // a game found paused stays as it was; a clock never read cleanly is said, not guessed
-        assert!(save_answer(recorded_reply(), Some(false), None)
-            .unwrap()
-            .get("resumed")
-            .is_none());
-        assert_eq!(
-            save_answer(recorded_reply(), None, None).unwrap()["pause_before_unknown"],
-            json!(true)
-        );
+        assert!(save_answer(recorded_reply(), Some(false), None).unwrap().get("resumed").is_none());
+        assert_eq!(save_answer(recorded_reply(), None, None).unwrap()["pause_before_unknown"], json!(true));
     }
 }

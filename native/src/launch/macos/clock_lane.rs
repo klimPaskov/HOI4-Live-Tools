@@ -43,19 +43,12 @@ impl Mirror {
             anchors: guard.anchors,
             playthrough: guard.playthrough.clone(),
             latest_date: guard.latest_date,
-            stand_aside: guard.poisoned
-                || guard.persisted.blocked()
-                || guard.testing
-                || guard.follow.is_some(),
+            stand_aside: guard.poisoned || guard.persisted.blocked() || guard.testing || guard.follow.is_some(),
             lease,
         }
     }
     /// The clock context checked against the copy (pure): the same game, campaign and player, no earlier date.
-    pub(super) fn check(
-        &self,
-        identity: Option<&crate::platform::Identity>,
-        c: &game::ClockContext,
-    ) -> Result<State> {
+    pub(super) fn check(&self, identity: Option<&crate::platform::Identity>, c: &game::ClockContext) -> Result<State> {
         if identity != Some(&self.epoch.game) {
             return Err(Error::new("ownership_changed", "Clock process differs"));
         }
@@ -69,11 +62,7 @@ impl Mirror {
                 "Campaign context changed; a fresh owned run is required",
             ));
         }
-        Ok(State {
-            epoch: self.epoch.clone(),
-            paused: c.paused,
-            speed: c.speed,
-        })
+        Ok(State { epoch: self.epoch.clone(), paused: c.paused, speed: c.speed })
     }
 }
 
@@ -129,11 +118,7 @@ impl ClockIo for LaneIo<'_> {
 
 impl Lane {
     /// The write, when the lane can serve it: None = go through `Control` (the old way).
-    pub(super) fn write(
-        &self,
-        process: &dyn Process,
-        args: &serde_json::Map<String, Value>,
-    ) -> Option<Result<Value>> {
+    pub(super) fn write(&self, process: &dyn Process, args: &serde_json::Map<String, Value>) -> Option<Result<Value>> {
         let (_, token, steps) = clock_request(args).ok()?;
         let aside = || {
             ASIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -151,36 +136,18 @@ impl Lane {
         };
         let mut journal = match self.journal.lock() {
             Ok(j) => j,
-            Err(_) => {
-                return Some(Err(Error::new(
-                    "action_uncertain",
-                    "Clock journal lock is poisoned",
-                )))
-            }
+            Err(_) => return Some(Err(Error::new("action_uncertain", "Clock journal lock is poisoned"))),
         };
         if journal.blocks_game(&mirror.epoch.game) {
             // an open clock request settles from a fresh read of the guard's: `Control` does that
             return aside();
         }
         SERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut writer = ClockWriter::new(
-            LaneIo {
-                process,
-                mirror: &mirror,
-                token,
-            },
-            Some(module),
-        );
+        let mut writer = ClockWriter::new(LaneIo { process, mirror: &mirror, token }, Some(module));
         let mut receipts = Vec::new();
         let mut route = "none";
         for (step_id, action) in steps {
-            let r = match journal.execute(
-                &step_id,
-                &mirror.epoch,
-                action,
-                &mut writer,
-                Duration::from_secs(10),
-            ) {
+            let r = match journal.execute(&step_id, &mirror.epoch, action, &mut writer, Duration::from_secs(10)) {
                 Ok(r) => r,
                 Err(e) => return Some(Err(e)),
             };
@@ -220,12 +187,7 @@ mod tests {
 
     fn epoch() -> Epoch {
         Epoch {
-            game: Identity {
-                pid: 7,
-                start_ticks: "1".into(),
-                exe: "/g".into(),
-                uid: 501,
-            },
+            game: Identity { pid: 7, start_ticks: "1".into(), exe: "/g".into(), uid: 501 },
             campaign: "c:p".into(),
             player: "AAA".into(),
         }
@@ -258,21 +220,11 @@ mod tests {
         let m = mirror();
         let e = epoch();
         assert_eq!(m.check(Some(&e.game), &ctx(100)).unwrap().speed, 3);
-        assert!(
-            m.check(Some(&e.game), &ctx(101)).is_ok(),
-            "a later date is the same campaign"
-        );
-        assert_eq!(
-            m.check(Some(&e.game), &ctx(99)).unwrap_err().code,
-            "ownership_changed",
-            "an earlier date is a load"
-        );
+        assert!(m.check(Some(&e.game), &ctx(101)).is_ok(), "a later date is the same campaign");
+        assert_eq!(m.check(Some(&e.game), &ctx(99)).unwrap_err().code, "ownership_changed", "an earlier date is a load");
         let mut other = e.game.clone();
         other.pid = 8;
-        assert_eq!(
-            m.check(Some(&other), &ctx(100)).unwrap_err().code,
-            "ownership_changed"
-        );
+        assert_eq!(m.check(Some(&other), &ctx(100)).unwrap_err().code, "ownership_changed");
         assert!(m.check(None, &ctx(100)).is_err());
         let mut c = ctx(100);
         c.player = "BBB".into();
@@ -292,14 +244,8 @@ mod tests {
         };
         let args = json!({"speed": 4, "request_id": "r1", "lease_token": "a".repeat(32)});
         let p = NoProcess;
-        assert!(
-            lane.write(&p, args.as_object().unwrap()).is_none(),
-            "no copy: through Control"
-        );
+        assert!(lane.write(&p, args.as_object().unwrap()).is_none(), "no copy: through Control");
         *lane.mirror.lock().unwrap() = Some(mirror());
-        assert!(
-            lane.write(&p, args.as_object().unwrap()).is_none(),
-            "no lease in the copy: through Control"
-        );
+        assert!(lane.write(&p, args.as_object().unwrap()).is_none(), "no lease in the copy: through Control");
     }
 }

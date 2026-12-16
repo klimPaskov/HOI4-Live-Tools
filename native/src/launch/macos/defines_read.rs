@@ -20,11 +20,7 @@ pub(super) fn tool() -> Value {
 /// The defines files of a content folder in load order: (file name, text).
 fn files(content: &std::path::Path) -> Vec<(String, String)> {
     let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(content.join("common/defines"))
-        .map(|r| {
-            r.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|e| e == "lua"))
-                .collect()
-        })
+        .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e == "lua")).collect())
         .unwrap_or_default();
     paths.sort();
     paths
@@ -41,10 +37,7 @@ fn values(files: &[(String, String)], names: &[String]) -> Value {
     let mut vals = Map::new();
     let mut from = Map::new();
     for name in names {
-        let found = files
-            .iter()
-            .rev()
-            .find_map(|(f, t)| define_in(t, name).map(|d| (f, d)));
+        let found = files.iter().rev().find_map(|(f, t)| define_in(t, name).map(|d| (f, d)));
         let (v, f) = match found {
             Some((f, Def::Num(n))) => (json!(n), json!(f)),
             Some((f, Def::Table(t))) => (json!(t), json!(f)),
@@ -59,27 +52,15 @@ fn values(files: &[(String, String)], names: &[String]) -> Value {
 pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<Value> {
     for k in args.keys() {
         if k != "names" {
-            return Err(Error::new(
-                "invalid_arguments",
-                format!("hoi4_defines takes names; not {k}"),
-            ));
+            return Err(Error::new("invalid_arguments", format!("hoi4_defines takes names; not {k}")));
         }
     }
     let names: Vec<String> = args
         .get("names")
         .and_then(Value::as_array)
         .filter(|a| (1..=64).contains(&a.len()))
-        .and_then(|a| {
-            a.iter()
-                .map(|v| v.as_str().filter(|s| valid_name(s)).map(str::to_string))
-                .collect()
-        })
-        .ok_or_else(|| {
-            Error::new(
-                "invalid_arguments",
-                "names: 1 to 64 define names (letters, digits, _)",
-            )
-        })?;
+        .and_then(|a| a.iter().map(|v| v.as_str().filter(|s| valid_name(s)).map(str::to_string)).collect())
+        .ok_or_else(|| Error::new("invalid_arguments", "names: 1 to 64 define names (letters, digits, _)"))?;
     let content = super::mgmt::game_dir(process)?;
     let mut out = values(&files(&content), &names);
     out["content"] = json!(content.to_string_lossy());
@@ -100,15 +81,7 @@ mod tests {
             ("00_defines.lua".to_string(), "NDefines = { NMilitary = {\n\tPLANNING_MAX = 0.3, -- cap\n\tPLANNING_GAIN = 0.02,\n\tTABLE_X = { 1.0, 0.5 },\n} }".to_string()),
             ("zz_mod.lua".to_string(), "NDefines.NMilitary.PLANNING_MAX = 0.5\n".to_string()),
         ];
-        let v = values(
-            &files,
-            &[
-                "PLANNING_MAX".into(),
-                "PLANNING_GAIN".into(),
-                "TABLE_X".into(),
-                "NOT_THERE".into(),
-            ],
-        );
+        let v = values(&files, &["PLANNING_MAX".into(), "PLANNING_GAIN".into(), "TABLE_X".into(), "NOT_THERE".into()]);
         assert_eq!(v["values"]["PLANNING_MAX"], json!(0.5));
         assert_eq!(v["file"]["PLANNING_MAX"], json!("zz_mod.lua"));
         assert_eq!(v["values"]["PLANNING_GAIN"], json!(0.02));

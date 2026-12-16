@@ -930,15 +930,8 @@ mod tests {
             "reason": "group_front_divided: the parent front is divided into 3 parts, none in this group's own plan; the game would take the order and create nothing: draw the group's own undivided front first"});
         let e = line_source_refusal(&reply).unwrap();
         assert_eq!(e.code, "group_front_divided");
-        assert!(
-            e.message
-                .starts_with("the parent front is divided into 3 parts")
-                && e.message.ends_with("nothing was posted")
-        );
-        assert!(line_source_refusal(
-            &json!({"ok": false, "reason": "order 5 is not in this group's plan"})
-        )
-        .is_none());
+        assert!(e.message.starts_with("the parent front is divided into 3 parts") && e.message.ends_with("nothing was posted"));
+        assert!(line_source_refusal(&json!({"ok": false, "reason": "order 5 is not in this group's plan"})).is_none());
         assert!(line_source_refusal(&json!({"ok": true, "posted": 1})).is_none());
     }
 

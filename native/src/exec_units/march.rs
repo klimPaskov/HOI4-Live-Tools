@@ -58,21 +58,14 @@ impl MarchParams {
     pub fn from_plan(plan: &Value) -> MarchParams {
         let mut p = MarchParams::default();
         let r = &plan["units"]["march"];
-        let f = |k: &str, d: f64| {
-            r[k].as_f64()
-                .filter(|x| x.is_finite() && *x > 0.0)
-                .unwrap_or(d)
-        };
+        let f = |k: &str, d: f64| r[k].as_f64().filter(|x| x.is_finite() && *x > 0.0).unwrap_or(d);
         p.km_per_pixel = f("km_per_pixel", p.km_per_pixel);
         p.foot_kmh = f("foot_kmh", p.foot_kmh);
         p.fast_kmh = f("fast_kmh", p.fast_kmh);
         p.infra_max = f("infra_max", p.infra_max);
         p.strategic_kmh = f("strategic_kmh", p.strategic_kmh);
         p.fallback_hours = f("fallback_hours", p.fallback_hours);
-        if let Some(x) = r["infra_impact"]
-            .as_f64()
-            .filter(|x| x.is_finite() && *x <= 0.0)
-        {
+        if let Some(x) = r["infra_impact"].as_f64().filter(|x| x.is_finite() && *x <= 0.0) {
             p.infra_impact = x;
         }
         p
@@ -100,9 +93,7 @@ impl PartialOrd for Node {
 }
 impl Ord for Node {
     fn cmp(&self, o: &Self) -> Ordering {
-        o.0.partial_cmp(&self.0)
-            .unwrap_or(Ordering::Equal)
-            .then(o.1.cmp(&self.1))
+        o.0.partial_cmp(&self.0).unwrap_or(Ordering::Equal).then(o.1.cmp(&self.1))
     }
 }
 
@@ -112,9 +103,7 @@ fn step(w: &World, p: &MarchParams, m: &Mover, a: StateId, b: StateId) -> f64 {
         return p.fallback_hours;
     };
     let km = ((ca.0 - cb.0).powi(2) + (ca.1 - cb.1).powi(2)).sqrt() * p.km_per_pixel;
-    let base = m
-        .kmh
-        .unwrap_or(if m.fast { p.fast_kmh } else { p.foot_kmh });
+    let base = m.kmh.unwrap_or(if m.fast { p.fast_kmh } else { p.foot_kmh });
     let infra = |s: StateId| w.state_infra.get(&s).copied();
     let missing = match (infra(a), infra(b)) {
         (Some(x), Some(y)) => (p.infra_max - (x + y) / 2.0).max(0.0),
@@ -174,23 +163,11 @@ pub fn hours(w: &World, p: &MarchParams, m: &Mover, from: StateId, to: StateId) 
 /// Hours for the reserve at `from` to reach `to` in a straight line between the state centres at
 /// its march speed (strategic redeployment where offered): the estimate when the reads hold no
 /// own route between them (the province graph is read only for front states). None: a centre unread.
-pub fn straight_hours(
-    w: &World,
-    p: &MarchParams,
-    m: &Mover,
-    from: StateId,
-    to: StateId,
-) -> Option<f64> {
+pub fn straight_hours(w: &World, p: &MarchParams, m: &Mover, from: StateId, to: StateId) -> Option<f64> {
     let (a, b) = (w.state_centre.get(&from)?, w.state_centre.get(&to)?);
     let km = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt() * p.km_per_pixel;
-    let march = km
-        / m.kmh
-            .unwrap_or(if m.fast { p.fast_kmh } else { p.foot_kmh });
-    Some(if m.rail {
-        march.min(km / p.strategic_kmh)
-    } else {
-        march
-    })
+    let march = km / m.kmh.unwrap_or(if m.fast { p.fast_kmh } else { p.foot_kmh });
+    Some(if m.rail { march.min(km / p.strategic_kmh) } else { march })
 }
 
 #[cfg(test)]
@@ -198,11 +175,7 @@ mod tests {
     use super::*;
 
     fn world() -> World {
-        let mut w = crate::exec_units::synth::two_borders(
-            &[(1, 2), (2, 2), (3, 2)],
-            &[(11, "E", Some(4.0))],
-            &[(1, 11)],
-        );
+        let mut w = crate::exec_units::synth::two_borders(&[(1, 2), (2, 2), (3, 2)], &[(11, "E", Some(4.0))], &[(1, 11)]);
         for (a, b) in [(1, 2), (2, 3)] {
             w.adj.entry(a).or_default().insert(b);
             w.adj.entry(b).or_default().insert(a);
@@ -224,33 +197,13 @@ mod tests {
         let t = hours(&w, &p, &foot, 3, 1).unwrap();
         assert!((t - 2.0 * 20.0 * p.km_per_pixel / 4.0).abs() < 1e-6, "{t}");
         // fast divisions three times quicker; poor roads slow them; strategic redeployment helps foot
-        let fast = hours(
-            &w,
-            &p,
-            &Mover {
-                fast: true,
-                ..Default::default()
-            },
-            3,
-            1,
-        )
-        .unwrap();
+        let fast = hours(&w, &p, &Mover { fast: true, ..Default::default() }, 3, 1).unwrap();
         assert!((fast * 3.0 - t).abs() < 1e-6);
         for s in [1, 2, 3] {
             w.state_infra.insert(s, 1.0);
         }
         assert!(hours(&w, &p, &foot, 3, 1).unwrap() > t);
-        let rail = hours(
-            &w,
-            &p,
-            &Mover {
-                rail: true,
-                ..Default::default()
-            },
-            3,
-            1,
-        )
-        .unwrap();
+        let rail = hours(&w, &p, &Mover { rail: true, ..Default::default() }, 3, 1).unwrap();
         assert!(rail < t);
     }
 }

@@ -33,9 +33,7 @@ impl Facts {
             core: plan["executor"]["core"] == json!(true),
             units_hosted,
             production_rows: plan["production"].as_array().is_some_and(|a| !a.is_empty())
-                || plan["production_priority"]
-                    .as_array()
-                    .is_some_and(|a| !a.is_empty()),
+                || plan["production_priority"].as_array().is_some_and(|a| !a.is_empty()),
         }
     }
 }
@@ -77,189 +75,30 @@ pub struct Family {
 
 /// THE FAMILIES. A tool in no family is unowned (a read, or a family not classified yet).
 pub const FAMILIES: &[Family] = &[
-    Family {
-        name: "army",
-        tools: &crate::plan_run::UNITS_LANE_ORDERS,
-        core_lane: "units",
-        when: CoreWhen::UnitsHosted,
-        tick_lane: "war",
-    },
-    Family {
-        name: "research",
-        tools: &["hoi4_research_start", "hoi4_research_cancel"],
-        core_lane: "research",
-        when: CoreWhen::Core,
-        tick_lane: "research",
-    },
-    Family {
-        name: "construction",
-        tools: &[
-            "hoi4_construction_add",
-            "hoi4_construction_remove",
-            "hoi4_construction_move",
-        ],
-        core_lane: "construction",
-        when: CoreWhen::Core,
-        tick_lane: "construction",
-    },
-    Family {
-        name: "factories",
-        tools: &[
-            "hoi4_production_set",
-            "hoi4_production_add",
-            "hoi4_production_remove",
-        ],
-        core_lane: "factories",
-        when: CoreWhen::Core,
-        tick_lane: "production",
-    },
-    Family {
-        name: "dockyards",
-        tools: &[
-            "hoi4_naval_production_add",
-            "hoi4_naval_production_set",
-            "hoi4_naval_production_remove",
-        ],
-        core_lane: "dockyards",
-        when: CoreWhen::CoreNoProductionRows,
-        tick_lane: "naval_queue",
-    },
-    Family {
-        name: "training",
-        tools: &["hoi4_train", "hoi4_deploy_locations"],
-        core_lane: "training",
-        when: CoreWhen::Core,
-        tick_lane: "training",
-    },
-    Family {
-        name: "decisions",
-        tools: &["hoi4_decision_take"],
-        core_lane: "decisions",
-        when: CoreWhen::Core,
-        tick_lane: "decisions",
-    },
-    Family {
-        name: "officer_corps",
-        tools: &["hoi4_officer_corps"],
-        core_lane: "officer_corps",
-        when: CoreWhen::Core,
-        tick_lane: "officer_corps",
-    },
+    Family { name: "army", tools: &crate::plan_run::UNITS_LANE_ORDERS, core_lane: "units", when: CoreWhen::UnitsHosted, tick_lane: "war" },
+    Family { name: "research", tools: &["hoi4_research_start", "hoi4_research_cancel"], core_lane: "research", when: CoreWhen::Core, tick_lane: "research" },
+    Family { name: "construction", tools: &["hoi4_construction_add", "hoi4_construction_remove", "hoi4_construction_move"], core_lane: "construction", when: CoreWhen::Core, tick_lane: "construction" },
+    Family { name: "factories", tools: &["hoi4_production_set", "hoi4_production_add", "hoi4_production_remove"], core_lane: "factories", when: CoreWhen::Core, tick_lane: "production" },
+    Family { name: "dockyards", tools: &["hoi4_naval_production_add", "hoi4_naval_production_set", "hoi4_naval_production_remove"], core_lane: "dockyards", when: CoreWhen::CoreNoProductionRows, tick_lane: "naval_queue" },
+    Family { name: "training", tools: &["hoi4_train", "hoi4_deploy_locations"], core_lane: "training", when: CoreWhen::Core, tick_lane: "training" },
+    Family { name: "decisions", tools: &["hoi4_decision_take"], core_lane: "decisions", when: CoreWhen::Core, tick_lane: "decisions" },
+    Family { name: "officer_corps", tools: &["hoi4_officer_corps"], core_lane: "officer_corps", when: CoreWhen::Core, tick_lane: "officer_corps" },
     // the clock: the plan's speed rules (plan_speed) and the core's speed writer are two writers
     // today; the tick's rules own it until the core's writer reads `speed.owner` (see conflicts)
-    Family {
-        name: "clock",
-        tools: &["hoi4_set_speed", "hoi4_pause", "hoi4_unpause"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "speed",
-    },
-    Family {
-        name: "diplomacy",
-        tools: &["hoi4_diplomacy_act"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "diplomacy",
-    },
-    Family {
-        name: "focus",
-        tools: &["hoi4_focus_start", "hoi4_focus_cancel"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "focus",
-    },
-    Family {
-        name: "politics",
-        tools: &["hoi4_politics_choose"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "politics",
-    },
-    Family {
-        name: "events",
-        tools: &["hoi4_event_choose"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "events",
-    },
-    Family {
-        name: "templates",
-        tools: &[
-            "hoi4_template_edit",
-            "hoi4_template_create",
-            "hoi4_template_delete",
-            "hoi4_template_rename",
-        ],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "templates",
-    },
-    Family {
-        name: "commanders",
-        tools: &["hoi4_army_commander", "hoi4_general_trait"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "command",
-    },
-    Family {
-        name: "air",
-        tools: &[
-            "hoi4_air_mission",
-            "hoi4_air_rebase",
-            "hoi4_air_assign",
-            "hoi4_air_hold",
-            "hoi4_air_wing_create",
-            "hoi4_air_attach",
-        ],
-        core_lane: "air",
-        when: CoreWhen::Core,
-        tick_lane: "air_plan",
-    },
-    Family {
-        name: "doctrines",
-        tools: &["hoi4_doctrine_adopt"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "doctrines",
-    },
-    Family {
-        name: "mio",
-        tools: &["hoi4_mio_line", "hoi4_mio_trait", "hoi4_mio_policy"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "mio",
-    },
-    Family {
-        name: "intelligence",
-        tools: &["hoi4_operative_recruit", "hoi4_operative_mission"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "intelligence",
-    },
-    Family {
-        name: "trade",
-        tools: &["hoi4_trade", "hoi4_auto_import"],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "trade",
-    },
+    Family { name: "clock", tools: &["hoi4_set_speed", "hoi4_pause", "hoi4_unpause"], core_lane: "", when: CoreWhen::Never, tick_lane: "speed" },
+    Family { name: "diplomacy", tools: &["hoi4_diplomacy_act"], core_lane: "", when: CoreWhen::Never, tick_lane: "diplomacy" },
+    Family { name: "focus", tools: &["hoi4_focus_start", "hoi4_focus_cancel"], core_lane: "", when: CoreWhen::Never, tick_lane: "focus" },
+    Family { name: "politics", tools: &["hoi4_politics_choose"], core_lane: "", when: CoreWhen::Never, tick_lane: "politics" },
+    Family { name: "events", tools: &["hoi4_event_choose"], core_lane: "", when: CoreWhen::Never, tick_lane: "events" },
+    Family { name: "templates", tools: &["hoi4_template_edit", "hoi4_template_create", "hoi4_template_delete", "hoi4_template_rename"], core_lane: "", when: CoreWhen::Never, tick_lane: "templates" },
+    Family { name: "commanders", tools: &["hoi4_army_commander", "hoi4_general_trait"], core_lane: "", when: CoreWhen::Never, tick_lane: "command" },
+    Family { name: "air", tools: &["hoi4_air_mission", "hoi4_air_rebase", "hoi4_air_assign", "hoi4_air_hold", "hoi4_air_wing_create", "hoi4_air_attach"], core_lane: "air", when: CoreWhen::Core, tick_lane: "air_plan" },
+    Family { name: "doctrines", tools: &["hoi4_doctrine_adopt"], core_lane: "", when: CoreWhen::Never, tick_lane: "doctrines" },
+    Family { name: "mio", tools: &["hoi4_mio_line", "hoi4_mio_trait", "hoi4_mio_policy"], core_lane: "", when: CoreWhen::Never, tick_lane: "mio" },
+    Family { name: "intelligence", tools: &["hoi4_operative_recruit", "hoi4_operative_mission"], core_lane: "", when: CoreWhen::Never, tick_lane: "intelligence" },
+    Family { name: "trade", tools: &["hoi4_trade", "hoi4_auto_import"], core_lane: "", when: CoreWhen::Never, tick_lane: "trade" },
     // the fleets: the tick's navy step is their one owner (no core lane of them yet)
-    Family {
-        name: "fleets",
-        tools: &[
-            "hoi4_fleet_mission",
-            "hoi4_fleet_region",
-            "hoi4_fleet_create",
-            "hoi4_fleet_admiral",
-            "hoi4_fleet_assign",
-            "hoi4_fleet_merge",
-            "hoi4_fleet_split",
-            "hoi4_fleet_reserve",
-        ],
-        core_lane: "",
-        when: CoreWhen::Never,
-        tick_lane: "navy",
-    },
+    Family { name: "fleets", tools: &["hoi4_fleet_mission", "hoi4_fleet_region", "hoi4_fleet_create", "hoi4_fleet_admiral", "hoi4_fleet_assign", "hoi4_fleet_merge", "hoi4_fleet_split", "hoi4_fleet_reserve"], core_lane: "", when: CoreWhen::Never, tick_lane: "navy" },
 ];
 
 /// A resource the orders spend and the families that spend it.
@@ -271,71 +110,19 @@ pub struct Resource {
 /// THE RESOURCES and their spending families (the owner of a resource is the owner of its
 /// spenders: two engines among them is a conflict `conflicts` names).
 pub const RESOURCES: &[Resource] = &[
-    Resource {
-        name: "political_power",
-        spent_by: &["politics", "decisions", "diplomacy", "mio"],
-    },
-    Resource {
-        name: "command_power",
-        spent_by: &["officer_corps", "commanders"],
-    },
-    Resource {
-        name: "army_experience",
-        spent_by: &["templates", "doctrines", "officer_corps"],
-    },
-    Resource {
-        name: "air_experience",
-        spent_by: &["doctrines", "air"],
-    },
-    Resource {
-        name: "navy_experience",
-        spent_by: &["doctrines", "dockyards"],
-    },
-    Resource {
-        name: "military_factories",
-        spent_by: &["factories"],
-    },
-    Resource {
-        name: "civilian_factories",
-        spent_by: &["construction", "trade"],
-    },
-    Resource {
-        name: "dockyards",
-        spent_by: &["dockyards"],
-    },
-    Resource {
-        name: "research_slots",
-        spent_by: &["research"],
-    },
-    Resource {
-        name: "manpower",
-        spent_by: &["training"],
-    },
-    Resource {
-        name: "equipment",
-        spent_by: &["training", "army"],
-    },
-    Resource {
-        name: "convoys",
-        spent_by: &["trade", "dockyards"],
-    },
-    Resource {
-        name: "input_route",
-        spent_by: &[
-            "army",
-            "diplomacy",
-            "politics",
-            "commanders",
-            "air",
-            "officer_corps",
-            "mio",
-            "intelligence",
-            "templates",
-            "doctrines",
-            "events",
-            "focus",
-        ],
-    },
+    Resource { name: "political_power", spent_by: &["politics", "decisions", "diplomacy", "mio"] },
+    Resource { name: "command_power", spent_by: &["officer_corps", "commanders"] },
+    Resource { name: "army_experience", spent_by: &["templates", "doctrines", "officer_corps"] },
+    Resource { name: "air_experience", spent_by: &["doctrines", "air"] },
+    Resource { name: "navy_experience", spent_by: &["doctrines", "dockyards"] },
+    Resource { name: "military_factories", spent_by: &["factories"] },
+    Resource { name: "civilian_factories", spent_by: &["construction", "trade"] },
+    Resource { name: "dockyards", spent_by: &["dockyards"] },
+    Resource { name: "research_slots", spent_by: &["research"] },
+    Resource { name: "manpower", spent_by: &["training"] },
+    Resource { name: "equipment", spent_by: &["training", "army"] },
+    Resource { name: "convoys", spent_by: &["trade", "dockyards"] },
+    Resource { name: "input_route", spent_by: &["army", "diplomacy", "politics", "commanders", "air", "officer_corps", "mio", "intelligence", "templates", "doctrines", "events", "focus"] },
 ];
 
 /// How a tick lane stands to the owner of its domain.
@@ -485,21 +272,14 @@ pub struct LineKind {
 /// THE LINE KINDS of the shared tools.
 pub const LINE_KINDS: &[LineKind] = &[LineKind {
     lane: "dockyards",
-    tools: &[
-        "hoi4_production_add",
-        "hoi4_production_set",
-        "hoi4_production_remove",
-    ],
+    tools: &["hoi4_production_add", "hoi4_production_set", "hoi4_production_remove"],
     family: "dockyards",
 }];
 
 /// The owner of one ORDER: by its lane's line kind where the lane has one for the tool, else by
 /// the tool's family ([`owner_of`]).
 pub fn owner_of_order(lane: &str, tool: &str, facts: Facts) -> Option<String> {
-    if let Some(k) = LINE_KINDS
-        .iter()
-        .find(|k| k.lane == lane && k.tools.contains(&tool))
-    {
+    if let Some(k) = LINE_KINDS.iter().find(|k| k.lane == lane && k.tools.contains(&tool)) {
         if let Some(f) = FAMILIES.iter().find(|f| f.name == k.family) {
             return Some(owner(f, facts));
         }
@@ -534,11 +314,9 @@ pub fn check(producer: &str, tool: &str, facts: Facts) -> Result<(), Value> {
     if let Some(lane) = producer.strip_prefix("tick:") {
         // a competing lane decides nothing its owner decides: none of its orders goes out
         if let Some(d) = switched_off(lane, facts) {
-            return Err(
-                json!({"fault": "ownership_violation", "family": family_of(tool).map(|f| f.name),
+            return Err(json!({"fault": "ownership_violation", "family": family_of(tool).map(|f| f.name),
                 "tool": tool, "owner": d.owner, "producer": producer,
-                "why": format!("{producer} is switched off: {} owns its domain ({})", d.owner, d.reason)}),
-            );
+                "why": format!("{producer} is switched off: {} owns its domain ({})", d.owner, d.reason)}));
         }
         // a delegate's own orders go out under its owner's name
         if delegate_of(lane, facts).is_some_and(|d| d.sends.contains(&tool)) {
@@ -553,26 +331,20 @@ pub fn check(producer: &str, tool: &str, facts: Facts) -> Result<(), Value> {
     if engine(&owner) == engine(producer) {
         return Ok(());
     }
-    Err(
-        json!({"fault": "ownership_violation", "family": f.name, "tool": tool, "owner": owner,
+    Err(json!({"fault": "ownership_violation", "family": f.name, "tool": tool, "owner": owner,
         "producer": producer,
-        "why": format!("{tool} is of the {} family, owned by {owner}; {producer} may not send it", f.name)}),
-    )
+        "why": format!("{tool} is of the {} family, owned by {owner}; {producer} may not send it", f.name)}))
 }
 
 /// The domain row of a tick lane switched off under `facts` (None: the lane runs).
 pub fn switched_off(lane: &str, facts: Facts) -> Option<&'static Domain> {
-    DOMAINS
-        .iter()
-        .find(|d| d.lane == lane && d.ruling == Competing && d.when.holds(facts))
+    DOMAINS.iter().find(|d| d.lane == lane && d.ruling == Competing && d.when.holds(facts))
 }
 
 /// The domain row of a tick lane that runs as its owner's delegate under `facts` (None: the lane
 /// owns its own domain, or is switched off).
 pub fn delegate_of(lane: &str, facts: Facts) -> Option<&'static Domain> {
-    DOMAINS
-        .iter()
-        .find(|d| d.lane == lane && d.ruling == Delegate && d.when.holds(facts))
+    DOMAINS.iter().find(|d| d.lane == lane && d.ruling == Delegate && d.when.holds(facts))
 }
 
 /// The day row of the switched-off lanes among `lanes` (the tick's names): each with its owner
@@ -594,10 +366,8 @@ pub fn switched_off_row(lanes: &[&str], facts: Facts) -> Option<Value> {
 /// The table as one row (the run's start): every family's owner, every resource's spenders by
 /// engine and the switched-off tick lanes under `facts`.
 pub fn table(facts: Facts) -> Value {
-    let families: serde_json::Map<String, Value> = FAMILIES
-        .iter()
-        .map(|f| (f.name.to_string(), json!(owner(f, facts))))
-        .collect();
+    let families: serde_json::Map<String, Value> =
+        FAMILIES.iter().map(|f| (f.name.to_string(), json!(owner(f, facts)))).collect();
     let resources: serde_json::Map<String, Value> = RESOURCES
         .iter()
         .map(|r| {
@@ -648,63 +418,30 @@ pub fn conflicts(facts: Facts) -> Vec<Value> {
 mod tests {
     use super::*;
 
-    const HOSTED: Facts = Facts {
-        core: true,
-        units_hosted: true,
-        production_rows: false,
-    };
+    const HOSTED: Facts = Facts { core: true, units_hosted: true, production_rows: false };
 
     /// The pools and the army orders are rows of one table; without the core everything is the
     /// tick's.
     #[test]
     fn the_pools_and_the_army_orders_are_rows_of_one_table() {
-        assert_eq!(
-            owner_of("hoi4_army_front", HOSTED).as_deref(),
-            Some("core:units")
-        );
+        assert_eq!(owner_of("hoi4_army_front", HOSTED).as_deref(), Some("core:units"));
         assert!(check("tick:war", "hoi4_army_front", HOSTED).is_err());
         assert!(check("core:units", "hoi4_army_front", HOSTED).is_ok());
-        assert_eq!(
-            owner_of("hoi4_research_start", HOSTED).as_deref(),
-            Some("core:research")
-        );
-        let rows = Facts {
-            production_rows: true,
-            ..HOSTED
-        };
+        assert_eq!(owner_of("hoi4_research_start", HOSTED).as_deref(), Some("core:research"));
+        let rows = Facts { production_rows: true, ..HOSTED };
         // the plan's production rows are the factories pool's prior: the core still decides
-        assert_eq!(
-            owner_of("hoi4_production_set", rows).as_deref(),
-            Some("core:factories")
-        );
+        assert_eq!(owner_of("hoi4_production_set", rows).as_deref(), Some("core:factories"));
         assert!(check("tick:production", "hoi4_production_set", rows).is_err());
-        assert_eq!(
-            owner_of("hoi4_naval_production_add", rows).as_deref(),
-            Some("tick:naval_queue")
-        );
+        assert_eq!(owner_of("hoi4_naval_production_add", rows).as_deref(), Some("tick:naval_queue"));
         let none = Facts::default();
         for f in FAMILIES {
             for t in f.tools {
                 assert!(check("tick:any", t, none).is_ok(), "{t}");
             }
         }
-        assert_eq!(
-            owner_of("hoi4_army_state", HOSTED),
-            None,
-            "a read has no owner"
-        );
-        let f = Facts::of(
-            &json!({"executor": {"core": true}, "production": [{"id": "x"}]}),
-            false,
-        );
-        assert_eq!(
-            f,
-            Facts {
-                core: true,
-                units_hosted: false,
-                production_rows: true
-            }
-        );
+        assert_eq!(owner_of("hoi4_army_state", HOSTED), None, "a read has no owner");
+        let f = Facts::of(&json!({"executor": {"core": true}, "production": [{"id": "x"}]}), false);
+        assert_eq!(f, Facts { core: true, units_hosted: false, production_rows: true });
     }
 
     /// Every family names one owner, every tool is in one family; the conflicts under the hosted
@@ -713,27 +450,13 @@ mod tests {
     fn the_table_names_one_owner_each_and_the_cross_engine_spenders() {
         let t = table(HOSTED);
         assert_eq!(t["families"].as_object().unwrap().len(), FAMILIES.len());
-        let c: Vec<String> = conflicts(HOSTED)
-            .iter()
-            .map(|r| r["resource"].as_str().unwrap().to_string())
-            .collect();
-        for r in [
-            "political_power",
-            "command_power",
-            "army_experience",
-            "input_route",
-        ] {
+        let c: Vec<String> = conflicts(HOSTED).iter().map(|r| r["resource"].as_str().unwrap().to_string()).collect();
+        for r in ["political_power", "command_power", "army_experience", "input_route"] {
             assert!(c.contains(&r.to_string()), "{r}: {c:?}");
         }
         assert!(!c.contains(&"research_slots".to_string()));
-        assert!(
-            conflicts(Facts::default()).is_empty(),
-            "one engine: no cross-engine spender"
-        );
-        let mut names: Vec<&str> = FAMILIES
-            .iter()
-            .flat_map(|f| f.tools.iter().copied())
-            .collect();
+        assert!(conflicts(Facts::default()).is_empty(), "one engine: no cross-engine spender");
+        let mut names: Vec<&str> = FAMILIES.iter().flat_map(|f| f.tools.iter().copied()).collect();
         let n = names.len();
         names.sort_unstable();
         names.dedup();
@@ -750,87 +473,28 @@ mod tests {
     /// not yet runs as its delegate; without the core nothing is either.
     #[test]
     fn competing_tick_lanes_are_switched_off_under_the_hosted_core() {
-        assert_eq!(
-            switched_off("idle_armies", HOSTED).map(|d| d.owner),
-            Some("core:units")
-        );
-        assert_eq!(
-            switched_off("stockpile", HOSTED).map(|d| d.owner),
-            Some("core:factories")
-        );
-        assert_eq!(
-            switched_off("convoys", HOSTED).map(|d| d.owner),
-            Some("core:dockyards")
-        );
-        assert!(
-            switched_off("import_budget", HOSTED).is_none(),
-            "a delegate runs"
-        );
-        assert_eq!(
-            delegate_of("import_budget", HOSTED).map(|d| d.owner),
-            Some("tick:trade")
-        );
-        assert_eq!(
-            switched_off("air_idle", HOSTED).map(|d| d.owner),
-            Some("core:air")
-        );
-        assert_eq!(
-            delegate_of("air_attach", HOSTED).map(|d| d.owner),
-            Some("core:air")
-        );
-        assert_eq!(
-            delegate_of("naval_queue", HOSTED).map(|d| d.owner),
-            Some("core:dockyards")
-        );
-        assert_eq!(
-            delegate_of("template_cleanup", HOSTED).map(|d| d.owner),
-            Some("tick:templates")
-        );
-        assert_eq!(
-            switched_off("air_plan", HOSTED).map(|d| d.owner),
-            Some("core:air"),
-            "the core's air lane flies the missions"
-        );
-        assert!(
-            switched_off("war", HOSTED).is_none(),
-            "a lane with its own family runs"
-        );
-        let rows = Facts {
-            production_rows: true,
-            ..HOSTED
-        };
-        assert_eq!(
-            switched_off("stockpile", rows).map(|d| d.owner),
-            Some("core:factories"),
-            "one writer of military lines, rows or not"
-        );
-        assert!(
-            switched_off("dockyards", rows).is_none(),
-            "the plan's rows keep the dockyards with the tick"
-        );
+        assert_eq!(switched_off("idle_armies", HOSTED).map(|d| d.owner), Some("core:units"));
+        assert_eq!(switched_off("stockpile", HOSTED).map(|d| d.owner), Some("core:factories"));
+        assert_eq!(switched_off("convoys", HOSTED).map(|d| d.owner), Some("core:dockyards"));
+        assert!(switched_off("import_budget", HOSTED).is_none(), "a delegate runs");
+        assert_eq!(delegate_of("import_budget", HOSTED).map(|d| d.owner), Some("tick:trade"));
+        assert_eq!(switched_off("air_idle", HOSTED).map(|d| d.owner), Some("core:air"));
+        assert_eq!(delegate_of("air_attach", HOSTED).map(|d| d.owner), Some("core:air"));
+        assert_eq!(delegate_of("naval_queue", HOSTED).map(|d| d.owner), Some("core:dockyards"));
+        assert_eq!(delegate_of("template_cleanup", HOSTED).map(|d| d.owner), Some("tick:templates"));
+        assert_eq!(switched_off("air_plan", HOSTED).map(|d| d.owner), Some("core:air"), "the core's air lane flies the missions");
+        assert!(switched_off("war", HOSTED).is_none(), "a lane with its own family runs");
+        let rows = Facts { production_rows: true, ..HOSTED };
+        assert_eq!(switched_off("stockpile", rows).map(|d| d.owner), Some("core:factories"), "one writer of military lines, rows or not");
+        assert!(switched_off("dockyards", rows).is_none(), "the plan's rows keep the dockyards with the tick");
         assert!(delegate_of("naval_queue", rows).is_none());
-        let no_units = Facts {
-            units_hosted: false,
-            ..HOSTED
-        };
+        let no_units = Facts { units_hosted: false, ..HOSTED };
         assert!(switched_off("idle_armies", no_units).is_none());
         for d in DOMAINS {
-            assert!(
-                switched_off(d.lane, Facts::default()).is_none(),
-                "{}",
-                d.lane
-            );
-            assert!(
-                delegate_of(d.lane, Facts::default()).is_none(),
-                "{}",
-                d.lane
-            );
+            assert!(switched_off(d.lane, Facts::default()).is_none(), "{}", d.lane);
+            assert!(delegate_of(d.lane, Facts::default()).is_none(), "{}", d.lane);
             assert!(!d.reason.is_empty(), "{}: every ruling says why", d.lane);
-            assert!(
-                d.ruling == Competing || !d.gap.is_empty(),
-                "{}: a delegate says what it does for its owner",
-                d.lane
-            );
+            assert!(d.ruling == Competing || !d.gap.is_empty(), "{}: a delegate says what it does for its owner", d.lane);
         }
         let row = switched_off_row(&["air_attach", "stockpile", "trade"], HOSTED).unwrap();
         assert_eq!(row["lanes"].as_array().unwrap().len(), 1, "{row}");
@@ -838,10 +502,7 @@ mod tests {
         assert_eq!(row["delegates"][0]["owner"], json!("core:air"), "{row}");
         assert!(switched_off_row(&["trade"], HOSTED).is_none());
         let t = table(HOSTED);
-        assert_eq!(
-            t["switched_off"].as_array().unwrap().len() + t["delegates"].as_array().unwrap().len(),
-            DOMAINS.len()
-        );
+        assert_eq!(t["switched_off"].as_array().unwrap().len() + t["delegates"].as_array().unwrap().len(), DOMAINS.len());
     }
 
     /// At the tick's exit a delegate's orders pass under its owner's name (also an order of a
@@ -858,11 +519,7 @@ mod tests {
                     }
                 }
                 Competing => {
-                    for t in d
-                        .sends
-                        .iter()
-                        .chain(["hoi4_production_add", "hoi4_air_mission"].iter())
-                    {
+                    for t in d.sends.iter().chain(["hoi4_production_add", "hoi4_air_mission"].iter()) {
                         let e = check(&producer, t, HOSTED).unwrap_err();
                         assert_eq!(e["owner"], json!(d.owner), "{} {t}", d.lane);
                         assert_eq!(e["fault"], json!("ownership_violation"));
@@ -881,12 +538,7 @@ mod tests {
     /// The fleets have one owner: the tick's navy step.
     #[test]
     fn the_fleet_orders_are_the_navy_steps() {
-        for t in [
-            "hoi4_fleet_mission",
-            "hoi4_fleet_region",
-            "hoi4_fleet_create",
-            "hoi4_fleet_admiral",
-        ] {
+        for t in ["hoi4_fleet_mission", "hoi4_fleet_region", "hoi4_fleet_create", "hoi4_fleet_admiral"] {
             assert_eq!(owner_of(t, HOSTED).as_deref(), Some("tick:navy"), "{t}");
             assert!(check("tick:navy", t, HOSTED).is_ok());
         }
@@ -912,72 +564,36 @@ mod tests {
                 rest = &rest[i + "Order::new(".len()..];
                 let head: String = rest.chars().take(400).collect();
                 let head = head.trim_start();
-                let Some(lane) = head.strip_prefix('"').and_then(|h| h.split('"').next()) else {
-                    continue;
-                };
+                let Some(lane) = head.strip_prefix('"').and_then(|h| h.split('"').next()) else { continue };
                 let window = head.split("Order::new(").next().unwrap_or(head);
-                let Some(t) = window.find("\"hoi4_") else {
-                    continue;
-                };
+                let Some(t) = window.find("\"hoi4_") else { continue };
                 let tool: String = window[t + 1..].chars().take_while(|c| *c != '"').collect();
                 seen.insert((lane.to_string(), tool));
             }
         }
         assert!(seen.len() >= 5, "the posters were found: {seen:?}");
-        let facts = Facts {
-            core: true,
-            units_hosted: true,
-            production_rows: false,
-        };
+        let facts = Facts { core: true, units_hosted: true, production_rows: false };
         for (lane, tool) in &seen {
             // `owners` is the tick's pool label (doctrines, focus): its orders leave through the
             // tick's own exit (`check`), not the core's gate
             if lane == "owners" {
                 continue;
             }
-            let Some(own) = owner_of_order(lane, tool, facts) else {
-                continue;
-            };
+            let Some(own) = owner_of_order(lane, tool, facts) else { continue };
             let mine = own == format!("core:{lane}");
-            let delegated = DOMAINS.iter().any(|d| {
-                d.lane == lane.as_str()
-                    && d.ruling == Delegate
-                    && d.owner == own
-                    && d.sends.contains(&tool.as_str())
-            });
-            assert!(
-                mine || delegated,
-                "core lane {lane} posts {tool}, owned by {own}: neither its own nor delegated"
-            );
+            let delegated = DOMAINS.iter().any(|d| d.lane == lane.as_str() && d.ruling == Delegate && d.owner == own && d.sends.contains(&tool.as_str()));
+            assert!(mine || delegated, "core lane {lane} posts {tool}, owned by {own}: neither its own nor delegated");
         }
-        assert!(
-            seen.contains(&("dockyards".to_string(), "hoi4_production_add".to_string())),
-            "{seen:?}"
-        );
+        assert!(seen.contains(&("dockyards".to_string(), "hoi4_production_add".to_string())), "{seen:?}");
     }
 
     /// The measured fault's shape: the dockyards lane's convoy line is its own by the line's kind.
     #[test]
     fn a_naval_line_is_the_dockyards_by_its_kind_not_the_tools_name() {
-        assert_eq!(
-            owner_of("hoi4_production_add", HOSTED).as_deref(),
-            Some("core:factories")
-        );
-        assert_eq!(
-            owner_of_order("dockyards", "hoi4_production_add", HOSTED).as_deref(),
-            Some("core:dockyards")
-        );
-        assert_eq!(
-            owner_of_order("factories", "hoi4_production_add", HOSTED).as_deref(),
-            Some("core:factories")
-        );
-        let rows = Facts {
-            production_rows: true,
-            ..HOSTED
-        };
-        assert_eq!(
-            owner_of_order("dockyards", "hoi4_production_set", rows).as_deref(),
-            Some("tick:naval_queue")
-        );
+        assert_eq!(owner_of("hoi4_production_add", HOSTED).as_deref(), Some("core:factories"));
+        assert_eq!(owner_of_order("dockyards", "hoi4_production_add", HOSTED).as_deref(), Some("core:dockyards"));
+        assert_eq!(owner_of_order("factories", "hoi4_production_add", HOSTED).as_deref(), Some("core:factories"));
+        let rows = Facts { production_rows: true, ..HOSTED };
+        assert_eq!(owner_of_order("dockyards", "hoi4_production_set", rows).as_deref(), Some("tick:naval_queue"));
     }
 }

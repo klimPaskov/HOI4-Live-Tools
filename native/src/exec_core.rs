@@ -132,9 +132,7 @@ fn published() -> &'static std::sync::Mutex<BTreeMap<String, Published>> {
 pub fn publish(run: &str, pic: &Picture) {
     let mut reads = BTreeMap::new();
     for (name, s) in &pic.sections {
-        let Some((tool, args)) = section_tool(name) else {
-            continue;
-        };
+        let Some((tool, args)) = section_tool(name) else { continue };
         if s.error.is_none() && s.hour >= pic.hour && PICTURE_SERVED.contains(&tool) {
             reads.insert(extra_key(tool, &args), s.body.clone());
         }
@@ -145,11 +143,7 @@ pub fn publish(run: &str, pic: &Picture) {
             reads.insert(key.clone(), body.clone());
         }
     }
-    let p = Published {
-        hour: pic.hour,
-        built: std::time::Instant::now(),
-        reads,
-    };
+    let p = Published { hour: pic.hour, built: std::time::Instant::now(), reads };
     published()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -161,11 +155,7 @@ pub fn published_read(run: &str, tool: &str, args: &Value) -> Option<PublishedRe
     let map = published().lock().unwrap_or_else(|e| e.into_inner());
     let p = map.get(run)?;
     let body = p.reads.get(&extra_key(tool, args))?.clone();
-    Some(PublishedRead {
-        hour: p.hour,
-        built: p.built,
-        body,
-    })
+    Some(PublishedRead { hour: p.hour, built: p.built, body })
 }
 
 /// A request id the server takes (ASCII letters, digits and `-_.:`, at most 96 bytes) for an
@@ -181,10 +171,7 @@ pub fn request_id(raw: &str) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     raw.hash(&mut h);
     let tail = format!(".{:016x}", h.finish());
-    let clean: String = raw
-        .chars()
-        .map(|c| if c.is_ascii() && ok(c as u8) { c } else { '_' })
-        .collect();
+    let clean: String = raw.chars().map(|c| if c.is_ascii() && ok(c as u8) { c } else { '_' }).collect();
     let keep = 96 - tail.len();
     let mut head: String = clean.chars().take(keep).collect();
     head.push_str(&tail);
@@ -242,9 +229,7 @@ pub struct PictureBuilder {
 
 /// The hour a body states it is of (`date_raw`, `date.raw`), if it states one.
 fn stated_hour(body: &Value) -> Option<GameHour> {
-    body["date_raw"]
-        .as_i64()
-        .or_else(|| body["date"]["raw"].as_i64())
+    body["date_raw"].as_i64().or_else(|| body["date"]["raw"].as_i64())
 }
 
 /// Dates the picture's extra reads: by the hour a body states, else by the game's clock read once
@@ -289,15 +274,14 @@ impl PictureBuilder {
         let mut want: BTreeSet<String> = sections.clone();
         want.insert("clock".into());
         let mut pic = Picture::default();
-        let from_snapshot = self.snapshot != Some(false)
-            && {
-                let since: serde_json::Map<String, Value> = self
-                    .held
-                    .iter()
-                    .filter(|(k, s)| want.contains(*k) && s.error.is_none())
-                    .map(|(k, s)| (k.clone(), json!(s.counter)))
-                    .collect();
-                match tools.call(
+        let from_snapshot = self.snapshot != Some(false) && {
+            let since: serde_json::Map<String, Value> = self
+                .held
+                .iter()
+                .filter(|(k, s)| want.contains(*k) && s.error.is_none())
+                .map(|(k, s)| (k.clone(), json!(s.counter)))
+                .collect();
+            match tools.call(
                 "hoi4_snapshot",
                 &json!({"sections": want.iter().collect::<Vec<_>>(), "since": since, "sized": "game"}),
             ) {
@@ -312,7 +296,7 @@ impl PictureBuilder {
                 }
                 Err(e) => return Err(e),
             }
-            };
+        };
         if !from_snapshot {
             self.take_single(tools, &want, &mut pic);
         }
@@ -756,25 +740,14 @@ mod tests {
             ("hoi4_coasts", json!({"coasts": []})),
         ]);
         let p = b
-            .build(
-                &tools,
-                &set(&["supply", "armies"]),
-                &[("hoi4_coasts".into(), json!({}))],
-            )
+            .build(&tools, &set(&["supply", "armies"]), &[("hoi4_coasts".into(), json!({}))])
             .unwrap();
-        assert_eq!(
-            p.sections["supply"].hour, 300,
-            "a kept body keeps its own hour"
-        );
+        assert_eq!(p.sections["supply"].hour, 300, "a kept body keeps its own hour");
         assert_eq!(p.age_hours("supply"), Some(2));
         assert_eq!(p.sections["armies"].hour, 303);
         assert_eq!(p.extra_hour[&extra_key("hoi4_coasts", &json!({}))], 304);
         assert_eq!(p.spread_hours(), 4);
-        let ages = p.fact_ages(&[
-            "supply".to_string(),
-            "armies".to_string(),
-            "none".to_string(),
-        ]);
+        let ages = p.fact_ages(&["supply".to_string(), "armies".to_string(), "none".to_string()]);
         assert_eq!(ages, json!({"supply": 2, "armies": -1}));
     }
 

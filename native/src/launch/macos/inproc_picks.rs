@@ -99,10 +99,7 @@ pub(super) fn focus_checks_many(
     }
     let reqs: Vec<Value> = asked.iter().map(|(_, r)| r.clone()).collect();
     let answers = super::inproc::post_many(&reqs).ok()?;
-    if answers
-        .iter()
-        .all(|a| a["ok"] == json!(false) && a["stage"] == json!("none") && a["batch"].is_object())
-    {
+    if answers.iter().all(|a| a["ok"] == json!(false) && a["stage"] == json!("none") && a["batch"].is_object()) {
         return None; // the module refused the batch whole: ask one at a time
     }
     for ((i, _), a) in asked.iter().zip(answers) {

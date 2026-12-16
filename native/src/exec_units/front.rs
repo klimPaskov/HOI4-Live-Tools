@@ -305,33 +305,20 @@ impl FrontModel {
             // ground across (what an attack meets) and on our side (what a defence has)
             let terrain = mean(their_p.iter().filter_map(|x| {
                 let pr = w.provs.get(x)?;
-                pr.attack_mod
-                    .or_else(|| p.terrain_attack.get(&pr.terrain).copied())
+                pr.attack_mod.or_else(|| p.terrain_attack.get(&pr.terrain).copied())
             }))
             .unwrap_or(0.0);
             let own_terrain = mean(own_p.iter().filter_map(|x| {
                 let pr = w.provs.get(x)?;
-                pr.attack_mod
-                    .or_else(|| p.terrain_attack.get(&pr.terrain).copied())
+                pr.attack_mod.or_else(|| p.terrain_attack.get(&pr.terrain).copied())
             }))
             .unwrap_or(0.0);
             // the river penalty an attack along the whole segment meets: the mean over contacts
             let river = mean(rivers.iter().copied()).unwrap_or(0.0);
-            let enemy_forts = their_p
-                .iter()
-                .filter_map(|x| w.provs.get(x))
-                .map(|x| x.forts)
-                .fold(0.0, f64::max);
-            let own_forts = own_p
-                .iter()
-                .filter_map(|x| w.provs.get(x))
-                .map(|x| x.forts)
-                .fold(0.0, f64::max);
+            let enemy_forts = their_p.iter().filter_map(|x| w.provs.get(x)).map(|x| x.forts).fold(0.0, f64::max);
+            let own_forts = own_p.iter().filter_map(|x| w.provs.get(x)).map(|x| x.forts).fold(0.0, f64::max);
             let own: Vec<usize> = by_state.get(&o).cloned().unwrap_or_default();
-            let seen: Vec<f64> = theirs
-                .iter()
-                .filter_map(|t| Some(w.states.get(t)?.enemy_divs? * share(t)))
-                .collect();
+            let seen: Vec<f64> = theirs.iter().filter_map(|t| Some(w.states.get(t)?.enemy_divs? * share(t))).collect();
             let enemy = if !seen.is_empty() {
                 Some(seen.iter().sum::<f64>())
             } else {
@@ -365,33 +352,17 @@ impl FrontModel {
             // (the reader's mean charged every stretch 4.5 to 7.5 times what it saw: 391 of 391
             // live allocations funded nothing); with nothing seen, the reader's mean stands
             let enemy_mean = match enemy_seen {
-                Some(seen) => {
-                    seen + (expected_mean - seen)
-                        .max(0.0)
-                        .min(p.reinforce_share * seen.max(1.0))
-                }
+                Some(seen) => seen + (expected_mean - seen).max(0.0).min(p.reinforce_share * seen.max(1.0)),
                 None => expected_mean,
             };
-            let enemy_attack = if enemy_seen.is_some() || expected_mean > 0.0 {
-                Some(enemy_mean)
-            } else {
-                None
-            };
+            let enemy_attack = if enemy_seen.is_some() || expected_mean > 0.0 { Some(enemy_mean) } else { None };
             let enemy = match (enemy, expected > 0.0) {
                 (Some(e), true) => Some(e.max(expected)),
                 (None, true) => Some(expected),
                 (e, false) => e,
             };
-            let own_supply = mean(
-                own.iter()
-                    .filter(|i| w.divs[**i].read)
-                    .map(|i| w.divs[*i].supply),
-            );
-            let air_share = theirs
-                .iter()
-                .find_map(|t| w.air_share.get(t))
-                .or_else(|| w.air_share.get(&o))
-                .copied();
+            let own_supply = mean(own.iter().filter(|i| w.divs[**i].read).map(|i| w.divs[*i].supply));
+            let air_share = theirs.iter().find_map(|t| w.air_share.get(t)).or_else(|| w.air_share.get(&o)).copied();
             let weather = theirs
                 .iter()
                 .filter_map(|t| w.weather_attack.get(t))
@@ -399,8 +370,7 @@ impl FrontModel {
                 .fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.min(x))))
                 .or_else(|| w.weather_attack.get(&o).copied())
                 .unwrap_or(0.0);
-            let planning =
-                mean(own.iter().filter_map(|i| w.army_of(*i)).map(|a| a.planning)).unwrap_or(0.0);
+            let planning = mean(own.iter().filter_map(|i| w.army_of(*i)).map(|a| a.planning)).unwrap_or(0.0);
             let att: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, false)).collect();
             let def: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, true)).collect();
             let enemy_n = enemy.unwrap_or(0.0).round().max(0.0) as usize;
@@ -431,37 +401,15 @@ impl FrontModel {
             };
             let attack = odds::closed_form(&att, &foes, &g_att, r);
             let mean_n = enemy_mean.round().max(0.0) as usize;
-            let attack_mean = if mean_n == enemy_n {
-                attack
-            } else {
-                odds::closed_form(&att, &vec![foe; mean_n], &g_att, r)
-            };
+            let attack_mean = if mean_n == enemy_n { attack } else { odds::closed_form(&att, &vec![foe; mean_n], &g_att, r) };
             let defend = odds::defence(&foes, &def, &g_def, r);
             let floor = match relation {
                 Relation::Peace if enemy.is_none() => 0,
                 _ => (p.per_province * frontage).ceil() as usize,
             };
-            let by_odds = odds::defenders_needed(
-                &foes,
-                Fighter::infantry(),
-                &g_def,
-                r,
-                p.hold_confidence,
-                96,
-            );
+            let by_odds = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, r, p.hold_confidence, 96);
             let seen_n = enemy_seen.unwrap_or(0.0).round().max(0.0) as usize;
-            let by_odds_seen = if seen_n == enemy_n {
-                by_odds
-            } else {
-                odds::defenders_needed(
-                    &vec![foe; seen_n],
-                    Fighter::infantry(),
-                    &g_def,
-                    r,
-                    p.hold_confidence,
-                    96,
-                )
-            };
+            let by_odds_seen = if seen_n == enemy_n { by_odds } else { odds::defenders_needed(&vec![foe; seen_n], Fighter::infantry(), &g_def, r, p.hold_confidence, 96) };
             let need = floor.max(by_odds);
             let need_if_war = need.max((p.per_province * frontage).ceil() as usize);
             let coverage = if need == 0 || own.len() >= need {
@@ -471,11 +419,7 @@ impl FrontModel {
             } else {
                 Coverage::Thin
             };
-            let vp: f64 = theirs
-                .iter()
-                .filter_map(|t| w.states.get(t))
-                .map(|s| s.vp)
-                .sum();
+            let vp: f64 = theirs.iter().filter_map(|t| w.states.get(t)).map(|s| s.vp).sum();
             let key = format!("{o}:{tag}");
             let i = m.segments.len();
             m.by_key.insert(key.clone(), i);
@@ -586,11 +530,7 @@ impl FrontModel {
                 }
             })
             .map(|s| {
-                let need = if tags.is_empty() {
-                    s.need
-                } else {
-                    s.need_if_war
-                };
+                let need = if tags.is_empty() { s.need } else { s.need_if_war };
                 let c = if need == 0 || s.own.len() >= need {
                     Coverage::Held
                 } else if s.own.is_empty() {
@@ -618,10 +558,7 @@ impl FrontModel {
 
     /// Divisions missing to hold the border with these countries.
     pub fn missing(&self, tags: &[&str]) -> usize {
-        self.coverage(tags)
-            .iter()
-            .map(|r| r.3.saturating_sub(r.2))
-            .sum()
+        self.coverage(tags).iter().map(|r| r.3.saturating_sub(r.2)).sum()
     }
 
     pub fn json(&self) -> Value {
@@ -636,13 +573,9 @@ mod tests {
     use crate::exec_units::synth;
 
     fn model(w: &World) -> FrontModel {
-        FrontModel::build(
-            w,
-            &TemplateBook::default(),
-            &FrontParams::default(),
-            &GroundRules::vanilla(),
-        )
+        FrontModel::build(w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla())
     }
+
 
     /// The live audit: the enemy reader's mean was 4.5 times what was seen (a Poland bed, median)
     /// and every allocation funded nothing. An attack is sized on what is seen plus the bounded
@@ -661,34 +594,18 @@ mod tests {
         for s in &m.segments {
             let seen = s.enemy_seen.unwrap();
             let want = seen + (13.5 - seen).max(0.0).min(0.5 * seen.max(1.0));
-            assert!(
-                (s.enemy_attack.unwrap() - want).abs() < 1e-9 && want < 13.5,
-                "seen {seen} plus half of it: {} {:?}",
-                s.key,
-                s.enemy_attack
-            );
-            assert!(
-                s.enemy >= Some(27.0),
-                "the hold keeps the expectation: {:?}",
-                s.enemy
-            );
+            assert!((s.enemy_attack.unwrap() - want).abs() < 1e-9 && want < 13.5, "seen {seen} plus half of it: {} {:?}", s.key, s.enemy_attack);
+            assert!(s.enemy >= Some(27.0), "the hold keeps the expectation: {:?}", s.enemy);
             assert!(s.attack_mean.p > s.attack.p, "{}", s.key);
         }
     }
     #[test]
     fn every_border_is_a_segment_and_coverage_follows_the_need() {
         // own states 1, 2; enemy E holds 11 (4 divisions seen), neutral N holds 12
-        let w = synth::two_borders(
-            &[(1, 6), (2, 0)],
-            &[(11, "E", Some(4.0)), (12, "N", None)],
-            &[(1, 11), (2, 12), (2, 11)],
-        );
+        let w = synth::two_borders(&[(1, 6), (2, 0)], &[(11, "E", Some(4.0)), (12, "N", None)], &[(1, 11), (2, 12), (2, 11)]);
         let m = model(&w);
         let keys: Vec<&str> = m.segments.iter().map(|s| s.key.as_str()).collect();
-        assert!(
-            keys.contains(&"1:E") && keys.contains(&"2:E") && keys.contains(&"2:N"),
-            "{keys:?}"
-        );
+        assert!(keys.contains(&"1:E") && keys.contains(&"2:E") && keys.contains(&"2:N"), "{keys:?}");
         let s1 = &m.segments[m.by_key["1:E"]];
         let s2 = &m.segments[m.by_key["2:E"]];
         assert_eq!(s1.relation, Relation::War);
@@ -712,11 +629,7 @@ mod tests {
 
     #[test]
     fn odds_rise_with_force_and_fall_with_rivers() {
-        let w = synth::two_borders(
-            &[(1, 12), (2, 3)],
-            &[(11, "E", Some(3.0))],
-            &[(1, 11), (2, 11)],
-        );
+        let w = synth::two_borders(&[(1, 12), (2, 3)], &[(11, "E", Some(3.0))], &[(1, 11), (2, 11)]);
         let m = model(&w);
         let a = &m.segments[m.by_key["1:E"]];
         let b = &m.segments[m.by_key["2:E"]];
@@ -748,11 +661,7 @@ mod tests {
         w4.adj.entry(1).or_default().insert(2);
         let m5 = model(&w4);
         let s5 = &m5.segments[m5.by_key["1:E"]];
-        assert!(
-            s5.enemy < Some(40.0) && s5.enemy >= Some(10.0),
-            "{:?}",
-            s5.enemy
-        );
+        assert!(s5.enemy < Some(40.0) && s5.enemy >= Some(10.0), "{:?}", s5.enemy);
         let c = model(&w3);
         assert!(c.material_change(Some(&a)));
     }

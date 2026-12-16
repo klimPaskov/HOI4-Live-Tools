@@ -149,11 +149,7 @@ struct Running {
 }
 impl Drop for Running {
     fn drop(&mut self) {
-        self.core
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .running
-            .remove(&self.id);
+        self.core.lock().unwrap_or_else(|p| p.into_inner()).running.remove(&self.id);
     }
 }
 
@@ -357,7 +353,12 @@ impl GameJournal {
         }
         let mut c = self.core();
         if line.len() > LINE_LIMIT
-            || c.file.metadata()?.len().saturating_add(line.len() as u64) > JOURNAL_LIMIT
+            || c
+                .file
+                .metadata()?
+                .len()
+                .saturating_add(line.len() as u64)
+                > JOURNAL_LIMIT
         {
             return Err(Error::new("journal_full", "No durable receipt capacity"));
         }
@@ -382,16 +383,17 @@ impl GameJournal {
     }
     /// A `Posted` receipt of this id (c10: a deferred verdict waiting for a newer image).
     pub(super) fn posted(&self, id: &str) -> Option<Receipt> {
-        self.core()
-            .receipts
-            .get(id)
-            .filter(|r| r.status == Status::Posted)
-            .cloned()
+        self.core().receipts.get(id).filter(|r| r.status == Status::Posted).cloned()
     }
     /// Settle a `Posted` receipt from an outcome judged outside the tool (its noted expectation
     /// read on a newer image). An unknown outcome keeps it Posted, unless `last`: then it closes as
     /// Unconfirmed ("never ran").
-    pub(super) fn judge_posted(&self, id: &str, outcome: Outcome, last: bool) -> Result<Receipt> {
+    pub(super) fn judge_posted(
+        &self,
+        id: &str,
+        outcome: Outcome,
+        last: bool,
+    ) -> Result<Receipt> {
         let _running = self.claim(id)?;
         let previous = self.posted(id).ok_or_else(|| {
             Error::new("invalid_arguments", "no posted order with this request id")
@@ -1012,22 +1014,11 @@ mod tests {
         let dir = dir("shared");
         let mut j = journal(&dir);
         let e = epoch();
-        j.execute(
-            "done1",
-            &e,
-            json!({"kind":"research","slot":0}),
-            &mut || Ok(Outcome::Reached(json!(1))),
-            &mut || Ok(()),
-        )
-        .unwrap();
+        j.execute("done1", &e, json!({"kind":"research","slot":0}), &mut || Ok(Outcome::Reached(json!(1))), &mut || Ok(()))
+            .unwrap();
         let posted = with_verdict_mode(VerdictMode::Defer, || {
-            j.execute(
-                "p1",
-                &e,
-                json!({"kind":"army_move","army":"A","province":7}),
-                &mut || Ok(Outcome::Unchanged(json!(0))),
-                &mut || Ok(()),
-            )
+            j.execute("p1", &e, json!({"kind":"army_move","army":"A","province":7}),
+                &mut || Ok(Outcome::Unchanged(json!(0))), &mut || Ok(()))
         })
         .unwrap();
         assert_eq!(posted.status, Status::Posted);
@@ -1038,54 +1029,32 @@ mod tests {
         let ui = std::thread::spawn(move || {
             let mut c = held.lock().unwrap();
             let e = epoch();
-            c.execute(
-                "ui1",
-                &e,
-                json!({"kind":"politics","slot":1}),
-                &mut || Ok(Outcome::Reached(json!(1))),
-                &mut || {
-                    started.send(()).unwrap();
-                    std::thread::sleep(Duration::from_secs(10));
-                    Ok(())
-                },
-            )
+            c.execute("ui1", &e, json!({"kind":"politics","slot":1}), &mut || Ok(Outcome::Reached(json!(1))), &mut || {
+                started.send(()).unwrap();
+                std::thread::sleep(Duration::from_secs(10));
+                Ok(())
+            })
         });
         wait.recv().unwrap();
-        assert!(
-            control.try_lock().is_err(),
-            "the input lock is held for the UI run"
-        );
+        assert!(control.try_lock().is_err(), "the input lock is held for the UI run");
         let t = Instant::now();
         assert_eq!(outside.settled_status("done1"), Some(Status::Verified));
         assert!(outside.receipt_exists("ui1") && outside.receipt_exists("p1"));
-        let judged = outside
-            .judge_posted("p1", Outcome::Reached(json!(7)), false)
-            .unwrap();
+        let judged = outside.judge_posted("p1", Outcome::Reached(json!(7)), false).unwrap();
         assert_eq!(judged.status, Status::Verified);
         let mut again = outside.share();
-        let twice = again.execute(
-            "ui1",
-            &e,
-            json!({"kind":"politics","slot":1}),
-            &mut || Ok(Outcome::Reached(json!(1))),
-            &mut || panic!("an executing request id must never dispatch twice"),
-        );
+        let twice = again.execute("ui1", &e, json!({"kind":"politics","slot":1}), &mut || Ok(Outcome::Reached(json!(1))), &mut || {
+            panic!("an executing request id must never dispatch twice")
+        });
         assert_eq!(twice.unwrap_err().code, "action_uncertain");
         let took = t.elapsed();
-        eprintln!(
-            "look + request-id checks + judge during a 10 s UI run: {} ms",
-            took.as_millis()
-        );
+        eprintln!("look + request-id checks + judge during a 10 s UI run: {} ms", took.as_millis());
         assert!(took < Duration::from_millis(200), "{took:?}");
         assert_eq!(ui.join().unwrap().unwrap().status, Status::Verified);
         // once the run ended, the id replays its receipt and dispatches nothing
-        let replay = again.execute(
-            "ui1",
-            &e,
-            json!({"kind":"politics","slot":1}),
-            &mut || Ok(Outcome::Reached(json!(1))),
-            &mut || panic!("replay"),
-        );
+        let replay = again.execute("ui1", &e, json!({"kind":"politics","slot":1}), &mut || Ok(Outcome::Reached(json!(1))), &mut || {
+            panic!("replay")
+        });
         assert_eq!(replay.unwrap().status, Status::Verified);
     }
 
@@ -1099,68 +1068,43 @@ mod tests {
         let offensive = json!({"division_ids": ["00000033:00000010"], "divisions": 15, "executing": true, "id": 21,
             "path_ids": [11478, 388, 17, 11515, 548, 6259, 3544], "path_provinces": 7, "path_states": [68, 86, 87, 98, 10],
             "progress": {"controlled": 0, "total": 1}, "target": {"ends": [3544, 3544], "provinces": 1, "states": [10]}});
-        let front = |offs: Vec<Value>| {
-            json!([{"division_ids": ["00000033:00000010"], "divisions": 15, "executing": true,
+        let front = |offs: Vec<Value>| json!([{"division_ids": ["00000033:00000010"], "divisions": 15, "executing": true,
             "id": 10, "kind": "front", "line": {"divisions_on_line": 0, "ends": [3532, 9387],
-            "ids": [3532, 11478, 6236, 9387], "provinces": 4, "states": [86, 68]}, "offensives": offs}])
-        };
+            "ids": [3532, 11478, 6236, 9387], "provinces": 4, "states": [86, 68]}, "offensives": offs}]);
         let (plan_before, plan_after) = (front(vec![]), front(vec![offensive]));
-        let expect = |plan: &Value, before: usize| {
-            json!({"kind": super::super::plan_judge::KIND,
+        let expect = |plan: &Value, before: usize| json!({"kind": super::super::plan_judge::KIND,
             "tool": "army_offensive", "army": "Army 4", "before": before, "plan_before": plan, "want": [10],
             "spearhead": false, "replace_order": null, "group_post": false, "standing": null, "root_posts": [],
-            "root_contacts": {}})
-        };
+            "root_contacts": {}});
         // the old look: the tool re-read its baseline after the order, so nothing grew (and retry said Diverged)
-        assert!(matches!(
-            super::super::offensive_verdict(&expect(&plan_after, 4), 4, &plan_after, false),
-            Outcome::Unchanged(_)
-        ));
+        assert!(matches!(super::super::offensive_verdict(&expect(&plan_after, 4), 4, &plan_after, false), Outcome::Unchanged(_)));
         // a look through the tool now only settles a reached target
-        assert!(matches!(
-            super::super::offensive_verdict(&expect(&plan_after, 4), 4, &plan_after, true),
-            Outcome::Reached(_)
-        ));
+        assert!(matches!(super::super::offensive_verdict(&expect(&plan_after, 4), 4, &plan_after, true), Outcome::Reached(_)));
         let dir = dir("plan_look");
         let mut j = journal(&dir);
         let e = epoch();
         let action = json!({"kind":"army_offensive","army":"Army 4","state_id":10});
         // the post: one read right after it, the game has not run the command yet (an unchanged plan is not final)
         let posted = with_verdict_mode(VerdictMode::Defer, || {
-            j.execute(
-                "off1",
-                &e,
-                action.clone(),
-                &mut || {
-                    super::super::plan_judge::note(expect(&plan_before, 3));
-                    Ok(Outcome::Unknown)
-                },
-                &mut || Ok(()),
-            )
+            j.execute("off1", &e, action.clone(), &mut || {
+                super::super::plan_judge::note(expect(&plan_before, 3));
+                Ok(Outcome::Unknown)
+            }, &mut || Ok(()))
         })
         .unwrap();
         assert_eq!(posted.status, Status::Posted);
-        assert_eq!(
-            posted.detail["expect"]["plan_before"], plan_before,
-            "the baseline is the plan before the post"
-        );
+        assert_eq!(posted.detail["expect"]["plan_before"], plan_before, "the baseline is the plan before the post");
         let outside = j.share();
         let control = Arc::new(Mutex::new(j));
         let (started, wait) = mpsc::channel();
         let held = control.clone();
         let ui = std::thread::spawn(move || {
             let mut c = held.lock().unwrap();
-            c.execute(
-                "ui2",
-                &epoch(),
-                json!({"kind":"politics","slot":1}),
-                &mut || Ok(Outcome::Reached(json!(1))),
-                &mut || {
-                    started.send(()).unwrap();
-                    std::thread::sleep(Duration::from_secs(2));
-                    Ok(())
-                },
-            )
+            c.execute("ui2", &epoch(), json!({"kind":"politics","slot":1}), &mut || Ok(Outcome::Reached(json!(1))), &mut || {
+                started.send(()).unwrap();
+                std::thread::sleep(Duration::from_secs(2));
+                Ok(())
+            })
         });
         wait.recv().unwrap();
         assert!(control.try_lock().is_err(), "an input run holds Control");
@@ -1169,29 +1113,16 @@ mod tests {
         let out = super::super::offensive_verdict(&noted, 4, &plan_after, false);
         let judged = outside.judge_posted("off1", out, false).unwrap();
         assert_eq!(judged.status, Status::Verified);
-        assert!(
-            t.elapsed() < Duration::from_millis(200),
-            "{:?}",
-            t.elapsed()
-        );
+        assert!(t.elapsed() < Duration::from_millis(200), "{:?}", t.elapsed());
         assert_eq!(ui.join().unwrap().unwrap().status, Status::Verified);
         // an expectation noted in a windowed settlement (no deferral) never reaches a later receipt
         j = Arc::try_unwrap(control).ok().unwrap().into_inner().unwrap();
-        j.execute(
-            "w1",
-            &e,
-            json!({"kind":"army_plan","army":"A","execute":true}),
-            &mut || {
-                crate::image::note_expect(json!({"stale": true}));
-                Ok(Outcome::Reached(json!(1)))
-            },
-            &mut || Ok(()),
-        )
+        j.execute("w1", &e, json!({"kind":"army_plan","army":"A","execute":true}), &mut || {
+            crate::image::note_expect(json!({"stale": true}));
+            Ok(Outcome::Reached(json!(1)))
+        }, &mut || Ok(()))
         .unwrap();
-        assert!(
-            crate::image::take_expect().is_none(),
-            "a windowed settlement drops its noted expectation"
-        );
+        assert!(crate::image::take_expect().is_none(), "a windowed settlement drops its noted expectation");
     }
 
     #[test]
@@ -1600,10 +1531,7 @@ mod tests {
         // Re-observed more than once inside the window before giving up.
         assert!(polls > 1, "polls={polls}");
         assert_eq!(j.core().receipts["a2"].status, Status::Unconfirmed);
-        assert_eq!(
-            j.core().receipts["a2"].detail["closed"],
-            "settlement_window"
-        );
+        assert_eq!(j.core().receipts["a2"].detail["closed"], "settlement_window");
         assert!(!j.blocked() && !j.blocked_for("research") && j.unresolved().is_none());
         // The same domain takes new input at once.
         let next = j

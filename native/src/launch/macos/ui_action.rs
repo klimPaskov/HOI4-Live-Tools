@@ -165,8 +165,7 @@ pub(super) fn run_bounded(
             // events_open refusal)
             Err(Fail::Failed(error)) => {
                 if before_order_input(&error) {
-                    *stopped.borrow_mut() =
-                        Some(json!({"refused": error.code, "message": error.message}));
+                    *stopped.borrow_mut() = Some(json!({"refused": error.code, "message": error.message}));
                 }
                 Err(error)
             }

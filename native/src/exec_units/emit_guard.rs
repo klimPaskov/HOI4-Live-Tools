@@ -45,16 +45,9 @@ impl GroupFacts {
             }
         }
         for g in body["army_groups"].as_array().into_iter().flatten() {
-            let Some(name) = g["army_group"].as_str() else {
-                continue;
-            };
+            let Some(name) = g["army_group"].as_str() else { continue };
             f.groups.insert(name.to_string());
-            if g["plan"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|o| o["kind"] == "front")
-            {
+            if g["plan"].as_array().into_iter().flatten().any(|o| o["kind"] == "front") {
                 f.planned.insert(name.to_string());
             }
         }
@@ -74,20 +67,9 @@ impl GroupFacts {
     /// From the row the units lane publishes (`units:group_plans`): what another producer (the
     /// tick's lanes) reads to put its army orders through [`check`].
     pub fn from_published(v: &Value) -> GroupFacts {
-        let set = |k: &str| {
-            v[k].as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect::<BTreeSet<String>>()
-        };
+        let set = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect::<BTreeSet<String>>();
         GroupFacts {
-            group_of: v["group_of"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter_map(|(a, g)| Some((a.clone(), g.as_str()?.to_string())))
-                .collect(),
+            group_of: v["group_of"].as_object().into_iter().flatten().filter_map(|(a, g)| Some((a.clone(), g.as_str()?.to_string()))).collect(),
             planned: set("planned"),
             groups: set("groups"),
             pocket_claimed: set("pocket_claimed"),
@@ -100,31 +82,16 @@ impl GroupFacts {
             .sent
             .iter()
             .filter(|(_, s)| !matches!(s.state, SentState::Refused(_)))
-            .filter_map(|(k, _)| {
-                k.strip_prefix("group:")?
-                    .strip_suffix("|front")
-                    .map(str::to_string)
-            })
+            .filter_map(|(k, _)| k.strip_prefix("group:")?.strip_suffix("|front").map(str::to_string))
             .collect();
-        pic.body("armies")
-            .map(|b| GroupFacts::from_armies(b, &sent))
-            .unwrap_or_default()
+        pic.body("armies").map(|b| GroupFacts::from_armies(b, &sent)).unwrap_or_default()
     }
 }
 
 /// The armies an order names (army, source, target, into, armies).
 fn named(args: &Value) -> Vec<String> {
-    let mut out: Vec<String> = ["army", "source", "target", "into"]
-        .iter()
-        .filter_map(|k| args[*k].as_str().map(str::to_string))
-        .collect();
-    out.extend(
-        args["armies"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|a| a.as_str().map(str::to_string)),
-    );
+    let mut out: Vec<String> = ["army", "source", "target", "into"].iter().filter_map(|k| args[*k].as_str().map(str::to_string)).collect();
+    out.extend(args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)));
     out
 }
 
@@ -133,43 +100,25 @@ pub fn blocked(tool: &str, args: &Value, f: &GroupFacts) -> Option<(String, Stri
     let names = named(args);
     // a pocket's own move: every division it names is claimed by an operation for its pocket
     if tool == "hoi4_army_move" {
-        let divs: Vec<&str> = args["divisions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|d| d.as_str())
-            .collect();
+        let divs: Vec<&str> = args["divisions"].as_array().into_iter().flatten().filter_map(|d| d.as_str()).collect();
         if !divs.is_empty() && divs.iter().all(|d| f.pocket_claimed.contains(*d)) {
             return None;
         }
     }
     // the group's own orders: front, offensive (whole or per root), execute and mode
     if let Some(a) = args["army"].as_str() {
-        if f.groups.contains(a)
-            && matches!(
-                tool,
-                "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan"
-            )
-        {
+        if f.groups.contains(a) && matches!(tool, "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan") {
             return None;
         }
     }
     // a group join or creation naming only armies in no group
     if tool == "hoi4_army_group_create" {
-        let bad = args["armies"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|a| a.as_str())
-            .find(|a| f.group_of.get(*a).is_some_and(|g| f.planned.contains(g)));
+        let bad = args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).find(|a| f.group_of.get(*a).is_some_and(|g| f.planned.contains(g)));
         return bad.map(|a| (a.to_string(), f.group_of[a].clone()));
     }
-    names.iter().find_map(|a| {
-        f.group_of
-            .get(a)
-            .filter(|g| f.planned.contains(*g))
-            .map(|g| (a.clone(), g.clone()))
-    })
+    names
+        .iter()
+        .find_map(|a| f.group_of.get(a).filter(|g| f.planned.contains(*g)).map(|g| (a.clone(), g.clone())))
 }
 
 /// THE INVARIANT FOR ANY PRODUCER: may an order of `tool` with `args` from `source` go beside the
@@ -190,13 +139,7 @@ pub fn check(tool: &str, args: &Value, source: &str, published: &Value) -> Resul
 /// Refuses at the emit every order that would move or re-plan an army of a group whose plan
 /// stands; each refused order is a fault row and its ledger row is closed as refused (the same
 /// cause is not proposed again). Returns the orders that pass.
-pub fn guard(
-    orders: Vec<Order>,
-    f: &GroupFacts,
-    ledger: &mut Ledger,
-    hour: GameHour,
-    records: &mut Vec<Value>,
-) -> Vec<Order> {
+pub fn guard(orders: Vec<Order>, f: &GroupFacts, ledger: &mut Ledger, hour: GameHour, records: &mut Vec<Value>) -> Vec<Order> {
     let mut pass = Vec::with_capacity(orders.len());
     for o in orders {
         let Some((army, group)) = blocked(&o.tool, &o.args, f) else {
@@ -230,10 +173,7 @@ mod tests {
             ("hoi4_army_front", json!({"army": "A1"})),
             ("hoi4_army_offensive", json!({"army": "A2", "state_id": 10})),
             ("hoi4_army_plan", json!({"army": "A1", "execute": false})),
-            (
-                "hoi4_army_detach",
-                json!({"army": "C1", "into": "A1", "divisions": []}),
-            ),
+            ("hoi4_army_detach", json!({"army": "C1", "into": "A1", "divisions": []})),
             ("hoi4_army_merge", json!({"source": "A2", "target": "C1"})),
             ("hoi4_army_move", json!({"army": "A1", "divisions": []})),
             ("hoi4_army_group_create", json!({"armies": ["A1", "C1"]})),
@@ -243,15 +183,9 @@ mod tests {
         }
         for (tool, args) in [
             ("hoi4_army_front", json!({"army": "G1"})),
-            (
-                "hoi4_army_offensive",
-                json!({"army": "G1", "state_id": 10, "root": 3}),
-            ),
+            ("hoi4_army_offensive", json!({"army": "G1", "state_id": 10, "root": 3})),
             ("hoi4_army_plan", json!({"army": "G1", "execute": true})),
-            (
-                "hoi4_army_group_create",
-                json!({"armies": ["C1"], "group": "G1"}),
-            ),
+            ("hoi4_army_group_create", json!({"armies": ["C1"], "group": "G1"})),
             ("hoi4_army_front", json!({"army": "B1"})),
             ("hoi4_army_merge", json!({"source": "C1", "target": "B1"})),
             ("hoi4_army_create", json!({"state_id": 5})),
@@ -261,30 +195,10 @@ mod tests {
         // a pocket's own move passes for exactly the divisions claimed for it
         let mut fc = facts();
         fc.pocket_claimed = ["d1".to_string(), "d2".to_string()].into_iter().collect();
-        assert!(blocked(
-            "hoi4_army_move",
-            &json!({"army": "A1", "divisions": ["d1", "d2"], "province_id": 7}),
-            &fc
-        )
-        .is_none());
-        assert!(blocked(
-            "hoi4_army_move",
-            &json!({"army": "A1", "divisions": ["d1", "d3"], "province_id": 7}),
-            &fc
-        )
-        .is_some());
-        assert!(blocked(
-            "hoi4_army_move",
-            &json!({"army": "A1", "divisions": [], "province_id": 7}),
-            &fc
-        )
-        .is_some());
-        assert!(blocked(
-            "hoi4_army_detach",
-            &json!({"army": "A1", "divisions": ["d1"], "into": "C1"}),
-            &fc
-        )
-        .is_some());
+        assert!(blocked("hoi4_army_move", &json!({"army": "A1", "divisions": ["d1", "d2"], "province_id": 7}), &fc).is_none());
+        assert!(blocked("hoi4_army_move", &json!({"army": "A1", "divisions": ["d1", "d3"], "province_id": 7}), &fc).is_some());
+        assert!(blocked("hoi4_army_move", &json!({"army": "A1", "divisions": [], "province_id": 7}), &fc).is_some());
+        assert!(blocked("hoi4_army_detach", &json!({"army": "A1", "divisions": ["d1"], "into": "C1"}), &fc).is_some());
         // a group front sent and not refused makes the plan stand before the read shows it
         let body = json!({"armies": [{"army": "B1", "army_group": "G2"}], "army_groups": [{"army_group": "G2", "plan": []}]});
         let f = GroupFacts::from_armies(&body, &["G2".to_string()].into_iter().collect());

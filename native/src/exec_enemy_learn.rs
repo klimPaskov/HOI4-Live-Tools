@@ -32,26 +32,11 @@ use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    StateLost {
-        state: StateId,
-        to: Tag,
-        by_land: bool,
-        was_empty: bool,
-    },
-    Attacked {
-        state: StateId,
-        by: Tag,
-    },
-    WarStarted {
-        tag: Tag,
-    },
-    Capitulated {
-        tag: Tag,
-    },
-    StateTaken {
-        state: StateId,
-        from: Tag,
-    },
+    StateLost { state: StateId, to: Tag, by_land: bool, was_empty: bool },
+    Attacked { state: StateId, by: Tag },
+    WarStarted { tag: Tag },
+    Capitulated { tag: Tag },
+    StateTaken { state: StateId, from: Tag },
 }
 
 /// Events between the previous observation and this one (the first picture has none).
@@ -61,27 +46,15 @@ pub fn events(prev: Option<&Obs>, now: &Obs, v: &View) -> Vec<Event> {
     for s in &prev.own_states {
         if let Some(c) = v.controller.get(s) {
             if *c != v.player && v.hostile.contains(c) {
-                let by_land = prev
-                    .contact_tags
-                    .get(s)
-                    .map(|t| t.contains(c))
-                    .unwrap_or(false);
+                let by_land = prev.contact_tags.get(s).map(|t| t.contains(c)).unwrap_or(false);
                 let was_empty = prev.own_divs.get(s).copied().unwrap_or(0.0) <= 0.0;
-                out.push(Event::StateLost {
-                    state: *s,
-                    to: c.clone(),
-                    by_land,
-                    was_empty,
-                });
+                out.push(Event::StateLost { state: *s, to: c.clone(), by_land, was_empty });
             }
         }
     }
     for (s, t) in &now.attacked_by {
         if !prev.attacked.contains(s) {
-            out.push(Event::Attacked {
-                state: *s,
-                by: t.clone(),
-            });
+            out.push(Event::Attacked { state: *s, by: t.clone() });
         }
     }
     for t in now.enemies.difference(&prev.enemies) {
@@ -92,10 +65,7 @@ pub fn events(prev: Option<&Obs>, now: &Obs, v: &View) -> Vec<Event> {
     }
     for (s, t) in &prev.enemy_held {
         if v.is_own(*s) && v.controller.get(s) == Some(&v.player) {
-            out.push(Event::StateTaken {
-                state: *s,
-                from: t.clone(),
-            });
+            out.push(Event::StateTaken { state: *s, from: t.clone() });
         }
     }
     out
@@ -183,9 +153,7 @@ impl Default for Store {
 
 /// The store's file for a ruleset (`vanilla` without mods, else a fingerprint of the mod list).
 pub fn store_path(knowledge_dir: &Path, ruleset: &str) -> std::path::PathBuf {
-    knowledge_dir
-        .join("opponents")
-        .join(format!("{ruleset}.json"))
+    knowledge_dir.join("opponents").join(format!("{ruleset}.json"))
 }
 
 /// A ruleset name from the loaded mods' names (order-free); `vanilla` for none.
@@ -202,13 +170,7 @@ pub fn ruleset_of(mods: &[String]) -> String {
         h.update([0u8]);
     }
     let d = h.finalize();
-    format!(
-        "mods-{}",
-        d.iter()
-            .take(6)
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    )
+    format!("mods-{}", d.iter().take(6).map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 impl Store {
@@ -259,8 +221,7 @@ impl Calib {
         let (mut a, mut b) = (1.0f64, 0.0f64);
         let ridge = 1e-3;
         for _ in 0..100 {
-            let (mut ga, mut gb, mut haa, mut hab, mut hbb) =
-                (ridge * (a - 1.0), ridge * b, ridge, 0.0, ridge);
+            let (mut ga, mut gb, mut haa, mut hab, mut hbb) = (ridge * (a - 1.0), ridge * b, ridge, 0.0, ridge);
             for (p, y) in &self.samples {
                 let x = logit(*p as f64);
                 let q = sigmoid(a * x + b);
@@ -319,22 +280,9 @@ pub const MIN_INFORMATIVE_SLOPE: f64 = 0.2;
 pub const MIN_TRUST_N: u32 = 100;
 
 pub const SCRIPT_TYPES: [&str; 16] = [
-    "invade",
-    "conquer",
-    "declare_war",
-    "prepare_for_war",
-    "antagonize",
-    "protect",
-    "alliance",
-    "befriend",
-    "support",
-    "ignore",
-    "front_control",
-    "area_priority",
-    "naval_invasion_focus",
-    "invasion_unit_request",
-    "dont_join_wars_with",
-    "force_defend_ally_borders",
+    "invade", "conquer", "declare_war", "prepare_for_war", "antagonize", "protect", "alliance", "befriend",
+    "support", "ignore", "front_control", "area_priority", "naval_invasion_focus", "invasion_unit_request",
+    "dont_join_wars_with", "force_defend_ally_borders",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -388,22 +336,12 @@ impl ScriptPriors {
             let mut rules = Vec::new();
             for s in body.iter().filter(|n| n.key == "ai_strategy") {
                 let b = s.block();
-                let (Some(kind), Some(id)) = (cw::get_str(b, "type"), cw::get_str(b, "id")) else {
-                    continue;
-                };
+                let (Some(kind), Some(id)) = (cw::get_str(b, "type"), cw::get_str(b, "id")) else { continue };
                 if !SCRIPT_TYPES.contains(&kind) {
                     continue;
                 }
-                let value = cw::get_str(b, "value")
-                    .and_then(|x| x.parse::<f64>().ok())
-                    .unwrap_or(0.0);
-                rules.push(ScriptRule {
-                    block: top.key.clone(),
-                    kind: kind.to_string(),
-                    id: id.to_string(),
-                    value,
-                    conditional,
-                });
+                let value = cw::get_str(b, "value").and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+                rules.push(ScriptRule { block: top.key.clone(), kind: kind.to_string(), id: id.to_string(), value, conditional });
             }
             if rules.is_empty() {
                 continue;
@@ -412,10 +350,7 @@ impl ScriptPriors {
                 tags.insert("*".to_string());
             }
             for t in tags {
-                self.by_tag
-                    .entry(t)
-                    .or_default()
-                    .extend(rules.iter().cloned());
+                self.by_tag.entry(t).or_default().extend(rules.iter().cloned());
             }
         }
     }
@@ -428,9 +363,7 @@ impl ScriptPriors {
         let mut by_name: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
         for r in roots {
             let dir = r.join("common").join("ai_strategy");
-            let Ok(rd) = std::fs::read_dir(&dir) else {
-                continue;
-            };
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
                 if p.extension().and_then(|x| x.to_str()) == Some("txt") {
@@ -447,23 +380,13 @@ impl ScriptPriors {
             }
         }
         if s.files > 0 {
-            s.digest = Some(
-                h.finalize()
-                    .iter()
-                    .take(8)
-                    .map(|b| format!("{b:02x}"))
-                    .collect(),
-            );
+            s.digest = Some(h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect());
         }
         s
     }
 
     fn rules(&self, tag: &str) -> impl Iterator<Item = &ScriptRule> {
-        self.by_tag
-            .get(tag)
-            .into_iter()
-            .flatten()
-            .chain(self.by_tag.get("*").into_iter().flatten())
+        self.by_tag.get(tag).into_iter().flatten().chain(self.by_tag.get("*").into_iter().flatten())
     }
 
     /// Sum of the values of `tag`'s rules of `kinds` aimed at `target` (unconditional rules count fully,
@@ -471,13 +394,7 @@ impl ScriptPriors {
     pub fn toward(&self, tag: &str, kinds: &[&str], target: &str) -> f64 {
         self.rules(tag)
             .filter(|r| kinds.contains(&r.kind.as_str()) && r.id == target)
-            .map(|r| {
-                if r.conditional {
-                    r.value * 0.5
-                } else {
-                    r.value
-                }
-            })
+            .map(|r| if r.conditional { r.value * 0.5 } else { r.value })
             .sum()
     }
 }
@@ -527,21 +444,13 @@ pub struct Learner {
 
 impl ForcePrior for Learner {
     fn total_prior(&self, tag: &str) -> Option<f64> {
-        self.store
-            .opponents
-            .get(tag)
-            .map(|t| t.max_seen)
-            .filter(|x| *x > 0.0)
+        self.store.opponents.get(tag).map(|t| t.max_seen).filter(|x| *x > 0.0)
     }
 }
 
 impl Learner {
     pub fn new(store: Store, scripts: ScriptPriors) -> Learner {
-        Learner {
-            store,
-            scripts,
-            ..Default::default()
-        }
+        Learner { store, scripts, ..Default::default() }
     }
 
     /// A merged tendency (store + this run) for an opponent.
@@ -560,12 +469,7 @@ impl Learner {
         // a fit whose slope is near zero says the score does not rank outcomes (a recorded campaign, attack: slope 0):
         // applying it would flatten every warning to the base rate, so the raw score stands and the
         // calibration table reports the defect instead
-        match self
-            .store
-            .calibration
-            .get(kind.name())
-            .and_then(|c| c.platt)
-        {
+        match self.store.calibration.get(kind.name()).and_then(|c| c.platt) {
             Some((a, b)) if a >= MIN_INFORMATIVE_SLOPE => sigmoid(a * logit(p_raw) + b),
             _ => p_raw,
         }
@@ -574,9 +478,10 @@ impl Learner {
     /// Whether a kind's probability may steer decisions: its stored calibration has enough resolved
     /// predictions and a slope that ranks outcomes. Until then the estimate's consumers read force only.
     pub fn trusted(&self, kind: IntentKind) -> bool {
-        self.store.calibration.get(kind.name()).is_some_and(|c| {
-            c.n >= MIN_TRUST_N && c.platt.is_some_and(|(a, _)| a >= MIN_INFORMATIVE_SLOPE)
-        })
+        self.store
+            .calibration
+            .get(kind.name())
+            .is_some_and(|c| c.n >= MIN_TRUST_N && c.platt.is_some_and(|(a, _)| a >= MIN_INFORMATIVE_SLOPE))
     }
 
     pub fn join_rate(&self, bond: &str) -> Option<f64> {
@@ -597,22 +502,11 @@ impl Learner {
 
     /// Countries whose script has a hostile rule aimed at `target`.
     pub fn scripted_against(&self, target: &str) -> Vec<Tag> {
-        let hostile = [
-            "declare_war",
-            "prepare_for_war",
-            "antagonize",
-            "conquer",
-            "invade",
-        ];
+        let hostile = ["declare_war", "prepare_for_war", "antagonize", "conquer", "invade"];
         self.scripts
             .by_tag
             .iter()
-            .filter(|(t, rs)| {
-                t.as_str() != "*"
-                    && rs.iter().any(|r| {
-                        r.id == target && hostile.contains(&r.kind.as_str()) && r.value > 0.0
-                    })
-            })
+            .filter(|(t, rs)| t.as_str() != "*" && rs.iter().any(|r| r.id == target && hostile.contains(&r.kind.as_str()) && r.value > 0.0))
             .map(|(t, _)| t.clone())
             .collect()
     }
@@ -623,12 +517,7 @@ impl Learner {
             .by_tag
             .keys()
             .filter(|t| t.as_str() != "*")
-            .map(|t| {
-                (
-                    t.clone(),
-                    self.scripts.toward(t, &["protect", "alliance"], target),
-                )
-            })
+            .map(|t| (t.clone(), self.scripts.toward(t, &["protect", "alliance"], target)))
             .filter(|(_, v)| *v > 0.0)
             .collect()
     }
@@ -638,11 +527,7 @@ impl Learner {
         let mut out = Vec::new();
         for (t, x) in &self.store.opponents {
             if let Some(n) = x.joined_with.get(target) {
-                out.push((
-                    t.clone(),
-                    *n,
-                    x.could_join.get(target).copied().unwrap_or(*n).max(*n),
-                ));
+                out.push((t.clone(), *n, x.could_join.get(target).copied().unwrap_or(*n).max(*n)));
             }
         }
         out
@@ -653,18 +538,8 @@ impl Learner {
     }
 
     /// One hour: events update the tendencies and resolve predictions; on a new day the intents are logged.
-    pub fn observe(
-        &mut self,
-        hour: Hour,
-        events: &[Event],
-        intents: &[Intent],
-        segs: &[SegmentForce],
-        new_day: bool,
-    ) {
-        let seg: BTreeMap<(StateId, &str), &SegmentForce> = segs
-            .iter()
-            .map(|s| ((s.own_state, s.tag.as_str()), s))
-            .collect();
+    pub fn observe(&mut self, hour: Hour, events: &[Event], intents: &[Intent], segs: &[SegmentForce], new_day: bool) {
+        let seg: BTreeMap<(StateId, &str), &SegmentForce> = segs.iter().map(|s| ((s.own_state, s.tag.as_str()), s)).collect();
         // attack warnings for lead times
         for i in intents.iter().filter(|i| i.kind == IntentKind::Attack) {
             if i.p >= 0.5 {
@@ -675,42 +550,22 @@ impl Learner {
         }
         let started: Vec<Tag> = events
             .iter()
-            .filter_map(|e| {
-                if let Event::WarStarted { tag } = e {
-                    Some(tag.clone())
-                } else {
-                    None
-                }
-            })
+            .filter_map(|e| if let Event::WarStarted { tag } = e { Some(tag.clone()) } else { None })
             .collect();
         for e in events {
             self.events_seen.push((hour, e.clone()));
             match e {
-                Event::Attacked { state, by }
-                | Event::StateLost {
-                    state,
-                    to: by,
-                    by_land: true,
-                    ..
-                } => {
+                Event::Attacked { state, by } | Event::StateLost { state, to: by, by_land: true, .. } => {
                     let (ratio, seg_empty) = seg
                         .get(&(*state, by.as_str()))
-                        .map(|s| {
-                            (
-                                ((s.seen + 0.5 * s.remembered) + 0.5) / (s.own + 0.5),
-                                s.own <= 0.0,
-                            )
-                        })
+                        .map(|s| (((s.seen + 0.5 * s.remembered) + 0.5) / (s.own + 0.5), s.own <= 0.0))
                         .unwrap_or((1.0, false));
                     // a lost state is no longer a segment of ours: the event carries whether it stood empty
                     let empty = match e {
                         Event::StateLost { was_empty, .. } => *was_empty,
                         _ => seg_empty,
                     };
-                    let lead = self
-                        .warned
-                        .get(&format!("{state}:{by}"))
-                        .map(|w| (hour - w) as f64);
+                    let lead = self.warned.get(&format!("{state}:{by}")).map(|w| (hour - w) as f64);
                     let t = self.tend(by);
                     t.attacks.n += 1;
                     t.attacks.ratio_sum += ratio.min(20.0);
@@ -722,12 +577,7 @@ impl Learner {
                         t.attacks.lead_n += 1;
                     }
                 }
-                Event::StateLost {
-                    to,
-                    by_land: false,
-                    was_empty,
-                    ..
-                } => {
+                Event::StateLost { to, by_land: false, was_empty, .. } => {
                     let t = self.tend(to);
                     t.landings.n += 1;
                     if *was_empty {
@@ -788,21 +638,9 @@ impl Learner {
         for mut p in pend {
             let hit = events.iter().any(|e| matches(&mut p, e));
             if hit || hour > p.made + p.horizon {
-                let c = self
-                    .store
-                    .calibration
-                    .entry(p.kind.name().to_string())
-                    .or_default();
+                let c = self.store.calibration.entry(p.kind.name().to_string()).or_default();
                 c.add(p.p_raw, hit);
-                self.resolved.push(Resolved {
-                    id: p.id.clone(),
-                    kind: p.kind,
-                    p_raw: p.p_raw,
-                    p: p.p,
-                    made: p.made,
-                    resolved: hour,
-                    hit,
-                });
+                self.resolved.push(Resolved { id: p.id.clone(), kind: p.kind, p_raw: p.p_raw, p: p.p, made: p.made, resolved: hour, hit });
             } else {
                 keep.push(p);
             }
@@ -831,10 +669,7 @@ impl Learner {
     pub fn calibration_json(&self) -> Value {
         let mut m = serde_json::Map::new();
         for (k, c) in &self.store.calibration {
-            m.insert(
-                k.clone(),
-                json!({"n": c.n, "brier": c.brier(), "platt": c.platt, "bins": c.reliability()}),
-            );
+            m.insert(k.clone(), json!({"n": c.n, "brier": c.brier(), "platt": c.platt, "bins": c.reliability()}));
         }
         Value::Object(m)
     }
@@ -852,25 +687,18 @@ impl Learner {
 fn matches(p: &mut Pending, e: &Event) -> bool {
     let target_tag = p.target.strip_prefix("country:");
     match (p.kind, e) {
-        (IntentKind::Attack, Event::Attacked { state, .. })
-        | (IntentKind::Attack, Event::StateLost { state, .. }) => p.states.contains(state),
-        (
-            IntentKind::NavalInvasion,
-            Event::StateLost {
-                state,
-                by_land: false,
-                ..
-            },
-        ) => p.states.contains(state),
-        (IntentKind::Declare | IntentKind::Join, Event::WarStarted { tag }) => {
-            Some(tag.as_str()) == target_tag
+        (IntentKind::Attack, Event::Attacked { state, .. }) | (IntentKind::Attack, Event::StateLost { state, .. }) => {
+            p.states.contains(state)
         }
-        (IntentKind::ThroughNeutral, Event::Attacked { state, .. })
-        | (IntentKind::ThroughNeutral, Event::StateLost { state, .. }) => p.states.contains(state),
-        (IntentKind::CounterAttack, Event::Attacked { state, .. })
-        | (IntentKind::CounterAttack, Event::StateLost { state, .. }) => p.states.contains(state),
-        (IntentKind::Collapse, Event::Capitulated { tag })
-        | (IntentKind::Capitulation, Event::Capitulated { tag }) => {
+        (IntentKind::NavalInvasion, Event::StateLost { state, by_land: false, .. }) => p.states.contains(state),
+        (IntentKind::Declare | IntentKind::Join, Event::WarStarted { tag }) => Some(tag.as_str()) == target_tag,
+        (IntentKind::ThroughNeutral, Event::Attacked { state, .. }) | (IntentKind::ThroughNeutral, Event::StateLost { state, .. }) => {
+            p.states.contains(state)
+        }
+        (IntentKind::CounterAttack, Event::Attacked { state, .. }) | (IntentKind::CounterAttack, Event::StateLost { state, .. }) => {
+            p.states.contains(state)
+        }
+        (IntentKind::Collapse, Event::Capitulated { tag }) | (IntentKind::Capitulation, Event::Capitulated { tag }) => {
             Some(tag.as_str()) == target_tag
         }
         (IntentKind::Collapse, Event::StateTaken { from, .. }) => {

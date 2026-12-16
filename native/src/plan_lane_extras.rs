@@ -81,8 +81,7 @@ pub(super) fn doctrine_fill(
         })
         .collect();
     let mut reserve: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
-    let mut preferred: std::collections::BTreeMap<String, Vec<String>> =
-        std::collections::BTreeMap::new();
+    let mut preferred: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
     let mut ranked_of: HashMap<String, Vec<plan_sinks::Ranked>> = HashMap::new();
     let mut open: Vec<Value> = Vec::new();
     for folder in list(&read, "folders") {
@@ -97,9 +96,7 @@ pub(super) fn doctrine_fill(
             // target those changes serve is unmet (with no targets at all the budget stands)
             let targets = crate::owners::targets(plan);
             let called = targets.is_empty()
-                || targets
-                    .iter()
-                    .any(|t| crate::owners::folder_serves(key, &t.kind));
+                || targets.iter().any(|t| crate::owners::folder_serves(key, &t.kind));
             let ahead = if called {
                 plan_xp::ahead(state, tools, plan, kind, &plan_xp::Spender::Unlisted, now).0
             } else {
@@ -110,9 +107,7 @@ pub(super) fn doctrine_fill(
             if let Some((name, cost)) = &spirit {
                 lines.push(format!("{kind} experience: {cost:.0} kept for the officer corps spirit {name} (worth more per point than the doctrines offered)"));
             }
-            let r = plan["manage"]["xp_reserve"][kind].as_f64().unwrap_or(0.0)
-                + ahead
-                + spirit.map_or(0.0, |s| s.1);
+            let r = plan["manage"]["xp_reserve"][kind].as_f64().unwrap_or(0.0) + ahead + spirit.map_or(0.0, |s| s.1);
             reserve.insert(kind.to_string(), r);
         }
         let pool = plan_sinks::xp_pool(kind);
@@ -149,22 +144,13 @@ pub(super) fn doctrine_fill(
     let mut done: Vec<String> = Vec::new();
     for sv in owner.verdicts(&pic, plan) {
         let crate::owners::Verdict::Take {
-            choice,
-            rank,
-            why: owner_why,
-            ..
+            choice, rank, why: owner_why, ..
         } = &sv.verdict
         else {
             if let crate::owners::Verdict::Hold { why } = &sv.verdict {
                 lines.push(why.clone());
             }
-            records.push(crate::owners::record(
-                "doctrines",
-                now,
-                &sv,
-                "hoi4_doctrine_adopt",
-                json!({}),
-            ));
+            records.push(crate::owners::record("doctrines", now, &sv, "hoi4_doctrine_adopt", json!({})));
             continue;
         };
         let key = text(&choice.data["folder"]).to_string();
@@ -187,13 +173,7 @@ pub(super) fn doctrine_fill(
             "hoi4_doctrine_adopt",
             json!({"cause": c.cause}),
         ));
-        let (ok, why) = state.act(
-            tools,
-            lease,
-            "hoi4_doctrine_adopt",
-            order.args.clone(),
-            "df",
-        )?;
+        let (ok, why) = state.act(tools, lease, "hoi4_doctrine_adopt", order.args.clone(), "df")?;
         if !ok {
             // held until its dependency changes: never the same refused order again
             state.owner_held.insert(
@@ -212,11 +192,7 @@ pub(super) fn doctrine_fill(
                             r.value,
                             at + 1,
                             ranked.len(),
-                            text(
-                                &plan["idle_sinks"]
-                                    [plan_sinks::xp_pool(crate::owners::xp_kind(&key))]
-                                    ["evaluator"]
-                            ),
+                            text(&plan["idle_sinks"][plan_sinks::xp_pool(crate::owners::xp_kind(&key))]["evaluator"]),
                             if r.why.is_empty() {
                                 String::new()
                             } else {
@@ -512,6 +488,7 @@ pub(super) fn extras_step(
     air_war_missions(state, tools, plan, lease, now)
 }
 
+
 #[cfg(test)]
 mod owner_lane_tests {
     use super::*;
@@ -526,23 +503,12 @@ mod owner_lane_tests {
         fn call(&self, name: &str, args: &Value) -> Result<Value> {
             self.calls.borrow_mut().push((name.into(), args.clone()));
             if args.get("request_id").is_some() {
-                if self
-                    .refuse
-                    .iter()
-                    .any(|r| args["doctrine"].as_str() == Some(r.as_str()))
-                {
-                    return Err(crate::error::Error::new(
-                        "invalid_target",
-                        "the game refuses it",
-                    ));
+                if self.refuse.iter().any(|r| args["doctrine"].as_str() == Some(r.as_str())) {
+                    return Err(crate::error::Error::new("invalid_target", "the game refuses it"));
                 }
                 return Ok(json!({"receipt": {"status": "Verified"}}));
             }
-            Ok(if name == "hoi4_doctrines" {
-                self.read.clone()
-            } else {
-                json!({})
-            })
+            Ok(if name == "hoi4_doctrines" { self.read.clone() } else { json!({}) })
         }
     }
     fn adopted(g: &Game) -> Vec<String> {
@@ -564,25 +530,15 @@ mod owner_lane_tests {
 
     #[test]
     fn with_no_plan_row_experience_buys_the_cheapest_doctrine_the_game_offers() {
-        let g = Game {
-            calls: RefCell::new(Vec::new()),
-            read: read(),
-            refuse: vec![],
-        };
-        let out = doctrine_fill(&mut State::default(), &g, &json!({}), "l", NOW)
-            .unwrap()
-            .unwrap();
+        let g = Game { calls: RefCell::new(Vec::new()), read: read(), refuse: vec![] };
+        let out = doctrine_fill(&mut State::default(), &g, &json!({}), "l", NOW).unwrap().unwrap();
         assert!(out.starts_with("doctrine fill land/t: b"), "{out}");
         assert_eq!(adopted(&g), vec!["b"]);
     }
 
     #[test]
     fn a_refused_doctrine_row_gets_a_substitute_and_is_never_sent_unchanged_again() {
-        let g = Game {
-            calls: RefCell::new(Vec::new()),
-            read: read(),
-            refuse: vec!["b".into()],
-        };
+        let g = Game { calls: RefCell::new(Vec::new()), read: read(), refuse: vec!["b".into()] };
         let plan = json!({"doctrine_defaults": {"land": ["b"]}});
         let mut state = State::default();
         doctrine_fill(&mut state, &g, &plan, "l", NOW).unwrap();

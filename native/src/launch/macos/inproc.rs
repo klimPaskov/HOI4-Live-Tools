@@ -262,9 +262,7 @@ impl Channel {
             // a post sent mid-batch may change what the batch's kept reads answer
             crate::image::batch_kept_drop();
         }
-        let req = rb_once(super::inproc_session::with_rid(post_request(
-            op, objs, vals, obj2, flag,
-        )?));
+        let req = rb_once(super::inproc_session::with_rid(post_request(op, objs, vals, obj2, flag)?));
         // a module-wide spacing refusal (another connection posted just before) is retried after the
         // gap, up to RATE_RETRIES times: a refused spacing never sends the order to the mouse path
         for attempt in 0..=RATE_RETRIES {
@@ -389,11 +387,9 @@ pub(crate) fn post_many(reqs: &[Value]) -> Result<Vec<Value>> {
         let seg = ManySegment::create(&lines)?;
         let mut ch = Channel::connect_checked()?;
         space_posts();
-        let neutral = part.iter().all(|r| {
-            r["cmd"]
-                .as_str()
-                .is_some_and(crate::image::army_neutral_cmd)
-        });
+        let neutral = part
+            .iter()
+            .all(|r| r["cmd"].as_str().is_some_and(crate::image::army_neutral_cmd));
         MANY_ARMY_NEUTRAL.with(|c| c.set(neutral));
         let reply = ch.call_raw(json!({"op": "post_many", "segment": seg.name}));
         MANY_ARMY_NEUTRAL.with(|c| c.set(false));
@@ -549,27 +545,9 @@ const POST_GAP: Duration = Duration::from_millis(60);
 /// The module's requests that only read (the main-thread reads included): every other request (a post, a batch,
 /// a load, input, a window closed) may change what a read answers, so a read kept for reuse is dropped by it.
 const READ_OPS: &[&str] = &[
-    "armies",
-    "intel",
-    "read",
-    "raids",
-    "hello",
-    "typed_read",
-    "typed_crews",
-    "status",
-    "navair_read",
-    "land_read",
-    "capture",
-    "produce_stats",
-    "orders",
-    "mios",
-    "fronts",
-    "dominance",
-    "diplomacy_actions",
-    "surrender",
-    "decisions",
-    "bundle",
-    "witness",
+    "armies", "intel", "read", "raids", "hello", "typed_read", "typed_crews", "status", "navair_read",
+    "land_read", "capture", "produce_stats", "orders", "mios", "fronts", "dominance", "diplomacy_actions",
+    "surrender", "decisions", "bundle", "witness",
 ];
 
 pub(super) fn is_read_op(op: &str) -> bool {
@@ -592,9 +570,7 @@ thread_local! {
 /// domain that leaves the own armies as they were.
 fn note_write_of(req: &Value) {
     let neutral = match req["op"].as_str() {
-        Some("post") => req["cmd"]
-            .as_str()
-            .is_some_and(crate::image::army_neutral_cmd),
+        Some("post") => req["cmd"].as_str().is_some_and(crate::image::army_neutral_cmd),
         Some("post_many") => MANY_ARMY_NEUTRAL.with(|c| c.replace(false)),
         _ => false,
     };
@@ -1394,16 +1370,10 @@ mod tests {
     #[test]
     fn a_game_check_refusal_always_names_a_reason() {
         let with = json!({"op": "picks.focus", "reason": "FOCUS_CANNOT_START: prerequisites", "posted": 0});
-        assert_eq!(
-            refused_what(&with, "this focus"),
-            "this focus: FOCUS_CANNOT_START: prerequisites"
-        );
+        assert_eq!(refused_what(&with, "this focus"), "this focus: FOCUS_CANNOT_START: prerequisites");
         let bare = json!({"op": "training.create", "reason": "", "posted": 0});
         let t = refused_what(&bare, "training this template now");
-        assert!(
-            t.contains("training.create") && t.contains("validity check"),
-            "{t}"
-        );
+        assert!(t.contains("training.create") && t.contains("validity check"), "{t}");
         let e = refused_error(&t);
         assert_eq!(e.code, "refused_by_game_check");
         assert!(e.message.contains("validity check"));
@@ -1453,42 +1423,18 @@ mod tests {
     #[test]
     fn a_batch_collects_moves_and_plan_executes_only() {
         assert!(batched_op("move.division") && batched_op("orders.execute"));
-        assert!([
-            "units.transfer",
-            "units.new_army",
-            "units.army_group_new",
-            "units.to_army_group",
-            "units.leader"
-        ]
-        .iter()
-        .all(|op| batched_op(op)));
-        assert!(
-            !batched_op("units.rename"),
-            "a name travels as text, never in a post_many line"
-        );
+        assert!(["units.transfer", "units.new_army", "units.army_group_new", "units.to_army_group", "units.leader"]
+            .iter()
+            .all(|op| batched_op(op)));
+        assert!(!batched_op("units.rename"), "a name travels as text, never in a post_many line");
         // a new front or an assign reads its own reply (ids, counts) before the next post
-        assert!(
-            !batched_op("orders.new_front")
-                && !batched_op("orders2.assign")
-                && !batched_op("set_game_speed")
-        );
+        assert!(!batched_op("orders.new_front") && !batched_op("orders2.assign") && !batched_op("set_game_speed"));
         // single posts judged on a later look go together too; a post read back in the same call (a production line
         // polled for its address, a training line created then filled, an air mission's bit) does not
-        assert!([
-            "research.start",
-            "decisions.take",
-            "picks.focus",
-            "construction.add",
-            "mio.queue_trait",
-            "navy.mission"
-        ]
-        .iter()
-        .all(|op| batched_op(op)));
-        assert!(
-            !batched_op("production2.add_line")
-                && !batched_op("training.create")
-                && !batched_op("air.set_mission")
-        );
+        assert!(["research.start", "decisions.take", "picks.focus", "construction.add", "mio.queue_trait", "navy.mission"]
+            .iter()
+            .all(|op| batched_op(op)));
+        assert!(!batched_op("production2.add_line") && !batched_op("training.create") && !batched_op("air.set_mission"));
     }
 
     #[test]
@@ -1598,18 +1544,8 @@ mod tests {
         let hello = json!({"post":{"enabled":true},"families":{
             "air":{"on":true,"live_passed":true},"airwing":{"on":true,"live_passed":false}}});
         assert!(!family_usable(&hello, "airwing", Mode::Auto));
-        assert!(family_usable_with(
-            &hello,
-            "airwing",
-            Mode::Auto,
-            "training, airwing"
-        ));
-        assert!(!family_usable_with(
-            &hello,
-            "airwing",
-            Mode::Auto,
-            "training,air"
-        ));
+        assert!(family_usable_with(&hello, "airwing", Mode::Auto, "training, airwing"));
+        assert!(!family_usable_with(&hello, "airwing", Mode::Auto, "training,air"));
         assert!(!family_usable_with(&hello, "airwing", Mode::Gui, "airwing"));
         assert!(family_usable(&hello, "airwing", Mode::InProcess));
         assert!(family_usable(&hello, "air", Mode::Auto));

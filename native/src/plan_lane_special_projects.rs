@@ -51,11 +51,7 @@ pub(super) fn reached(entry: &Value, now: GameHour) -> bool {
 
 /// The facility of a `special_projects.stop` entry: the one stopped for it before (`stopped`),
 /// else the one running its `project`, holding its `scientist`, or its `facility_id`.
-pub(super) fn sp_facility<'a>(
-    read: &'a Value,
-    entry: &Value,
-    stopped: Option<i64>,
-) -> Option<&'a Value> {
+pub(super) fn sp_facility<'a>(read: &'a Value, entry: &Value, stopped: Option<i64>) -> Option<&'a Value> {
     let facilities = list(read, "facilities");
     if let Some(id) = stopped.or_else(|| entry["facility_id"].as_i64()) {
         return facilities
@@ -582,3 +578,4 @@ pub(super) fn special_projects_step(
         "recruit scientist {name} for a {spec} facility ({cost} PP): {ok} {why}"
     )))
 }
+

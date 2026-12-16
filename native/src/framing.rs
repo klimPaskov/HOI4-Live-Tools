@@ -283,22 +283,10 @@ mod lane_tests {
         let reads = read_tools(Some(&listed));
         let call = |args: Value| json!({"method":"tools/call","params":{"name":"hoi4_time","arguments":args}});
         assert!(is_read_call(&call(json!({})), &reads));
-        assert!(is_read_call(
-            &call(json!({"request_id":"c3940218"})),
-            &reads
-        ));
-        assert!(is_read_call(
-            &call(json!({"request_id":"x","lease_token":"t"})),
-            &reads
-        ));
-        assert!(!is_read_call(
-            &call(json!({"paused":false,"request_id":"x"})),
-            &reads
-        ));
-        assert!(!is_read_call(
-            &call(json!({"speed":4,"request_id":"x"})),
-            &reads
-        ));
+        assert!(is_read_call(&call(json!({"request_id":"c3940218"})), &reads));
+        assert!(is_read_call(&call(json!({"request_id":"x","lease_token":"t"})), &reads));
+        assert!(!is_read_call(&call(json!({"paused":false,"request_id":"x"})), &reads));
+        assert!(!is_read_call(&call(json!({"speed":4,"request_id":"x"})), &reads));
     }
 
     /// An input-route call holds the input lane for 10 s (the war bed's mouse offensives and UI
@@ -319,11 +307,8 @@ mod lane_tests {
                 json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}})
             )
         };
-        let lines = call(
-            1,
-            "hoi4_army_offensive",
-            json!({"request_id":"o","lease_token":"t"}),
-        ) + &call(2, "hoi4_time", json!({"request_id":"c1"}))
+        let lines = call(1, "hoi4_army_offensive", json!({"request_id":"o","lease_token":"t"}))
+            + &call(2, "hoi4_time", json!({"request_id":"c1"}))
             + &call(3, "hoi4_armies", json!({}))
             + &call(4, "hoi4_time", json!({}))
             + &call(5, "hoi4_time", json!({"speed":4,"request_id":"s"}));
@@ -354,18 +339,11 @@ mod lane_tests {
         let a = answered.into_inner().unwrap();
         let at = |id| a.iter().find(|(i, _)| *i == id).unwrap().1;
         for id in 2..=4 {
-            assert!(
-                at(id) < Duration::from_secs(2),
-                "read {id} waited {:?}",
-                at(id)
-            );
+            assert!(at(id) < Duration::from_secs(2), "read {id} waited {:?}", at(id));
             assert!(at(id) <= at(1), "read {id} answered after the action");
         }
         assert!(at(5) >= at(1), "a clock order keeps the input lane's order");
-        assert!(
-            at(1) < Duration::from_secs(5),
-            "released by the reads, not the 10 s bound"
-        );
+        assert!(at(1) < Duration::from_secs(5), "released by the reads, not the 10 s bound");
     }
 
     #[test]

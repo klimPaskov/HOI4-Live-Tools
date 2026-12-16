@@ -49,12 +49,7 @@ fn all_capitulated(enemies: &[String], w: &World) -> bool {
 /// re-creation of one of them. Called after the plan's operations are read, before they step.
 pub fn end_operations(st: &mut CapState, ops: &mut Vec<Operation>, w: &World, hour: GameHour) {
     st.ended.retain(|_, en| all_capitulated(en, w));
-    ops.retain(|o| {
-        !(st.ended.contains_key(&o.id)
-            && o.owns()
-            && o.phase == Phase::Prepare
-            && o.started == hour)
-    });
+    ops.retain(|o| !(st.ended.contains_key(&o.id) && o.owns() && o.phase == Phase::Prepare && o.started == hour));
     for o in ops.iter_mut() {
         if o.owns() && all_capitulated(&o.enemies, w) {
             let by = format!("the capitulation of {}", o.enemies.join(","));
@@ -69,8 +64,7 @@ pub fn end_operations(st: &mut CapState, ops: &mut Vec<Operation>, w: &World, ho
 pub fn note_groups<'a>(st: &mut CapState, plans: impl Iterator<Item = (&'a str, &'a [String])>) {
     for (g, enemies) in plans {
         if !enemies.is_empty() {
-            st.group_enemies
-                .insert(g.to_string(), enemies.iter().cloned().collect());
+            st.group_enemies.insert(g.to_string(), enemies.iter().cloned().collect());
         }
     }
 }
@@ -78,11 +72,7 @@ pub fn note_groups<'a>(st: &mut CapState, plans: impl Iterator<Item = (&'a str, 
 /// Does a plan order still face a hostile state (its states, or a state beside them)?
 fn faces_hostile(o: &PlanOrder, w: &World) -> bool {
     let hostile = |s: &u32| w.controller(*s).is_some_and(|c| w.hostile.contains(c));
-    o.states.iter().any(|s| {
-        hostile(s)
-            || w.adj.get(s).into_iter().flatten().any(hostile)
-            || w.touch.get(s).into_iter().flatten().any(hostile)
-    })
+    o.states.iter().any(|s| hostile(s) || w.adj.get(s).into_iter().flatten().any(hostile) || w.touch.get(s).into_iter().flatten().any(hostile))
 }
 
 /// Is every state of the order known to the read (a state the read does not cover says nothing)?
@@ -93,21 +83,11 @@ fn known(o: &PlanOrder, w: &World) -> bool {
 /// The capitulation step: deletes the plans drawn against capitulated enemies, releases their
 /// groups to the guard, and writes one `enemy_capitulated` row per newly capitulated enemy.
 /// `live_groups` are the groups a live operation draws this hour.
-pub fn release(
-    st: &mut CapState,
-    w: &World,
-    live_groups: &BTreeSet<String>,
-    ledger: &mut Ledger,
-    hour: GameHour,
-) -> (Vec<Order>, Vec<Value>) {
+pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, ledger: &mut Ledger, hour: GameHour) -> (Vec<Order>, Vec<Value>) {
     let mut orders = Vec::new();
     let mut rows = Vec::new();
     // a released group whose read no longer shows a deleted order stands on its own again
-    st.released.retain(|g, ids| {
-        w.groups
-            .iter()
-            .any(|x| &x.name == g && x.orders.iter().any(|o| ids.contains(&o.id)))
-    });
+    st.released.retain(|g, ids| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| ids.contains(&o.id))));
     let new: Vec<String> = w.capitulated.difference(&st.seen).cloned().collect();
     let edge = !new.is_empty();
     for grp in &w.groups {
@@ -116,13 +96,8 @@ pub fn release(
         }
         let drawn_for = st.group_enemies.get(&grp.name).cloned();
         let stale = match drawn_for {
-            Some(ref en) if !live_groups.contains(&grp.name) => {
-                en.iter().all(|e| w.capitulated.contains(e))
-            }
-            None if edge && !live_groups.contains(&grp.name) => grp
-                .orders
-                .iter()
-                .all(|o| known(o, w) && !faces_hostile(o, w)),
+            Some(ref en) if !live_groups.contains(&grp.name) => en.iter().all(|e| w.capitulated.contains(e)),
+            None if edge && !live_groups.contains(&grp.name) => grp.orders.iter().all(|o| known(o, w) && !faces_hostile(o, w)),
             _ => false,
         };
         if !stale {
@@ -131,27 +106,12 @@ pub fn release(
         let mut deleted = Vec::new();
         for o in &grp.orders {
             let key = format!("group:{}|capitulated:{}", grp.name, o.id);
-            let cause = format!(
-                "capitulated:{}:{}",
-                drawn_for
-                    .as_ref()
-                    .map(|e| e.iter().cloned().collect::<Vec<_>>().join(","))
-                    .unwrap_or_default(),
-                o.id
-            );
+            let cause = format!("capitulated:{}:{}", drawn_for.as_ref().map(|e| e.iter().cloned().collect::<Vec<_>>().join(",")).unwrap_or_default(), o.id);
             if !ledger.may_send_after(&key, &cause, hour, DAY) {
                 continue;
             }
             let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
-            ledger.sent.insert(
-                key,
-                Sent {
-                    hour,
-                    cause: cause.clone(),
-                    state: SentState::Pending,
-                    order_id: id.clone(),
-                },
-            );
+            ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
             orders.push(Order {
                 id,
                 lane: LANE,
@@ -163,49 +123,24 @@ pub fn release(
                 expect: None,
                 undoes: vec![],
             });
-            deleted.push(
-                json!({"id": o.id, "kind": o.kind, "states": o.states, "divisions": o.divisions}),
-            );
+            deleted.push(json!({"id": o.id, "kind": o.kind, "states": o.states, "divisions": o.divisions}));
         }
         // the group's sent front no longer stands: it may be planned again on a live border
         let prefix = format!("group:{}|", grp.name);
-        ledger.sent.retain(|k, _| {
-            !(k.starts_with(&prefix) && (k.ends_with("|front") || k.contains("|offensive")))
-        });
-        st.released
-            .entry(grp.name.clone())
-            .or_default()
-            .extend(grp.orders.iter().map(|o| o.id));
+        ledger.sent.retain(|k, _| !(k.starts_with(&prefix) && (k.ends_with("|front") || k.contains("|offensive"))));
+        st.released.entry(grp.name.clone()).or_default().extend(grp.orders.iter().map(|o| o.id));
         // (its recorded enemies stay: a delete the game refused is sent again a day later)
         if !deleted.is_empty() {
-            let divisions: usize = grp
-                .armies
-                .iter()
-                .filter_map(|a| w.army_index.get(a))
-                .map(|i| w.armies[*i].divs.len())
-                .sum();
+            let divisions: usize = grp.armies.iter().filter_map(|a| w.army_index.get(a)).map(|i| w.armies[*i].divs.len()).sum();
             rows.push(json!({"kind": "group_plan_released", "hour": hour, "group": grp.name, "armies": grp.armies, "divisions": divisions,
                 "deleted": deleted, "drawn_for": drawn_for,
                 "reason": "the group's plan faces only capitulated enemies: its orders are deleted and its armies go to the allocator"}));
         }
     }
     for tag in new {
-        let ops: Vec<&String> = st
-            .ended_now
-            .iter()
-            .filter(|(_, en)| en.contains(&tag))
-            .map(|(id, _)| id)
-            .collect();
-        let groups: Vec<&Value> = rows
-            .iter()
-            .filter(|r| r["kind"] == "group_plan_released")
-            .map(|r| &r["group"])
-            .collect();
-        let divisions: u64 = rows
-            .iter()
-            .filter(|r| r["kind"] == "group_plan_released")
-            .filter_map(|r| r["divisions"].as_u64())
-            .sum();
+        let ops: Vec<&String> = st.ended_now.iter().filter(|(_, en)| en.contains(&tag)).map(|(id, _)| id).collect();
+        let groups: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "group_plan_released").map(|r| &r["group"]).collect();
+        let divisions: u64 = rows.iter().filter(|r| r["kind"] == "group_plan_released").filter_map(|r| r["divisions"].as_u64()).sum();
         rows.push(json!({"kind": "enemy_capitulated", "hour": hour, "enemy": tag, "operations_ended": ops, "groups_released": groups,
             "divisions_released": divisions, "orders_deleted": orders.len(), "enemies_left": w.enemies,
             "reason": "an enemy capitulated: its operations end, the plans against it are deleted and its armies return to the allocator for the fronts in need"}));

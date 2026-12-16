@@ -542,13 +542,7 @@ pub(super) fn research_lane(
                             .map(|t| (t.clone(), valued[t].0, "lower value".to_string()))
                             .collect(),
                     };
-                    let rec = crate::owners::record(
-                        "research",
-                        now,
-                        &sv,
-                        "hoi4_research_start",
-                        json!({}),
-                    );
+                    let rec = crate::owners::record("research", now, &sv, "hoi4_research_start", json!({}));
                     crate::owners::append_records(state.issues.run_dir(), &[rec]);
                 }
                 let (ok, why) = state.act(
@@ -675,6 +669,8 @@ pub(super) fn research_lane(
     Ok(None)
 }
 
+
+
 /// Candidates the research owner tries in one turn before the slot waits for the next turn.
 const RESEARCH_TRIES: usize = 8;
 
@@ -691,15 +687,8 @@ mod owner_lane_tests {
         fn call(&self, name: &str, args: &Value) -> Result<Value> {
             self.calls.borrow_mut().push((name.into(), args.clone()));
             if args.get("request_id").is_some() {
-                if self
-                    .refuse
-                    .iter()
-                    .any(|r| args["technology"].as_str() == Some(*r))
-                {
-                    return Err(crate::error::Error::new(
-                        "invalid_target",
-                        "the game refuses it",
-                    ));
+                if self.refuse.iter().any(|r| args["technology"].as_str() == Some(*r)) {
+                    return Err(crate::error::Error::new("invalid_target", "the game refuses it"));
                 }
                 return Ok(json!({"receipt": {"status": "Verified"}}));
             }
@@ -729,10 +718,7 @@ mod owner_lane_tests {
 
     #[test]
     fn with_no_plan_row_the_slot_takes_the_tech_of_most_value_per_research_cost() {
-        let g = Game {
-            calls: RefCell::new(Vec::new()),
-            refuse: vec![],
-        };
+        let g = Game { calls: RefCell::new(Vec::new()), refuse: vec![] };
         research_lane(&mut State::default(), &g, &json!({}), "l", NOW).unwrap();
         // an unlock (1 point over cost 2 = 0.5) before 0.05 per day
         assert_eq!(started(&g), vec!["t_unlock"]);
@@ -742,24 +728,14 @@ mod owner_lane_tests {
     fn a_research_target_raises_its_path_and_a_refused_tech_gives_way_to_the_next() {
         let plan = json!({"_targets": [{"id": "t_goal_tech", "kind": "research.tech", "weight": 0.9,
             "expect": "1939.6.1", "need": {"tech": "t_goal"}}]});
-        let g = Game {
-            calls: RefCell::new(Vec::new()),
-            refuse: vec![],
-        };
+        let g = Game { calls: RefCell::new(Vec::new()), refuse: vec![] };
         research_lane(&mut State::default(), &g, &plan, "l", NOW).unwrap();
         assert_eq!(started(&g), vec!["t_path"]);
-        let asked = g
-            .calls
-            .borrow()
-            .iter()
-            .any(|(n, a)| n == "hoi4_technology_list" && a["toward"] == json!(["t_goal"]));
+        let asked = g.calls.borrow().iter().any(|(n, a)| n == "hoi4_technology_list" && a["toward"] == json!(["t_goal"]));
         assert!(asked);
         // the game refuses the path tech: the next by value starts in the same turn, and the
         // refused one is not sent again while it rests
-        let g = Game {
-            calls: RefCell::new(Vec::new()),
-            refuse: vec!["t_path"],
-        };
+        let g = Game { calls: RefCell::new(Vec::new()), refuse: vec!["t_path"] };
         let mut state = State::default();
         research_lane(&mut state, &g, &plan, "l", NOW).unwrap();
         research_lane(&mut state, &g, &plan, "l", NOW + DAY).unwrap();
@@ -809,9 +785,7 @@ mod skeleton_replay_tests {
                     }
                     _ => true,
                 };
-                self.sent
-                    .borrow_mut()
-                    .push((name.into(), args.clone(), taken));
+                self.sent.borrow_mut().push((name.into(), args.clone(), taken));
                 return if taken {
                     Ok(json!({"receipt": {"status": "Verified"}}))
                 } else {
@@ -821,9 +795,7 @@ mod skeleton_replay_tests {
                     ))
                 };
             }
-            let techs = [
-                "t_big_a", "t_big_b", "t_big_c", "t_big_d", "t_1", "t_2", "t_3",
-            ];
+            let techs = ["t_big_a", "t_big_b", "t_big_c", "t_big_d", "t_1", "t_2", "t_3"];
             Ok(match name {
                 "hoi4_research" => json!({
                     "slots": self.slots.borrow().iter().map(|s| json!({"researching": s})).collect::<Vec<_>>(),
@@ -846,9 +818,7 @@ mod skeleton_replay_tests {
                     {"state_id": 2, "owner": "ZZA", "controller": "ZZA", "infrastructure": 3}]}),
                 "hoi4_state_slots" => json!({"states": [
                     {"state_id": 1, "free_slots": 4}, {"state_id": 2, "free_slots": 4}]}),
-                "hoi4_focus_completed" => {
-                    json!({"completed": [], "active_key": *self.focus.borrow()})
-                }
+                "hoi4_focus_completed" => json!({"completed": [], "active_key": *self.focus.borrow()}),
                 "hoi4_focus_list" => json!({"focuses": [{"key": "f_path"}, {"key": "f_other"}]}),
                 "hoi4_focus_available" => {
                     let rows: Vec<Value> = args["focuses"]
@@ -886,11 +856,7 @@ mod skeleton_replay_tests {
                 }
             }
         }
-        assert!(
-            g.slots.borrow().iter().all(Option::is_some),
-            "{:?}",
-            g.slots.borrow()
-        );
+        assert!(g.slots.borrow().iter().all(Option::is_some), "{:?}", g.slots.borrow());
         assert_eq!(g.focus.borrow().as_deref(), Some("f_path"));
         assert!(*g.building.borrow() >= 1, "no construction");
         // a refused order is never sent twice unchanged
@@ -898,9 +864,7 @@ mod skeleton_replay_tests {
         for (n, a, taken) in sent.iter().filter(|s| !s.2) {
             let again = sent
                 .iter()
-                .filter(|(n2, a2, _)| {
-                    n2 == n && a2["technology"] == a["technology"] && a2["slot"] == a["slot"]
-                })
+                .filter(|(n2, a2, _)| n2 == n && a2["technology"] == a["technology"] && a2["slot"] == a["slot"])
                 .count();
             assert_eq!(again, 1, "{n} {a} sent {again} times (taken {taken})");
         }

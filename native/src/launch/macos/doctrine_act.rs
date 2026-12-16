@@ -1341,9 +1341,7 @@ pub(super) fn officer_call(
                 // recorded war bed: grand_battleplan_army_spirit asks has_doctrine grand_battleplan; three picks each
                 // clicked, read back not taken for 3 s and answered action_diverged, 6.9 s each on the controller):
                 // refused before the click with the doctrines missing
-                if let Some(missing) =
-                    missing_doctrines(process, want, entry["name"].as_str().unwrap_or(""))
-                {
+                if let Some(missing) = missing_doctrines(process, want, entry["name"].as_str().unwrap_or("")) {
                     return Err(refuse(
                         "spirit_not_available",
                         format!(
@@ -1498,16 +1496,8 @@ fn missing_doctrines(process: &dyn Process, want: &str, shown: &str) -> Option<V
         return None;
     }
     let catalog = doctrines::catalog(&dir);
-    let held = read(process, |r, i| {
-        Ok(doctrines::held_ids(&doctrines::snapshot(r, i)?, &catalog))
-    })
-    .ok()?;
-    let missing: Vec<String> = spirit
-        .needs_doctrines
-        .iter()
-        .filter(|d| !held.contains(d))
-        .cloned()
-        .collect();
+    let held = read(process, |r, i| Ok(doctrines::held_ids(&doctrines::snapshot(r, i)?, &catalog))).ok()?;
+    let missing: Vec<String> = spirit.needs_doctrines.iter().filter(|d| !held.contains(d)).cloned().collect();
     (!missing.is_empty()).then_some(missing)
 }
 
@@ -1518,8 +1508,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_module_spirit_is_found_by_key_or_shown_name_in_its_branch_and_read_back_from_active_ideas()
-    {
+    fn a_module_spirit_is_found_by_key_or_shown_name_in_its_branch_and_read_back_from_active_ideas() {
         use super::super::officer_state::{Category, Spirit};
         let spirit = |key: &str| Spirit {
             key: key.into(),
@@ -1529,46 +1518,18 @@ mod tests {
             needs_doctrines: vec![],
         };
         let cats = vec![
-            Category {
-                key: "army_spirit".into(),
-                branch: "army",
-                cost: Some(35.0),
-                spirits: vec![spirit("army_a")],
-            },
-            Category {
-                key: "navy_spirit".into(),
-                branch: "navy",
-                cost: Some(35.0),
-                spirits: vec![spirit("navy_a")],
-            },
+            Category { key: "army_spirit".into(), branch: "army", cost: Some(35.0), spirits: vec![spirit("army_a")] },
+            Category { key: "navy_spirit".into(), branch: "navy", cost: Some(35.0), spirits: vec![spirit("navy_a")] },
         ];
-        let names = std::collections::HashMap::from([(
-            "army_a".to_string(),
-            "Political Loyalty".to_string(),
-        )]);
-        assert_eq!(
-            spirit_key_in(&cats, &names, "army_a", "army").as_deref(),
-            Some("army_a")
-        );
-        assert_eq!(
-            spirit_key_in(&cats, &names, " political loyalty ", "army").as_deref(),
-            Some("army_a")
-        );
+        let names = std::collections::HashMap::from([("army_a".to_string(), "Political Loyalty".to_string())]);
+        assert_eq!(spirit_key_in(&cats, &names, "army_a", "army").as_deref(), Some("army_a"));
+        assert_eq!(spirit_key_in(&cats, &names, " political loyalty ", "army").as_deref(), Some("army_a"));
         // another branch's spirit, or an unknown name: the mouse path decides
         assert_eq!(spirit_key_in(&cats, &names, "navy_a", "army"), None);
         assert_eq!(spirit_key_in(&cats, &names, "nothing", "army"), None);
-        assert!(matches!(
-            spirit_verdict(true, true, json!({})),
-            Outcome::Reached(_)
-        ));
-        assert!(matches!(
-            spirit_verdict(false, true, json!({})),
-            Outcome::Unknown
-        ));
-        assert!(matches!(
-            spirit_verdict(false, false, json!({})),
-            Outcome::Diverged(_)
-        ));
+        assert!(matches!(spirit_verdict(true, true, json!({})), Outcome::Reached(_)));
+        assert!(matches!(spirit_verdict(false, true, json!({})), Outcome::Unknown));
+        assert!(matches!(spirit_verdict(false, false, json!({})), Outcome::Diverged(_)));
     }
 
     #[test]
@@ -1938,3 +1899,4 @@ mod tests {
         assert!(required.iter().any(|v| v == "lease_token"));
     }
 }
+

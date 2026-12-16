@@ -181,19 +181,10 @@ pub(super) fn is_spirit_spend(entry: &Value) -> bool {
 /// The experience of `pool` the executor core's experience lane keeps back: the plan's
 /// `manage.xp_reserve` and every due xp_budget spend the tick still makes (templates, designs and
 /// what the core does not own; the spirits the core buys itself hold nothing back).
-pub(crate) fn core_reserve(
-    state: &mut State,
-    tools: &dyn Tools,
-    plan: &Value,
-    pool: &str,
-    now: GameHour,
-) -> f64 {
+pub(crate) fn core_reserve(state: &mut State, tools: &dyn Tools, plan: &Value, pool: &str, now: GameHour) -> f64 {
     let own = plan["manage"]["xp_reserve"][pool].as_f64().unwrap_or(0.0);
     let spirits_core = crate::exec_owner_lanes::owned_by_core(plan, "officer_corps");
-    own + ahead_of(state, tools, plan, pool, &Spender::Unlisted, now, &|e| {
-        !(spirits_core && is_spirit_spend(e))
-    })
-    .0
+    own + ahead_of(state, tools, plan, pool, &Spender::Unlisted, now, &|e| !(spirits_core && is_spirit_spend(e))).0
 }
 
 fn ahead_of(
@@ -205,11 +196,7 @@ fn ahead_of(
     now: GameHour,
     keep: &dyn Fn(&Value) -> bool,
 ) -> (f64, Vec<String>) {
-    let entries: Vec<Value> = list(&plan["xp_budget"], pool)
-        .iter()
-        .filter(|e| keep(e))
-        .cloned()
-        .collect();
+    let entries: Vec<Value> = list(&plan["xp_budget"], pool).iter().filter(|e| keep(e)).cloned().collect();
     let entries = &entries;
     let position = entries
         .iter()

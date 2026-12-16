@@ -637,12 +637,7 @@ mod tests {
         let p = probe_of(&f);
         let summary = start_probe::summary(&p);
         // the fixture holds no game state: only the game state global and the clock context fail
-        let failed: Vec<&str> = summary["failed_steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
+        let failed: Vec<&str> = summary["failed_steps"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
         assert_eq!(failed, ["game state global", "clock context"], "{summary}");
         assert_eq!(p.found.idler, Some(I));
         assert_eq!(p.found.gui, Some(G));
@@ -671,21 +666,14 @@ mod tests {
         assert_eq!(gui[0]["ok"], false);
         assert_eq!(gui[1]["candidates"], json!(["0x4d8"]));
         assert_eq!(gui[1]["continues_with"], format!("0x{G:x}"));
-        assert_eq!(
-            p.found.graphics,
-            Some(R),
-            "the probe continued with the candidate"
-        );
+        assert_eq!(p.found.graphics, Some(R), "the probe continued with the candidate");
         assert_eq!(p.found.physical, Some([1920, 1080]));
         let callbacks = step(&p, "SDL Cocoa callback");
         assert_eq!(callbacks.iter().filter(|s| s["ok"] == false).count(), 1);
         assert_eq!(callbacks.iter().filter(|s| s["ok"] == true).count(), 2);
         assert!(p.found.client.is_some(), "the window list was still walked");
         let failed = start_probe::summary(&p)["failed_steps"].clone();
-        assert!(failed
-            .as_array()
-            .unwrap()
-            .contains(&json!("idler GUI pointer")));
+        assert!(failed.as_array().unwrap().contains(&json!("idler GUI pointer")));
     }
     #[test]
     fn start_probe_without_the_idler_still_walks_sdl() {
@@ -710,11 +698,7 @@ mod tests {
             "window": {"ok": true, "content_points": [1920.0, 1080.0], "backing_scale": 1.0}
         });
         start_probe::compare(&mut p, B, &w);
-        let module: Vec<&Value> = p
-            .steps
-            .iter()
-            .filter(|s| s["step"].as_str().unwrap().starts_with("module: "))
-            .collect();
+        let module: Vec<&Value> = p.steps.iter().filter(|s| s["step"].as_str().unwrap().starts_with("module: ")).collect();
         assert!(module.len() >= 10);
         for s in &module {
             if s["ok"].is_boolean() {
@@ -728,11 +712,7 @@ mod tests {
         let mut w2 = w.clone();
         w2["idler_members"] = json!([{"o": "0x4d8", "t": "4CGui", "p": format!("0x{G:x}")}]);
         start_probe::compare(&mut q, B, &w2);
-        let gui = q
-            .steps
-            .iter()
-            .find(|s| s["step"] == "module: idler GUI pointer")
-            .unwrap();
+        let gui = q.steps.iter().find(|s| s["step"] == "module: idler GUI pointer").unwrap();
         assert_eq!(gui["ok"], false);
         assert_eq!(gui["holders"], json!(["0x4d8"]));
     }

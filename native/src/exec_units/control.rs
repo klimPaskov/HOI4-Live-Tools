@@ -48,24 +48,9 @@ pub const JUDGED: &str = "diverged:judged";
 /// form (the form ladders count those): such an answer holds the order for an unchanged cause.
 pub fn from_game(c: &str) -> bool {
     let head = c.split([':', ' ']).next().unwrap_or(c);
-    head.starts_with("action_")
-        || head.starts_with("objective_")
-        || head.starts_with("army_")
-        || head.starts_with("group_")
-        || head.contains("not_applied")
-        || head.contains("channel")
-        || head.contains("route")
-        || head.starts_with("ai_would")
-        || matches!(
-            head,
-            "over_cap"
-                | "not_allowed"
-                | "invalid"
-                | "unknown_division"
-                | "no_order"
-                | "already_attached"
-                | "diverged"
-        )
+    head.starts_with("action_") || head.starts_with("objective_") || head.starts_with("army_") || head.starts_with("group_")
+        || head.contains("not_applied") || head.contains("channel") || head.contains("route") || head.starts_with("ai_would")
+        || matches!(head, "over_cap" | "not_allowed" | "invalid" | "unknown_division" | "no_order" | "already_attached" | "diverged")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -119,14 +104,8 @@ impl Intent {
 
     fn province(&self) -> Option<ProvId> {
         match self {
-            Intent::Withdraw { to }
-            | Intent::Exploit { to }
-            | Intent::Close { to }
-            | Intent::Rail { to } => Some(*to),
-            Intent::Wall { at }
-            | Intent::Guard { at }
-            | Intent::Reserve { at }
-            | Intent::Man { at } => Some(*at),
+            Intent::Withdraw { to } | Intent::Exploit { to } | Intent::Close { to } | Intent::Rail { to } => Some(*to),
+            Intent::Wall { at } | Intent::Guard { at } | Intent::Reserve { at } | Intent::Man { at } => Some(*at),
             _ => None,
         }
     }
@@ -183,10 +162,7 @@ impl ControlParams {
             stop_odds: f("stop_odds", d.stop_odds),
             band: f("band", d.band),
             stop_supply: f("stop_supply", d.stop_supply),
-            rail_hops: c["rail_hops"]
-                .as_u64()
-                .map(|x| x as u32)
-                .unwrap_or(d.rail_hops),
+            rail_hops: c["rail_hops"].as_u64().map(|x| x as u32).unwrap_or(d.rail_hops),
             settle_hours: c["settle_hours"].as_i64().unwrap_or(d.settle_hours),
             never_stop: BTreeSet::new(),
         }
@@ -321,19 +297,10 @@ impl Ledger {
                 // cause like that answer (a live bed: a group offensive refused army_group_not_army
                 // was proposed again every hour, 1,480 times, each refused unchanged_cause)
                 // (a day later it goes again: the earlier refusal may have been a lock, never the game)
-                SentState::Refused(c) if c == "unchanged_cause" => {
-                    s.cause != cause || hour - s.hour >= 24
-                }
-                SentState::Refused(c)
-                    if crate::exec_rules::never_reached_game(c)
-                        || CORE_RULES.contains(&c.as_str()) =>
-                {
-                    hour > s.hour
-                }
+                SentState::Refused(c) if c == "unchanged_cause" => s.cause != cause || hour - s.hour >= 24,
+                SentState::Refused(c) if crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => hour > s.hour,
                 // not delivered past the day's bound: again a game day later
-                SentState::Refused(c) if c.starts_with("undelivered:") || c == JUDGED => {
-                    s.cause != cause || hour - s.hour >= 24
-                }
+                SentState::Refused(c) if c.starts_with("undelivered:") || c == JUDGED => s.cause != cause || hour - s.hour >= 24,
                 SentState::Refused(_) => s.cause != cause,
             },
         }
@@ -343,13 +310,7 @@ impl Ledger {
     /// line, a plan executing): one still pending after a game day, while the read still lacks
     /// the effect, is judged by the world and may go again (the module answers "posted; not seen
     /// executed" for most line orders and no later verdict may come).
-    pub fn may_send_judged_by_world(
-        &self,
-        key: &str,
-        cause: &str,
-        hour: GameHour,
-        settle: GameHour,
-    ) -> bool {
+    pub fn may_send_judged_by_world(&self, key: &str, cause: &str, hour: GameHour, settle: GameHour) -> bool {
         match self.sent.get(key) {
             Some(s) if s.state == SentState::Pending => hour - s.hour >= settle.max(24),
             _ => self.may_send(key, cause, hour, settle),
@@ -382,25 +343,12 @@ impl Ledger {
             let obj = parts.next().unwrap_or("");
             let kind = parts.next().unwrap_or("");
             let armies: Vec<&super::world::Army> = match obj.split_once(':') {
-                Some(("army", a)) => w
-                    .army_index
-                    .get(a)
-                    .map(|i| vec![&w.armies[*i]])
-                    .unwrap_or_default(),
-                Some(("group", g)) => w
-                    .armies
-                    .iter()
-                    .filter(|a| a.group.as_deref() == Some(g) && !a.divs.is_empty())
-                    .collect(),
+                Some(("army", a)) => w.army_index.get(a).map(|i| vec![&w.armies[*i]]).unwrap_or_default(),
+                Some(("group", g)) => w.armies.iter().filter(|a| a.group.as_deref() == Some(g) && !a.divs.is_empty()).collect(),
                 _ => Vec::new(),
             };
             let group_orders: Vec<&super::world::PlanOrder> = match obj.split_once(':') {
-                Some(("group", g)) => w
-                    .groups
-                    .iter()
-                    .filter(|x| x.name == g)
-                    .flat_map(|x| x.orders.iter())
-                    .collect(),
+                Some(("group", g)) => w.groups.iter().filter(|x| x.name == g).flat_map(|x| x.orders.iter()).collect(),
                 _ => armies.iter().flat_map(|a| a.orders.iter()).collect(),
             };
             let shown = match kind {
@@ -408,17 +356,11 @@ impl Ledger {
                     let want = parts.next().is_none_or(|x| x != "false");
                     // a group's plan executes on its root front (its armies' own flags may stay
                     // false under it): the root's flag, else every army's
-                    let root = obj.starts_with("group:")
-                        && group_orders
-                            .iter()
-                            .any(|o| o.kind == "front" && o.executing == want);
-                    (!armies.is_empty() || root)
-                        .then(|| root || armies.iter().all(|a| a.executing == want))
+                    let root = obj.starts_with("group:") && group_orders.iter().any(|o| o.kind == "front" && o.executing == want);
+                    (!armies.is_empty() || root).then(|| root || armies.iter().all(|a| a.executing == want))
                 }
                 "front" => Some(group_orders.iter().any(|o| o.kind == "front")),
-                "offensive" => Some(group_orders.iter().any(|o| {
-                    o.kind == "offensive" || o.children.iter().any(|c| c.kind == "offensive")
-                })),
+                "offensive" => Some(group_orders.iter().any(|o| o.kind == "offensive" || o.children.iter().any(|c| c.kind == "offensive"))),
                 _ => None,
             };
             let verdict = match shown {
@@ -432,24 +374,13 @@ impl Ledger {
                     // day): its objective is refused like a not-applied one (a live bed drew the
                     // line at state 72 again and again; each was posted and never seen)
                     if let (Some(a), "offensive") = (obj.strip_prefix("army:"), kind) {
-                        if let Some(st) = s
-                            .cause
-                            .rsplit(':')
-                            .next()
-                            .and_then(|x| x.parse::<StateId>().ok())
-                        {
-                            self.refused_objectives
-                                .entry(a.to_string())
-                                .or_default()
-                                .insert(st);
+                        if let Some(st) = s.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok()) {
+                            self.refused_objectives.entry(a.to_string()).or_default().insert(st);
                         }
                     }
                     // a group form not shown by the read: a failure of that form
                     if obj.starts_with("group:") {
-                        let f = self
-                            .form_fails
-                            .entry(k.clone())
-                            .or_insert((0, String::new()));
+                        let f = self.form_fails.entry(k.clone()).or_insert((0, String::new()));
                         f.0 += 1;
                         f.1 = "not_shown_in_read".into();
                     }
@@ -477,11 +408,7 @@ impl Ledger {
             // it goes again as it was
             if c == NEVER_RAN {
                 self.sent.remove(key);
-                return self
-                    .form_fails
-                    .get(key)
-                    .cloned()
-                    .unwrap_or((0, String::new()));
+                return self.form_fails.get(key).cloned().unwrap_or((0, String::new()));
             }
             // a route failure, or the game's own "this form cannot work here" (a group offensive on
             // a parent front divided into parts, none the group's: nothing is posted), replaces the
@@ -491,35 +418,18 @@ impl Ledger {
             // (unchanged_cause, stale_fact ...), a busy lock (input_busy) or any other code that
             // never reached the game takes the row off and the same form goes again (a live
             // bed: the ladder left the group form on input_busy and unchanged_cause)
-            let game = route
-                || matches!(
-                    c.as_str(),
-                    "action_not_applied"
-                        | "action_diverged"
-                        | "not_applied"
-                        | "army_group_not_army"
-                )
+            let game = route || matches!(c.as_str(), "action_not_applied" | "action_diverged" | "not_applied" | "army_group_not_army")
                 || c.starts_with("diverged:");
             if !game {
                 self.sent.remove(key);
-                return self
-                    .form_fails
-                    .get(key)
-                    .cloned()
-                    .unwrap_or((0, String::new()));
+                return self.form_fails.get(key).cloned().unwrap_or((0, String::new()));
             }
-            let f = self
-                .form_fails
-                .entry(key.to_string())
-                .or_insert((0, String::new()));
+            let f = self.form_fails.entry(key.to_string()).or_insert((0, String::new()));
             f.0 += if route { 2 } else { 1 };
             f.1 = c;
             self.sent.remove(key);
         }
-        self.form_fails
-            .get(key)
-            .cloned()
-            .unwrap_or((0, String::new()))
+        self.form_fails.get(key).cloned().unwrap_or((0, String::new()))
     }
 
     /// Fold this lane's outcomes in.
@@ -538,68 +448,37 @@ impl Ledger {
         // wrong): it goes again on the next fresh picture
         let deferred: Vec<&str> = outcomes
             .iter()
-            .filter(|o| {
-                matches!(&o.result, OutcomeResult::Deferred(_))
-                    || matches!(&o.result, OutcomeResult::Refused(c) if c == "stale_fact")
-            })
+            .filter(|o| matches!(&o.result, OutcomeResult::Deferred(_)) || matches!(&o.result, OutcomeResult::Refused(c) if c == "stale_fact"))
             .map(|o| o.id.as_str())
             .collect();
-        self.sent
-            .retain(|_, s| !deferred.contains(&s.order_id.as_str()));
+        self.sent.retain(|_, s| !deferred.contains(&s.order_id.as_str()));
         let mut retry: Vec<(String, String)> = Vec::new();
-        for o in outcomes
-            .iter()
-            .filter(|o| !deferred.contains(&o.id.as_str()))
-        {
+        for o in outcomes.iter().filter(|o| !deferred.contains(&o.id.as_str())) {
             for (k, s) in self.sent.iter_mut() {
                 if s.order_id == o.id {
                     s.state = match &o.result {
                         OutcomeResult::Applied => SentState::Applied,
                         OutcomeResult::Pending => SentState::Pending,
                         // the send may have started: pending, judged by a later read (never blind)
-                        OutcomeResult::Diverged(c) | OutcomeResult::Refused(c)
-                            if crate::exec_rules::unknown_if_reached(c) =>
-                        {
-                            SentState::Pending
-                        }
+                        OutcomeResult::Diverged(c) | OutcomeResult::Refused(c) if crate::exec_rules::unknown_if_reached(c) => SentState::Pending,
                         // the picture already shows it: as taken
                         OutcomeResult::Refused(c) if c == "already_so" => SentState::Applied,
                         // posted, its effect not seen within the module's wait (the bridge before
                         // 90f2fae9 answered these "refused"): never a refusal; the armies read of a
                         // later picture judges it (may_send_judged_by_world: again only after a
                         // game day without the effect)
-                        OutcomeResult::Refused(c)
-                            if c == "inproc_refused"
-                                || c == "not_seen"
-                                || c == "posted_not_seen" =>
-                        {
-                            SentState::Pending
-                        }
+                        OutcomeResult::Refused(c) if c == "inproc_refused" || c == "not_seen" || c == "posted_not_seen" => SentState::Pending,
                         // the core saw no sign of it in two pictures: treated as taken; the settle
                         // time decides whether it may go again while the division still differs
-                        OutcomeResult::Diverged(c) if c.starts_with("never_seen") => {
-                            SentState::Applied
-                        }
-                        OutcomeResult::Diverged(c) if c.starts_with("never_ran") => {
-                            SentState::Refused(NEVER_RAN.into())
-                        }
+                        OutcomeResult::Diverged(c) if c.starts_with("never_seen") => SentState::Applied,
+                        OutcomeResult::Diverged(c) if c.starts_with("never_ran") => SentState::Refused(NEVER_RAN.into()),
                         // the game's answer, or a route that cannot carry the form: held as it is
-                        OutcomeResult::Refused(c)
-                            if from_game(c)
-                                || crate::exec_rules::never_reached_game(c)
-                                || CORE_RULES.contains(&c.as_str()) =>
-                        {
-                            SentState::Refused(c.clone())
-                        }
-                        OutcomeResult::Diverged(c) if from_game(c) => {
-                            SentState::Refused(format!("diverged:{c}"))
-                        }
+                        OutcomeResult::Refused(c) if from_game(c) || crate::exec_rules::never_reached_game(c) || CORE_RULES.contains(&c.as_str()) => SentState::Refused(c.clone()),
+                        OutcomeResult::Diverged(c) if from_game(c) => SentState::Refused(format!("diverged:{c}")),
                         // judged on a newer picture without a code: the post reached the game and
                         // its effect differs (a live bed: 55 group offensives the game made without
                         // divisions read as undelivered and went again three times a game day)
-                        OutcomeResult::Diverged(c) if c.is_empty() => {
-                            SentState::Refused(JUDGED.into())
-                        }
+                        OutcomeResult::Diverged(c) if c.is_empty() => SentState::Refused(JUDGED.into()),
                         // dropped, superseded or not delivered by the core or the route: decided again
                         OutcomeResult::Diverged(c) | OutcomeResult::Refused(c) => {
                             retry.push((k.clone(), c.clone()));
@@ -688,10 +567,7 @@ fn order_for(w: &World, army: &str, state: Option<u32>) -> Option<i64> {
 fn holder(w: &World, m: &FrontModel, seg: &str) -> Option<String> {
     let s = &m.segments[*m.by_key.get(seg)?];
     if let Some(a) = w.armies.iter().find(|a| {
-        a.divs.len() < a.limit as usize
-            && a.orders
-                .iter()
-                .any(|o| o.kind == "front" && o.states.contains(&s.own_state))
+        a.divs.len() < a.limit as usize && a.orders.iter().any(|o| o.kind == "front" && o.states.contains(&s.own_state))
     }) {
         return Some(a.name.clone());
     }
@@ -701,9 +577,7 @@ fn holder(w: &World, m: &FrontModel, seg: &str) -> Option<String> {
             *n.entry(a).or_default() += 1;
         }
     }
-    n.into_iter()
-        .max_by_key(|(a, k)| (*k, std::cmp::Reverse(*a)))
-        .map(|(a, _)| a.to_string())
+    n.into_iter().max_by_key(|(a, k)| (*k, std::cmp::Reverse(*a))).map(|(a, _)| a.to_string())
 }
 
 /// Decide every division's intent and the orders. `hops(div_state, seg_state)` is the
@@ -763,20 +637,14 @@ pub fn control_with(
         .filter_map(|s| Some((s.key.as_str(), s.rear?)))
         .collect();
     // the room under each general's limit: a transfer never fills an army past it
-    let mut room: HashMap<String, i64> = w
-        .armies
-        .iter()
-        .map(|a| (a.name.clone(), a.limit as i64 - a.divs.len() as i64))
-        .collect();
+    let mut room: HashMap<String, i64> = w.armies.iter().map(|a| (a.name.clone(), a.limit as i64 - a.divs.len() as i64)).collect();
     for (i, d) in w.divs.iter().enumerate() {
         let Some(army) = d.army.as_deref() else {
             out.intents.insert(d.id.clone(), Intent::Follow);
             continue;
         };
         let task = a.task.get(&d.id);
-        let seg_i = task
-            .and_then(|t| t.segment())
-            .and_then(|k| m.by_key.get(k).copied());
+        let seg_i = task.and_then(|t| t.segment()).and_then(|k| m.by_key.get(k).copied());
         // 1. the operation layer's intent wins
         if let Some((it, _)) = ops.get(&d.id) {
             out.intents.insert(d.id.clone(), it.clone());
@@ -787,8 +655,7 @@ pub fn control_with(
             if d.org >= p.resume_org {
                 ledger.recovering.remove(&d.id);
                 if let Some(o) = order_for(w, army, d.state) {
-                    out.intents
-                        .insert(d.id.clone(), Intent::Rejoin { order: o });
+                    out.intents.insert(d.id.clone(), Intent::Rejoin { order: o });
                     continue;
                 }
             }
@@ -809,27 +676,16 @@ pub fn control_with(
                 let fresh = relief.get_mut(&seg.key).and_then(|v| v.pop());
                 if keeps * 2 >= seg.need || fresh.is_some() {
                     withdrawing_per_seg.insert(s, gone);
-                    out.intents
-                        .insert(d.id.clone(), Intent::Withdraw { to: rear });
+                    out.intents.insert(d.id.clone(), Intent::Withdraw { to: rear });
                     if let Some(f) = fresh {
                         let fid = w.divs[f].id.clone();
-                        if let Some(o) = w.divs[f]
-                            .army
-                            .as_deref()
-                            .and_then(|fa| order_for(w, fa, Some(seg.own_state)))
-                        {
+                        if let Some(o) = w.divs[f].army.as_deref().and_then(|fa| order_for(w, fa, Some(seg.own_state))) {
                             out.intents.insert(fid, Intent::FeedIn { order: o });
                         }
                     }
                     continue;
                 }
-                out.held.push((
-                    d.id.clone(),
-                    format!(
-                        "breaking but {} would fall below half its need {} with no relief",
-                        seg.key, seg.need
-                    ),
-                ));
+                out.held.push((d.id.clone(), format!("breaking but {} would fall below half its need {} with no relief", seg.key, seg.need)));
             }
         }
         // a division already given an intent this hour (a relief) keeps it
@@ -888,11 +744,7 @@ pub fn control_with(
                     }
                     None if d.state != Some(seg.own_state) && !d.in_combat => {
                         // an empty segment: the division goes there itself, spread over its provinces
-                        let spots: Vec<ProvId> = if seg.own_provinces.is_empty() {
-                            seg.rear.into_iter().collect()
-                        } else {
-                            seg.own_provinces.clone()
-                        };
+                        let spots: Vec<ProvId> = if seg.own_provinces.is_empty() { seg.rear.into_iter().collect() } else { seg.own_provinces.clone() };
                         let k = *man_rr.entry(s).or_default();
                         man_rr.insert(s, k + 1);
                         match spots.get(k % spots.len().max(1)) {
@@ -905,9 +757,7 @@ pub fn control_with(
                     }
                     _ => {
                         // exploit: a fast division on an attack whose enemy across is gone
-                        let broke = matches!(task, Some(Task::Attack(_)))
-                            && d.fast
-                            && seg.enemy == Some(0.0);
+                        let broke = matches!(task, Some(Task::Attack(_))) && d.fast && seg.enemy == Some(0.0);
                         let idle = d.heading.is_none() && !d.in_combat;
                         match (broke && idle, seg.enemy_provinces.first()) {
                             (true, Some(next)) => Intent::Exploit { to: *next },
@@ -955,16 +805,9 @@ pub fn control_with(
             // (a live bed: transfers, moves and re-assignments emptied the group's roots)
             // ... except a pocket's own orders: the divisions an operation claims to close,
             // wall or reduce its pocket move (its claim names them, nothing else of the group)
-            let pocket_claim = matches!(it, Intent::Close { .. } | Intent::Wall { .. })
-                && ops.get(id).is_some_and(|(o, _)| o == it);
+            let pocket_claim = matches!(it, Intent::Close { .. } | Intent::Wall { .. }) && ops.get(id).is_some_and(|(o, _)| o == it);
             if p.never_stop.contains(army) && !pocket_claim {
-                out.held.push((
-                    id.clone(),
-                    format!(
-                        "{army} is in a group whose plan stands: no {} of its divisions",
-                        it.name()
-                    ),
-                ));
+                out.held.push((id.clone(), format!("{army} is in a group whose plan stands: no {} of its divisions", it.name())));
                 continue;
             }
             if let Intent::Transfer { into } = &it {
@@ -973,10 +816,7 @@ pub fn control_with(
                     continue;
                 }
             }
-            groups
-                .entry((army.clone(), it.clone()))
-                .or_default()
-                .push(id.clone());
+            groups.entry((army.clone(), it.clone())).or_default().push(id.clone());
         }
     }
     for ((army, it), mut divs) in groups {
@@ -1027,14 +867,7 @@ pub fn control_with(
             // the ledger is per division: a chunk goes when any of its divisions may go
             let may: Vec<&String> = chunk
                 .iter()
-                .filter(|d| {
-                    ledger.may_send(
-                        &format!("division:{d}|{kind}|{target}"),
-                        &cause,
-                        hour,
-                        p.settle_hours,
-                    )
-                })
+                .filter(|d| ledger.may_send(&format!("division:{d}|{kind}|{target}"), &cause, hour, p.settle_hours))
                 .collect();
             if may.is_empty() {
                 ledger.suppressed += chunk.len() as u64;
@@ -1085,23 +918,12 @@ pub fn control_with(
         }
         // an army of a group with a front executes or stops by its group's plan, never by its own
         // order (a live bed stopped and executed group armies one by one beside the group plan)
-        if p.never_stop.contains(&army.name)
-            || army.group.as_ref().is_some_and(|g| {
-                w.groups
-                    .iter()
-                    .any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))
-            })
-        {
+        if p.never_stop.contains(&army.name) || army.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))) {
             continue;
         }
         // once per plan: the key names the army's newest plan order (a new line is a new plan);
         // the army's executing flag in the armies read judges it
-        let plan_id = army
-            .orders
-            .iter()
-            .flat_map(|o| std::iter::once(o.id).chain(o.children.iter().map(|c| c.id)))
-            .max()
-            .unwrap_or(0);
+        let plan_id = army.orders.iter().flat_map(|o| std::iter::once(o.id).chain(o.children.iter().map(|c| c.id))).max().unwrap_or(0);
         if let Some((want, why)) = armies_want.get(&army.name) {
             if *want != army.executing {
                 let key = format!("army:{}|execute|{want}|plan:{plan_id}", army.name);
@@ -1137,32 +959,15 @@ pub fn control_with(
         if p.never_stop.contains(&army.name) {
             continue;
         }
-        let segs: BTreeSet<usize> = army
-            .divs
-            .iter()
-            .filter_map(|i| m.div_segment.get(i).copied())
-            .collect();
-        let war: Vec<usize> = segs
-            .into_iter()
-            .filter(|s| m.segments[*s].relation == super::front::Relation::War)
-            .collect();
+        let segs: BTreeSet<usize> = army.divs.iter().filter_map(|i| m.div_segment.get(i).copied()).collect();
+        let war: Vec<usize> = segs.into_iter().filter(|s| m.segments[*s].relation == super::front::Relation::War).collect();
         if war.is_empty() {
             continue;
         }
         let odds = war.iter().map(|s| m.segments[*s].attack.p).sum::<f64>() / war.len() as f64;
-        let supply = war
-            .iter()
-            .filter_map(|s| m.segments[*s].own_supply)
-            .fold(1.0, f64::min);
-        let attacking = army
-            .divs
-            .iter()
-            .any(|i| matches!(a.task.get(&w.divs[*i].id), Some(Task::Attack(_))));
-        let was = ledger
-            .executing
-            .get(&army.name)
-            .copied()
-            .unwrap_or(army.executing);
+        let supply = war.iter().filter_map(|s| m.segments[*s].own_supply).fold(1.0, f64::min);
+        let attacking = army.divs.iter().any(|i| matches!(a.task.get(&w.divs[*i].id), Some(Task::Attack(_))));
+        let was = ledger.executing.get(&army.name).copied().unwrap_or(army.executing);
         let want = if !attacking {
             was
         } else if was {
@@ -1172,12 +977,7 @@ pub fn control_with(
         };
         if want != army.executing {
             let key = format!("army:{}|execute|{want}|plan:{plan_id}", army.name);
-            let cause = format!(
-                "odds {:.2} supply {:.2} on {} segments",
-                odds,
-                supply,
-                war.len()
-            );
+            let cause = format!("odds {:.2} supply {:.2} on {} segments", odds, supply, war.len());
             let cause_key = format!("execute:{want}:{}", (odds * 10.0).round());
             if ledger.may_send_judged_by_world(&key, &cause_key, hour, p.settle_hours) {
                 let id = format!("u:{hour}:{:016x}", fxhash(&key));
@@ -1284,31 +1084,13 @@ mod tests {
         let fp = FrontParams::default();
         let gr = GroundRules::vanilla();
         let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
-        let a = allocate(
-            &w,
-            &m,
-            &fp,
-            &gr,
-            &AllocParams::default(),
-            &BTreeMap::new(),
-            None,
-            1,
-        );
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 1);
         Run { w, m, a }
     }
 
     fn go(r: &Run, ops: &OpIntents, ledger: &mut Ledger, hour: GameHour) -> Control {
         let mut hops = Hops::new(&r.w);
-        control(
-            &r.w,
-            &r.m,
-            &r.a,
-            ops,
-            &ControlParams::default(),
-            ledger,
-            &mut hops,
-            hour,
-        )
+        control(&r.w, &r.m, &r.a, ops, &ControlParams::default(), ledger, &mut hops, hour)
     }
 
     #[test]
@@ -1321,18 +1103,11 @@ mod tests {
         let r = setup(w);
         let mut l = Ledger::default();
         let c = go(&r, &OpIntents::new(), &mut l, 10);
-        let moves: Vec<_> = c
-            .orders
-            .iter()
-            .filter(|o| o.tool == "hoi4_army_move" && o.args["hold"] == true && !o.id.is_empty())
-            .collect();
+        let moves: Vec<_> = c.orders.iter().filter(|o| o.tool == "hoi4_army_move" && o.args["hold"] == true && !o.id.is_empty()).collect();
         // only reserve posts may move, never a line division
         for o in &moves {
             for d in o.args["divisions"].as_array().unwrap() {
-                assert!(
-                    matches!(r.a.task[d.as_str().unwrap()], Task::Reserve(_)),
-                    "{o:?}"
-                );
+                assert!(matches!(r.a.task[d.as_str().unwrap()], Task::Reserve(_)), "{o:?}");
             }
         }
         assert!(c.orders.iter().all(|o| o.tool != "hoi4_army_detach"));
@@ -1369,22 +1144,12 @@ mod tests {
         let mut l = Ledger::default();
         let c = go(&r, &OpIntents::new(), &mut l, 10);
         assert!(matches!(c.intents[&id], Intent::Withdraw { .. }));
-        let w1: Vec<_> = c
-            .orders
-            .iter()
-            .filter(|o| {
-                o.args["divisions"]
-                    .as_array()
-                    .is_some_and(|a| a.contains(&json!(id)))
-            })
-            .collect();
+        let w1: Vec<_> = c.orders.iter().filter(|o| o.args["divisions"].as_array().is_some_and(|a| a.contains(&json!(id)))).collect();
         assert_eq!(w1.len(), 1);
         assert_eq!(w1[0].tool, "hoi4_army_move");
         // the next hour, nothing changed in the game yet: nothing again (pending)
         let c2 = go(&r, &OpIntents::new(), &mut l, 11);
-        assert!(c2.orders.iter().all(|o| !o.args["divisions"]
-            .as_array()
-            .is_some_and(|a| a.contains(&json!(id)))));
+        assert!(c2.orders.iter().all(|o| !o.args["divisions"].as_array().is_some_and(|a| a.contains(&json!(id)))));
         assert_eq!(c2.intents[&id], Intent::Recover);
         // recovered: back onto its plan order
         let mut w2 = r.w.clone();
@@ -1392,22 +1157,10 @@ mod tests {
         w2.divs[0].in_combat = false;
         w2.divs[0].plan_order = Some(0);
         w2.battles.clear();
-        let r2 = Run {
-            w: w2,
-            m: r.m.clone(),
-            a: r.a.clone(),
-        };
+        let r2 = Run { w: w2, m: r.m.clone(), a: r.a.clone() };
         let c3 = go(&r2, &OpIntents::new(), &mut l, 40);
-        assert!(
-            matches!(c3.intents[&id], Intent::Rejoin { .. }),
-            "{:?}",
-            c3.intents[&id]
-        );
-        assert!(c3.orders.iter().any(|o| o.tool == "hoi4_army_plan"
-            && o.args["assign"]["divisions"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(id))));
+        assert!(matches!(c3.intents[&id], Intent::Rejoin { .. }), "{:?}", c3.intents[&id]);
+        assert!(c3.orders.iter().any(|o| o.tool == "hoi4_army_plan" && o.args["assign"]["divisions"].as_array().unwrap().contains(&json!(id))));
     }
 
     #[test]
@@ -1415,12 +1168,7 @@ mod tests {
         let r = setup(breaking_world());
         let mut l = Ledger::default();
         let c = go(&r, &OpIntents::new(), &mut l, 10);
-        let o = c
-            .orders
-            .iter()
-            .find(|o| o.tool == "hoi4_army_move")
-            .unwrap()
-            .clone();
+        let o = c.orders.iter().find(|o| o.tool == "hoi4_army_move").unwrap().clone();
         l.absorb(&[Outcome {
             id: o.id.clone(),
             result: OutcomeResult::Refused("action_not_applied".into()),
@@ -1437,25 +1185,13 @@ mod tests {
     fn an_operation_intent_overrides_and_groups_into_one_order() {
         let r = setup(synth::line(3, 30, 2.0));
         let mut ops = OpIntents::new();
-        let a0: Vec<String> = r.w.armies[0]
-            .divs
-            .iter()
-            .take(5)
-            .map(|i| r.w.divs[*i].id.clone())
-            .collect();
+        let a0: Vec<String> = r.w.armies[0].divs.iter().take(5).map(|i| r.w.divs[*i].id.clone()).collect();
         for d in &a0 {
-            ops.insert(
-                d.clone(),
-                (Intent::Close { to: 1010 }, "pocket:x:neck".into()),
-            );
+            ops.insert(d.clone(), (Intent::Close { to: 1010 }, "pocket:x:neck".into()));
         }
         let mut l = Ledger::default();
         let c = go(&r, &ops, &mut l, 5);
-        let close: Vec<_> = c
-            .orders
-            .iter()
-            .filter(|o| o.args["province_id"] == 1010)
-            .collect();
+        let close: Vec<_> = c.orders.iter().filter(|o| o.args["province_id"] == 1010).collect();
         assert_eq!(close.len(), 1);
         assert_eq!(close[0].args["divisions"].as_array().unwrap().len(), 5);
         assert_eq!(close[0].cause, "pocket:x:neck");
@@ -1467,38 +1203,18 @@ mod tests {
         let r = setup(breaking_world());
         let guard = r.w.divs[5].id.clone();
         let mut ops = OpIntents::new();
-        ops.insert(
-            guard.clone(),
-            (Intent::Guard { at: 22 }, "port:22:threat".into()),
-        );
+        ops.insert(guard.clone(), (Intent::Guard { at: 22 }, "port:22:threat".into()));
         let mut l = Ledger::default();
         let mut guard_orders = 0;
         for h in 0..(6 * 24) {
             let c = go(&r, &ops, &mut l, h);
-            guard_orders += c
-                .orders
-                .iter()
-                .filter(|o| {
-                    o.args["divisions"]
-                        .as_array()
-                        .is_some_and(|a| a.contains(&json!(guard)))
-                })
-                .count();
+            guard_orders += c.orders.iter().filter(|o| o.args["divisions"].as_array().is_some_and(|a| a.contains(&json!(guard)))).count();
             if h == 0 {
                 // the same hour the breaking division is still pulled out
-                assert!(c.orders.iter().any(|o| o.args["divisions"]
-                    .as_array()
-                    .is_some_and(|a| a.contains(&json!(r.w.divs[0].id)))));
+                assert!(c.orders.iter().any(|o| o.args["divisions"].as_array().is_some_and(|a| a.contains(&json!(r.w.divs[0].id)))));
             }
             // the game takes the order: applied
-            let ids: Vec<Outcome> = c
-                .orders
-                .iter()
-                .map(|o| Outcome {
-                    id: o.id.clone(),
-                    result: OutcomeResult::Pending,
-                })
-                .collect();
+            let ids: Vec<Outcome> = c.orders.iter().map(|o| Outcome { id: o.id.clone(), result: OutcomeResult::Pending }).collect();
             l.absorb(&ids);
         }
         assert_eq!(guard_orders, 1);

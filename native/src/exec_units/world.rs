@@ -113,17 +113,9 @@ impl StateInfo {
     /// when the read gives them; else the state's whole points unless we control it).
     pub fn vp_to_take(&self, us: Option<&str>) -> f64 {
         if self.vp_rows.is_empty() {
-            return if us.is_some() && self.controller.as_deref() == us {
-                0.0
-            } else {
-                self.vp
-            };
+            return if us.is_some() && self.controller.as_deref() == us { 0.0 } else { self.vp };
         }
-        self.vp_rows
-            .iter()
-            .filter(|(c, _, _)| us.is_none() || c.as_deref() != us)
-            .map(|(_, v, _)| v)
-            .sum()
+        self.vp_rows.iter().filter(|(c, _, _)| us.is_none() || c.as_deref() != us).map(|(_, v, _)| v).sum()
     }
 
     /// As `vp_to_take`, less the provinces on `line` (our front's line holds them: the game draws
@@ -132,13 +124,7 @@ impl StateInfo {
         if self.vp_rows.is_empty() || self.vp_rows.iter().any(|r| r.2.is_none()) {
             return self.vp_to_take(us);
         }
-        self.vp_rows
-            .iter()
-            .filter(|(c, _, p)| {
-                (us.is_none() || c.as_deref() != us) && p.is_some_and(|p| !line.contains(&p))
-            })
-            .map(|(_, v, _)| v)
-            .sum()
+        self.vp_rows.iter().filter(|(c, _, p)| (us.is_none() || c.as_deref() != us) && p.is_some_and(|p| !line.contains(&p))).map(|(_, v, _)| v).sum()
     }
 }
 
@@ -252,10 +238,7 @@ impl TemplateBook {
                         width: v["width"].as_f64().unwrap_or(20.0),
                         paratroopers: v["paratroopers"].as_bool().unwrap_or(false),
                         marines: v["marines"].as_bool().unwrap_or(false),
-                        speed: v["speed"]
-                            .as_f64()
-                            .or(v["maximum_speed"].as_f64())
-                            .filter(|x| *x > 0.0),
+                        speed: v["speed"].as_f64().or(v["maximum_speed"].as_f64()).filter(|x| *x > 0.0),
                         hardness: v["hardness"].as_f64(),
                     },
                 );
@@ -394,14 +377,7 @@ fn plan_order_of(v: &Value, kind: &str) -> PlanOrder {
             .map(|a| a.iter().map(|o| plan_order_of(o, "offensive")).collect())
             .unwrap_or_default(),
         on_line: line["divisions_on_line"].as_u64().map(|n| n as u32),
-        division_ids: v["division_ids"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|d| d.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        division_ids: v["division_ids"].as_array().map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_string)).collect()).unwrap_or_default(),
         target_provinces: target["provinces"].as_u64().unwrap_or(0) as u32,
     }
 }
@@ -433,16 +409,12 @@ impl World {
             ..Default::default()
         };
         if let Some(clock) = pic.body("clock") {
-            w.player = clock["player"]
-                .as_str()
-                .or(clock["tag"].as_str())
-                .map(str::to_string);
+            w.player = clock["player"].as_str().or(clock["tag"].as_str()).map(str::to_string);
         }
         match pic.body("armies") {
             Some(a) => w.read_armies(a),
             None => {
-                w.unread
-                    .insert("armies".into(), "section absent or in error".into());
+                w.unread.insert("armies".into(), "section absent or in error".into());
             }
         }
         // per-division rows: the snapshot's `divisions` section (one row per own division, built
@@ -452,32 +424,19 @@ impl World {
             .filter(|d| d["divisions"].is_array())
             .cloned()
             .map(|b| (b, false))
-            .or_else(|| {
-                pic.extra_of("hoi4_army_state")
-                    .next()
-                    .cloned()
-                    .map(|b| (b, true))
-            })
-            .or_else(|| {
-                pic.extra_of("hoi4_supply")
-                    .next()
-                    .cloned()
-                    .map(|b| (b, false))
-            });
+            .or_else(|| pic.extra_of("hoi4_army_state").next().cloned().map(|b| (b, true)))
+            .or_else(|| pic.extra_of("hoi4_supply").next().cloned().map(|b| (b, false)));
         match rows {
             Some((b, module)) => w.read_division_rows(&b, module, book),
             None => {
-                w.unread.insert(
-                    "divisions".into(),
-                    "no hoi4_supply {} or hoi4_army_state {} read".into(),
-                );
+                w.unread
+                    .insert("divisions".into(), "no hoi4_supply {} or hoi4_army_state {} read".into());
             }
         }
         match pic.body("wars") {
             Some(b) => w.read_wars(b),
             None => {
-                w.unread
-                    .insert("wars".into(), "section absent or in error".into());
+                w.unread.insert("wars".into(), "section absent or in error".into());
             }
         }
         if let Some(b) = pic.body("battles") {
@@ -492,13 +451,10 @@ impl World {
         }
         for e in pic.extra_of("enemy_estimate") {
             for r in e["segments"].as_array().into_iter().flatten() {
-                let (Some(k), Some(x)) = (r["key"].as_str(), r["expected"].as_f64()) else {
-                    continue;
-                };
+                let (Some(k), Some(x)) = (r["key"].as_str(), r["expected"].as_f64()) else { continue };
                 let worst = r["worst"].as_f64().unwrap_or(x).max(x);
                 let horizon = r["horizon_h"].as_i64().unwrap_or(7 * 24);
-                w.seg_threat
-                    .insert(k.to_string(), (x.max(0.0), worst.max(0.0), horizon));
+                w.seg_threat.insert(k.to_string(), (x.max(0.0), worst.max(0.0), horizon));
             }
             for r in e["coasts"].as_array().into_iter().flatten() {
                 if let Some(s) = u32_of(&r["own_state"]) {
@@ -509,9 +465,7 @@ impl World {
                 }
             }
             for r in e["states"].as_array().into_iter().flatten() {
-                if let (Some(s), Some(x)) =
-                    (u32_of(&r["state_id"]), r["expected_divisions"].as_f64())
-                {
+                if let (Some(s), Some(x)) = (u32_of(&r["state_id"]), r["expected_divisions"].as_f64()) {
                     w.threat.insert(s, x.max(0.0));
                 }
             }
@@ -545,16 +499,10 @@ impl World {
             }
             let mut army = Army {
                 name: name.clone(),
-                group: row["army_group"]
-                    .as_str()
-                    .or(row["group"].as_str())
-                    .map(str::to_string),
+                group: row["army_group"].as_str().or(row["group"].as_str()).map(str::to_string),
                 commander: row["commander"].as_str().map(str::to_string),
                 limit: row["division_limit"].as_u64().unwrap_or(24) as u32,
-                executing: row["plan_executing"]
-                    .as_bool()
-                    .or(row["executing"].as_bool())
-                    .unwrap_or(false),
+                executing: row["plan_executing"].as_bool().or(row["executing"].as_bool()).unwrap_or(false),
                 main_state: u32_of(&row["main_state"]),
                 planning: row["planning"]["mean"].as_f64().unwrap_or(0.0),
                 orders: row["plan"]
@@ -647,34 +595,19 @@ impl World {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|a| {
-                Some((
-                    a["id"].as_str()?.to_string(),
-                    a["name"].as_str()?.to_string(),
-                ))
-            })
+            .filter_map(|a| Some((a["id"].as_str()?.to_string(), a["name"].as_str()?.to_string())))
             .collect();
         for row in b["divisions"].as_array().into_iter().flatten() {
-            let Some(id) = row["id"].as_str() else {
-                continue;
-            };
+            let Some(id) = row["id"].as_str() else { continue };
             let i = self.add_div(id);
-            let army = row["army"]
-                .as_str()
-                .map(|a| army_names.get(a).cloned().unwrap_or_else(|| a.to_string()));
+            let army = row["army"].as_str().map(|a| army_names.get(a).cloned().unwrap_or_else(|| a.to_string()));
             let d = &mut self.divs[i];
             if d.army.is_none() {
                 d.army = army;
             }
             d.province = u32_of(&row["province_id"]).or_else(|| u32_of(&row["province"]));
             d.state = u32_of(&row["state_id"]).or_else(|| u32_of(&row["state"]));
-            d.org = ratio(
-                row,
-                "organisation",
-                "organisation_ratio",
-                "organisation_max_template",
-            )
-            .unwrap_or(1.0);
+            d.org = ratio(row, "organisation", "organisation_ratio", "organisation_max_template").unwrap_or(1.0);
             d.strength = ratio(row, "strength", "hp_percent", "hp_max").unwrap_or(1.0);
             d.supply = row["supply_ratio"]
                 .as_f64()
@@ -732,10 +665,7 @@ impl World {
         }
         for w in wars["wars"].as_array().into_iter().flatten() {
             if let Some(t) = tag_of(&w["enemy"]) {
-                if let (Some(p), Some(l)) = (
-                    w["enemy_surrender_progress"].as_f64(),
-                    w["enemy_surrender_progress_limit"].as_f64(),
-                ) {
+                if let (Some(p), Some(l)) = (w["enemy_surrender_progress"].as_f64(), w["enemy_surrender_progress_limit"].as_f64()) {
                     self.surrender.insert(t.clone(), (p, l));
                 }
                 self.enemies.insert(t);
@@ -749,12 +679,7 @@ impl World {
         // A CAPITULATED ENEMY IS NO LONGER FOUGHT (a live campaign: the first enemy capitulated
         // and stayed in the enemies list, so its operation restarted three times against nothing,
         // its border kept a front and its fallbacks, and the next front got nothing for months)
-        for t in wars["capitulated"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(tag_of)
-        {
+        for t in wars["capitulated"].as_array().into_iter().flatten().filter_map(tag_of) {
             self.capitulated.insert(t);
         }
         for w in wars["wars"].as_array().into_iter().flatten() {
@@ -765,16 +690,8 @@ impl World {
             }
         }
         for pe in [&wars["per_enemy"], &b["per_enemy"]] {
-            let rows = pe
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| Some((tag_of(&r["enemy"])?, r)));
-            let keyed = pe
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(t, r)| (t.clone(), r));
+            let rows = pe.as_array().into_iter().flatten().filter_map(|r| Some((tag_of(&r["enemy"])?, r)));
+            let keyed = pe.as_object().into_iter().flatten().map(|(t, r)| (t.clone(), r));
             for (t, r) in rows.chain(keyed) {
                 if r["capitulated"] == json!(true) {
                     self.capitulated.insert(t);
@@ -807,8 +724,7 @@ impl World {
                 }
             }
             self.borders.push(Border {
-                hostile: row["hostile"].as_bool().unwrap_or(false)
-                    && !self.capitulated.contains(&tag),
+                hostile: row["hostile"].as_bool().unwrap_or(false) && !self.capitulated.contains(&tag),
                 their_divs: row["hostile_divisions_in_border_states"]
                     .as_f64()
                     .or_else(|| row["neighbour_divisions_in_border_states"].as_f64()),
@@ -817,19 +733,10 @@ impl World {
                 their_states: theirs,
             });
         }
-        for row in b["enemy_held_adjacent_states"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let Some(id) = u32_of(&row["state_id"]) else {
-                continue;
-            };
+        for row in b["enemy_held_adjacent_states"].as_array().into_iter().flatten() {
+            let Some(id) = u32_of(&row["state_id"]) else { continue };
             let s = self.state_mut(id);
-            s.controller = row["controller"]
-                .as_str()
-                .map(str::to_string)
-                .or(s.controller.take());
+            s.controller = row["controller"].as_str().map(str::to_string).or(s.controller.take());
             s.owner = row["owner"].as_str().map(str::to_string);
             s.name = row["name"].as_str().unwrap_or("").to_string();
             s.enemy_divs = row["enemy_divisions"].as_f64().or(s.enemy_divs);
@@ -848,9 +755,7 @@ impl World {
         }
         for key in ["threatened_own_states", "occupied_own_states"] {
             for row in b[key].as_array().into_iter().flatten() {
-                let Some(id) = u32_of(&row["state_id"]) else {
-                    continue;
-                };
+                let Some(id) = u32_of(&row["state_id"]) else { continue };
                 let s = self.state_mut(id);
                 s.name = row["name"].as_str().unwrap_or("").to_string();
                 s.owner = row["owner"].as_str().map(str::to_string).or(player.clone());
@@ -877,19 +782,12 @@ impl World {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|d| {
-                        Some((
-                            d["id"].as_str()?.to_string(),
-                            d["org"].as_f64().unwrap_or(0.0),
-                        ))
-                    })
+                    .filter_map(|d| Some((d["id"].as_str()?.to_string(), d["org"].as_f64().unwrap_or(0.0))))
                     .collect(),
                 org_mean: s["org_engaged_mean"].as_f64(),
                 // the recent loss rate (the last two reads) before the battle's average: a battle
                 // turning shows in it first (hoi4_battles hours_until_broken_recent)
-                hours_until_broken: s["hours_until_broken_recent"]
-                    .as_f64()
-                    .or(s["hours_until_broken"].as_f64()),
+                hours_until_broken: s["hours_until_broken_recent"].as_f64().or(s["hours_until_broken"].as_f64()),
                 engaged: s["engaged"].as_u64().unwrap_or(0) as u32,
                 reserve: s["reserve"].as_u64().unwrap_or(0) as u32,
             };
@@ -921,68 +819,34 @@ impl World {
 
     /// State rows of `hoi4_states` (a country query): centre (x, z) and infrastructure level.
     pub fn read_states(&mut self, b: &Value) {
-        let rows = b["states"]
-            .as_array()
-            .or_else(|| b["rows"].as_array())
-            .or_else(|| b.as_array());
+        let rows = b["states"].as_array().or_else(|| b["rows"].as_array()).or_else(|| b.as_array());
         for r in rows.into_iter().flatten() {
-            let Some(s) = u32_of(&r["state_id"]).or_else(|| u32_of(&r["id"])) else {
-                continue;
-            };
+            let Some(s) = u32_of(&r["state_id"]).or_else(|| u32_of(&r["id"])) else { continue };
             if let (Some(x), Some(z)) = (r["x"].as_f64(), r["z"].as_f64()) {
                 self.state_centre.insert(s, (x, z));
             }
-            if let Some(i) = r["buildings"]["infrastructure"]
-                .as_f64()
-                .or_else(|| r["infrastructure"].as_f64())
-            {
+            if let Some(i) = r["buildings"]["infrastructure"].as_f64().or_else(|| r["infrastructure"].as_f64()) {
                 self.state_infra.insert(s, i);
             }
             // victory points (a number, or [{province, value, controller}]) and who holds the state
             // (a live bed: the rows are {province, victory_points, controller} and the state's sum
             // is victory_points_total; read as 0, Warsaw was no objective and every line aimed at
             // border states)
-            let vp = r["victory_points_total"]
-                .as_f64()
-                .or_else(|| r["victory_points"].as_f64())
-                .or_else(|| {
-                    r["victory_points"].as_array().map(|a| {
-                        a.iter()
-                            .filter_map(|v| {
-                                v["value"]
-                                    .as_f64()
-                                    .or_else(|| v["victory_points"].as_f64())
-                                    .or(v.as_f64())
-                            })
-                            .sum()
-                    })
-                });
-            let owner = r["owner"]
-                .as_str()
-                .or(r["owner"]["tag"].as_str())
-                .map(str::to_string);
-            let controller = r["controller"]
-                .as_str()
-                .or(r["controller"]["tag"].as_str())
-                .map(str::to_string);
+            let vp = r["victory_points_total"].as_f64().or_else(|| r["victory_points"].as_f64()).or_else(|| {
+                r["victory_points"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v["value"].as_f64().or_else(|| v["victory_points"].as_f64()).or(v.as_f64())).sum())
+            });
+            let owner = r["owner"].as_str().or(r["owner"]["tag"].as_str()).map(str::to_string);
+            let controller = r["controller"].as_str().or(r["controller"]["tag"].as_str()).map(str::to_string);
             if vp.is_some() || owner.is_some() || controller.is_some() {
                 let st = self.state_mut(s);
                 if let Some(v) = vp {
                     st.vp = st.vp.max(v);
                 }
-                let rows: Vec<(Option<String>, f64, Option<ProvId>)> = r["victory_points"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| {
-                        Some((
-                            v["controller"].as_str().map(str::to_string),
-                            v["victory_points"]
-                                .as_f64()
-                                .or_else(|| v["value"].as_f64())?,
-                            v["province"].as_u64().map(|p| p as ProvId),
-                        ))
-                    })
+                let rows: Vec<(Option<String>, f64, Option<ProvId>)> = r["victory_points"].as_array().into_iter().flatten()
+                    .filter_map(|v| Some((v["controller"].as_str().map(str::to_string), v["victory_points"].as_f64().or_else(|| v["value"].as_f64())?,
+                        v["province"].as_u64().map(|p| p as ProvId))))
                     .collect();
                 if !rows.is_empty() {
                     st.vp_rows = rows;
@@ -1004,20 +868,13 @@ impl World {
 
     fn read_graph(&mut self, g: &Value) {
         for p in g["provinces"].as_array().into_iter().flatten() {
-            let Some(id) = u32_of(&p["province"]) else {
-                continue;
-            };
+            let Some(id) = u32_of(&p["province"]) else { continue };
             let state = u32_of(&p["state_id"]).unwrap_or(0);
             let rivers: HashMap<u32, f64> = p["borders"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|b| {
-                    Some((
-                        u32_of(&b["province"])?,
-                        b["river_attack_penalty"].as_f64().unwrap_or(0.0),
-                    ))
-                })
+                .filter_map(|b| Some((u32_of(&b["province"])?, b["river_attack_penalty"].as_f64().unwrap_or(0.0))))
                 .collect();
             let neighbours = p["neighbours"]
                 .as_array()
@@ -1028,11 +885,7 @@ impl World {
                 .collect();
             let forts = p["forts_in_history"]
                 .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|f| f["level"].as_f64().or(f.as_f64()))
-                        .fold(0.0, f64::max)
-                })
+                .map(|a| a.iter().filter_map(|f| f["level"].as_f64().or(f.as_f64())).fold(0.0, f64::max))
                 .unwrap_or(0.0);
             self.provs.insert(
                 id,
@@ -1081,24 +934,15 @@ impl World {
     }
 
     pub fn is_own(&self, s: StateId) -> bool {
-        match (
-            self.states.get(&s).and_then(|x| x.controller.as_deref()),
-            self.player.as_deref(),
-        ) {
+        match (self.states.get(&s).and_then(|x| x.controller.as_deref()), self.player.as_deref()) {
             (Some(c), Some(p)) => c == p || c.is_empty(),
-            (Some(c), None) => {
-                c.is_empty()
-                    || !self.hostile.contains(c) && !self.borders.iter().any(|b| b.tag == c)
-            }
+            (Some(c), None) => c.is_empty() || !self.hostile.contains(c) && !self.borders.iter().any(|b| b.tag == c),
             _ => false,
         }
     }
 
     pub fn controller(&self, s: StateId) -> Option<&str> {
-        self.states
-            .get(&s)
-            .and_then(|x| x.controller.as_deref())
-            .filter(|c| !c.is_empty())
+        self.states.get(&s).and_then(|x| x.controller.as_deref()).filter(|c| !c.is_empty())
     }
 
     /// Own divisions per state (from division rows, else the armies' state counts).
@@ -1127,11 +971,7 @@ impl World {
 
     /// The army a division belongs to.
     pub fn army_of(&self, div: usize) -> Option<&Army> {
-        self.divs[div]
-            .army
-            .as_ref()
-            .and_then(|a| self.army_index.get(a))
-            .map(|i| &self.armies[*i])
+        self.divs[div].army.as_ref().and_then(|a| self.army_index.get(a)).map(|i| &self.armies[*i])
     }
 
     /// Summary for logs and the live feed.
@@ -1150,24 +990,15 @@ mod tests {
     fn ratio_reads_pairs_shares_and_points() {
         assert_eq!(ratio(&json!({"o": [30.0, 60.0]}), "o", "r", "m"), Some(0.5));
         assert_eq!(ratio(&json!({"r": 0.4}), "o", "r", "m"), Some(0.4));
-        assert_eq!(
-            ratio(&json!({"o": 30.0, "m": 60.0}), "o", "r", "m"),
-            Some(0.5)
-        );
+        assert_eq!(ratio(&json!({"o": 30.0, "m": 60.0}), "o", "r", "m"), Some(0.5));
         assert_eq!(ratio(&json!({"o": 0.9}), "o", "r", "m"), Some(0.9));
         assert_eq!(ratio(&json!({"o": 45.0}), "o", "r", "m"), None);
     }
 
     #[test]
     fn fast_by_equipment_needs_a_held_motor_archetype() {
-        assert!(fast_by_equipment(
-            &json!({"equipment": [{"archetype": "medium_tank_chassis", "have": 10.0}]})
-        ));
-        assert!(!fast_by_equipment(
-            &json!({"equipment": [{"archetype": "infantry_equipment", "have": 10.0}]})
-        ));
-        assert!(!fast_by_equipment(
-            &json!({"equipment": [{"archetype": "motorized_equipment", "have": 0.0}]})
-        ));
+        assert!(fast_by_equipment(&json!({"equipment": [{"archetype": "medium_tank_chassis", "have": 10.0}]})));
+        assert!(!fast_by_equipment(&json!({"equipment": [{"archetype": "infantry_equipment", "have": 10.0}]})));
+        assert!(!fast_by_equipment(&json!({"equipment": [{"archetype": "motorized_equipment", "have": 0.0}]})));
     }
 }

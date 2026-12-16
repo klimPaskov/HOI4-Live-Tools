@@ -25,11 +25,7 @@ fn div(id: String, army: Option<String>, state: u32, province: u32) -> Div {
 
 /// Own states with division counts, their states (state, tag, enemy seen), adjacencies.
 /// Tags starting with 'N' are at peace; every other tag is at war with us. No map provinces.
-pub fn two_borders(
-    own: &[(u32, usize)],
-    theirs: &[(u32, &str, Option<f64>)],
-    adj: &[(u32, u32)],
-) -> World {
+pub fn two_borders(own: &[(u32, usize)], theirs: &[(u32, &str, Option<f64>)], adj: &[(u32, u32)]) -> World {
     let mut w = World {
         player: Some(PLAYER.into()),
         ..Default::default()
@@ -51,8 +47,7 @@ pub fn two_borders(
         );
         for k in 0..*n {
             let i = w.divs.len();
-            w.divs
-                .push(div(format!("d{s}-{k}"), Some("A0".into()), *s, *s * 100));
+            w.divs.push(div(format!("d{s}-{k}"), Some("A0".into()), *s, *s * 100));
             w.div_index.insert(w.divs[i].id.clone(), i);
             army.divs.push(i);
         }
@@ -147,11 +142,7 @@ pub fn line(pairs: u32, divisions: usize, enemy_per_state: f64) -> World {
                 Prov {
                     id: ep,
                     state: e,
-                    terrain: if k % 4 == 0 {
-                        "forest".into()
-                    } else {
-                        "plains".into()
-                    },
+                    terrain: if k % 4 == 0 { "forest".into() } else { "plains".into() },
                     neighbours: en,
                     forts: if k % 6 == 0 { 1.0 } else { 0.0 },
                     ..Default::default()
@@ -180,9 +171,7 @@ pub fn line(pairs: u32, divisions: usize, enemy_per_state: f64) -> World {
             name: format!("G{g}"),
             marshal: Some(format!("M{g}")),
             limit: 5,
-            armies: (g * 5..(g * 5 + 5).min(n_armies))
-                .map(|a| format!("A{a}"))
-                .collect(),
+            armies: (g * 5..(g * 5 + 5).min(n_armies)).map(|a| format!("A{a}")).collect(),
             orders: Vec::new(),
         });
     }
@@ -190,12 +179,7 @@ pub fn line(pairs: u32, divisions: usize, enemy_per_state: f64) -> World {
         let a = i / 24;
         // armies hold neighbouring pieces of the line
         let o = 1 + ((i as u32 * pairs) / divisions.max(1) as u32).min(pairs - 1);
-        let mut d = div(
-            format!("d{i}"),
-            Some(format!("A{a}")),
-            o,
-            o * 10 + (i as u32 % 3),
-        );
+        let mut d = div(format!("d{i}"), Some(format!("A{a}")), o, o * 10 + (i as u32 % 3));
         d.fast = i % 9 == 0;
         d.org = 0.4 + 0.6 * ((i * 37 % 100) as f64 / 100.0);
         d.supply = 0.5 + 0.5 * ((i * 53 % 100) as f64 / 100.0);
@@ -233,10 +217,8 @@ pub fn line_picture(pairs: u32, divisions: usize, enemy_per_state: f64) -> Pictu
         if k + 1 < pairs {
             own.push(o + 1);
         }
-        held.push(
-            json!({"state_id": e, "controller": "E", "owner": "E", "name": format!("S{e}"),
-                         "enemy_divisions": enemy_per_state, "adjacent_own_states": own}),
-        );
+        held.push(json!({"state_id": e, "controller": "E", "owner": "E", "name": format!("S{e}"),
+                         "enemy_divisions": enemy_per_state, "adjacent_own_states": own}));
     }
     let wars = json!({"wars": {"enemies": ["E"], "wars": [{"enemy": {"tag": "E"}}]},
                       "hostile_tags": [{"tag": "E"}], "borders": [],
@@ -265,20 +247,13 @@ pub fn line_picture(pairs: u32, divisions: usize, enemy_per_state: f64) -> Pictu
         1000,
         &[
             ("clock", json!({"player": PLAYER})),
-            (
-                "armies",
-                json!({"armies": armies, "army_groups": groups, "unassigned": []}),
-            ),
+            ("armies", json!({"armies": armies, "army_groups": groups, "unassigned": []})),
             ("wars", wars),
             ("battles", json!({"list": []})),
         ],
         &[
             ("hoi4_supply", json!({}), json!({"divisions": rows})),
-            (
-                "hoi4_province_graph",
-                json!({"all": true}),
-                json!({"provinces": provinces}),
-            ),
+            ("hoi4_province_graph", json!({"all": true}), json!({"provinces": provinces})),
         ],
     )
 }
