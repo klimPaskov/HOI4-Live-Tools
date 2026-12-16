@@ -93,6 +93,7 @@ pub fn unassigned_sided(w: &World, p: &LayoutParams, unsettled: usize, created_t
     let mut creates = 0usize;
     let mut out = Vec::new();
     let mut joined: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut took: std::collections::BTreeMap<String, Side> = std::collections::BTreeMap::new();
     for (state, n) in states {
         let side = sides.get(&state).copied().unwrap_or(Side::Interior);
         if w.armies.iter().any(|a| a.states.contains_key(&state) && !a.divs.is_empty()) {
@@ -106,11 +107,16 @@ pub fn unassigned_sided(w: &World, p: &LayoutParams, unsettled: usize, created_t
                 .armies
                 .iter()
                 .filter(|a| !a.divs.is_empty())
-                .filter(|a| sides_join(side, army_side(w, a, sides)))
+                // (an interior army takes the side of the first border state it is given this pass:
+                // a war bed's army formed behind the line took a Polish and a French state at once)
+                .filter(|a| sides_join(side, *took.get(&a.name).unwrap_or(&army_side(w, a, sides))))
                 .map(|a| (a, cap(a).saturating_sub(a.divs.len() + *joined.get(&a.name).unwrap_or(&0))))
                 .filter(|(_, room)| *room > 0)
                 .max_by(|(a, ra), (b, rb)| (!planned(w, &a.name)).cmp(&!planned(w, &b.name)).then(ra.cmp(rb)).then(b.name.cmp(&a.name)));
             if let Some((army, _)) = best {
+                if side != Side::Interior && army_side(w, army, sides) == Side::Interior {
+                    took.entry(army.name.clone()).or_insert(side);
+                }
                 *joined.entry(army.name.clone()).or_default() += n;
                 out.push(Fold::Join(state, army.name.clone()));
             } else if side != Side::Interior && created_today + creates < p.creates_per_day {
@@ -241,6 +247,11 @@ mod tests {
         let f = unassigned_sided(&w, &p, 10, p.creates_per_day, &sides);
         assert!(f.iter().any(|x| matches!(x, Fold::Wait(2, _))), "{f:?}");
         assert!(!f.contains(&Fold::Join(2, "A0".into())));
+        // an army behind the line takes the side of the first border state it is given, never both
+        let w = world(&[3, 3], 1, 5);
+        let inner = std::collections::BTreeMap::from([(1, Side::Attack), (2, Side::Screen)]);
+        let f = unassigned_sided(&w, &p, 10, p.creates_per_day, &inner);
+        assert!(f.contains(&Fold::Join(1, "A0".into())) && !f.contains(&Fold::Join(2, "A0".into())), "{f:?}");
     }
 
     #[test]
