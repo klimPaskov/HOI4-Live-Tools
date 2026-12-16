@@ -2658,6 +2658,13 @@
           "default": 0.5,
           "description": "the air lane (exec_air.rs): the share of the fighter planes it gives each sea landing that names air_regions, over those regions from the landing's start until its war ends (and the same share of the close support over the beachhead once the target is ours); split over the landing's regions"
         },
+        "hold_share": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 0.95,
+          "default": 0.6,
+          "description": "the air lane (exec_air.rs): our share of the air power over a region at which the fighters over it beyond the planes that keep this share are spare for a region our attacks fight in where the enemy holds the air; the air day row counts the fought regions held at this share"
+        },
         "sea_axis": {
           "type": "object",
           "default": {},
