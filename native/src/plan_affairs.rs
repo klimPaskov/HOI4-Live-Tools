@@ -3801,6 +3801,10 @@ fn declare_post(
         if code(&why) == "war_goal_required" {
             state.done.remove(&ready_key);
         }
+        // a fired declaration the game or the tool refused is a fault, never a quiet wait (a war bed:
+        // every post refused war_would_widen for four days with no fault row naming it)
+        declare_row(state, now, json!({"kind": "fault", "fault": "declaration_refused", "code": "declaration_refused",
+            "target": target, "item": key, "refusal": code(&why), "why": why}));
         // a declaration the game simply did not take (NotApplied: no dialog, nothing refused)
         // is tried again within the day: a war declared with others is one opening blow
         // (w47r1, 23 Nov 2026: Luxembourg's declaration came back NotApplied beside Holland's
@@ -8141,6 +8145,17 @@ mod tests {
         let posted = actions(&tools);
         assert_eq!(posted.last().map(|(_, a)| a["accept_widening"].clone()), Some(json!(true)), "{posted:?}");
         assert!(state.done.contains_key("intent:joins:FRA") && !state.done.contains_key("intent:joins:POL"), "the joiner goes to the unit layer");
+        // a fired declaration whose post is refused writes a fault naming the refusal
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        set_unit_borders(&mut state, borders.clone());
+        let tools = fake(vec![("hoi4_diplomacy", declare_rows(true)), ("hoi4_war_risk", floor.clone())]);
+        tools.refuse("hoi4_diplomacy_act declare_war", "war_would_widen");
+        let out = declare_due_step(&mut state, &tools, &plan, "l", day5).unwrap();
+        assert!(out.as_deref().is_some_and(|o| o.contains("false")), "{out:?}");
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap();
+        let refused = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|r| r["fault"] == json!("declaration_refused")).last().expect("a declaration_refused fault");
+        assert_eq!((refused["target"].clone(), refused["refusal"].clone()), (json!("POL"), json!("war_would_widen")), "{refused}");
         // a joiner's border with no division standing on it is never declared past
         let mut state = State::default();
         state.issues.set_run_dir(&dir);
