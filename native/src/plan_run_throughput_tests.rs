@@ -2585,8 +2585,7 @@ fn a_lane_owed_the_input_past_the_fairness_wait_takes_the_input_while_the_war_wa
 
 /// `owed_pick` over a bare owed list (no ticks, nothing due): the hours' promise alone.
 fn pick_owed(owed: &HashMap<&'static str, (GameHour, String)>, now: GameHour) -> Option<&'static str> {
-    let mut sched = Sched::default();
-    sched.owed = owed.clone();
+    let sched = Sched { owed: owed.clone(), ..Sched::default() };
     owed_pick(&sched, now)
 }
 
