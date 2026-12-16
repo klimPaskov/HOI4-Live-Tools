@@ -1284,8 +1284,11 @@ pub struct FactoriesLane {
     watch: IdleWatch,
     /// line index -> the hour factories were moved onto it (no donor inside its ramp)
     moved_at: HashMap<i64, GameHour>,
-    /// the production signature a move was last judged at (judged once per change of the lines)
-    move_judged: Option<u64>,
+    /// the production signature and hour a move was last judged at (judged again when the lines
+    /// change or a game day has passed: the stocks move every day)
+    move_judged: Option<(u64, GameHour)>,
+    /// archetype -> the hour its overstock fault row was last written (one a day)
+    overstock_fault_at: HashMap<String, GameHour>,
 }
 
 /// A military line: (index, equipment, factories, efficiency).
@@ -1339,64 +1342,101 @@ impl FactoriesLane {
         total - Self::lines(pic).iter().map(|l| l.2).sum::<i64>()
     }
 
-    /// No factory idle and an equipment the divisions lack (rank 0 or 1): factories move to it
+    /// No factory idle and an equipment the divisions lack (rank 0 or 1): factories move by
+    /// marginal need to the shortage its line takes longest to cover (what nothing makes first),
     /// from the overstocked line no need names (its stock covers more than
-    /// `production_rules.donor_cover_days` of its own output, nothing drains it), only when the
-    /// move pays its efficiency loss ([`move_pays`]); a line that just received factories is no
-    /// donor inside its ramp. One judgement per change of the lines, a row either way.
+    /// `production_rules.donor_cover_days` of its own output, nothing drains it) or from a needed
+    /// line that covers its own deficits and queued draws sooner ([`needed_donor_gives`]: down to
+    /// the balance of the two waits, within `draw_cover_days`), only when the move pays its
+    /// efficiency loss ([`move_pays`]); a line that just received factories is no donor inside
+    /// its ramp. Judged on every change of the lines and once a game day, a row either way; a
+    /// stock past `horizon_days` while the shortage stands is a fault row.
     #[allow(clippy::too_many_arguments)]
     fn move_step(&mut self, d: &mut Decision, pic: &Picture, plan: &Value, needs: &[FactoryNeed],
         lines: &[(i64, String, i64, f64)], rows: &[Value], sig: u64) {
-        let Some(target) = needs.iter().find(|n| n.rank <= 1) else { return };
-        if self.move_judged == Some(sig) {
+        // the target: what nothing makes yet, else the shortage its line takes longest to cover
+        // (the equipment that holds training and reinforcement back longest)
+        let Some(target) = needs
+            .iter()
+            .filter(|n| n.rank <= 1)
+            .min_by(|a, b| a.rank.cmp(&b.rank).then(need_cover_days(b, rows).total_cmp(&need_cover_days(a, rows))))
+        else {
+            return;
+        };
+        if self.move_judged.is_some_and(|(s, at)| s == sig && pic.hour - at < DAY) {
             return;
         }
-        self.move_judged = Some(sig);
+        self.move_judged = Some((sig, pic.hour));
         let rules = &plan["production_rules"];
         let cover_floor = rules["donor_cover_days"].as_f64().unwrap_or(180.0);
+        let draw_cover = rules["draw_cover_days"].as_f64().filter(|v| v.is_finite() && *v > 0.0);
+        let horizon = rules["horizon_days"].as_f64().unwrap_or(180.0);
         let ramp = (rules["ramp_days"].as_f64().unwrap_or(90.0) * 24.0) as GameHour;
         let eff = |e: f64| if e > 1.0 { e / 100.0 } else { e };
         self.moved_at.retain(|_, at| pic.hour - *at < ramp);
-        let mut donors: Vec<(f64, &MilLine)> = Vec::new();
+        let target_days = need_cover_days(target, rows);
+        // the target's lack in factory-days and its factories now (the balance of a needed donor)
+        let target_fd = target.factory_days;
+        let target_have = target.line.as_ref().map_or(0, |t| t.2);
+        // (slack in days, line, the most factories it gives, why it gives)
+        let mut donors: Vec<(f64, &MilLine, i64, String)> = Vec::new();
         let mut rejected: Vec<Value> = Vec::new();
+        let mut overstocked: Vec<(String, f64, f64)> = Vec::new();
         for l in lines.iter().filter(|l| l.2 > 1) {
             let a = archetype_of(&l.1);
-            if needs.iter().any(|n| archetype_of(&n.archetype) == a) {
+            if a == archetype_of(&target.archetype) {
                 continue;
             }
             let Some(st) = rows.iter().find(|x| x["archetype"].as_str().is_some_and(|x| archetype_of(x) == a)) else { continue };
             let made = st["produced_per_day"].as_f64().unwrap_or(0.0);
-            let cover = st["stockpile"].as_f64().unwrap_or(0.0) / made.max(1e-6);
+            let stock = st["stockpile"].as_f64().unwrap_or(0.0);
+            let cover = stock / made.max(1e-6);
+            let drains = st["net_per_day"].as_f64().unwrap_or(0.0) < 0.0;
+            let need = needs.iter().find(|n| archetype_of(&n.archetype) == a);
+            if need.is_none() && !drains && cover > horizon {
+                overstocked.push((a.to_string(), stock, cover));
+            }
             let why = if self.held.contains_key(&l.0) {
-                Some("the game refused its line".to_string())
+                Err("the game refused its line".to_string())
             } else if self.moved_at.contains_key(&l.0) {
-                Some("received factories inside its ramp".to_string())
-            } else if st["fielded_short"].as_f64().unwrap_or(0.0) > 0.0 || st["net_per_day"].as_f64().unwrap_or(0.0) < 0.0 {
-                Some("its stock is short or drains".to_string())
+                Err("received factories inside its ramp".to_string())
+            } else if let Some(n) = need {
+                // a needed line still gives while its stock and output cover its deficits and
+                // queued draws sooner than the target's: factories go to the longer wait
+                match needed_donor_gives(n, l.2, made, drains, target_fd, target_have, draw_cover) {
+                    Ok((k, days)) => {
+                        let slack = draw_cover.unwrap_or(target_days).min(1e9) - days;
+                        donors.push((slack, l, k, format!("{a} covers its deficits and queued draws in {days:.0} days, {target_days:.0} for {}", target.archetype)));
+                        continue;
+                    }
+                    Err(w) => Err(w.to_string()),
+                }
+            } else if st["fielded_short"].as_f64().unwrap_or(0.0) > 0.0 || drains {
+                Err("its stock is short or drains".to_string())
             } else if cover <= cover_floor {
-                Some(format!("its stock covers {cover:.0} days, under {cover_floor:.0}"))
+                Err(format!("its stock covers {cover:.0} days, under {cover_floor:.0}"))
             } else {
-                None
+                Ok(())
             };
             match why {
-                Some(w) => rejected.push(json!({"id": format!("line:{}", l.0), "value": cover, "why": w})),
-                None => donors.push((cover, l)),
+                Err(w) => rejected.push(json!({"id": format!("line:{}", l.0), "value": cover, "why": w})),
+                Ok(()) => donors.push((cover, l, l.2 - 1, format!("stock covers {cover:.0} days"))),
             }
         }
         donors.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let Some((cover, from)) = donors.first().copied() else {
+        let Some((_, from, most, gives)) = donors.first().cloned() else {
             d.records.push(json!({"kind": "hold", "by": "pool:factories", "chose": {"id": target.archetype},
                 "why": format!("no military factory idle; {}: no line is overstocked enough to give factories", target.why),
                 "rejected": rejected}));
+            self.overstock_faults(d, pic.hour, target, &overstocked);
             return;
         };
-        let horizon = rules["horizon_days"].as_f64().unwrap_or(180.0);
         let asked = target.want.or_else(|| target.factory_days.map(|fd| (fd / horizon).ceil() as i64)).unwrap_or(from.2 - 1);
-        let n = asked.clamp(1, from.2 - 1);
+        let n = asked.clamp(1, most.clamp(1, from.2 - 1));
         let to_eff = target.line.as_ref().and_then(|t| lines.iter().find(|l| l.0 == t.0)).map(|l| eff(l.3));
         let (pays, gain, loss) = move_pays(plan, n, eff(from.3), to_eff, target.factory_days);
-        for (c, l) in donors.iter().skip(1) {
-            rejected.push(json!({"id": format!("line:{}", l.0), "value": c, "why": "a smaller overstock than the donor chosen"}));
+        for (c, l, _, _) in donors.iter().skip(1) {
+            rejected.push(json!({"id": format!("line:{}", l.0), "value": c, "why": "a smaller surplus than the donor chosen"}));
         }
         if !pays {
             rejected.push(json!({"id": format!("move:{}->{}", from.0, target.archetype), "value": gain - loss,
@@ -1404,6 +1444,7 @@ impl FactoriesLane {
             d.records.push(json!({"kind": "hold", "by": "pool:factories", "chose": {"id": format!("line:{}", from.0), "value": 0.0},
                 "why": format!("no military factory idle; {}: the move does not pay its efficiency loss, the lines stay", target.why),
                 "rejected": rejected}));
+            self.overstock_faults(d, pic.hour, target, &overstocked);
             return;
         }
         let set = |index: i64, equipment: &str, count: i64| {
@@ -1446,9 +1487,24 @@ impl FactoriesLane {
         d.records.push(json!({"kind": "choose", "by": "pool:factories",
             "chose": {"id": format!("move:{}->{}", from.0, target.archetype), "value": gain - loss,
                       "objects": d.orders.iter().flat_map(|o| o.objects.clone()).collect::<Vec<_>>()},
-            "why": format!("no military factory idle; {}: {n} factories from line {} ({}, stock covers {cover:.0} days) deliver {gain:.0} factory-days against {loss:.0} lost to efficiency",
+            "why": format!("no military factory idle; {}: {n} factories from line {} ({}, {gives}) deliver {gain:.0} factory-days against {loss:.0} lost to efficiency",
                 target.why, from.0, from.1),
             "rejected": rejected}));
+    }
+
+    /// A stock that grows past `horizon_days` of its own output while another equipment is short
+    /// and no factory moved: one fault row a game day per equipment.
+    fn overstock_faults(&mut self, d: &mut Decision, hour: GameHour, target: &FactoryNeed, over: &[(String, f64, f64)]) {
+        for (a, stock, cover) in over {
+            if self.overstock_fault_at.get(a).is_some_and(|at| hour - *at < DAY) {
+                continue;
+            }
+            self.overstock_fault_at.insert(a.clone(), hour);
+            d.records.push(json!({"kind": "fault", "fault": "stock_past_horizon", "by": "pool:factories",
+                "chose": {"id": a, "value": cover},
+                "why": format!("{a} stock {stock:.0} covers {cover:.0} days of its output while {} is short ({}) and no factory moved",
+                    target.archetype, target.why)}));
+        }
     }
 }
 
@@ -1782,6 +1838,60 @@ pub fn factory_needs(
     }
     out.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
     out.into_iter().map(|(_, _, n)| n).collect()
+}
+
+/// Days until a need's line covers its lack at its present output (the lack over the output a
+/// day); a need no line makes, or a line that makes nothing, never covers it. Pure.
+pub fn need_cover_days(n: &FactoryNeed, rows: &[Value]) -> f64 {
+    if n.lack <= 0.0 {
+        return 0.0;
+    }
+    let made = rows
+        .iter()
+        .find(|r| r["archetype"].as_str().is_some_and(|x| archetype_of(x) == archetype_of(&n.archetype)))
+        .and_then(|r| r["produced_per_day"].as_f64())
+        .unwrap_or(0.0);
+    if n.line.is_none() || made <= 0.0 {
+        return f64::INFINITY;
+    }
+    n.lack / made
+}
+
+/// The factories a needed line gives at the margin and its days to cover after it: a line with
+/// `have` factories making `made` a day, its need lacking `n.lack`, gives while its own days to
+/// cover its deficits and queued draws stay at or under the target's (the balance of the two
+/// lacks in factory-days: `n <= (b F_d - a F_t) / (a + b)`) and under `draw_cover` when the plan
+/// sets it; with no target line to balance against only `draw_cover` bounds it. A draining stock
+/// gives nothing. Pure.
+pub fn needed_donor_gives(n: &FactoryNeed, have: i64, made: f64, drains: bool, target_fd: Option<f64>,
+    target_have: i64, draw_cover: Option<f64>) -> Result<(i64, f64), &'static str> {
+    if drains {
+        return Err("its stock drains");
+    }
+    if have <= 1 || made <= 0.0 {
+        return Err("its line makes too little to give");
+    }
+    let per = made / have as f64;
+    let a = n.lack.max(0.0) / per;
+    let mut most = have - 1;
+    match (target_fd, draw_cover) {
+        (Some(b), _) if b > 0.0 => {
+            let at_balance = ((b * have as f64 - a * target_have as f64) / (a + b)).floor() as i64;
+            most = most.min(at_balance);
+        }
+        (_, Some(_)) => {}
+        _ => return Err("the target's lack is unpriced: no balance to give at"),
+    }
+    if let Some(h) = draw_cover {
+        if a > 0.0 {
+            most = most.min(have - (a / h).ceil() as i64);
+        }
+    }
+    if most < 1 {
+        return Err("it is needed: no factory to spare at the balance");
+    }
+    let days = a / (have - most) as f64;
+    Ok((most, days))
 }
 
 /// The archetype of an equipment id ("infantry_equipment_1" -> "infantry_equipment").
