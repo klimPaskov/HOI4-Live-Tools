@@ -1,0 +1,149 @@
+{
+ "source": "W/c10b-18b95510-0102p85131-1/planner/date_moves.jsonl rows [4, 12] and plan.json (dip_declare_hol); journal.jsonl:9 army_idle 78 of 125",
+ "date_moves_hol": [
+  {
+   "kind": "declaration_moved",
+   "row": "dip_declare_hol",
+   "target": "HOL",
+   "from": "1940.5.10",
+   "to": "1940.06.12",
+   "days": 33,
+   "researched": "1940.05.24",
+   "date": "1939.09.17",
+   "basis": [
+    {
+     "checkpoint": "cp_e111_force_1939",
+     "by": "1939.8.15",
+     "days_late": 33,
+     "required": [
+      "tech_researched:basic_medium_tank_chassis",
+      "tech_researched:artillery1",
+      "equipment_fill:Panzergruppe Ost >= 0.9"
+     ],
+     "measured": {
+      "tech_researched:basic_medium_tank_chassis": true,
+      "tech_researched:artillery1": false,
+      "equipment_fill:Panzergruppe Ost >= 0.9": null
+     }
+    },
+    {
+     "checkpoint": "cp_e124_divisions_1939",
+     "by": "1939.8.15",
+     "days_late": 33,
+     "required": [
+      "divisions:Infanterie-Division >= 115",
+      "divisions:Panzer-Division (M) >= 7"
+     ],
+     "measured": {
+      "divisions:Infanterie-Division >= 115": null,
+      "divisions:Panzer-Division (M) >= 7": null
+     }
+    }
+   ],
+   "update": 4
+  },
+  {
+   "kind": "declaration_moved",
+   "row": "dip_declare_hol",
+   "target": "HOL",
+   "from": "1940.06.12",
+   "to": "1940.07.09",
+   "days": 27,
+   "researched": "1940.05.24",
+   "date": "1939.10.22",
+   "basis": [
+    {
+     "checkpoint": "cp_e111_force_1939",
+     "by": "1939.09.17",
+     "days_late": 35,
+     "required": [
+      "tech_researched:basic_medium_tank_chassis",
+      "tech_researched:artillery1",
+      "equipment_fill:Panzergruppe Ost >= 0.9"
+     ],
+     "measured": {
+      "tech_researched:basic_medium_tank_chassis": true,
+      "tech_researched:artillery1": false,
+      "equipment_fill:Panzergruppe Ost >= 0.9": null
+     }
+    },
+    {
+     "checkpoint": "cp_e124_divisions_1939",
+     "by": "1939.09.17",
+     "days_late": 35,
+     "required": [
+      "divisions:Infanterie-Division >= 115",
+      "divisions:Panzer-Division (M) >= 7"
+     ],
+     "measured": {
+      "divisions:Infanterie-Division >= 115": null,
+      "divisions:Panzer-Division (M) >= 7": null
+     }
+    }
+   ],
+   "update": 5
+  }
+ ],
+ "declaration": {
+  "accept_widening": true,
+  "action": "declare",
+  "id": "dip_declare_hol",
+  "joiners_ok": [
+   "BEL",
+   "ENG",
+   "FRA",
+   "INS",
+   "LUX"
+  ],
+  "justify_days": 0,
+  "target": "HOL",
+  "when": {
+   "all": [
+    {
+     "all": [
+      "date >= 1940.07.09",
+      "capitulated:POL",
+      "focus_completed:GER_around_maginot"
+     ]
+    },
+    {
+     "all": [
+      "controls_state:64",
+      "controls_state:5",
+      "controls_state:61",
+      "controls_state:62",
+      "controls_state:63",
+      "controls_state:66",
+      "controls_state:67",
+      "controls_state:68",
+      "controls_state:188",
+      "controls_state:763"
+     ]
+    }
+   ]
+  },
+  "why": "W day 1940.5.10 (fixture from CAMP39 18b95510)",
+  "expect": "1940.07.23",
+  "latest": "1940.09.21",
+  "prior_source": "researched 1940.05.24, moved 27 days: held at its researched latest; the state runs 35 days behind the researched expectations (checkpoint cp_e111_force_1939 expected by 1939.09.17; checkpoint cp_e1"
+ },
+ "checkpoints": [
+  {
+   "id": "cp_e111_force_1939",
+   "by": "1939.8.15",
+   "must": [
+    "tech_researched:basic_medium_tank_chassis",
+    "tech_researched:artillery1",
+    "equipment_fill:Panzergruppe Ost >= 0.9"
+   ]
+  },
+  {
+   "id": "cp_e124_divisions_1939",
+   "by": "1939.8.15",
+   "must": [
+    "divisions:Infanterie-Division >= 115",
+    "divisions:Panzer-Division (M) >= 7"
+   ]
+  }
+ ]
+}
