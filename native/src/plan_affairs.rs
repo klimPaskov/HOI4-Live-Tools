@@ -3239,8 +3239,14 @@ fn fire_check(
     let op_holds_target = !defensive && (prepared || op["ready"] == json!(true));
     // every border the new war opens stands at its HOLD need (the allocation's: what it can and
     // does man there; the reads' own floors are said, never waited on: nothing mans them)
+    let planned = planned_day(item);
     let mut held = true;
     let mut short_at: Vec<String> = Vec::new();
+    // a joiner's border short of its hold (a war bed: France's border stood at 1-2 of the 9 the
+    // allocation held there for six weeks while the prepared Polish front had the divisions, and
+    // Poland was never declared) does not hold a DATED declaration past its day: it is said in a
+    // fault row and held at war; the target's own border and its operation still gate
+    let mut joiner_short: Vec<String> = Vec::new();
     let borders: Vec<Value> = tags
         .iter()
         .map(|t| match unit.get(t) {
@@ -3259,8 +3265,13 @@ fn fire_check(
                     .as_u64()
                     .unwrap_or_else(|| segs.iter().map(|s| hold(s).saturating_sub(at(s, 2))).sum());
                 if short > 0 {
-                    held = false;
-                    short_at.push(format!("{t}: {short} short ({standing} standing of {need} held there)"));
+                    let line = format!("{t}: {short} short ({standing} standing of {need} held there)");
+                    if *t != target.to_uppercase() && planned.is_some() {
+                        joiner_short.push(line);
+                    } else {
+                        held = false;
+                        short_at.push(line);
+                    }
                 }
                 json!({"tag": t, "need": need, "war_need": war_need, "standing": standing, "short": short, "segments": c["segments"]})
             }
@@ -3272,7 +3283,6 @@ fn fire_check(
         held = false;
     }
     let latest = latest_day(item);
-    let planned = planned_day(item);
     let late = planned.is_some_and(|p| now >= p + (grace_days.max(0.0) * DAY as f64) as GameHour);
     let mut missing: Vec<String> = Vec::new();
     if unit.is_empty() {
@@ -3317,6 +3327,9 @@ fn fire_check(
         row["fault"] = json!("declared_unready");
     } else if !fire && late {
         row["fault"] = json!("declaration_held_past_date");
+    } else if fire && !joiner_short.is_empty() {
+        row["fault"] = json!("declared_joiner_border_short");
+        row["joiner_short"] = json!(joiner_short);
     }
     FireCheck { branch, fire, late, why, row }
 }
@@ -8043,20 +8056,39 @@ mod tests {
         let r = rows.last().unwrap();
         assert_eq!(r["chose"], json!("fire"), "{r}");
         assert_eq!(r["borders"][0]["read"], json!("held by its operation"));
-        // France's border short of what the allocation holds there: it waits, and past its date
+        // BED v1203-declare-3 (the whole sequence with its reads): France's border stood at 1 of
+        // the 9 the allocation held there for the whole bed, Poland's front prepared ahead; the
+        // check waited to the bed's end and no war began. Now: wait_date on 08.14, fire on 09.01
+        // with the joiner's shortfall in a fault row
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let mut borders = BTreeMap::new();
+        borders.insert("POL".to_string(), json!({"prepared": true, "operation": {"ready": true, "ops": []},
+            "segments": [["5:POL", "empty", 0, 41, 0], ["63:POL", "thin", 15, 27, 15], ["66:POL", "held", 47, 21, 21]]}));
+        borders.insert("FRA".to_string(), json!({"segments": [["42:FRA", "thin", 1, 22, 6], ["978:FRA", "empty", 0, 9, 3]],
+            "standing_short": 8, "operation": null}));
+        set_unit_borders(&mut state, borders);
+        let tools = fake(vec![("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", json!({"country": "POL", "would_join": ["ENG", "FRA"], "borders_not_held": []}))]);
+        let start = crate::plan_predicate::date_hour("1939.08.14").unwrap();
+        assert_eq!(declare_due_step(&mut state, &tools, &plan, "l", start).unwrap(), None);
+        assert_eq!(declare_rows_of(&dir).last().unwrap()["chose"], json!("wait_date"));
+        let out = declare_due_step(&mut state, &tools, &plan, "l", at).unwrap();
+        assert_eq!(out.as_deref(), Some("diplomacy declare_war POL: true Verified"), "fires on 1939.09.01");
+        let r = declare_rows_of(&dir).last().cloned().unwrap();
+        assert_eq!((r["chose"].clone(), r["fault"].clone()), (json!("fire"), json!("declared_joiner_border_short")), "{r}");
+        // the TARGET's border short with no operation holding it: it waits, and past its date
         // that wait is a fault row
         let mut state = State::default();
         state.issues.set_run_dir(&dir);
         let mut borders = BTreeMap::new();
-        borders.insert("POL".to_string(), json!({"segments": [], "prepared": true, "operation": null}));
-        borders.insert("FRA".to_string(), json!({"segments": [["42:FRA", "thin", 2, 21, 6]], "standing_short": 4, "operation": null}));
+        borders.insert("POL".to_string(), json!({"segments": [["63:POL", "thin", 2, 27, 6]], "standing_short": 4, "operation": null}));
         set_unit_borders(&mut state, borders);
-        let tools = fake(vec![("hoi4_diplomacy", declare_rows(true)),
-            ("hoi4_war_risk", json!({"country": "POL", "would_join": ["ENG", "FRA"], "borders_not_held": []}))]);
         assert_eq!(declare_due_step(&mut state, &tools, &plan, "l", at + DAY).unwrap(), None);
         let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap();
         let faults: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|r| r["kind"] == json!("fault")).collect();
         assert!(faults.iter().any(|f| f["fault"] == json!("declaration_held_past_date")), "{faults:?}");
+        assert!(faults.iter().any(|f| f["fault"] == json!("declared_joiner_border_short")), "{faults:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
