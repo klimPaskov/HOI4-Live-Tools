@@ -262,6 +262,10 @@ pub struct Hops {
     /// own states the province graph has not been read for: while any is missing the links
     /// between our states are not known, and no border reads as cut off
     unmapped: BTreeSet<StateId>,
+    /// land body of each state not another country controls (states joined over such land) and
+    /// each body's own-state count; the main body is the largest
+    body: HashMap<StateId, usize>,
+    body_size: Vec<usize>,
 }
 
 impl Hops {
@@ -280,13 +284,30 @@ impl Hops {
         let foreign = w.states.iter().filter(|(s, x)| x.controller.as_deref().is_some_and(|c| !c.is_empty()) && !w.is_own(**s)).map(|(s, _)| *s).collect();
         let mapped: HashSet<StateId> = w.provs.values().map(|p| p.state).collect();
         let unmapped = w.states.keys().filter(|s| w.is_own(**s) && !mapped.contains(s)).copied().collect();
-        Hops {
+        let mut h = Hops {
             graph,
             cache: HashMap::new(),
             foreign,
             land: HashMap::new(),
             unmapped,
+            body: HashMap::new(),
+            body_size: Vec::new(),
+        };
+        let mut own: Vec<StateId> = w.states.keys().filter(|s| w.is_own(**s)).copied().collect();
+        own.sort_unstable();
+        for o in own {
+            if h.body.contains_key(&o) {
+                continue;
+            }
+            let id = h.body_size.len();
+            let land: Vec<StateId> = h.by_land(o).iter().copied().collect();
+            let n = land.iter().filter(|x| w.is_own(**x)).count();
+            for x in land {
+                h.body.insert(x, id);
+            }
+            h.body_size.push(n);
         }
+        h
     }
 
     /// Own states without a province graph read (empty: our land's links are known).
@@ -318,10 +339,23 @@ impl Hops {
     /// the province graph: without it every border reads as reachable only across its enemy).
     pub fn cut_off(&mut self, a: Option<StateId>, b: StateId) -> bool {
         let Some(a) = a else { return false };
-        if !self.unmapped.is_empty() {
+        if !self.unmapped.is_empty() || !self.from(b).contains_key(&a) {
             return false;
         }
-        self.from(b).contains_key(&a) && !self.by_land(b).contains(&a)
+        let Some(&bb) = self.body.get(&b) else { return false };
+        // a division on another country's state is where its own-land neighbours are
+        let at: BTreeSet<usize> = if self.foreign.contains(&a) {
+            self.graph.get(&a).into_iter().flatten().filter_map(|n| self.body.get(n).copied()).collect()
+        } else {
+            self.body.get(&a).copied().into_iter().collect()
+        };
+        if at.is_empty() || at.contains(&bb) {
+            return false;
+        }
+        // apart only from or to an outlying piece of our land: a read whose own states fall into
+        // pieces none larger than the rest (links between our states not in it) cuts nothing
+        let main = self.body_size.iter().copied().max().unwrap_or(0);
+        self.body_size[bb] < main || at.iter().all(|x| self.body_size[*x] < main)
     }
 
     pub fn from(&mut self, s: StateId) -> &HashMap<StateId, u32> {
@@ -1915,6 +1949,11 @@ mod tests {
         let front: BTreeMap<String, FrontTask> = w.divs.iter().map(|d| (d.id.clone(), ("G0".to_string(), 1))).collect();
         let mut hops = Hops::new(&w);
         assert!(hops.cut_off(Some(1), 6) && !hops.cut_off(Some(1), 5) && !hops.cut_off(Some(6), 6));
+        assert!(hops.cut_off(Some(6), 1), "from the exclave to the mainland is cut too");
+        // a read whose own states join only across the enemy (no own-to-own links in it) is no
+        // map of exclaves: every piece is alike and nothing is cut
+        let mut plain = Hops::new(&synth::line(6, 120, 3.0));
+        assert!(!plain.cut_off(Some(1), 6) && !plain.cut_off(Some(6), 1));
         // the free force (no front task): the mainland's divisions; the exclave's under the front
         let free_front: BTreeMap<String, FrontTask> = front.iter().filter(|(d, _)| standing.contains(d)).map(|(d, t)| (d.clone(), t.clone())).collect();
         for (fr, label) in [(&front, "all front"), (&free_front, "mainland free")] {
