@@ -783,6 +783,13 @@ pub(super) fn next_objective(w: &World, p: &GroupPlan, line: &BTreeSet<super::wo
         let Some((x, z)) = at(w, s) else { return f64::MAX };
         pts.iter().map(|(a, b)| (a - x).hypot(b - z)).fold(f64::MAX, f64::min)
     };
+    // the group's near step (no points of its own, chosen on the way to a deeper state: see
+    // `near_step`) stands while the enemy holds it and part of it lies off our line
+    if let Some(o) = p.objective.filter(|o| enemy(*o) && !taken_out(*o) && w.states.get(o).is_some_and(|x| x.vp_to_take(us) <= 0.0)) {
+        if w.provs.values().any(|q| q.state == o && !line.contains(&q.id)) {
+            return Some((o, format!("state {o}, the group's near step within the rows its attack carries")));
+        }
+    }
     let unit = hop_unit(w, &p.enemies);
     let mut cands: Vec<(bool, bool, f64, &super::world::StateInfo)> = w
         .states
@@ -810,6 +817,35 @@ pub(super) fn next_objective(w: &World, p: &GroupPlan, line: &BTreeSet<super::wo
             format!("state {}'s {} victory points still to take lie on our own line: the offensive goes to the enemy state behind it, {head}, and takes it in passing", c.id, c.vp_to_take(us))));
     }
     None
+}
+
+/// NEAR OBJECTIVES FIRST (campaign game 6: one arrow of 71 divisions at the capital-pulled state
+/// four rows deep stood at progress 0 of 1 for 45 days, 7-10 attacks a day): a group's objective
+/// lies within the rows its attack can carry (`depth_rows` from the odds and supply of its own
+/// border's segments); when the chosen state lies deeper, the state in reach nearest it, the
+/// deepest row first, is the objective now, and the next is chosen once it falls. Without the
+/// province graph the first row is the reach.
+pub(super) fn near_step(w: &World, m: &FrontModel, enemies: &[String], own: Option<&BTreeSet<StateId>>, deep: StateId) -> StateId {
+    let Some(own) = own else { return deep };
+    let held = |s: StateId| !w.is_own(s) && w.states.get(&s).and_then(|x| x.controller.as_deref().or(x.owner.as_deref())).is_some_and(|o| enemies.iter().any(|e| e == o));
+    let segs: Vec<&super::front::Segment> = m.segments.iter().filter(|g| own.contains(&g.own_state) && enemies.contains(&g.tag)).collect();
+    let first: BTreeSet<StateId> = segs.iter().flat_map(|g| g.enemy_states.iter().copied()).filter(|s| held(*s)).collect();
+    if first.is_empty() {
+        return deep;
+    }
+    let rows = rows_from(w, &first, depth_rows(&segs), held);
+    if rows.contains_key(&deep) {
+        return deep;
+    }
+    let Some(target) = at(w, deep) else { return deep };
+    let us = w.player.as_deref();
+    rows.iter()
+        .filter_map(|(s, r)| at(w, *s).map(|(x, z)| (*s, *r, (x - target.0).hypot(z - target.1))))
+        .min_by(|a, b| a.2.total_cmp(&b.2).then(b.1.cmp(&a.1)).then_with(|| {
+            let v = |s: StateId| w.states.get(&s).map_or(0.0, |x| x.vp_to_take(us));
+            v(b.0).total_cmp(&v(a.0))
+        }).then(a.0.cmp(&b.0)))
+        .map_or(deep, |x| x.0)
 }
 
 /// The active land operations' group plans: each operation at war with its target takes the army
@@ -948,7 +984,7 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
         for (_, g) in &mine {
             if let Some(s) = prev.get(&g.name).copied().filter(|s| open(*s) && !claimed.contains(s)) {
                 claimed.insert(s);
-                chosen.insert(g.name.clone(), s);
+                chosen.insert(g.name.clone(), near_step(w, m, &enemies, share.get(&g.name), s));
             }
         }
         for (_, g) in &mine {
@@ -964,7 +1000,7 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
                 .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
             if let Some((_, s)) = best {
                 claimed.insert(s);
-                chosen.insert(g.name.clone(), s);
+                chosen.insert(g.name.clone(), near_step(w, m, &enemies, share.get(&g.name), s));
             }
         }
         let war_obj = war_objective(w, m, &enemies);
