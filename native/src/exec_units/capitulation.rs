@@ -42,6 +42,9 @@ pub struct CapState {
     /// (group, plan order id) already named in a `group_plan_released` row: a delete sent again
     /// (it never reached the game, or the read still shows it) is not a second release
     pub reported: BTreeSet<(String, i64)>,
+    /// army group with a front no live operation draws -> the hour it was first seen so
+    /// ([`release`]: handed to a next owner within a day, else released)
+    pub orphan_since: BTreeMap<String, GameHour>,
 }
 
 fn all_capitulated(enemies: &[String], w: &World) -> bool {
@@ -97,23 +100,39 @@ pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, led
     st.released.retain(|g, ids| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| ids.contains(&o.id))));
     let new: Vec<String> = w.capitulated.difference(&st.seen).cloned().collect();
     let edge = !new.is_empty();
+    // A GROUP FRONT ALWAYS HAS A LIVING OWNER (a live campaign: the western operation went free,
+    // its army group of 47 divisions kept its front and offensive for 172 days, the control step
+    // skips every army of a group with a front, and nobody executed or released them): a group
+    // front no live operation draws is handed to the next owner within a day or released
+    st.orphan_since.retain(|g, _| !live_groups.contains(g) && w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front")));
+    for grp in w.groups.iter().filter(|g| !live_groups.contains(&g.name) && g.orders.iter().any(|o| o.kind == "front")) {
+        if !st.orphan_since.contains_key(&grp.name) {
+            st.orphan_since.insert(grp.name.clone(), hour);
+            let divisions: usize = grp.armies.iter().filter_map(|a| w.army_index.get(a)).map(|i| w.armies[*i].divs.len()).sum();
+            rows.push(json!({"kind": "fault", "fault": "group_front_without_owner", "hour": hour, "group": grp.name, "armies": grp.armies,
+                "divisions": divisions, "drawn_for": st.group_enemies.get(&grp.name),
+                "reason": "the group has a front no live operation draws: a next owner takes it within a day, else its plan is released to the allocator"}));
+        }
+    }
     for grp in &w.groups {
         if grp.orders.is_empty() {
             continue;
         }
         let drawn_for = st.group_enemies.get(&grp.name).cloned();
-        let stale = match drawn_for {
-            Some(ref en) if !live_groups.contains(&grp.name) => en.iter().all(|e| w.capitulated.contains(e)),
-            None if edge && !live_groups.contains(&grp.name) => grp.orders.iter().all(|o| known(o, w) && !faces_hostile(o, w)),
-            _ => false,
-        };
+        let orphaned = st.orphan_since.get(&grp.name).is_some_and(|h| hour - h >= DAY);
+        let stale = orphaned
+            || match drawn_for {
+                Some(ref en) if !live_groups.contains(&grp.name) => en.iter().all(|e| w.capitulated.contains(e)),
+                None if edge && !live_groups.contains(&grp.name) => grp.orders.iter().all(|o| known(o, w) && !faces_hostile(o, w)),
+                _ => false,
+            };
         if !stale {
             continue;
         }
         let mut deleted = Vec::new();
         for o in &grp.orders {
             let key = format!("group:{}|capitulated:{}", grp.name, o.id);
-            let cause = format!("capitulated:{}:{}", drawn_for.as_ref().map(|e| e.iter().cloned().collect::<Vec<_>>().join(",")).unwrap_or_default(), o.id);
+            let cause = format!("{}:{}:{}", if orphaned { "orphaned" } else { "capitulated" }, drawn_for.as_ref().map(|e| e.iter().cloned().collect::<Vec<_>>().join(",")).unwrap_or_default(), o.id);
             if !ledger.may_send_after(&key, &cause, hour, DAY) {
                 continue;
             }
@@ -143,7 +162,8 @@ pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, led
             let divisions: usize = grp.armies.iter().filter_map(|a| w.army_index.get(a)).map(|i| w.armies[*i].divs.len()).sum();
             rows.push(json!({"kind": "group_plan_released", "hour": hour, "group": grp.name, "armies": grp.armies, "divisions": divisions,
                 "deleted": deleted, "drawn_for": drawn_for,
-                "reason": "the group's plan faces only capitulated enemies: its orders are deleted and its armies go to the allocator"}));
+                "reason": if orphaned { "the group's front had no living owner for a day: its orders are deleted and its armies go to the allocator" }
+                    else { "the group's plan faces only capitulated enemies: its orders are deleted and its armies go to the allocator" }}));
         }
     }
     for tag in new {
@@ -162,4 +182,44 @@ pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, led
 /// The groups the guard must not treat as planned this hour: released ones.
 pub fn released_groups(st: &CapState) -> BTreeSet<String> {
     st.released.keys().cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec_units::world::Group;
+
+    /// Campaign 8 (audit fault 2): AG4, 47 divisions, kept op_france's group front from 05.09 to
+    /// 10.30 after the operation went free; nobody executed or released it. A group front no
+    /// live operation draws gets a fault row at once and is released after a day unless an
+    /// operation takes it again.
+    #[test]
+    fn a_group_front_without_a_living_owner_is_released_within_a_day() {
+        let front = PlanOrder { id: 7, kind: "front".into(), states: vec![28], ..Default::default() };
+        let offensive = PlanOrder { id: 8, kind: "offensive".into(), states: vec![28], ..Default::default() };
+        let w = World {
+            groups: vec![Group { name: "AG4".into(), armies: vec!["Army 5".into()], orders: vec![front, offensive], ..Default::default() }],
+            ..Default::default()
+        };
+        let mut st = CapState::default();
+        let mut ledger = Ledger::default();
+        let live: BTreeSet<String> = ["AG4".to_string()].into_iter().collect();
+        // owned: nothing
+        let (o, r) = release(&mut st, &w, &live, &mut ledger, 100);
+        assert!(o.is_empty() && r.is_empty());
+        // its owner ends: a fault row names it, nothing deleted yet (a next owner may take it)
+        let none = BTreeSet::new();
+        let (o, r) = release(&mut st, &w, &none, &mut ledger, 200);
+        assert!(o.is_empty());
+        assert!(r.iter().any(|x| x["fault"] == "group_front_without_owner" && x["group"] == "AG4"), "{r:?}");
+        // taken again within the day: the clock restarts
+        let _ = release(&mut st, &w, &live, &mut ledger, 210);
+        let (o, r) = release(&mut st, &w, &none, &mut ledger, 220);
+        assert!(o.is_empty() && r.iter().any(|x| x["fault"] == "group_front_without_owner"));
+        // a day without an owner: both orders deleted, the group released to the allocator
+        let (o, r) = release(&mut st, &w, &none, &mut ledger, 220 + DAY);
+        assert_eq!(o.iter().filter(|x| x.args["delete_order"].is_i64()).count(), 2, "{o:?}");
+        assert!(r.iter().any(|x| x["kind"] == "group_plan_released" && x["reason"].as_str().unwrap().contains("no living owner")), "{r:?}");
+        assert!(released_groups(&st).contains("AG4"));
+    }
 }
