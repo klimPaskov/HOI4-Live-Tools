@@ -1172,7 +1172,7 @@ fn an_army_plan_order_runs_after_an_hour_scale_lag_and_a_move_does_not() {
     let mut c = Core::new("t", None);
     let lag = post_tolerance("hoi4_army_move").1 + 2;
     for (i, tool) in ["hoi4_army_front", "hoi4_army_offensive", "hoi4_army_plan"].iter().enumerate() {
-        let mut o = Order::new("units", &format!("a{i}"), tool, json!({"army": "Army 2"}));
+        let mut o = Order::new("units", format!("a{i}"), tool, json!({"army": "Army 2"}));
         o.objects = vec!["army:Army 2".into()];
         assert!(!is_group_plan(&o) && is_plan_order(&o));
         assert_eq!(order_tolerance(&o), ("army_plan", POST_TOLERANCE_GROUP_PLAN.0, POST_TOLERANCE_GROUP_PLAN.1));

@@ -1949,7 +1949,7 @@ pub fn simple_war(plans: &GroupPlans, w: &World, ledger: &mut Ledger, hour: Game
         // line; a computed operation's group (no plan row behind it) executes only where they
         // clear it (odds not read: the operation's own phase decides). The front and offensive
         // stand meanwhile and build their planning; one row a game day names the hold.
-        if let Some(why) = war.and_then(|r| execute_held(r)) {
+        if let Some(why) = war.and_then(execute_held) {
             let day = hour.div_euclid(DAY);
             if ledger.gate.get(&format!("exec_held:{g}")).is_none_or(|d| d.0 != day) {
                 ledger.gate.insert(format!("exec_held:{g}"), (day, 0, 0));
