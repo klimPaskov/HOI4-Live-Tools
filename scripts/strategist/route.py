@@ -1805,10 +1805,6 @@ def joiners_ok(war, target):
     return sorted((set(war.get("joiners") or []) | set(war.get("targets") or [])) - {target})
 
 
-def _execute_on(enemies):
-    return f"at_war_with:{enemies[0]}" if len(enemies) == 1 else {"any": [f"at_war_with:{e}" for e in enemies]}
-
-
 def plan_rows(tag, wars):
     """Rows in the plan format's dated-row fields: `expect` (the computed date, a prior, never a gate), `latest`, `prior_source`
     on diplomacy, operations, invasions and goals; `assumes` (predicates) on goals and operations. Only rows whose
@@ -1844,10 +1840,7 @@ def plan_rows(tag, wars):
                               "why": f"route D5: {w['kind']}"})
                 continue
             ops.append({"id": f"op_{'_'.join(t.lower() for t in w['targets'])}", "enemies": sorted(set(w["targets"]) | set(w["attacked_with"])),
-                        # its own enemies' war, any of them (AU9 F1: an op on at_war_with of one third country went
-                        # free the day that country capitulated while its other enemies fought on)
-                        "execute_on": _execute_on(list(w["targets"]) + [e for e in w["attacked_with"] if e not in w["targets"]]),
-                        "front": {"own_states": th["front_states"]},
+                        "execute_on": f"at_war_with:{w['targets'][0]}", "front": {"own_states": th["front_states"]},
                         "offensive": {"axis": ax[0]["states"] if ax else [], "target_line": th.get("target_line", [])},
                         "holds": [{"facing": [h["facing"]], "states": h["states"], "min_per_province": HOLD_PER_PROVINCE}
                                   for h in th["holds"]],

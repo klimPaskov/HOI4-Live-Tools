@@ -284,28 +284,12 @@ def skeleton(route):
     return plan
 
 
-def readiness_timing(plan, game_dir, mods=()):
-    """Every follow-on declaration (its condition waits for an earlier enemy's capitulation) goes when it is ready:
-    the copied date floor becomes `latest`, a war-goal focus gate becomes the war goal, `expect` is the earlier war's
-    planned end plus the preparation lead; every operation executes on its own enemies' war (AU9 F1, F7)."""
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-    from hoi4_live.planner import readiness
-    follow = {d.get("target") for d in plan.get("diplomacy", []) if isinstance(d, dict) and d.get("action") == "declare"
-              and "capitulated:" in json.dumps(d.get("when"))}
-    plan, changes = readiness.apply(plan, game_dir, mods, targets=follow or {None})
-    plan.setdefault("_route_meta", {})["readiness"] = changes
-    return plan
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("route")
     ap.add_argument("--reference")
     ap.add_argument("--out", required=True)
     ap.add_argument("--validator-from", help="copy the _validator facts (dlcs, mode, history file) of this plan")
-    ap.add_argument("--game", help="game folder: declarations and operations get readiness timing "
-                                   "(hoi4_live.planner.readiness: no copied date floor, the war goal as the gate)")
-    ap.add_argument("--mod", action="append", default=[])
     a = ap.parse_args(argv)
     route = json.load(open(a.route))
     route["_file"] = a.route
@@ -315,8 +299,6 @@ def main(argv=None):
         v = json.load(open(a.validator_from)).get("_validator") or {}
         for k, x in v.items():
             plan["_validator"].setdefault(k, x)
-    if a.game:
-        plan = readiness_timing(plan, a.game, a.mod)
     json.dump(plan, open(a.out, "w"), indent=1, ensure_ascii=False)
     m = plan["_route_meta"]
     print(json.dumps({"out": a.out, "match": m.get("match"), "unplaced": [
