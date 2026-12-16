@@ -8154,7 +8154,7 @@ mod tests {
         let out = declare_due_step(&mut state, &tools, &plan, "l", day5).unwrap();
         assert!(out.as_deref().is_some_and(|o| o.contains("false")), "{out:?}");
         let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap();
-        let refused = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|r| r["fault"] == json!("declaration_refused")).last().expect("a declaration_refused fault");
+        let refused = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|r| r["fault"] == json!("declaration_refused")).next_back().expect("a declaration_refused fault");
         assert_eq!((refused["target"].clone(), refused["refusal"].clone()), (json!("POL"), json!("war_would_widen")), "{refused}");
         // a joiner's border with no division standing on it is never declared past
         let mut state = State::default();
