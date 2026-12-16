@@ -232,6 +232,12 @@ pub struct Operation {
     pub declaration_soon: bool,
     /// the waiting state last written in an `operation_waiting` row
     pub waiting_noted: bool,
+    /// the plan's execute condition has held for this due operation (read true, or it named a war
+    /// with an enemy of the operation that has since capitulated): from then the condition is
+    /// satisfied for as long as one of its enemies still fights ([`Operation::note_execute`])
+    pub execute_latched: bool,
+    /// one of its enemies is at war with us and not capitulated this hour ([`wake`])
+    pub enemy_fighting: bool,
 }
 
 /// What an aborted attack stood on: a new operation on the same enemy needs a change of it.
@@ -278,6 +284,8 @@ impl Operation {
             execute_held: false,
             declaration_soon: false,
             waiting_noted: false,
+            execute_latched: false,
+            enemy_fighting: false,
         }
     }
 
@@ -317,8 +325,18 @@ impl Operation {
     /// Records the plan's execute condition as read this hour (`raw`: before readiness waits;
     /// None = undecidable, which never frees the armies). Returns the row on a change of
     /// ownership (`operation_waiting`: chosen `free` or `own`).
+    ///
+    /// AN EXECUTE CONDITION THAT HELD ONCE STAYS SATISFIED WHILE THE OPERATION'S WAR GOES ON (a
+    /// live campaign: the western operation's condition was the war with the first of its four
+    /// enemies; that enemy capitulated, the condition could never hold again, the operation went
+    /// free in Prepare and the main enemy stood unattacked for 142 days): once read true while
+    /// due, the condition is latched, and a latched operation is never freed while one of its
+    /// enemies is at war with us and not capitulated.
     pub fn note_execute(&mut self, raw: Option<bool>, hour: GameHour) -> Option<Value> {
-        self.execute_held = self.phase == Phase::Prepare && raw == Some(false);
+        if raw == Some(true) && self.due && !self.execute_latched {
+            self.latch(hour, format!("its execute condition {} holds", self.go));
+        }
+        self.execute_held = self.phase == Phase::Prepare && raw == Some(false) && !(self.execute_latched && self.enemy_fighting);
         let now = self.waits_to_execute();
         if self.waiting_noted == now || !self.due {
             return None;
@@ -332,6 +350,24 @@ impl Operation {
         self.log.push((hour, format!("{chosen}: {reason}")));
         Some(json!({"kind": "operation_waiting", "operation": self.id, "hour": hour, "chosen": chosen, "value": self.armies(),
             "enemies": self.enemies, "reason": reason}))
+    }
+
+    /// Latches the execute condition (once), with its row.
+    fn latch(&mut self, hour: GameHour, why: String) {
+        self.execute_latched = true;
+        let reason = format!("{why}: from now it stays satisfied while one of its enemies ({}) fights", self.enemies.join(","));
+        self.log.push((hour, format!("execute latched: {reason}")));
+        self.records.push(json!({"kind": "operation_execute_latched", "operation": self.id, "hour": hour, "chosen": "latched",
+            "value": self.go, "enemies": self.enemies, "reason": reason}));
+    }
+
+    /// The enemies of this operation its execute condition waits a war with (`at_war_with:<TAG>`
+    /// atoms anywhere in it): the operation's own success (their capitulation) ends that war.
+    pub fn execute_wars_own_enemies(&self) -> Vec<String> {
+        let mut atoms = Vec::new();
+        war_atoms(&self.go, &mut atoms);
+        atoms.retain(|t| self.enemies.contains(t));
+        atoms
     }
 
     /// Not ended (Release or Done): a plan row not yet due is live, and covers its enemies.
@@ -621,6 +657,20 @@ pub fn prepare_odds(
     best
 }
 
+/// Collects the tags of the `at_war_with:<TAG>` atoms anywhere in a plan condition.
+fn war_atoms(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(a) => {
+            if let Some(t) = a.trim().strip_prefix("at_war_with:") {
+                out.push(t.trim().to_string());
+            }
+        }
+        Value::Array(xs) => xs.iter().for_each(|x| war_atoms(x, out)),
+        Value::Object(m) => m.values().for_each(|x| war_atoms(x, out)),
+        _ => {}
+    }
+}
+
 /// Makes a plan operation due (it may own armies from this hour): its `prepare_from` does not
 /// fail (`from`: the condition as evaluated, None when undecidable here) and one of its enemies is
 /// at war with us and not capitulated, or has a dated declaration due for preparation (`soon`),
@@ -632,6 +682,14 @@ pub fn prepare_odds(
 /// Returns the row saying so, once.
 pub fn wake(op: &mut Operation, w: &World, from: Option<bool>, soon: &[String], planned: &[String], hour: GameHour) -> Option<Value> {
     op.declaration_soon = op.enemies.iter().any(|e| soon.contains(e) && !w.enemies.contains(e) && !w.capitulated.contains(e));
+    op.enemy_fighting = op.enemies.iter().any(|e| w.enemies.contains(e) && !w.capitulated.contains(e));
+    // a condition that waited for the war with an enemy of the operation that has capitulated
+    // held (that war was fought and won), also when this session never read it true
+    if op.due && op.live() && op.enemy_fighting && !op.execute_latched {
+        if let Some(t) = op.execute_wars_own_enemies().into_iter().find(|t| w.capitulated.contains(t)) {
+            op.latch(hour, format!("its execute condition {} waited for the war with {t}, which has capitulated", op.go));
+        }
+    }
     if op.due || !op.live() || from == Some(false) {
         return None;
     }
@@ -1186,6 +1244,12 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
         }
         op.go = row["execute_on"].clone();
         op.prepare_from = row["prepare_from"].clone();
+        // PLAN LINT (a warning, the plan stands): an execute condition its own success invalidates
+        let own = op.execute_wars_own_enemies();
+        if !own.is_empty() {
+            op.records.push(json!({"kind": "plan_lint", "operation": op.id, "hour": hour, "key": "operations.execute_on", "chosen": "warn",
+                "value": op.go, "reason": format!("execute_on waits for the war with {}, an enemy of the operation: its capitulation ends that war, so the condition cannot hold again while the operation's other enemies fight; the executor latches it once it held", own.join(","))}));
+        }
         // owns nothing until it is due (`wake`): a row for a later war never holds armies now
         op.due = false;
         op.source = format!("plan operations[{id}]");
@@ -2369,6 +2433,54 @@ mod tests {
             let out = lane_hour(&mut known, &w, &m, &[]);
             assert!(!known[0].due && out.claims.is_empty() && out.armies_want.is_empty(), "day {d}");
         }
+    }
+
+    /// Campaign 8 (record rows 33893, 33902): op_france, enemies FRA LUX BEL HOL, execute_on
+    /// "at_war_with:HOL", went free in the hour HOL capitulated and France stood unattacked. A
+    /// condition that held once stays satisfied while the operation's other enemies fight; a
+    /// re-created operation latches from the capitulation itself; one whose condition never held
+    /// (its war not begun) still owns nothing; the plan row gets a lint warning.
+    #[test]
+    fn an_execute_condition_that_held_stays_satisfied_while_the_operations_war_goes_on() {
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1940.5.16").unwrap();
+        let rows = json!({"operations": [{"id": "op_west", "enemies": ["E", "H"], "execute_on": "at_war_with:H",
+            "formations": [{"army": "A0", "role": "line"}, {"army": "A1", "role": "line"}], "front": {"own_states": [1]}}]});
+        let mut known = Vec::new();
+        from_plan(&rows, &mut known, start);
+        assert!(known[0].records.iter().any(|r| r["kind"] == "plan_lint" && r["reason"].as_str().unwrap().contains("war with H")), "{:?}", known[0].records);
+        known[0].params.breakthrough_max_days = 1000;
+        // at war with E only: the condition waits for H, the operation owns nothing (as before)
+        w.hour = start;
+        lane_hour(&mut known, &w, &m, &[]);
+        assert!(known[0].due && known[0].waits_to_execute() && !known[0].execute_latched, "{:?}", known[0].log);
+        // the war with H: the condition holds and latches
+        w.enemies.insert("H".into());
+        w.hour += DAY;
+        lane_hour(&mut known, &w, &m, &[]);
+        assert!(known[0].execute_latched && known[0].owns(), "{:?}", known[0].log);
+        // H capitulates: `at_war_with:H` reads false from now, the operation keeps its armies
+        w.enemies.remove("H");
+        w.capitulated.insert("H".into());
+        for d in 2..30 {
+            w.hour = start + d * DAY;
+            lane_hour(&mut known, &w, &m, &[]);
+            assert!(known[0].live() && known[0].owns(), "day {d}: {:?}", known[0].log);
+        }
+        assert!(!known[0].records.iter().any(|r| r["kind"] == "operation_waiting" && r["chosen"] == "free" && r["hour"].as_i64() > Some(start + DAY)));
+        // a session that starts after the capitulation: the same row latches from it
+        let mut again = Vec::new();
+        from_plan(&rows, &mut again, w.hour);
+        again[0].params.breakthrough_max_days = 1000;
+        lane_hour(&mut again, &w, &m, &[]);
+        assert!(again[0].execute_latched && again[0].owns(), "{:?}", again[0].log);
+        assert!(again[0].records.iter().any(|r| r["kind"] == "operation_execute_latched" && r["reason"].as_str().unwrap().contains("capitulated")));
+        // E makes peace: nothing of the operation's war goes on, the latch no longer keeps it
+        w.enemies.remove("E");
+        w.hour += DAY;
+        lane_hour(&mut again, &w, &m, &[]);
+        assert!(!again[0].enemy_fighting);
     }
 
     #[test]
