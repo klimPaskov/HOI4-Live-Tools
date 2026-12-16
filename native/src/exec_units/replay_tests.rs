@@ -3173,6 +3173,51 @@ fn a_re_planned_arrow_the_game_makes_empty_replaces_the_stalled_one() {
     assert!(!ledger.replan.contains_key(&g));
 }
 
+/// A RE-PLAN NEVER LEAVES THE GROUP WITHOUT A MANNED OFFENSIVE (campaign game 4 on head
+/// f15fbe2c: the manned arrow 45 (56 divisions) went for its successor 48, which still read 0 a
+/// game day later; the re-plan ended successor_manned false and the group stood with no manned
+/// offensive for its last three days). As there: the successor 99 stays empty after the stalled
+/// arrow 7 went, and the front's drawing stop was already held: the re-plan's end draws the
+/// group's offensive again as a first drawing, the empty successor removed in the same pass.
+#[test]
+fn a_re_plan_whose_successor_stays_empty_draws_the_groups_offensive_again() {
+    use super::control::{Ledger, Replan, Sent, SentState};
+    use super::lines::simple_war;
+    let t1 = manned_arrow_t1();
+    let g = "Army Group 2".to_string();
+    let mut ledger = Ledger::default();
+    ledger.sent.insert(format!("group:{g}|front"), Sent { hour: t1 - 12 * 24, cause: "op_pol:group_front".into(), state: SentState::Applied, order_id: "xf".into() });
+    // the re-planned arrow was answered and the stalled arrow's removal taken a day and more ago
+    ledger.sent.insert(format!("group:{g}|offensive"), Sent { hour: t1 - 30, cause: "op_pol:replan4:line".into(), state: SentState::Applied, order_id: "xo".into() });
+    ledger.sent.insert(format!("group:{g}|delete:7"), Sent { hour: t1 - 26, cause: "op_pol:replan4:remove:7".into(), state: SentState::Applied, order_id: "xd".into() });
+    ledger.replan.insert(g.clone(), Replan { hour: t1 - 30, n: 4, stalled: vec![7], stalled_states: [10].into_iter().collect() });
+    // the front's drawing stop already held (earlier drawings came back empty)
+    let (w, p) = manned_arrow_read(&[(99, 0, 72)], t1);
+    ledger.arrow_held.insert(g.clone(), 1);
+    let mut recovered = false;
+    let mut drawn = Vec::new();
+    let mut removed_99 = false;
+    for h in 0..6 {
+        let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, t1 + h);
+        recovered |= recs.iter().any(|r| r["kind"] == "group_offensive_recovery");
+        if recs.iter().any(|r| r["kind"] == "replan_done") {
+            assert!(recs.iter().any(|r| r["kind"] == "replan_done" && r["successor_manned"] == json!(false)));
+        }
+        removed_99 |= orders.iter().any(|o| o.args["delete_order"].as_i64() == Some(99));
+        drawn.extend(orders.iter().filter(|o| o.tool == "hoi4_army_offensive" && o.args["army"] == g.as_str()).map(|o| o.cause.clone()));
+        for s in ledger.sent.values_mut().filter(|s| s.state == SentState::Pending) {
+            s.state = SentState::Applied;
+        }
+        if !drawn.is_empty() {
+            break;
+        }
+    }
+    assert!(recovered, "the re-plan's end with an empty successor is a recovery row");
+    assert!(removed_99, "the empty successor is removed ahead of the drawing");
+    assert_eq!(drawn.len(), 1, "the group's offensive is drawn again: {drawn:?}");
+    assert!(!drawn[0].contains(":redraw") && !drawn[0].contains(":replan"), "a first drawing: {drawn:?}");
+}
+
 /// THE DRAWING STOP HOLDS ACROSS RE-PLANS (the same campaign: Army Group 1 sent 496 arrows
 /// against France under re-plans 1..21; the stalled arrow's divisions counted as "the last drawing
 /// took" and restarted the count each time). The game makes no successor at all: after a drawing

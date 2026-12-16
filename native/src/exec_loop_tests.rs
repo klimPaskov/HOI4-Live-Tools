@@ -1141,6 +1141,28 @@ fn an_order_older_than_its_kinds_tolerance_is_cut_at_the_post() {
     assert!(cut_stale(&mut b, 0).0.is_empty(), "the hour unknown: nothing cut");
 }
 
+/// A GROUP'S OWN PLAN ORDER IS NOT DROPPED FOR AN HOUR-SCALE LAG (campaign game 4 on head f15fbe2c:
+/// the removal of an empty successor arrow and the group's redraw were dropped stale_at_post six
+/// times each, 7-8 game hours old against the army kind's 6, and the group stood three days with
+/// no manned offensive): its tolerance is the group plan's, and it goes first in the input queue.
+#[test]
+fn a_group_plan_order_runs_after_an_hour_scale_lag_and_goes_first() {
+    let mut c = Core::new("t", None);
+    let mut del = Order::new("units", "g1", "hoi4_army_plan", json!({"army": "Army Group 1", "delete_order": 48}));
+    del.objects = vec!["army_group:Army Group 1".into()];
+    let mv = Order::new("units", "m1", "hoi4_army_move", json!({"army": "Army 6"}));
+    assert!(is_group_plan(&del) && !is_group_plan(&mv));
+    assert_eq!(order_tolerance(&del).1, POST_TOLERANCE_GROUP_PLAN.0);
+    assert!(POST_TOLERANCE_GROUP_PLAN.0 > post_tolerance("hoi4_army_plan").1);
+    let lag = post_tolerance("hoi4_army_plan").1 + 2;
+    c.decided.insert("g1".into(), 100);
+    assert!(c.post_check(&del, 100 + lag), "the group's removal decided {lag} hours ago runs");
+    c.decided.insert("m1".into(), 100);
+    assert!(!c.post_check(&mv, 100 + lag), "a division's move that old is decided again");
+    c.ui_queue = vec![(mv.clone(), 100), (del.clone(), 100)];
+    assert_eq!(c.take_ui_first().map(|(o, _)| o.id), Some("g1".into()), "the group's own order first");
+}
+
 /// The input queue's order decided too long ago is not run: its lane gets Deferred and a
 /// stale_at_post row names both hours; a fresh one runs with its lag counted; the lag by kind is
 /// one row a game day.

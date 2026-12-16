@@ -720,9 +720,18 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
                 .filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning))
                 .fold(f64::INFINITY, f64::min);
             let planning = if planning.is_finite() { planning } else { 0.0 };
-            let air_ok = match p.air_gate {
-                None => true,
-                Some(g) => axis_segs.iter().all(|i| m.segments[*i].air_share.is_some_and(|s| s >= g)),
+            // A VALUE THAT IS NOT READ IS NO GATE (a campaign game: the plan's air superiority
+            // gate held its operation in Prepare 9 days at odds over the line, the share never
+            // read on any axis, and released it as not viable): the gate applies on the axes
+            // whose air share is read; with none read it is `unread`, not a refusal
+            let read: Vec<f64> = axis_segs.iter().filter_map(|i| m.segments[*i].air_share).collect();
+            let (air_ok, air) = match p.air_gate {
+                None => (true, json!(true)),
+                Some(_) if read.is_empty() => (true, json!("unread")),
+                Some(g) => {
+                    let ok = read.iter().all(|s| *s >= g);
+                    (ok, json!(ok))
+                }
             };
             match go {
                 // a land operation's own front odds; a sea operation's gates are folded into `go`
@@ -759,7 +768,7 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
                         // no war segment on its axes reads odds: nothing to wait for but its gates
                         None => {
                             if gates || waited {
-                                op.to(Phase::Breakthrough, hour, format!("no odds read on its axes: it starts on its gates (planning {planning:.2}, supply {supply:.2}, air {air_ok}, settled {})", p.settled));
+                                op.to(Phase::Breakthrough, hour, format!("no odds read on its axes: it starts on its gates (planning {planning:.2}, supply {supply:.2}, air {air}, settled {})", p.settled));
                             }
                         }
                         // even at the planning its latest date brings, the odds stay under the line
@@ -786,7 +795,7 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
                                     && (o.now >= p.attack_line || o.latest < p.attack_line)) =>
                         {
                             let why = if o.now >= p.attack_line {
-                                format!("odds {:.2} at planning {:.2} clear the attack line {:.2} (supply {supply:.2}, air {air_ok}, settled {})", o.now, o.planning, p.attack_line, p.settled)
+                                format!("odds {:.2} at planning {:.2} clear the attack line {:.2} (supply {supply:.2}, air {air}, settled {})", o.now, o.planning, p.attack_line, p.settled)
                             } else if waited {
                                 format!("the latest date of its prepare wait ({} days) came: odds {:.2} at planning {:.2} against the attack line {:.2}", p.prepare_max_days, o.now, o.planning, p.attack_line)
                             } else {
@@ -794,18 +803,18 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
                             };
                             op.records.push(json!({"kind": "prepare_ready", "operation": op.id, "hour": hour, "chosen": "start",
                                 "odds_now": o.now, "odds_latest": o.latest, "planning": o.planning, "line": p.attack_line, "segment": o.segment, "days_waited": op.days(hour),
-                                "settled": p.settled, "reason": why,
+                                "air": air.clone(), "settled": p.settled, "reason": why,
                                 "rejected": [{"option": "wait", "why": "the odds clear the line, or waiting does not raise them over it: waiting costs the war its tempo"}]}));
                             op.to(Phase::Breakthrough, hour, why);
                         }
                         // the odds would clear the line by the latest date, or they clear it and the
                         // structure is still forming: it waits (one row a day)
                         Some(o) => {
-                            let why = format!("prepare wait: odds {:.2} at planning {:.2} against the attack line {:.2}; {:.2} at planning {:.2} within {left:.0} days; supply {supply:.2} (min {:.2}), air {air_ok}, settled {}",
+                            let why = format!("prepare wait: odds {:.2} at planning {:.2} against the attack line {:.2}; {:.2} at planning {:.2} within {left:.0} days; supply {supply:.2} (min {:.2}), air {air}, settled {}",
                                 o.now, o.planning, p.attack_line, o.latest, o.planning_latest, p.min_supply, p.settled);
                             let row = json!({"kind": "prepare_wait", "operation": op.id, "hour": hour, "chosen": "wait",
                                 "odds_now": o.now, "odds_latest": o.latest, "planning": o.planning, "planning_latest": o.planning_latest, "line": p.attack_line,
-                                "segment": o.segment, "days_left": left, "supply": supply, "air": air_ok, "settled": p.settled, "reason": why.clone()});
+                                "segment": o.segment, "days_left": left, "supply": supply, "air": air.clone(), "settled": p.settled, "reason": why.clone()});
                             wait_row(op, row, why);
                         }
                     }
@@ -1811,6 +1820,38 @@ mod tests {
             "its armies execute: {:?}",
             out.armies_want
         );
+    }
+
+    /// AN AIR SHARE NOT READ IS NO GATE (campaign game 4 on head f15fbe2c: the plan's operation
+    /// with air superiority sat in Prepare 9 days at odds over the line, the air share never read,
+    /// and was released not viable): with the gate set and no share read on its axes it starts on
+    /// its odds, the row saying air unread; a share read under the gate still holds it.
+    #[test]
+    fn a_plan_operation_with_an_air_gate_and_no_air_read_starts_on_its_odds() {
+        let w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        read_at(&mut m, 4.0, 0.0);
+        for s in m.segments.iter_mut() {
+            s.air_share = None;
+        }
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        op.params.air_gate = Some(0.5);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
+        let ready = kinds(&op, "prepare_ready");
+        assert_eq!(ready.len(), 1, "{:?}", op.records);
+        assert_eq!(ready[0]["air"], json!("unread"), "{}", ready[0]);
+        // the share read and short of the gate: it waits, the row says air false
+        let mut m2 = model(&w);
+        read_at(&mut m2, 4.0, 0.0);
+        for s in m2.segments.iter_mut() {
+            s.air_share = Some(0.2);
+        }
+        let mut op2 = propose(&w, &m2, &[], 0).unwrap();
+        op2.params.air_gate = Some(0.5);
+        step(&mut op2, &w, &m2, Some(true), &[], 0);
+        assert_eq!(op2.phase, Phase::Prepare, "{:?}", op2.log);
+        assert!(kinds(&op2, "prepare_wait").iter().all(|r| r["air"] == json!(false)), "{:?}", op2.records);
     }
 
     #[test]

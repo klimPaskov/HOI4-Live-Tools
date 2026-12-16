@@ -401,6 +401,15 @@ fn ratio(row: &Value, key: &str, ratio_key: &str, max_key: &str) -> Option<f64> 
 }
 
 impl World {
+    /// The state a province lies in, from the kept province graph (else the state's province
+    /// lists): every move names its target's state (the move tool refuses one without it).
+    pub fn state_of_prov(&self, p: ProvId) -> Option<StateId> {
+        self.provs
+            .get(&p)
+            .map(|x| x.state)
+            .or_else(|| self.state_provs.iter().find(|(_, v)| v.contains(&p)).map(|(s, _)| *s))
+    }
+
     /// Read the picture. `book` gives template facts; `plan` may carry `units.air_share`
     /// ({state: share}) when no air read exists.
     pub fn from_picture(pic: &Picture, book: &TemplateBook, plan: &Value) -> World {

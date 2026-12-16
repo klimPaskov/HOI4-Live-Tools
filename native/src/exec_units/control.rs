@@ -839,29 +839,30 @@ pub fn control_with(
                     "transfer",
                     format!("army:{into}"),
                 ),
-                Intent::Exploit { to } | Intent::Close { to } => (
-                    "hoi4_army_move",
-                    json!({"army": army, "divisions": chunk, "province_id": to, "hold": true}),
-                    "move",
-                    format!("province:{to}"),
-                ),
-                Intent::Rail { to } => (
-                    // strategic redeployment has no typed tool yet: a move
-                    "hoi4_army_move",
-                    json!({"army": army, "divisions": chunk, "province_id": to, "hold": true}),
-                    "rail",
-                    format!("province:{to}"),
-                ),
-                Intent::Withdraw { to }
+                // a move names its target's state (the move tool refuses one without it: a
+                // campaign game sent 119 of 119 lane moves without it, all refused)
+                Intent::Exploit { to }
+                | Intent::Close { to }
+                | Intent::Rail { to }
+                | Intent::Withdraw { to }
                 | Intent::Wall { at: to }
                 | Intent::Guard { at: to }
                 | Intent::Reserve { at: to }
-                | Intent::Man { at: to } => (
-                    "hoi4_army_move",
-                    json!({"army": army, "divisions": chunk, "province_id": to, "hold": true}),
-                    "move",
-                    format!("province:{to}"),
-                ),
+                | Intent::Man { at: to } => {
+                    let Some(state) = w.state_of_prov(*to) else {
+                        for d in chunk {
+                            out.held.push((d.clone(), format!("province {to} has no state in the kept province graph: no {} sent", it.name())));
+                        }
+                        continue;
+                    };
+                    (
+                        "hoi4_army_move",
+                        json!({"army": army, "divisions": chunk, "state_id": state, "province_id": to, "hold": true}),
+                        // strategic redeployment has no typed tool yet: a move
+                        if matches!(it, Intent::Rail { .. }) { "rail" } else { "move" },
+                        format!("province:{to}"),
+                    )
+                }
                 Intent::Follow | Intent::Recover => continue,
             };
             // the ledger is per division: a chunk goes when any of its divisions may go
@@ -1181,17 +1182,74 @@ mod tests {
         assert!(l.suppressed > 0);
     }
 
+    /// Every order kind the lane emits passes the move/plan/detach tools' own argument rules
+    /// (`arg_check`, the check the server runs first): an order the tool would refuse for its
+    /// arguments fails here, never in a game (a campaign game: 119 of 119 lane moves refused
+    /// invalid_arguments for a missing state_id).
+    #[test]
+    fn every_order_the_lane_emits_passes_the_tools_argument_rules() {
+        let r = setup(synth::line(3, 30, 2.0));
+        let divs: Vec<String> = r.w.armies[0].divs.iter().map(|i| r.w.divs[*i].id.clone()).collect();
+        let to = r.w.divs[r.w.armies[0].divs[0]].province.unwrap();
+        let other = r.w.armies[1].name.clone();
+        let kinds = [
+            Intent::Exploit { to },
+            Intent::Close { to },
+            Intent::Wall { at: to },
+            Intent::Guard { at: to },
+            Intent::Reserve { at: to },
+            Intent::Rail { to },
+            Intent::Man { at: to },
+            Intent::Withdraw { to },
+            Intent::Rejoin { order: 100 },
+            Intent::FeedIn { order: 100 },
+            Intent::Transfer { into: other },
+        ];
+        let mut ops = OpIntents::new();
+        for (d, it) in divs.iter().zip(kinds.iter().cycle()) {
+            ops.insert(d.clone(), (it.clone(), format!("test:{}", it.name())));
+        }
+        let mut l = Ledger::default();
+        let c = go(&r, &ops, &mut l, 5);
+        let tools: BTreeSet<&str> = c.orders.iter().map(|o| o.tool.as_str()).collect();
+        assert!(tools.contains("hoi4_army_move"), "{tools:?}");
+        let moves = c.orders.iter().filter(|o| o.tool == "hoi4_army_move").count();
+        assert!(moves >= 2, "moves {moves}");
+        for o in &c.orders {
+            assert!(crate::arg_check::check(&o.tool, &o.args).is_ok(), "{} {} refused: {:?}", o.tool, o.args, crate::arg_check::check(&o.tool, &o.args).err().map(|e| e.message));
+            if o.tool == "hoi4_army_move" {
+                let p = o.args["province_id"].as_u64().unwrap() as ProvId;
+                assert_eq!(o.args["state_id"], json!(r.w.state_of_prov(p).unwrap()), "{}", o.args);
+            }
+        }
+    }
+
+    /// A move whose target province has no state in the graph is held with its reason, never sent
+    /// for the tool to refuse.
+    #[test]
+    fn a_move_to_a_province_of_no_known_state_is_held_not_sent() {
+        let r = setup(synth::line(3, 30, 2.0));
+        let d = r.w.divs[r.w.armies[0].divs[0]].id.clone();
+        let mut ops = OpIntents::new();
+        ops.insert(d.clone(), (Intent::Man { at: 29_999 }, "test:man".into()));
+        let mut l = Ledger::default();
+        let c = go(&r, &ops, &mut l, 5);
+        assert!(c.orders.iter().all(|o| o.args["province_id"] != 29_999));
+        assert!(c.held.iter().any(|(x, why)| x == &d && why.contains("no state")), "{:?}", c.held);
+    }
+
     #[test]
     fn an_operation_intent_overrides_and_groups_into_one_order() {
         let r = setup(synth::line(3, 30, 2.0));
         let mut ops = OpIntents::new();
         let a0: Vec<String> = r.w.armies[0].divs.iter().take(5).map(|i| r.w.divs[*i].id.clone()).collect();
         for d in &a0 {
-            ops.insert(d.clone(), (Intent::Close { to: 1010 }, "pocket:x:neck".into()));
+            ops.insert(d.clone(), (Intent::Close { to: 10010 }, "pocket:x:neck".into()));
         }
+        assert!(r.w.state_of_prov(10010).is_some(), "the pocket's neck is in the kept graph");
         let mut l = Ledger::default();
         let c = go(&r, &ops, &mut l, 5);
-        let close: Vec<_> = c.orders.iter().filter(|o| o.args["province_id"] == 1010).collect();
+        let close: Vec<_> = c.orders.iter().filter(|o| o.args["province_id"] == 10010).collect();
         assert_eq!(close.len(), 1);
         assert_eq!(close[0].args["divisions"].as_array().unwrap().len(), 5);
         assert_eq!(close[0].cause, "pocket:x:neck");

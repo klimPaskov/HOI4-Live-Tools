@@ -1127,6 +1127,28 @@ pub const POST_TOLERANCE: &[(&str, GameHour, &str)] = &[
 pub const POST_TOLERANCE_OTHER: (GameHour, &str) =
     (DAY, "pools, slots and queues change at the game's daily tick: an order a game day old may spend what is gone");
 
+/// A GROUP'S OWN PLAN ORDER (its front, its offensive arrow, the arrow's removal, its execute):
+/// drawn over states, which change by the day, and its divisions follow the arrow by themselves.
+/// (A campaign game: the removal of an empty successor arrow and the group's redraw were each
+/// decided six times and each dropped at the post, 7-8 game hours old at speed, against the
+/// army kind's 6: the group stood three days with no manned offensive.)
+pub const POST_TOLERANCE_GROUP_PLAN: (GameHour, &str) =
+    (DAY, "a group's front and offensive are drawn over states, which change by the day, and its divisions follow them by themselves");
+
+/// Whether an order is an army group's own plan order (its object is the group).
+pub fn is_group_plan(o: &Order) -> bool {
+    o.objects.iter().any(|x| x.starts_with("army_group:"))
+}
+
+/// The post tolerance of one order: a group's own plan order by [`POST_TOLERANCE_GROUP_PLAN`],
+/// every other by its tool's kind ([`post_tolerance`]).
+pub fn order_tolerance(o: &Order) -> (&'static str, GameHour, &'static str) {
+    if is_group_plan(o) {
+        return ("army_group", POST_TOLERANCE_GROUP_PLAN.0, POST_TOLERANCE_GROUP_PLAN.1);
+    }
+    post_tolerance(&o.tool)
+}
+
 /// The kind of an order for its post tolerance, the tolerance and why.
 pub fn post_tolerance(tool: &str) -> (&'static str, GameHour, &'static str) {
     let kind = crate::ownership::family_of(tool).map_or("other", |f| f.name);
@@ -2310,7 +2332,7 @@ impl Core {
     fn cut_outbox(&mut self, now: GameHour) {
         let mut fresh = Vec::new();
         for (o, decided) in std::mem::take(&mut self.outbox) {
-            let (kind, tolerance, _) = post_tolerance(&o.tool);
+            let (kind, tolerance, _) = order_tolerance(&o);
             if now - decided > tolerance {
                 self.stale_cut += 1;
                 let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided, now, tolerance };
@@ -2496,7 +2518,9 @@ impl Core {
     /// rest, each in the order queued (a live bed: an officer-corps order held the controller 7 s
     /// and both group fronts queued behind it were refused input_busy).
     pub fn take_ui_first(&mut self) -> Option<(Order, GameHour)> {
-        let i = (0..self.ui_queue.len()).min_by_key(|i| (input_rank(&self.ui_queue[*i].0), *i))?;
+        // within a rank a group's own plan orders go first: one arrow moves the group's whole
+        // front, a division's move one division
+        let i = (0..self.ui_queue.len()).min_by_key(|i| (input_rank(&self.ui_queue[*i].0), !is_group_plan(&self.ui_queue[*i].0), *i))?;
         Some(self.ui_queue.remove(i))
     }
 
@@ -2512,7 +2536,7 @@ impl Core {
     /// else its lag is counted and it runs.
     pub fn post_check(&mut self, o: &Order, now: GameHour) -> bool {
         let Some(decided) = self.decided.remove(&o.id) else { return true };
-        let (kind, tolerance, _) = post_tolerance(&o.tool);
+        let (kind, tolerance, _) = order_tolerance(o);
         let lag = if now > 0 { (now - decided).max(0) } else { 0 };
         if lag > tolerance {
             let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided, now, tolerance };
@@ -2528,7 +2552,7 @@ impl Core {
     /// (A live war bed: a group creation cut stale was Diverged, its lane read that as the game's
     /// refusal and never sent it again for the same cause: 16 days without a unit order.)
     fn stale_out(&mut self, o: &Order, st: &StaleOrder) {
-        let why = post_tolerance(&o.tool).2;
+        let why = order_tolerance(o).2;
         self.judge_records.push(json!({"v": 1, "hour": st.now, "by": "core:post", "kind": "stale_at_post", "lane": o.lane, "id": o.id,
             "tool": o.tool, "order_kind": st.kind, "decided_hour": st.decided, "post_hour": st.now, "tolerance_hours": st.tolerance,
             "why": format!("decided {} game hours before its post, over its kind's {}: {why}; its lane decides again", st.now - st.decided, st.tolerance)}));

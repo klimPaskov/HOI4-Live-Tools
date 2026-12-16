@@ -195,6 +195,12 @@ pub fn line(pairs: u32, divisions: usize, enemy_per_state: f64) -> World {
 /// The same line as hoi4 read bodies (armies, wars, supply rows, province graph), for the
 /// picture -> world path.
 pub fn line_picture(pairs: u32, divisions: usize, enemy_per_state: f64) -> Picture {
+    line_picture_against(pairs, divisions, enemy_per_state, "E")
+}
+
+/// [`line_picture`] with the enemy read as `tag` (a game tag, which the tools' argument rules
+/// take: a lane's whole hour through the emit guard needs one).
+pub fn line_picture_against(pairs: u32, divisions: usize, enemy_per_state: f64, tag: &str) -> Picture {
     let w = line(pairs, divisions, enemy_per_state);
     let armies: Vec<Value> = w
         .armies
@@ -217,11 +223,11 @@ pub fn line_picture(pairs: u32, divisions: usize, enemy_per_state: f64) -> Pictu
         if k + 1 < pairs {
             own.push(o + 1);
         }
-        held.push(json!({"state_id": e, "controller": "E", "owner": "E", "name": format!("S{e}"),
+        held.push(json!({"state_id": e, "controller": tag, "owner": tag, "name": format!("S{e}"),
                          "enemy_divisions": enemy_per_state, "adjacent_own_states": own}));
     }
-    let wars = json!({"wars": {"enemies": ["E"], "wars": [{"enemy": {"tag": "E"}}]},
-                      "hostile_tags": [{"tag": "E"}], "borders": [],
+    let wars = json!({"wars": {"enemies": [tag], "wars": [{"enemy": {"tag": tag}}]},
+                      "hostile_tags": [{"tag": tag}], "borders": [],
                       "enemy_held_adjacent_states": held, "threatened_own_states": [], "occupied_own_states": []});
     let rows: Vec<Value> = w
         .divs

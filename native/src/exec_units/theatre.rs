@@ -261,7 +261,7 @@ impl SeaOp {
                 let ids: Vec<String> = w.armies[fi].divs.iter().map(|i| w.divs[*i].id.clone()).take(24).collect();
                 let to = beach.3.or_else(|| w.state_provs.get(&beach.2).and_then(|v| v.first().copied())).unwrap_or(0);
                 out.push(Self::order(op_id, hour, "follow", f, "hoi4_army_move",
-                    json!({"army": f, "divisions": ids, "province_id": to, "hold": true}), format!("{op_id}:build_up:{}", beach.2), 3.0));
+                    json!({"army": f, "divisions": ids, "state_id": w.state_of_prov(to).unwrap_or(beach.2), "province_id": to, "hold": true}), format!("{op_id}:build_up:{}", beach.2), 3.0));
             }
         }
         (out, None)

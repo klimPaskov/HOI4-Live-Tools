@@ -1657,6 +1657,18 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                             if manned || hour - last >= SETTLE {
                                 ledger.replan.remove(g);
                                 ledger.replanned.insert(g.clone(), (hour, rp.n));
+                                if !manned {
+                                    // A RE-PLAN NEVER LEAVES THE GROUP WITHOUT A MANNED OFFENSIVE (a
+                                    // campaign game: the manned arrow went, its successor still read 0 a
+                                    // day later, and the group stood three days with no offensive): the
+                                    // group's front is drawn again as a first drawing (the path that
+                                    // mans the arrow on war day 0), the empty successor cleared in the
+                                    // same pass; the drawing stop of the front starts afresh
+                                    ledger.arrow_held.remove(g);
+                                    ledger.arrow_draws.remove(g);
+                                    records.push(json!({"kind": "group_offensive_recovery", "operation": p.op, "group": g, "hour": hour, "replan": rp.n,
+                                        "reason": "the re-planned arrow holds no division a game day after the stalled ones went: the group's offensive is drawn again as a first drawing"}));
+                                }
                                 records.push(json!({"kind": "replan_done", "operation": p.op, "group": g, "hour": hour, "replan": rp.n, "successor_manned": manned,
                                     "arrows_read": arrows_read(w, p),
                                     "reason": if manned { "the re-planned offensive stands with the divisions and the stalled ones are removed: the next stall is judged on a day after this" }
