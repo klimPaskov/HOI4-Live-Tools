@@ -467,9 +467,7 @@ mod tests {
     const H: GameHour = 1_000 * DAY;
 
     fn mem_with_alloc() -> UnitsMemory {
-        let mut m = UnitsMemory::default();
-        m.alloc = Some(Allocation { made_at: H, ..Default::default() });
-        m
+        UnitsMemory { alloc: Some(Allocation { made_at: H, ..Default::default() }), ..Default::default() }
     }
 
     fn kinds<'a>(rows: &'a [Value], kind: &str) -> Vec<&'a Value> {
