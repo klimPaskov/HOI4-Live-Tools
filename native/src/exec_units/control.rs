@@ -257,6 +257,20 @@ pub struct Ledger {
     pub last_move: BTreeMap<String, (GameHour, ProvId, GameHour)>,
     /// placement moves held by that window (counted per division, like `suppressed`)
     pub damped: u64,
+    /// division -> the order last held from it as changing nothing: a hold counts in
+    /// [`DROPPED_UNCHANGED`] once, not again every hour it stays held
+    pub dropped: BTreeMap<String, String>,
+}
+
+impl Ledger {
+    /// A division order not emitted because it changes nothing: counted once per division and
+    /// order (kind and target).
+    pub fn note_dropped(&mut self, division: &str, order: &str) {
+        if self.dropped.get(division).map(String::as_str) != Some(order) {
+            self.dropped.insert(division.to_string(), order.to_string());
+            DROPPED_UNCHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 /// A placement move (a reserve, a line to man, a guard): damped by its march time. Withdraw,
@@ -900,7 +914,7 @@ pub fn control_with(
                 if damped_by_march(ledger.last_move.get(id), to, hour) {
                     ledger.damped += 1;
                     out.damped += 1;
-                    DROPPED_UNCHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    ledger.note_dropped(id, &format!("damped|{to}"));
                     let (sent, prev, march) = ledger.last_move[id];
                     out.held.push((id.clone(), format!(
                         "{} to {to} damped: its {} to {prev} sent at hour {sent} marches {march} h", it.name(), it.name())));
@@ -985,9 +999,10 @@ pub fn control_with(
                 .iter()
                 .filter(|d| ledger.may_send(&format!("division:{d}|{kind}|{target}"), &cause, hour, p.settle_hours))
                 .collect();
-            let held = chunk.len() - may.len();
-            out.unchanged += held;
-            DROPPED_UNCHANGED.fetch_add(held as u64, std::sync::atomic::Ordering::Relaxed);
+            out.unchanged += chunk.len() - may.len();
+            for d in chunk.iter().filter(|d| !may.contains(d)) {
+                ledger.note_dropped(d, &format!("{kind}|{target}"));
+            }
             if may.is_empty() {
                 ledger.suppressed += chunk.len() as u64;
                 continue;
@@ -1475,6 +1490,17 @@ mod tests {
         assert!(!carries(&c), "redirected within its march: damped");
         assert!(c.held.iter().any(|(d, why)| d == &guard && why.contains("damped")));
         assert_eq!(c.damped, 1);
+        // held again the next hour: the drop is noted once per division and order
+        if march > 2 {
+            assert!(!carries(&go(&r, &ops, &mut l, 2)));
+        }
+        assert_eq!(l.dropped.get(&guard).map(String::as_str), Some(format!("damped|{other}").as_str()));
+        let mut once = Ledger::default();
+        let before = DROPPED_UNCHANGED.load(std::sync::atomic::Ordering::Relaxed);
+        once.note_dropped("d", "move|province:1");
+        once.note_dropped("d", "move|province:1");
+        assert!(DROPPED_UNCHANGED.load(std::sync::atomic::Ordering::Relaxed) > before);
+        assert_eq!(once.dropped.len(), 1);
         // a fight move is never damped: a withdraw goes at once (pure check of the rule)
         assert!(!is_placement(&Intent::Withdraw { to: other }));
         // past the march's hours the new placement goes
