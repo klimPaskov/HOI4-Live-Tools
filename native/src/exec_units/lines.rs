@@ -1903,6 +1903,27 @@ pub fn simple_war(plans: &GroupPlans, w: &World, ledger: &mut Ledger, hour: Game
                             // stay until the new one stands: the Applied arm above)
                             let base = format!("{}:replan{}:{name}", p.op, rp.n);
                             if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) {
+                                // THE STALLED ARROWS GO AHEAD OF THEIR SUCCESSOR, in the same pass
+                                // (campaign game 6: 6 of 6 successors drawn beside the manned
+                                // stalled arrow came back with no division, group_attached none;
+                                // the stalled one went, the successor stayed empty a game day and
+                                // the group's offensive was drawn again on a clear field, where it
+                                // took 18 at once): the removals run first, the new arrow is a
+                                // first drawing and the game hands it the group's divisions
+                                for id in &rp.stalled {
+                                    let key = format!("{gobj}|delete:{id}");
+                                    if ledger.sent.contains_key(&key) || !group_arrows(w, g).iter().any(|o| o.id == *id) {
+                                        continue;
+                                    }
+                                    let cause = format!("{}:replan{}:remove:{id}", p.op, rp.n);
+                                    let oid = format!("u:{hour}:{:016x}", control::fxhash(&key));
+                                    ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: oid.clone() });
+                                    records.push(json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": "hoi4_army_plan", "group_plan": true,
+                                        "args": {"army": g, "delete_order": id}, "replan": rp.n,
+                                        "reason": format!("{}: the stalled offensive {id} is removed ahead of its successor (a new arrow beside a manned one is drawn empty)", p.op)}));
+                                    orders.push(Order { id: oid, lane: LANE, tool: "hoi4_army_plan".into(), args: json!({"army": g, "delete_order": id}),
+                                        objects: vec![format!("army_group:{g}")], cause, value: 3.5, expect: None, undoes: vec![] });
+                                }
                                 // (manned = an arrow drawn since the stall holds divisions; the
                                 // stalled ones always do, and counting them restarted the drawing
                                 // count on every re-plan: 496 arrows from one front in a campaign)
@@ -2020,8 +2041,12 @@ pub fn replan_declined(war: Option<&WarRead>, front_short: bool, unmanned_before
     if let Some(s) = r.supply.filter(|s| *s < r.min_supply) {
         return Some(("supply", format!("the border's supply {s:.2} is under the operation's line {:.2}: the stall is supply, not the arrow", r.min_supply)));
     }
+    // ONLY AN ARROW WHOSE ODDS NOW CLEAR THE LINE IS WORTH ITS PLANNING (campaign game 6: one
+    // 71-division arrow stood at progress 0 of 1 for 45 days, kept five times at odds 0.41-0.57
+    // under the line 0.65 because a new drawing would read lower still): an arrow under the line
+    // now is replaced whatever the redrawn odds read
     match r.odds_now_and_redrawn() {
-        Some((now, after)) if after < r.attack_line => Some(("planning_loss", format!(
+        Some((now, after)) if now >= r.attack_line && after < r.attack_line => Some(("planning_loss", format!(
             "odds {now:.2} at the planning held, {after:.2} with it gone, under the attack line {:.2}: the arrow and its planning are kept", r.attack_line))),
         None if unmanned_before => Some(("unread_after_unmanned", "the last re-plan's arrow stood without divisions and no odds are read: the arrow is kept".into())),
         _ => None,
@@ -2237,6 +2262,19 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
     };
     let left = p.deadline.map(|d| ((d - hour) as f64 / DAY as f64 * 10.0).round() / 10.0);
     let battles_read = w.battles_read;
+    // THE OFFENSIVE'S SHAPE A DAY (campaign game 6: 112-115 divisions on offensive, 7-10 attacks a
+    // day, one arrow of 71): its axes (the live arrows) and divisions on each, the battles the
+    // group attacks in, the attacks per division on offensive and the provinces the front left
+    // behind, so a bed reads how much of the force the shape puts to work
+    let axes: Vec<Value> = group_arrows(w, g).into_iter().filter(|o| arrow_live(w, p, o))
+        .map(|o| json!({"id": o.id, "states": o.states, "divisions": o.divisions, "executing": o.executing})).collect();
+    let advanced = day.line.iter().filter(|x| !line_now.contains(x)).count();
+    let attacks = battles_read.then(|| day.battles.len());
+    records.push(json!({"kind": "offensive_shape", "operation": p.op, "group": g, "hour": hour, "days": days,
+        "axes": axes.len(), "divisions_per_axis": axes.iter().map(|a| a["divisions"].clone()).collect::<Vec<_>>(), "arrows": axes,
+        "divisions_on_offensive": on_off, "attacks": attacks,
+        "attacks_per_division_on_offensive": attacks.filter(|_| on_off > 0).map(|n| (n as f64 / f64::from(on_off) * 1000.0).round() / 1000.0),
+        "line_provinces_left_behind": advanced}));
     records.push(json!({"kind": "attack_read", "operation": p.op, "group": g, "hour": hour, "days": days,
         "share_on_offensive": share, "divisions_on_offensive": on_off, "divisions": all,
         "enemies": p.enemies, "objective": p.objective,
@@ -2628,5 +2666,34 @@ mod front_tests {
         assert_eq!(replan_declined(Some(&read(Some(50.0), 0.0, None)), false, false), None, "no planning to lose and the line cleared: re-plan");
         assert_eq!(replan_declined(Some(&read(None, 0.0, None)), false, false), None, "nothing read, first time: as before");
         assert_eq!(replan_declined(Some(&read(None, 0.0, None)), false, true).map(|x| x.0), Some("unread_after_unmanned"));
+    }
+
+    /// Campaign game 6 (head fbcd34ad, DR:3454, 3958, 5460): Army Group 1's 71-division arrow
+    /// stood at progress 0 of 1 for 45 days, its re-plan declined planning_loss at odds now 0.41
+    /// and 0.57 under the line 0.65. An arrow under the line NOW is replaced; one whose odds now
+    /// clear the line (0.72) and whose redrawn odds would not (0.62) keeps its planning.
+    #[test]
+    fn a_stalled_arrow_under_the_line_now_is_re_planned_game_6() {
+        // the ratio whose odds at the row's planning read the row's odds now
+        let at = |want: f64, planning: f64| -> WarRead {
+            let mut r = 0.2;
+            loop {
+                let x = read(Some(r), planning, Some(0.98));
+                if x.odds_now_and_redrawn().expect("read").0 >= want {
+                    return x;
+                }
+                r += 0.002;
+                assert!(r < 50.0, "no ratio reads {want}");
+            }
+        };
+        let r3454 = at(0.4095, 0.068);
+        assert_eq!(replan_declined(Some(&r3454), false, false), None, "odds now 0.41 under the line 0.65: re-planned");
+        let r5460 = at(0.5719, 0.0717);
+        assert_eq!(replan_declined(Some(&r5460), false, false), None, "odds now 0.57 under the line 0.65: re-planned");
+        let r3958 = at(0.7159, 0.073);
+        let (now, after) = r3958.odds_now_and_redrawn().unwrap();
+        if after < 0.65 {
+            assert_eq!(replan_declined(Some(&r3958), false, false).map(|x| x.0), Some("planning_loss"), "now {now:.2} clears, redrawn {after:.2} would not: kept");
+        }
     }
 }
