@@ -222,8 +222,14 @@ pub fn candidates(i: &Inputs, w: &Weights) -> Vec<Candidate> {
             let Some(r) = s["region_id"].as_i64() else {
                 continue;
             };
-            let theirs = s["enemy_side_dominance"].as_f64().unwrap_or(0.0);
-            let theirs = if theirs > 1.0 { theirs / 100.0 } else { theirs };
+            // the enemy's share of the dominance: the tooltip's control ratio (own_dominance,
+            // 0..1) turned round; enemy_side_dominance is the side's absolute dominance, never a
+            // share (read as one, a live 1939 war bed valued one sea region at 50 times the land
+            // war and sent 1,189 fighter planes to sea escorts)
+            let theirs = match s["own_dominance"].as_f64() {
+                Some(own) if s["enemy_side_dominance"].as_f64().unwrap_or(0.0) > 0.0 => (1.0 - own).clamp(0.0, 1.0),
+                _ => 0.0,
+            };
             if theirs > 0.0 {
                 out.push(Candidate {
                     mission: "naval_strike",
@@ -266,6 +272,24 @@ pub fn candidates(i: &Inputs, w: &Weights) -> Vec<Candidate> {
     out
 }
 
+/// The land axis against the candidates: its value to fighters (contact states and attacking
+/// divisions) and to bombers (only the regions where close support pays: our attacks fight there
+/// under air we hold), and whether the enemy holds the air over a region our attacks fight in
+/// (`first`: no fighter leaves the land axis for a candidate then).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Land {
+    pub fighters: f64,
+    pub bombers: f64,
+    pub first: bool,
+}
+
+impl Land {
+    /// The same value to both kinds, no fought region lost.
+    pub fn flat(v: f64) -> Self {
+        Land { fighters: v, bombers: v, first: false }
+    }
+}
+
 /// The rows the wings fly (pure): per kind the planes of the wings that fly a candidate, split
 /// between the land axis (`land_value`) and the best `max_regions` candidates by value; a bomber
 /// row only where fighters fly too or our share covers it. Returns the rows and a record of the
@@ -274,7 +298,7 @@ pub fn rows(
     cands: &[Candidate],
     wings: &[Wing],
     taken: &[PlanRow],
-    land_value: f64,
+    land: Land,
     sup: &BTreeMap<i64, f64>,
     w: &Weights,
 ) -> (Vec<PlanRow>, Value) {
@@ -288,6 +312,14 @@ pub fn rows(
             .filter(|c| kind_of(c.mission) == kind && !busy.contains(&(c.mission, c.region)))
             .filter(|c| wings.iter().any(|x| !x.attached && flies(x, c.mission)))
             .collect();
+        // the air over our attacks first: while the enemy holds it, no fighter flies elsewhere
+        if kind == "fighter" && land.first {
+            for c in &mine {
+                left.push(json!({"mission": c.mission, "region": c.region, "value": c.value, "why": "the enemy holds the air over a region our attacks fight in: the fighters fly the land axis first"}));
+            }
+            continue;
+        }
+        let land_value = if kind == "fighter" { land.fighters } else { land.bombers };
         let (best, rest) = mine.split_at(mine.len().min(w.max_regions));
         for c in rest {
             left.push(json!({"mission": c.mission, "region": c.region, "value": c.value, "why": "below the best candidates of its kind"}));
@@ -329,7 +361,7 @@ pub fn rows(
     }
     (
         out,
-        json!({"chosen": chosen, "left": left, "land_value": land_value}),
+        json!({"chosen": chosen, "left": left, "land_value": land.fighters, "land_value_bombers": land.bombers, "land_first": land.first}),
     )
 }
 
@@ -383,7 +415,7 @@ mod tests {
         .into();
         let own: BTreeSet<i64> = [51].into();
         let sup: BTreeMap<i64, f64> = [(1, 30.0)].into();
-        let fleets = json!({"sea_regions": [{"region_id": 7, "enemy_side_dominance": 0.6}]});
+        let fleets = json!({"sea_regions": [{"region_id": 7, "own_dominance": 0.4, "enemy_side_dominance": 12.5}]});
         let air = json!({"air_superiority": [{"region_id": 9, "shown": true, "superiority_pct": 20.0, "enemy_air_power": 3.0}]});
         let i = Inputs {
             theatre: Some(&theatre),
@@ -411,7 +443,7 @@ mod tests {
             wing("KG 1", "medium_plane_airframe_1", 40),
             wing("KFG 1", "small_plane_naval_bomber_airframe_1", 30),
         ];
-        let (rows, rec) = rows(&cands, &wings, &[], 0.0, &sup, &w);
+        let (rows, rec) = rows(&cands, &wings, &[], Land::flat(0.0), &sup, &w);
         assert!(rows.iter().any(|r| r.mission == "air_superiority"), "{rec}");
         for r in rows.iter().filter(|r| kind_of(r.mission) == "bomber") {
             assert!(
@@ -436,7 +468,7 @@ mod tests {
             refused: &BTreeSet::new(),
             base_refused: &BTreeSet::new(),
             fuel_ok: true,
-            rows: &rows,
+            rows: &rows, hold_share: 0.6,
         };
         let planned = plan_wings(&s, &wings, &[]);
         assert!(
@@ -474,7 +506,7 @@ mod tests {
             &c,
             &wings,
             &[],
-            9.0,
+            Land::flat(9.0),
             &BTreeMap::new(),
             &Weights::from_plan(&json!({})),
         );

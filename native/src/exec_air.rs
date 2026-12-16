@@ -14,7 +14,10 @@
 //!   so nothing is re-ordered hour by hour.
 //! - Where the region read shows the enemy holding more air power than we do over an axis region,
 //!   the fighters go there first. Close support leaves it for a region we hold, or holds when no
-//!   axis region is held.
+//!   axis region is held. While the enemy holds the air over a region our attacks fight in, the
+//!   fighters over a region we hold beyond the plan's `air.hold_share` move there, and no fighter
+//!   leaves the land axis for a sea or strategic candidate ([`spare_fighters`], [`land_of`]).
+//! - The day row records the superiority read per fought region (both sides' power, our share).
 //! - In peace with no operation, wings train while the fuel covers an operation's deadline.
 //! - A wing with a role left standing by is a fault row that says why.
 //! - An enemy's states are read the hour it enters the axis, and nothing is flown over it before:
@@ -126,6 +129,8 @@ pub struct AxisRegion {
     /// our divisions engaged in the battles we attack in it within the last game day (its value
     /// to the offensive: where our attacks fight)
     pub fight: usize,
+    /// our and the enemy's air power over it, as the region read shows them (None: not shown)
+    pub power: Option<(f64, f64)>,
 }
 
 impl AxisRegion {
@@ -133,7 +138,23 @@ impl AxisRegion {
     fn lost(&self) -> bool {
         self.our_pct.is_some_and(|p| p < 50.0)
     }
+
+    /// Our attacks fight in it and the enemy holds more of the air over them.
+    fn fought_lost(&self) -> bool {
+        self.fight > 0 && self.lost()
+    }
 }
+
+/// THE AIR OVER THE FOUGHT REGIONS IS WON FIRST: the plan's `air.hold_share`, our share of the air
+/// power over a region (0.5..1) at which fighters over it are spare for a fought region the enemy
+/// holds the air over. Below one half the region is the enemy's; the default is the share the
+/// campaign audits score superiority over the fought regions by.
+pub fn hold_share(plan: &Value) -> f64 {
+    plan["air"]["hold_share"].as_f64().unwrap_or(HOLD_SHARE).clamp(0.5, 0.95)
+}
+
+/// The default of `air.hold_share`.
+const HOLD_SHARE: f64 = 0.6;
 
 /// An operation as the units lane publishes it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -249,6 +270,18 @@ pub fn superiority_of(body: &Value) -> BTreeMap<i64, f64> {
         .collect()
 }
 
+/// Our and the enemy's air power per region (hoi4_air_regions `our_air_power`, `enemy_air_power`,
+/// rows shown only): the superiority read the day row records per fought region.
+pub fn powers_of(body: &Value) -> BTreeMap<i64, (f64, f64)> {
+    body["air_superiority"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["shown"] == json!(true))
+        .filter_map(|r| Some((r["region_id"].as_i64()?, (r["our_air_power"].as_f64()?, r["enemy_air_power"].as_f64()?))))
+        .collect()
+}
+
 /// Our engaged divisions per state in the battles we attack (hoi4_battles `list[]`: state,
 /// our_side, the attacker's engaged).
 pub fn attacks_of(battles: &Value) -> BTreeMap<i64, usize> {
@@ -280,7 +313,7 @@ pub fn weigh(axis: &mut Vec<AxisRegion>, attacks: &BTreeMap<i64, usize>, geo: &B
     for (region, (n, st, _)) in by_region {
         match axis.iter_mut().find(|a| a.region == region) {
             Some(a) => a.fight = n,
-            None => axis.push(AxisRegion { region, target: st, contact: 0, our_pct: sup.get(&region).copied(), fight: n }),
+            None => axis.push(AxisRegion { region, target: st, contact: 0, our_pct: sup.get(&region).copied(), fight: n, power: None }),
         }
     }
 }
@@ -364,7 +397,7 @@ pub fn axis(wars: &Value, ops: &[Operation], geo: &BTreeMap<i64, Geo>, sup: &BTr
             if let Some(r) = out.iter_mut().find(|r| r.region == region) {
                 r.contact += 1;
             } else {
-                out.push(AxisRegion { region, target: *s, contact: 1, our_pct: sup.get(&region).copied(), fight: 0 });
+                out.push(AxisRegion { region, target: *s, contact: 1, our_pct: sup.get(&region).copied(), fight: 0, power: None });
             }
         }
     }
@@ -407,6 +440,8 @@ pub struct Situation<'a> {
     pub fuel_ok: bool,
     /// the plan's air rows whose condition holds, in the plan's order
     pub rows: &'a [PlanRow],
+    /// `air.hold_share` ([`hold_share`])
+    pub hold_share: f64,
 }
 
 /// Whether `w` reaches the region of axis row `r` from base state `base`: certain when the air
@@ -665,7 +700,10 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
             };
             // a row naming no base takes no wing that no base with room brings in range: it
             // flies the front instead
-            if base.is_none() && row.base_state.is_none() && (short || refused) {
+            // a wing refused over the row's region that no base with room brings back in range is
+            // left to the front, never held by a row it cannot fly (it stood idle: a live 1939
+            // war bed, 53 such rows)
+            if base.is_none() && (row.base_state.is_none() || refused) && (short || refused) {
                 unreached += 1;
                 continue;
             }
@@ -676,13 +714,12 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
                     *room.entry(b).or_default() -= w.planes;
                     row_rebases.entry(b).or_insert_with(|| (row.id.clone(), Vec::new())).1.push(w.name.clone());
                 }
-                None if !refused => row_missions.entry((row.mission, row.region)).or_insert_with(|| (row.id.clone(), Vec::new())).1.push(w.name.clone()),
-                None => out.faults.push(json!({"wing": w.name, "reason": format!(
-                    "plan row {}: refused over region {} from its base, and no base with room reaches it (the row's: {:?})", row.id, row.region, row.base_state)})),
+                None => row_missions.entry((row.mission, row.region)).or_insert_with(|| (row.id.clone(), Vec::new())).1.push(w.name.clone()),
             }
         }
         if unreached > 0 && planes == 0 {
-            out.faults.push(json!({"wing": row.id, "reason": format!(
+            // the row is unflown (its wings fly the front): a row fault, not an idle wing
+            out.faults.push(json!({"row": row.id, "reason": format!(
                 "{} over region {}: none of {unreached} wings reaches it from a usable base with room (by the read reach, else the distance to state {:?})",
                 row.mission, row.region, row.near)}));
         }
@@ -726,6 +763,7 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
     // close support helps only where our attacks fight: once any axis region shows them, only those
     let fought_any = s.axis.iter().any(|a| a.fight > 0);
     let idle_support = |i: usize| s.axis[i].lost() || (fought_any && s.axis[i].fight == 0);
+    let spare = spare_fighters(s, wings, &free);
     // planes per axis region and role already flying there (kept: no churn)
     let mut load: BTreeMap<(&str, usize), i64> = BTreeMap::new();
     let mut todo: Vec<&Wing> = Vec::new();
@@ -733,8 +771,9 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
         let Some(role) = w.role else { continue };
         let flying = !w.standing_by && !w.training() && w.missions.iter().any(|m| m == role);
         match (flying, on_axis(w.region)) {
-            // close support over a region the enemy holds is decided again (moved or held)
-            (true, Some(i)) if !(role == "cas" && idle_support(i)) => {
+            // close support over a region the enemy holds is decided again (moved or held); a
+            // spare fighter over a region we hold goes to a fought region the enemy holds
+            (true, Some(i)) if !(role == "cas" && idle_support(i)) && !spare.contains(&w.name) => {
                 *load.entry((role, i)).or_default() += w.planes.max(1);
             }
             _ => todo.push(w),
@@ -761,6 +800,10 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
                     let lost = |i: &usize| role == "air_superiority" && s.axis[*i].lost();
                     lost(b).cmp(&lost(a)).then(weight(a).total_cmp(&weight(b))).then(a.cmp(b))
                 });
+                // a spare fighter moves to a fought region the enemy holds, or stays
+                if spare.contains(&w.name) {
+                    order.retain(|i| s.axis[*i].fought_lost());
+                }
                 if role == "cas" {
                     let held: Vec<usize> = order.iter().copied().filter(|i| !idle_support(*i)).collect();
                     if held.is_empty() {
@@ -803,6 +846,9 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
         if let Some(st) = pick {
             *room.entry(st).or_default() -= w.planes;
             rebases.entry(st).or_default().push(w.name.clone());
+        } else if spare.contains(&w.name) || order.is_empty() {
+            // a spare fighter no base brings over the region it was spare for keeps its own
+            continue;
         } else {
             // standing by, or flying where it does nothing (close support with no attack under
             // it): named with its reason, never left silent
@@ -832,6 +878,75 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
     out
 }
 
+/// THE FIGHTERS FOLLOW THE AIR OVER OUR ATTACKS (pure): while the enemy holds the air over a
+/// region our attacks fight in, the fighters flying over an axis region where our share is at
+/// least `hold_share` are spare beyond the planes that keep it there. The planes kept are the
+/// region's fighter planes times the power the share needs against the enemy's
+/// (`enemy * h / (1 - h)`) over the power we have there now; a fought region keeps one wing at
+/// least. The smallest wings go first, so the region keeps its strongest. A live 1939 war bed:
+/// the fighters stayed over region 38 at 68-82% ours while our attacks fought under 10-35% ours
+/// over region 39 for 18 game days.
+pub fn spare_fighters(s: &Situation, wings: &[Wing], free: &dyn Fn(&Wing) -> bool) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if !s.axis.iter().any(AxisRegion::fought_lost) {
+        return out;
+    }
+    for a in s.axis.iter().filter(|a| !a.lost() && a.our_pct.is_some_and(|p| p / 100.0 >= s.hold_share)) {
+        let Some((our, enemy)) = a.power.filter(|(o, _)| *o > 0.0) else { continue };
+        let mut over: Vec<&Wing> = wings
+            .iter()
+            .filter(|w| free(w) && w.role == Some("air_superiority") && w.region == Some(a.region))
+            .filter(|w| !w.standing_by && w.missions.iter().any(|m| m == "air_superiority"))
+            .collect();
+        let planes: i64 = over.iter().map(|w| w.planes.max(1)).sum();
+        let need = enemy.max(0.0) * s.hold_share / (1.0 - s.hold_share);
+        let keep = ((need / our).min(1.0) * planes as f64).ceil() as i64;
+        over.sort_by(|x, y| x.planes.cmp(&y.planes).then(x.name.cmp(&y.name)));
+        let mut left = planes;
+        let mut kept_wings = over.len();
+        for w in over {
+            let after = left - w.planes.max(1);
+            if after < keep || (a.fight > 0 && kept_wings <= 1) {
+                continue;
+            }
+            left = after;
+            kept_wings -= 1;
+            out.insert(w.name.clone());
+        }
+    }
+    out
+}
+
+/// The land axis's value against the sea and strategic candidates (pure): to fighters its contact
+/// states and attacking divisions; to bombers only the regions where close support pays (our
+/// attacks fight there, or none fights anywhere, and the enemy does not hold the air); `first`
+/// while the enemy holds the air over a region our attacks fight in. A live 1939 war bed: the sea
+/// candidates' escorts took fighters to sea regions out of reach while our attacks fought under
+/// 10% ours, and close support held for lost air stood by while bomber candidates were left.
+pub fn land_of(axis: &[AxisRegion]) -> sea::Land {
+    let fought_any = axis.iter().any(|a| a.fight > 0);
+    let pays = |a: &&AxisRegion| !a.lost() && (a.fight > 0 || !fought_any);
+    sea::Land {
+        fighters: axis.iter().map(|a| (a.contact + a.fight) as f64).sum(),
+        bombers: axis.iter().filter(pays).map(|a| (a.contact + a.fight) as f64).sum(),
+        first: axis.iter().any(AxisRegion::fought_lost),
+    }
+}
+
+/// THE SUPERIORITY READ PER FOUGHT REGION (pure), the day row's: per region our attacks fight in,
+/// our share and both sides' power; how many we hold (our share at least `hold`), how many the
+/// enemy holds, and how many show no air on either side.
+pub fn superiority_day(axis: &[AxisRegion], hold: f64) -> Value {
+    let fought: Vec<&AxisRegion> = axis.iter().filter(|a| a.fight > 0).collect();
+    let held = fought.iter().filter(|a| a.our_pct.is_some_and(|p| p / 100.0 >= hold)).count();
+    let ahead = fought.iter().filter(|a| a.our_pct.is_some_and(|p| p >= 50.0)).count();
+    let lost = fought.iter().filter(|a| a.lost()).count();
+    json!({"fought_regions": fought.len(), "held": held, "ahead": ahead, "lost": lost,
+        "unshown": fought.len() - ahead - lost, "hold_share": hold,
+        "regions": fought.iter().map(|a| json!({"region": a.region, "fight": a.fight, "our_pct": a.our_pct,
+            "our_power": a.power.map(|p| p.0), "enemy_power": a.power.map(|p| p.1)})).collect::<Vec<_>>()})
+}
+
 /// An order sent and not judged yet.
 #[derive(Clone, Debug)]
 struct Sent {
@@ -848,6 +963,8 @@ pub struct AirLane {
     own: BTreeSet<i64>,
     states_day: Option<GameHour>,
     sup: BTreeMap<i64, f64>,
+    /// our and the enemy's air power per region (the same read)
+    power: BTreeMap<i64, (f64, f64)>,
     /// the last hoi4_air_regions body (the air without a land front reads both sides' power)
     regions_body: Option<Value>,
     /// the last choice of missions without a land front (its record is written on change)
@@ -964,6 +1081,7 @@ impl AirLane {
                 read = true;
             } else if k.starts_with(REGIONS) {
                 self.sup = superiority_of(v);
+                self.power = powers_of(v);
                 self.regions_body = Some((**v).clone());
                 self.regions_day = Some(pic.hour);
             }
@@ -1140,6 +1258,10 @@ impl Lane for AirLane {
             let attacks: BTreeMap<i64, usize> = self.fought.iter().map(|(st, (_, n))| (*st, *n)).collect();
             weigh(&mut axis, &attacks, &self.geo, &self.sup);
         }
+        for a in axis.iter_mut() {
+            a.power = self.power.get(&a.region).copied();
+        }
+        let hold = hold_share(plan);
         // no rebase before the own states are read (the air read lists other countries' bases
         // too); a base in a state we control (occupied, read) is ours to use
         let me = player(pic).unwrap_or_default();
@@ -1170,8 +1292,8 @@ impl Lane for AirLane {
                 let inputs = sea::Inputs { theatre: mem.get(crate::exec_theatre::THEATRE_ROW), air_regions: self.regions_body.as_ref(),
                     fleets: pic.get("fleets"), geo: &self.geo, own: &self.own, sup: &self.sup };
                 let cands = sea::candidates(&inputs, &weights);
-                let land_value: f64 = axis.iter().map(|a| (a.contact + a.fight) as f64).sum();
-                let (extra, record) = sea::rows(&cands, &wings, &rows, land_value, &self.sup, &weights);
+                let land = land_of(&axis);
+                let (extra, record) = sea::rows(&cands, &wings, &rows, land, &self.sup, &weights);
                 let sig = record["chosen"].to_string();
                 if sig != self.sea_seen && !cands.is_empty() {
                     self.sea_seen = sig;
@@ -1203,6 +1325,7 @@ impl Lane for AirLane {
             base_refused: &base_refused,
             fuel_ok: Self::fuel_ok(pic, plan),
             rows: &rows,
+            hold_share: hold,
         };
         let planned = plan_wings(&s, &wings, &bases);
         for w in planned.wants {
@@ -1232,10 +1355,13 @@ impl Lane for AirLane {
         }
         // a fault row per idle wing with its reason, once a game day per wing and reason
         for f in planned.faults {
-            let k = format!("{}|{}", f["wing"], f["reason"]);
+            let k = format!("{}|{}|{}", f["wing"], f["row"], f["reason"]);
             if self.told.get(&k).is_none_or(|t| hour - t >= DAY) {
                 self.told.insert(k, hour);
-                d.records.push(json!({"kind": "fault", "fault": "air_wing_idle", "by": "lane:air", "wing": f["wing"], "reason": f["reason"]}));
+                d.records.push(match f.get("row") {
+                    Some(row) => json!({"kind": "fault", "fault": "air_row_unreached", "by": "lane:air", "row": row, "reason": f["reason"]}),
+                    None => json!({"kind": "fault", "fault": "air_wing_idle", "by": "lane:air", "wing": f["wing"], "reason": f["reason"]}),
+                });
             }
         }
         self.told.retain(|_, t| hour - *t < DAY);
@@ -1255,9 +1381,11 @@ impl Lane for AirLane {
                 "standing_by": wings.iter().filter(|w| w.standing_by).count(),
                 "idle_with_role": idle,
                 "over_axis": on.iter().filter(|w| axis.iter().any(|a| Some(a.region) == w.region)).count(),
-                "superiority_read": "unvalidated (our_pct)",
+                "superiority_read": "hoi4_air_regions: the region window's bar, our / (our + enemy) power (not compared live)",
+                "superiority": superiority_day(&axis, hold),
                 "over_attacks": on.iter().filter(|w| axis.iter().any(|a| a.fight > 0 && Some(a.region) == w.region)).count(),
-                "axis": axis.iter().map(|a| json!({"region": a.region, "target": a.target, "contact": a.contact, "fight": a.fight, "our_pct": a.our_pct})).collect::<Vec<_>>(),
+                "axis": axis.iter().map(|a| json!({"region": a.region, "target": a.target, "contact": a.contact, "fight": a.fight, "our_pct": a.our_pct,
+                    "our_power": a.power.map(|p| p.0), "enemy_power": a.power.map(|p| p.1)})).collect::<Vec<_>>(),
                 "operations": ops.iter().map(|o| o.id.clone()).collect::<Vec<_>>()}));
         }
         d
