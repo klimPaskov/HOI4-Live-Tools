@@ -534,6 +534,38 @@ pub struct PrepareOdds {
     pub segment: Option<String>,
 }
 
+/// THE DECLARATION'S OPERATION READ (a live campaign declared on three countries with their
+/// operation released at odds 0.00 and planning 0.00 in the war's hour): how ready the live land
+/// operations on `tag` are, for the executor's declaration check. `ready` when one has left
+/// Prepare (it attacks), or its odds at the current planning clear `line` (the plan's attack
+/// confidence). Null when no live land operation covers `tag`.
+pub fn readiness(ops: &[Operation], m: &FrontModel, tag: &str, line: f64) -> Value {
+    let rows: Vec<Value> = ops
+        .iter()
+        .filter(|o| o.kind == Kind::Land && o.live() && o.enemies.iter().any(|e| e == tag))
+        .map(|o| {
+            let segs: Vec<usize> = o
+                .axes
+                .iter()
+                .flat_map(|a| a.from_states.iter())
+                .flat_map(|s| m.by_state.get(s).into_iter().flatten().copied())
+                .filter(|i| m.segments[*i].tag == tag)
+                .collect();
+            let odds = prepare_odds(&segs, m, &o.params, 0.0);
+            let attacking = o.due && o.phase != Phase::Prepare;
+            let clears = odds.as_ref().is_some_and(|x| x.now >= line);
+            json!({"op": o.id, "phase": format!("{:?}", o.phase), "due": o.due, "ahead": o.ahead,
+                "odds_now": odds.as_ref().map(|x| x.now), "planning": odds.as_ref().map(|x| x.planning),
+                "line": line, "ready": attacking || clears})
+        })
+        .collect();
+    if rows.is_empty() {
+        return Value::Null;
+    }
+    let ready = rows.iter().any(|r| r["ready"] == json!(true));
+    json!({"ready": ready, "ops": rows})
+}
+
 /// The whole planning lead in game days: from no planning to the cap at the daily gain (past it
 /// waiting raises nothing); one day when planning gains nothing.
 pub fn lead_days(cap: f64, gain: f64) -> i64 {

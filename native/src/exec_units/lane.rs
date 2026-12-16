@@ -1124,6 +1124,11 @@ impl UnitsLane {
             for t in tags {
                 let rows = m.coverage(&[t]);
                 let segments: Vec<Value> = rows.iter().map(|r| json!([r.0, r.1.name(), r.2, r.3])).collect();
+                // the declaration check's own inputs: the divisions STANDING short of the war need
+                // on this border (read there, never counted on their march), and the live land
+                // operations on this neighbour with their odds at the current planning
+                let standing_short: usize = rows.iter().map(|r| r.3.saturating_sub(r.2)).sum();
+                let operation = ops::readiness(&self.mem.ops, &m, t, fp.attack_confidence);
                 if targets.contains(t) {
                     let theirs: Vec<&super::lines::GroupPlan> = gp.iter().filter(|p| p.enemies.iter().any(|e| e == t)).collect();
                     let prepared = !theirs.is_empty() && theirs.iter().all(|p| ready(p));
@@ -1135,7 +1140,8 @@ impl UnitsLane {
                         .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.executing).map(|a| a.divs.len()).sum();
                     let missing = if prepared { 0 } else { short.max(waiting) };
                     rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing, "held": missing == 0,
-                        "prepared": prepared, "groups": theirs.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), "segments": segments})));
+                        "prepared": prepared, "groups": theirs.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), "segments": segments,
+                        "standing_short": standing_short, "operation": operation})));
                     continue;
                 }
                 // divisions the allocation holds on each segment of this border, not there yet, that
@@ -1156,7 +1162,8 @@ impl UnitsLane {
                 }
                 let missing: usize = rows.iter().map(|r| r.3.saturating_sub(r.2 + en_route.get(r.0.as_str()).copied().unwrap_or(0))).sum();
                 rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing, "held": missing == 0,
-                    "prepared": false, "en_route": en_route.values().sum::<usize>(), "by": next_declaration, "segments": segments})));
+                    "prepared": false, "en_route": en_route.values().sum::<usize>(), "by": next_declaration, "segments": segments,
+                    "standing_short": standing_short, "operation": operation})));
             }
         }
         // the operations running, for the core's speed writer: a war speed is held while one runs
