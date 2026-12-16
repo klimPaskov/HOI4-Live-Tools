@@ -6958,7 +6958,7 @@ mod tests {
         let plan = json!({"manage": {"air_training_fuel": 0.8},
             "navy": {"posture": "coastal", "fleets": [{"fleet": "Kriegsmarine",
             "missions": [{"mission": "strike_force", "regions": [{"region": "Eastern North Sea", "state_id": 56}],
-                          "when": "date:2100.1.1"}]}]}});
+                          "when": "false"}]}]}});
         let mut state = State::default();
         let out = navy_step(&mut state, &tools, &plan, "l", START)
             .unwrap()
@@ -7198,7 +7198,6 @@ mod tests {
             out.as_deref(),
             Some("navy: Squadra 1 region Central Mediterranean (from state 2): true Verified")
         );
-        assert!(state.done.contains_key("nadm:Squadra 1"));
         let out = navy_step(&mut state, &tools, &plan, "l", START).unwrap();
         assert_eq!(
             out.as_deref(),
@@ -7248,6 +7247,8 @@ mod tests {
             state.military.notes["navy"],
             "1 task force(s) on their planned mission"
         );
+        // the admiral check follows once the fleet is on plan: it has one, never reassigned
+        assert!(state.done.contains_key("nadm:Squadra 1"));
         assert_eq!(
             navy_step(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
             None

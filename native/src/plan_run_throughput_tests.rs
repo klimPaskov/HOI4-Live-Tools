@@ -2625,6 +2625,7 @@ fn an_owed_lane_whose_rows_fell_due_has_the_input_within_the_bound_while_other_o
     // the declaration turned the navy's rows true
     state.sched.due_fresh.insert("navy", START);
     state.sched.due.insert("navy", (START, 1));
+    state.sched.begin_tick(START + 1);
     assert_eq!(owed_pick(&state.sched, START + 1), Some("navy"), "rows just due go ahead of the older owed lanes");
     let bound = owed_bound(&state.sched);
     assert_eq!(bound, 3, "the bound is the number of lanes owed");

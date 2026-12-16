@@ -3591,8 +3591,10 @@ impl State {
         }
         // THE TOOL'S OWN ARGUMENT RULES FIRST (as the units lane's emit guard): an order of a
         // plan lane the server would refuse for its arguments never takes the input; a fault row
-        // names it (`invalid_arguments_at_emit`)
-        if let Err(e) = crate::arg_check::check(name, &args) {
+        // names it (`invalid_arguments_at_emit`). The fleet orders first (the navy lane); the
+        // tick's army orders go to the core's units lane, whose emit guard checks them
+        let checked = if name.starts_with("hoi4_fleet_") { crate::arg_check::check(name, &args) } else { Ok(()) };
+        if let Err(e) = checked {
             let why = format!(
                 "invalid_arguments_at_emit: the tool's argument rules refuse {name} ({}): it is not sent",
                 e.message
