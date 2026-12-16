@@ -127,9 +127,15 @@ pub fn append_records(dir: Option<&Path>, records: &[Value]) {
         .append(true)
         .open(dir.join("decision_record.jsonl"))
     {
+        // ONE WRITE PER BATCH (a war bed's record held five rows torn by another writer's row
+        // inside them: `writeln!` on a File writes in pieces, and appends of two writers
+        // interleave between the pieces; a single append of whole lines does not)
+        let mut text = String::new();
         for r in records {
-            let _ = writeln!(f, "{r}");
+            text.push_str(&r.to_string());
+            text.push('\n');
         }
+        let _ = f.write_all(text.as_bytes());
     }
 }
 
