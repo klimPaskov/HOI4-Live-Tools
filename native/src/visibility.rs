@@ -571,15 +571,47 @@ pub fn needs_player(tool: &str) -> bool {
     tool == "hoi4_states"
 }
 
+/// The player's tag for `reduce`, kept per game process (its image base): the tag of a running campaign
+/// does not change, so a snapshot that fails for a moment (a torn read under load) answers with the tag
+/// this process last read instead of refusing the whole read. Bed v1203war 02c2e328-1027: one such failure
+/// on the last day turned a war that held 32 Polish provinces into "taken 0"; 49 of 100 bed folders carried
+/// the same refusal. A new process (another image base) never inherits an older tag.
+pub fn player_for(image_base: u64, read: Option<String>) -> Option<String> {
+    static LAST: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    remember_player(&mut last, image_base, read)
+}
+
+fn remember_player(
+    last: &mut Option<(u64, String)>,
+    image_base: u64,
+    read: Option<String>,
+) -> Option<String> {
+    match read.filter(|t| !t.is_empty()) {
+        Some(tag) => {
+            *last = Some((image_base, tag.clone()));
+            Some(tag)
+        }
+        None => last
+            .as_ref()
+            .filter(|(base, _)| *base == image_base)
+            .map(|(_, tag)| tag.clone()),
+    }
+}
+
 /// The answer as the player's interface shows it; Err when nothing of it may be returned.
 pub fn reduce(tool: &str, out: &mut Value, player: Option<&str>) -> Result<()> {
     match tool {
         "hoi4_battles" => reduce_battles(out),
         "hoi4_states" => {
+            // no tag ever read in this process: a failed read, not a fog rule; the caller reads again
             let Some(me) = player.filter(|p| !p.is_empty()) else {
-                return Err(hidden(
-                    tool,
-                    "state details (the player's tag could not be read)",
+                return Err(Error::new(
+                    "torn_read",
+                    format!(
+                        "{tool}: the player's tag could not be read for the visibility rule; \
+                         nothing was returned (a read failure, not fog): read again"
+                    ),
                 ));
             };
             reduce_states(out, me);

@@ -884,10 +884,15 @@ impl Server {
         crate::visibility::check(name, args)?;
         let mut out = self.call_unscoped(name, args, commands)?;
         let player = if crate::visibility::needs_player(name) {
-            self.process
-                .as_ref()
-                .and_then(|p| crate::game::snapshot(p.as_ref()).ok())
-                .and_then(|v| v["player"].as_str().map(str::to_string))
+            self.process.as_ref().and_then(|p| {
+                let read = crate::game::snapshot(p.as_ref())
+                    .ok()
+                    .and_then(|v| v["player"].as_str().map(str::to_string));
+                if read.is_none() {
+                    eprintln!("[visibility] {name}: the player's tag read failed; the tag this process last read stands in");
+                }
+                crate::visibility::player_for(p.image_base(), read)
+            })
         } else {
             None
         };
