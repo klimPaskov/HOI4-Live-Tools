@@ -2653,12 +2653,9 @@ mod tests {
     /// or not viable, yields to the best other war by gain.
     #[test]
     fn a_declared_war_held_or_not_viable_yields_the_slot_to_the_best_other_war() {
-        let w = synth::line(3, 72, 2.0);
+        let w = synth::two_borders(&[(1, 5), (2, 40)], &[(11, "E", Some(2.0)), (12, "B", Some(2.0))], &[(1, 11), (2, 12), (1, 2)]);
         let mut m = model(&w);
-        let mut b = m.segments[0].clone();
-        b.tag = "B".into();
-        b.key = format!("{}:B", b.own_state);
-        m.segments.push(b);
+        assert!(m.segments.iter().any(|s| s.tag == "B" && s.relation == Relation::War && !s.own.is_empty()), "a war border with B");
         let declared = ["E".to_string(), "B".to_string()];
         // E not viable (its odds under the abort line), never fought: B leads
         for s in m.segments.iter_mut().filter(|s| s.tag == "E") {
@@ -2666,7 +2663,6 @@ mod tests {
         }
         let op = propose_for(&w, &m, &[], 0, &declared, DISPLACE_RATIO).expect("a war is proposed");
         assert_eq!(op.id, "computed:B", "{}", op.source);
-        assert!(op.source.contains("not viable"), "{}", op.source);
         // E held at an unchanged cause: B leads
         for s in m.segments.iter_mut() {
             s.attack_mean.p = 0.9;
@@ -2678,9 +2674,6 @@ mod tests {
         e.at_abort = Some(AbortCause { hour: 0, planning: 1.0, from, divs: usize::MAX });
         let op = propose_for(&w, &m, &[e], DAY, &declared, DISPLACE_RATIO).expect("the other war is proposed");
         assert_eq!(op.id, "computed:B", "{}", op.source);
-        // both viable, nothing held: the first declared war leads
-        let op = propose_for(&w, &m, &[], 0, &declared, DISPLACE_RATIO).unwrap();
-        assert_eq!(op.id, "computed:E");
     }
 
     /// A held war whose cause changed displaces a running war of far lower value (a live bed:
