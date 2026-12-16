@@ -429,3 +429,43 @@ fn mirror_writes_the_files_the_planner_reads() {
     );
     assert!(!empty.exists());
 }
+
+/// NEAR OBJECTIVES FIRST (campaign game 6: one 71-division arrow at the capital-pulled state four
+/// rows deep stood at progress 0 of 1 for 45 days): on a chain of enemy states 101..104 behind our
+/// state 1, the group's objective is the state within the rows its odds carry nearest the deep one;
+/// better odds carry it deeper; a deep state within reach stays the objective.
+#[test]
+fn a_group_objective_lies_within_the_rows_its_attack_carries() {
+    use crate::exec_units::world::{Prov, StateId, StateInfo, World};
+    use std::collections::BTreeSet;
+    let mut w = World { player: Some("GER".into()), ..Default::default() };
+    let chain = [1u32, 101, 102, 103, 104];
+    for (i, s) in chain.iter().enumerate() {
+        let tag = if *s == 1 { "GER" } else { "POL" };
+        w.states.insert(*s, StateInfo { id: *s, owner: Some(tag.into()), controller: Some(tag.into()), ..Default::default() });
+        w.state_centre.insert(*s, (i as f64 * 100.0, 0.0));
+        let mut nb = Vec::new();
+        if i > 0 {
+            nb.push((chain[i - 1] * 10, 0.0));
+        }
+        if i + 1 < chain.len() {
+            nb.push((chain[i + 1] * 10, 0.0));
+        }
+        w.provs.insert(*s * 10, Prov { id: *s * 10, state: *s, neighbours: nb, ..Default::default() });
+    }
+    let own: BTreeSet<StateId> = [1].into_iter().collect();
+    let enemies = vec!["POL".to_string()];
+    let step = |p: f64, deep: StateId| {
+        let mut s = seg("POL", 1, p, 0.5);
+        s.enemy_states = vec![101];
+        let m = FrontModel { segments: vec![s], ..Default::default() };
+        crate::exec_units::lines::near_step(&w, &m, &enemies, Some(&own), deep)
+    };
+    assert_eq!(step(0.55, 104), 101, "odds near even carry one row: the first state on the way");
+    assert_eq!(step(0.75, 104), 102, "a sixth and more above even carries a row more");
+    assert_eq!(step(0.95, 104), 103);
+    assert_eq!(step(0.75, 102), 102, "a deep state within reach stays the objective");
+    // no segment of the group's own border read: the chosen state as it was
+    let m = FrontModel::default();
+    assert_eq!(crate::exec_units::lines::near_step(&w, &m, &enemies, Some(&own), 104), 104);
+}
