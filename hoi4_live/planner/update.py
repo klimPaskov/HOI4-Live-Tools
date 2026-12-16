@@ -532,6 +532,24 @@ class Updater:
                   "round.", ""]
         return "\n".join(lines)
 
+    def _fault(self, entry, record, results, snap):
+        """A refused model proposal is a fault row (AU9 F4: four refusals of the strategist's war aim lived only in the
+        journal): RUN/planner/faults.jsonl {kind proposal_refused, update, date, summary, refused ops with the gates'
+        exact lines, repaired}; the journal entry names it."""
+        bad = [{"i": r.get("i"), "op": r.get("op"), "key": r.get("key"), "why": r.get("why"),
+                "repair": bool(r.get("repair"))} for r in results if not r.get("ok")]
+        row = {"kind": "proposal_refused", "update": entry.get("update"), "date": snap.get("date"),
+               "day": snap.get("day"), "proposer": record.get("proposer"), "summary": record.get("summary"),
+               "ops": len(results), "refused": bad, "applied": sum(1 for r in results if r.get("ok")),
+               "repair": (record.get("repair") or {}).get("result") if isinstance(record.get("repair"), dict)
+               else record.get("repair")}
+        entry.setdefault("faults", []).append({"kind": row["kind"], "refused": len(bad)})
+        try:
+            with open(os.path.join(self.dir, "faults.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
     def _now(self, snap):
         """The state as read now; the packet's own snapshot when no live reader is bound (a replay, a test)."""
         if self.now is None:
@@ -631,6 +649,8 @@ class Updater:
         n_ok = sum(1 for r in results if r["ok"])
         record["ops_applied"] = n_ok
         record["ops_refused"] = sum(1 for r in results if not r["ok"])
+        if record["ops_refused"]:
+            self._fault(entry, record, results, snap)
         if not n_ok:
             record["result"] = "refused: every op (%s)" % "; ".join(str(r["why"]) for r in results)[:600]
         else:
