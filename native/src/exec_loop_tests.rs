@@ -1163,6 +1163,28 @@ fn a_group_plan_order_runs_after_an_hour_scale_lag_and_goes_first() {
     assert_eq!(c.take_ui_first().map(|(o, _)| o.id), Some("g1".into()), "the group's own order first");
 }
 
+/// AN ARMY'S OWN PLAN ORDER TAKES THE PLAN'S TOLERANCE TOO (campaign game 5 on head 34585681: 110
+/// army-level front, offensive and plan orders dropped stale_at_post at the army kind's 6 hours,
+/// 82% of the stale drops of the war's last 40 days): a front, offensive or execute naming an army
+/// runs after the same hour-scale lag; a move keeps the army kind's tolerance.
+#[test]
+fn an_army_plan_order_runs_after_an_hour_scale_lag_and_a_move_does_not() {
+    let mut c = Core::new("t", None);
+    let lag = post_tolerance("hoi4_army_move").1 + 2;
+    for (i, tool) in ["hoi4_army_front", "hoi4_army_offensive", "hoi4_army_plan"].iter().enumerate() {
+        let mut o = Order::new("units", &format!("a{i}"), tool, json!({"army": "Army 2"}));
+        o.objects = vec!["army:Army 2".into()];
+        assert!(!is_group_plan(&o) && is_plan_order(&o));
+        assert_eq!(order_tolerance(&o), ("army_plan", POST_TOLERANCE_GROUP_PLAN.0, POST_TOLERANCE_GROUP_PLAN.1));
+        c.decided.insert(o.id.clone(), 100);
+        assert!(c.post_check(&o, 100 + lag), "{tool} decided {lag} hours ago runs");
+    }
+    let mv = Order::new("units", "m1", "hoi4_army_move", json!({"army": "Army 2"}));
+    assert!(!is_plan_order(&mv));
+    c.decided.insert("m1".into(), 100);
+    assert!(!c.post_check(&mv, 100 + lag), "a move that old is decided again");
+}
+
 /// The input queue's order decided too long ago is not run: its lane gets Deferred and a
 /// stale_at_post row names both hours; a fresh one runs with its lag counted; the lag by kind is
 /// one row a game day.
@@ -1171,7 +1193,9 @@ fn a_stale_input_order_is_dropped_and_its_lane_decides_again() {
     let path = std::env::temp_dir().join(format!("stale_at_post_{}.jsonl", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let mut c = Core::new("t", Some(path.clone()));
-    let unit = crate::plan_run::UNITS_LANE_ORDERS[0];
+    // (a move: a battle-plan order takes the plan's tolerance, a game day)
+    let unit = "hoi4_army_move";
+    assert!(crate::plan_run::UNITS_LANE_ORDERS.contains(&unit));
     let o = Order::new("units", "u1", unit, json!({}));
     c.decided.insert("u1".into(), 100);
     assert!(!c.post_check(&o, 120), "20 game hours old: stale");

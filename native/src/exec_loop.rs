@@ -1140,11 +1140,24 @@ pub fn is_group_plan(o: &Order) -> bool {
     o.objects.iter().any(|x| x.starts_with("army_group:"))
 }
 
+/// Whether an order is a battle-plan order (front, offensive, execute or another plan order),
+/// whatever army or group it names: moves and detaches keep the army kind's tolerance.
+pub fn is_plan_order(o: &Order) -> bool {
+    matches!(o.tool.as_str(), "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan")
+}
+
 /// The post tolerance of one order: a group's own plan order by [`POST_TOLERANCE_GROUP_PLAN`],
 /// every other by its tool's kind ([`post_tolerance`]).
 pub fn order_tolerance(o: &Order) -> (&'static str, GameHour, &'static str) {
     if is_group_plan(o) {
         return ("army_group", POST_TOLERANCE_GROUP_PLAN.0, POST_TOLERANCE_GROUP_PLAN.1);
+    }
+    // AN ARMY'S OWN PLAN ORDER (its front, its offensive, its execute or plan order) is drawn over
+    // states as the group's is, by the same rule (a campaign game: 110 army-level plan, front and
+    // offensive orders dropped at the army kind's 6 hours while the group's went at a day; each
+    // decided again later on a picture already older)
+    if is_plan_order(o) {
+        return ("army_plan", POST_TOLERANCE_GROUP_PLAN.0, POST_TOLERANCE_GROUP_PLAN.1);
     }
     post_tolerance(&o.tool)
 }

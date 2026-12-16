@@ -612,6 +612,93 @@ pub struct ExecuteAhead {
     pub planning_gain: f64,
 }
 
+/// What a group plan's operation and the front model read for it this hour: the operation's
+/// phase and its own lines, the attack odds on the group's border at the planning it has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WarRead {
+    /// the operation still waits in Prepare (its start rule has not passed)
+    pub prepare: bool,
+    /// an operation the executor computed for a war it found (no plan row behind it)
+    pub computed: bool,
+    /// the best attack odds (mean enemy) of the group's border segments against its enemies, and
+    /// the planning they were read at; None: no segment read
+    pub odds: Option<(super::odds::Odds, f64)>,
+    /// the operation's attack line (the plan's `units.front.attack_confidence`)
+    pub attack_line: f64,
+    pub rules: super::odds::GroundRules,
+    /// the lowest supply share an attack is started at (the operation's own line)
+    pub min_supply: f64,
+    /// the mean own supply of the group's border segments, when read
+    pub supply: Option<f64>,
+}
+
+impl WarRead {
+    /// The odds now, and those of the same attack with its planning gone (a new drawing).
+    pub fn odds_now_and_redrawn(&self) -> Option<(f64, f64)> {
+        self.odds.map(|(o, planning)| (o.p, super::odds::at_planning(&o, planning, 0.0, &self.rules).p))
+    }
+
+    /// Whether the odds read clear the attack line (None: not read).
+    pub fn clears_line(&self) -> Option<bool> {
+        self.odds.map(|(o, _)| o.p >= self.attack_line)
+    }
+}
+
+/// The group plans of the hour with the war read each was drawn from (by group).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupPlans {
+    pub plans: Vec<GroupPlan>,
+    pub read: BTreeMap<String, WarRead>,
+}
+
+impl GroupPlans {
+    /// Plans with no war read (a replay of the armies read alone): no gate reads anything.
+    pub fn of(plans: &[GroupPlan]) -> GroupPlans {
+        GroupPlans { plans: plans.to_vec(), read: BTreeMap::new() }
+    }
+}
+
+impl std::ops::Deref for GroupPlans {
+    type Target = Vec<GroupPlan>;
+    fn deref(&self) -> &Vec<GroupPlan> {
+        &self.plans
+    }
+}
+
+impl std::ops::DerefMut for GroupPlans {
+    fn deref_mut(&mut self) -> &mut Vec<GroupPlan> {
+        &mut self.plans
+    }
+}
+
+impl<'a> IntoIterator for &'a GroupPlans {
+    type Item = &'a GroupPlan;
+    type IntoIter = std::slice::Iter<'a, GroupPlan>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.plans.iter()
+    }
+}
+
+/// The war read of one operation's group on its border.
+fn war_read(op: &Operation, m: &FrontModel, enemies: &[String], border: &BTreeSet<StateId>) -> WarRead {
+    let segs: Vec<&super::front::Segment> = m.segments.iter().filter(|s| border.contains(&s.own_state) && enemies.contains(&s.tag)).collect();
+    let odds = segs
+        .iter()
+        .filter(|s| s.attack_mean.route != "none" && s.attack_mean.p.is_finite())
+        .max_by(|a, b| a.attack_mean.p.total_cmp(&b.attack_mean.p))
+        .map(|s| (s.attack_mean, s.planning));
+    let sup: Vec<f64> = segs.iter().filter_map(|s| s.own_supply).collect();
+    WarRead {
+        prepare: op.phase == super::ops::Phase::Prepare,
+        computed: op.id.starts_with("computed:"),
+        odds,
+        attack_line: op.params.attack_line,
+        rules: op.params.rules.clone(),
+        min_supply: op.params.min_supply,
+        supply: (!sup.is_empty()).then(|| sup.iter().sum::<f64>() / sup.len() as f64),
+    }
+}
+
 /// Whether a plan prepared ahead executes now, and why: from the dated declaration less the hours
 /// an execute takes to read back (the plan's chronology holds: never earlier, whatever the
 /// planning reads; the declaration rule waits for the execute).
@@ -730,7 +817,7 @@ pub(super) fn next_objective(w: &World, p: &GroupPlan, line: &BTreeSet<super::wo
 /// operation with the most own divisions on its border chooses first). An operation with no
 /// group left waits (its armies hold their borders). `prev`: each group's objective as last
 /// chosen (kept while still enemy-held).
-pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap<String, StateId>) -> Vec<GroupPlan> {
+pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap<String, StateId>) -> GroupPlans {
     let mut cand: Vec<(u32, &Operation, Vec<String>, BTreeSet<StateId>)> = Vec::new();
     for op in ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
         let enemies: Vec<String> = op
@@ -769,7 +856,7 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
         })
         .collect();
     let mut taken: BTreeSet<String> = BTreeSet::new();
-    let mut out = Vec::new();
+    let mut out = GroupPlans::default();
     for (_, op, enemies, border) in cand {
         // a group most of whose border divisions cover another neighbour with divisions across
         // is that border's screen, never the operation's group
@@ -891,7 +978,8 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
                 continue;
             }
             let objective = chosen.get(&g.name).copied().or(war_obj);
-            out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective, enemies: enemies.clone(), armies, border: own, deadline, ahead: op.ahead, covers: covers_of(g), execute_ahead: None });
+            out.read.insert(g.name.clone(), war_read(op, m, &enemies, &own));
+            out.plans.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective, enemies: enemies.clone(), armies, border: own, deadline, ahead: op.ahead, covers: covers_of(g), execute_ahead: None });
         }
     }
     out
@@ -1085,11 +1173,12 @@ fn arrow_cause(ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, base: &str, f
 /// The simple plan's orders for this hour: the group front, the group offensive at the
 /// objective, the execute; a group not executing for a game day is a fault (it is re-executed
 /// at once whenever the lapse is seen).
-pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: GameHour) -> (Vec<Order>, Vec<Value>) {
+pub fn simple_war(plans: &GroupPlans, w: &World, ledger: &mut Ledger, hour: GameHour) -> (Vec<Order>, Vec<Value>) {
     let mut orders = Vec::new();
     let mut records = Vec::new();
     for p in plans {
         let g = &p.group;
+        let war = plans.read.get(g);
         // the objectives the operation's other groups go for (this group's go last)
         let others: BTreeSet<StateId> = plans.iter().filter(|q| q.op == p.op && q.group != p.group).filter_map(|q| q.objective).collect();
         let gobj = format!("group:{g}");
@@ -1770,6 +1859,24 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // planning bonus is spent by the attack anyway): the war is read, the offensive stands,
         // the plan executes in the same pass; divisions still arriving join the executing front
         let _ = &roots_waiting;
+        // ... BUT ONLY AN ATTACK ITS OPERATION STANDS BEHIND (campaign game 5: a group's
+        // offensive into the second enemy executed while that war's operation still waited in
+        // Prepare, and the losses ran 70 000 own to 54 000 theirs): a group under an operation in
+        // Prepare executes only when the odds on its border already clear the operation's attack
+        // line; a computed operation's group (no plan row behind it) executes only where they
+        // clear it (odds not read: the operation's own phase decides). The front and offensive
+        // stand meanwhile and build their planning; one row a game day names the hold.
+        if let Some(why) = war.and_then(|r| execute_held(r)) {
+            let day = hour.div_euclid(DAY);
+            if ledger.gate.get(&format!("exec_held:{g}")).is_none_or(|d| d.0 != day) {
+                ledger.gate.insert(format!("exec_held:{g}"), (day, 0, 0));
+                let r = war.expect("held by a read");
+                records.push(json!({"kind": "execute_held", "operation": p.op, "group": g, "hour": hour, "prepare": r.prepare, "computed": r.computed,
+                    "odds": r.odds.map(|o| o.0.p), "planning": r.odds.map(|o| o.1), "attack_line": r.attack_line, "offensive": off.is_some(), "reason": why}));
+            }
+            ledger.idle_since.remove(g);
+            continue;
+        }
         let since = *ledger.idle_since.entry(g.clone()).or_insert(hour);
         let idle_day = hour - since >= DAY;
         if off.is_some() && hour - since >= EXECUTE_SETTLE {
@@ -1819,6 +1926,18 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         }
     }
     (orders, records)
+}
+
+/// Why a group's execute waits for its operation, or None when it may go (see simple_war).
+pub fn execute_held(r: &WarRead) -> Option<String> {
+    let clears = r.clears_line();
+    match (r.prepare, r.computed, clears) {
+        (_, _, Some(true)) => None,
+        (true, _, Some(false)) => Some(format!("the operation waits in Prepare and the border's odds {:.2} are under its attack line {:.2}: the front and offensive stand, the execute waits for the operation", r.odds.map_or(0.0, |o| o.0.p), r.attack_line)),
+        (true, _, None) => Some("the operation waits in Prepare and no odds are read on the group's border: the execute waits for the operation".to_string()),
+        (false, true, Some(false)) => Some(format!("a computed operation's attack at odds {:.2}, under its attack line {:.2}: no execute where the odds do not carry it", r.odds.map_or(0.0, |o| o.0.p), r.attack_line)),
+        (false, _, _) => None,
+    }
 }
 
 /// The group offensive's arguments: ONE objective. The game takes a group's offensive only as one
@@ -2179,5 +2298,62 @@ mod arrow_tests {
         assert_eq!(beside, 0);
         assert_eq!(posts, 4, "a drawing and one redraw per objective change: {posts}");
         assert_eq!(faults, 2, "one fault row per objective change, never a repeat");
+    }
+}
+
+#[cfg(test)]
+mod war_gate_tests {
+    use super::*;
+    use super::super::odds::{GroundRules, Odds};
+    use super::super::world::{Group, PlanOrder};
+
+    /// Campaign game 5 on head 34585681, war day 196 (DR:28541, GA army_offensive at state 16):
+    /// Army Group 3's front with its offensive into the second enemy's state 16 stood unexecuted
+    /// while that war's operation waited in Prepare (no prepare_ready row); the lane executed it in
+    /// the same pass and the losses ran 69 984 own to 53 821 theirs.
+    fn france_front() -> (GroupPlan, World) {
+        let p = GroupPlan { op: "op_france".into(), group: "Army Group 3".into(), enemies: vec!["FRA".into()], armies: BTreeSet::new(),
+            border: [42].into_iter().collect(), objective: Some(16), deadline: None, ahead: false, covers: Vec::new(), execute_ahead: None };
+        let off = PlanOrder { id: 31, kind: "offensive".into(), divisions: 18, executing: false, states: vec![16], ..Default::default() };
+        let mut w = World {
+            player: Some("GER".into()),
+            groups: vec![Group { name: p.group.clone(), orders: vec![PlanOrder { id: 30, kind: "front".into(), divisions: 18, states: vec![42],
+                provinces: vec![4200], children: vec![off], ..Default::default() }], ..Default::default() }],
+            ..Default::default()
+        };
+        w.states.insert(16, super::super::world::StateInfo { id: 16, owner: Some("FRA".into()), controller: Some("FRA".into()), ..Default::default() });
+        w.states.insert(42, super::super::world::StateInfo { id: 42, owner: Some("GER".into()), controller: Some("GER".into()), ..Default::default() });
+        (p, w)
+    }
+
+    fn read(prepare: bool, computed: bool, p: Option<f64>) -> WarRead {
+        WarRead { prepare, computed, odds: p.map(|p| (Odds { p, ratio: 1.0, route: "closed_form" }, 0.1)), attack_line: 0.65,
+            rules: GroundRules::vanilla(), min_supply: 0.5, supply: None }
+    }
+
+    fn executes(r: Option<WarRead>) -> (bool, Vec<Value>) {
+        let (p, w) = france_front();
+        let mut plans = GroupPlans::of(std::slice::from_ref(&p));
+        if let Some(r) = r {
+            plans.read.insert(p.group.clone(), r);
+        }
+        let mut ledger = Ledger::default();
+        ledger.sent.insert("group:Army Group 3|front".into(), Sent { hour: 0, cause: "op_france:group_front".into(), state: SentState::Applied, order_id: "f".into() });
+        let (orders, recs) = simple_war(&plans, &w, &mut ledger, 4700);
+        (orders.iter().any(|o| o.args["execute"] == json!(true)), recs)
+    }
+
+    #[test]
+    fn a_group_under_an_operation_in_prepare_executes_only_when_its_odds_clear_the_line() {
+        let (ex, recs) = executes(Some(read(true, false, Some(0.41))));
+        assert!(!ex, "the operation waits in Prepare and the odds are under the line: no execute");
+        assert!(recs.iter().any(|r| r["kind"] == "execute_held" && r["prepare"] == json!(true)), "one row names the hold: {recs:?}");
+        assert!(!recs.iter().any(|r| r["fault"] == "group_not_executing"), "a hold is no idle fault");
+        assert!(!executes(Some(read(true, false, None))).0, "Prepare with no odds read: the operation decides");
+        assert!(executes(Some(read(true, false, Some(0.7)))).0, "odds over the line: the plan executes in Prepare");
+        assert!(executes(Some(read(false, false, Some(0.41)))).0, "past Prepare: the operation's own phase stands behind it");
+        assert!(!executes(Some(read(false, true, Some(0.41)))).0, "a computed operation's attack under the line: no execute");
+        assert!(executes(Some(read(false, true, None))).0, "a computed attack with no odds read: no gate on what is not read");
+        assert!(executes(None).0, "no war read (a replay of the armies alone): as before");
     }
 }

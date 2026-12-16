@@ -1158,7 +1158,7 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
                 let mut group_sends = 0;
                 let mut orders = Vec::new();
                 for h in 0..96 {
-                    let (o, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour + h);
+                    let (o, recs) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, hour + h);
                     rows.extend(recs.iter().cloned());
                     group_sends += o.iter().filter(|x| x.tool == "hoi4_army_offensive" && x.args["army"] == "Army Group 1").count();
                     for s in ledger.sent.values_mut() {
@@ -1181,7 +1181,7 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
                     assert!(orders.iter().filter(root).all(|o| o.args["army"] != "Army Group 1"), "per army, never the group again");
                 }
             } else if k == "A" {
-                let (_, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour + 96);
+                let (_, recs) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, hour + 96);
                 rows.extend(recs.iter().cloned());
             } else {
                 attack_read(&p, &w, &mut ledger, hour, &[], &armies, true, &mut rows);
@@ -1767,7 +1767,7 @@ fn an_ended_offensive_is_followed_by_one_group_offensive_at_the_next_objective()
             picked.get_or_insert(obj);
             let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: grp.armies.iter().cloned().collect(),
                 border, objective: obj, deadline: Some(t1 + 10 * 24) };
-            let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour);
+            let (orders, recs) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, hour);
             faults_not_attached += recs.iter().filter(|r| r["fault"] == "group_offensive_not_attached").count();
             for o in orders.iter().filter(|o| o.tool == "hoi4_army_offensive") {
                 sends.push((hour - t1, o.args.clone(), o.cause.clone()));
@@ -1968,7 +1968,7 @@ fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
             let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
             let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: grp.armies.iter().cloned().collect(),
                 border, objective: war_objective(&w, &m, &["POL".to_string()]), deadline: Some(t0 + 10 * 24) };
-            rows.extend(simple_war(std::slice::from_ref(&p), &w, &mut ledger, t0 + h).1);
+            rows.extend(simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, t0 + h).1);
         }
         rows
     };
@@ -3058,7 +3058,7 @@ fn a_manned_arrow_into_the_enemy_is_never_removed_before_its_successor_stands() 
         }
         ledger.attack_day.insert(g.clone(), AttackDay { start: t1 - 1, ..Default::default() });
         for h in 0..6 {
-            let (orders, _) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, t1 + h);
+            let (orders, _) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, t1 + h);
             assert_eq!(deletes_of_7(&orders), 0, "hour {h}: the manned arrow into the enemy was removed");
             assert!(!orders.iter().any(|o| o.tool == "hoi4_army_offensive"), "hour {h}: a new arrow while the live one executes");
             for s in ledger.sent.values_mut() {
@@ -3070,7 +3070,7 @@ fn a_manned_arrow_into_the_enemy_is_never_removed_before_its_successor_stands() 
         let mut drawn = false;
         let mut seen = Vec::new();
         for h in 6..12 {
-            let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, t1 + h);
+            let (orders, recs) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, t1 + h);
             seen.extend(recs.iter().map(|r| format!("{h} {} {} {}", r["kind"], r["fault"], r["reason"])));
             seen.extend(orders.iter().map(|o| format!("{h} order {} {} {}", o.tool, o.args, o.cause)));
             drawn |= orders.iter().any(|o| o.tool == "hoi4_army_offensive" && o.cause.starts_with("op_pol:replan1:"));
@@ -3088,7 +3088,7 @@ fn a_manned_arrow_into_the_enemy_is_never_removed_before_its_successor_stands() 
             }
         }
         let (w2, p2) = plan_of(&armies, t1 + 12);
-        let (orders, _) = simple_war(std::slice::from_ref(&p2), &w2, &mut ledger, t1 + 12);
+        let (orders, _) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p2)), &w2, &mut ledger, t1 + 12);
         assert_eq!(deletes_of_7(&orders), 1, "the stalled arrow goes once its successor stands");
     }
 }
@@ -3144,7 +3144,7 @@ fn a_re_planned_arrow_the_game_makes_empty_replaces_the_stalled_one() {
     ledger.replan.insert(g.clone(), Replan { hour: t1, n: 1, stalled: vec![7], stalled_states: [10].into_iter().collect() });
     let offs = |o: &[super::core_draft::Order]| o.iter().filter(|o| o.tool == "hoi4_army_offensive").count();
     let dels = |o: &[super::core_draft::Order], id: i64| o.iter().filter(|o| o.args["delete_order"].as_i64() == Some(id)).count();
-    let (orders, _) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, t1 + 1);
+    let (orders, _) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, t1 + 1);
     assert_eq!(offs(&orders), 1, "the re-plan draws its arrow");
     // the game made it without divisions: Diverged, judged on a newer picture
     for s in ledger.sent.values_mut().filter(|s| s.state == SentState::Pending) {
@@ -3154,7 +3154,7 @@ fn a_re_planned_arrow_the_game_makes_empty_replaces_the_stalled_one() {
     let mut drawn = 0;
     let mut gone = 0;
     for h in 4..12 {
-        let (orders, _) = simple_war(std::slice::from_ref(&p2), &w2, &mut ledger, t1 + h);
+        let (orders, _) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p2)), &w2, &mut ledger, t1 + h);
         drawn += offs(&orders);
         gone += dels(&orders, 7);
         assert_eq!(dels(&orders, 99), 0, "hour {h}: the empty successor was cleared");
@@ -3167,7 +3167,7 @@ fn a_re_planned_arrow_the_game_makes_empty_replaces_the_stalled_one() {
     assert!(ledger.replan.contains_key(&g), "the re-plan waits for the hand-over");
     // the game hands the successor the divisions
     let (w3, p3) = manned_arrow_read(&[(99, 44, 72)], t1 + 14);
-    let (orders, recs) = simple_war(std::slice::from_ref(&p3), &w3, &mut ledger, t1 + 14);
+    let (orders, recs) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p3)), &w3, &mut ledger, t1 + 14);
     assert_eq!(offs(&orders), 0);
     assert!(recs.iter().any(|r| r["kind"] == "replan_done" && r["successor_manned"] == json!(true)), "the re-plan ends with the successor manned");
     assert!(!ledger.replan.contains_key(&g));
@@ -3201,7 +3201,7 @@ fn a_re_plan_whose_successor_stays_empty_draws_the_groups_offensive_again() {
     let mut removed_99 = false;
     for h in 0..8 {
         let read = if removed_99 { &w_clear } else { &w };
-        let (orders, recs) = simple_war(std::slice::from_ref(&p), read, &mut ledger, t1 + h);
+        let (orders, recs) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), read, &mut ledger, t1 + h);
         recovered |= recs.iter().any(|r| r["kind"] == "group_offensive_recovery");
         if recs.iter().any(|r| r["kind"] == "replan_done") {
             assert!(recs.iter().any(|r| r["kind"] == "replan_done" && r["successor_manned"] == json!(false)));
@@ -3245,7 +3245,7 @@ fn the_arrow_stop_holds_across_re_plans_while_the_stalled_arrow_holds_the_front(
             if !ledger.replan.contains_key(&g) {
                 break;
             }
-            let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, start + h);
+            let (orders, recs) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, start + h);
             faults += recs.iter().filter(|r| r["fault"] == "offensive_no_divisions").count();
             drawn.extend(orders.iter().filter(|o| o.tool == "hoi4_army_offensive").map(|o| o.cause.clone()));
             assert!(!orders.iter().any(|o| o.args["delete_order"].as_i64() == Some(7)), "the stalled manned arrow went with no successor");
